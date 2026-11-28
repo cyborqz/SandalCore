@@ -28,6 +28,15 @@ struct DestinyMilestoneRef {
     int64_t child = 0;       // the quest (its rewards are paid by the claim)
 };
 
+/// The task of a Destiny track that a quest is (QuestBook::destiny_task_child): the quest an objective of the track's own quest that is no milestone starts.  Its reward waits for the
+/// Claim button of its Rewards box, like a milestone's, and the track counts it when it is claimed.
+struct DestinyTaskRef {
+    size_t  track = 0;       // the index in QuestBook::destiny_tracks()
+    int64_t parent = 0;      // the track's own quest
+    int64_t objective = 0;   // the objective of the parent that starts the quest
+    int64_t child = 0;       // the task's quest
+};
+
 class QuestBook {
 public:
     QuestBook() = default;
@@ -35,6 +44,9 @@ public:
         for (size_t t = 0; t < d_.destiny_tracks.size(); ++t) {
             const content::DestinyTrackRow& track = d_.destiny_tracks[t];
             milestones_.insert(track.milestones.begin(), track.milestones.end());
+        }
+        for (size_t t = 0; t < d_.destiny_tracks.size(); ++t) {
+            const content::DestinyTrackRow& track = d_.destiny_tracks[t];
             // the quest each milestone objective of the track's own quest starts
             const auto own = d_.quests.find(track.quest);
             if (own == d_.quests.end()) continue;
@@ -42,6 +54,12 @@ public:
                 for (const content::QuestObjectiveRow& o : own->second.objectives) {
                     if (o.guid == m && o.sub_quest != 0) children_[o.sub_quest] = {t, own->first, m, o.sub_quest};
                 }
+            }
+            // ... and the task each of its other SubQuest objectives starts (the tracks' eight tasks)
+            for (const content::QuestObjectiveRow& o : own->second.objectives) {
+                if (o.type != "SubQuest" || o.sub_quest == 0 || milestones_.count(o.guid) || children_.count(o.sub_quest) || tasks_.count(o.sub_quest)) continue;
+                tasks_[o.sub_quest] = {t, own->first, o.guid, o.sub_quest};
+                task_list_.push_back(tasks_[o.sub_quest]);
             }
         }
     }
@@ -117,6 +135,15 @@ public:
         const auto it = children_.find(quest);
         return it == children_.end() ? nullptr : &it->second;
     }
+    /// The task a quest is the quest of (a task of a track: the quest a non-milestone objective of the track's own quest starts); null for any other quest.
+    const DestinyTaskRef* destiny_task_child(int64_t quest) const {
+        const auto it = tasks_.find(quest);
+        return it == tasks_.end() ? nullptr : &it->second;
+    }
+    /// Every task of the tracks, in the data's order (the tracks', then each own quest's objectives').
+    const std::vector<DestinyTaskRef>& destiny_tasks() const { return task_list_; }
+    /// Whether a quest waits for the Claim button when it is done: the quest of a milestone or of a track's task.
+    bool destiny_claim_child(int64_t quest) const { return children_.count(quest) != 0 || tasks_.count(quest) != 0; }
     size_t quests() const { return d_.quests.size(); }
     const content::QuestData& data() const { return d_; }
 
@@ -154,6 +181,8 @@ private:
     content::QuestData d_;
     std::set<int64_t>  milestones_;   // the Destiny tracks' milestone objectives
     std::map<int64_t, DestinyMilestoneRef> children_;   // the quest of each milestone -> the milestone
+    std::map<int64_t, DestinyTaskRef>      tasks_;      // the quest of each task -> the task
+    std::vector<DestinyTaskRef>            task_list_;  // ... in the data's order
 };
 
 }  // namespace aoc::worldd::quest

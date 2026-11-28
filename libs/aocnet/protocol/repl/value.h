@@ -747,12 +747,21 @@ struct CraftItemState {
     }
 };
 
-/// FRewardInstance (quests, slice 1): what a quest pays, as the offer's preview and a quest of the log carry it; NetSerialize (quest_codec.h has the layout).  Its two maps and its list of reward
-/// table ids are empty in every captured reward and only that form is modelled, so the struct holds the items and the two experience numbers.
+/// One entry of a reward's experience map (FRewardInstance.ExperienceMap): the leveling type the experience is for (its record id and the record type id, 128 bits on the wire) and the amount.
+struct RewardExperience {
+    uint64_t type = 0;      // the leveling type's record id (Adventuring: 108651085518458)
+    uint64_t type_id = 0;   // ... and its record type id (5949882024684912047)
+    int32_t  amount = 0;
+    bool operator==(const RewardExperience&) const = default;
+};
+
+/// FRewardInstance (quests): what a quest pays, as the offer's preview and a quest of the log carry it; NetSerialize (quest_codec.h has the layout).  Its currency map is empty in every
+/// captured reward and only that form is modelled; the experience map (quests, the Destiny window's tasks: what the task's Rewards box lists) and the list of reward table ids are held.
 struct RewardInstance {
     std::vector<ItemInstance> items;
     int32_t node_activity_experience = 0;
     int32_t guild_activity_experience = 0;
+    std::vector<RewardExperience> experience;   // the experience map: Adventuring's amount is what the reward box shows as the experience
     /// SourceRewardTableIds: the tables that produced the reward, in the order the client shows them.  Each entry is 128 bits on the wire: the table's id
     /// and the 64-bit word the client pairs with it (the table id and a second word; 0 when not known).
     std::vector<std::pair<uint64_t, uint64_t>> source_reward_tables;

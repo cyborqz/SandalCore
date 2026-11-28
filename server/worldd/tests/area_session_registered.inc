@@ -36,3 +36,4 @@
 #include "destiny_tasks_tests.inc"
 #include "destiny_tasks_session_tests.inc"
 #include "destiny_rewards_tests.inc"
+#include "destiny_task_claims_tests.inc"

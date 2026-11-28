@@ -366,8 +366,10 @@ bool QuestLog::finish(int64_t record) {
 
 void QuestLog::clear(int64_t record) {
     if (record == 0) {
+        const int64_t reopened = variable(kDestinyTasksReopened);   // (the one-time re-open of the Destiny tasks is done for good: the mark stays)
         completed_.clear();
         variables_.clear();
+        if (reopened != 0) variables_[kDestinyTasksReopened] = reopened;
     } else {
         completed_.erase(record);
     }

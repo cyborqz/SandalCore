@@ -14,3 +14,4 @@
 #include "items_session_remaps_tests.inc"   // #22 (war-drayv)
 #include "items_session_destiny_tasks_tests.inc"
 #include "items_session_destiny_rewards_tests.inc"
+#include "items_session_destiny_task_claims_tests.inc"

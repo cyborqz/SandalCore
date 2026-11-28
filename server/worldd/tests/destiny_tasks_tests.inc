@@ -59,10 +59,15 @@ struct World {
     dl::Book                    dbook;
     std::map<std::string, int>  tiers;
     std::vector<qs::Effect>     seen;
+    bool                        auto_claim = true;   // claim every task that is held after each step (destiny_test::claim_held_tasks)
 
     World(qs::QuestLog& l, const qs::QuestBook& b, int lvl = 1) : log(l), book(b), level(lvl) {}
 
     void run(const std::function<void(qs::Engine&)>& fn) {
+        run_plain(fn);
+        if (auto_claim) destiny_test::claim_held_tasks(*this);
+    }
+    void run_plain(const std::function<void(qs::Engine&)>& fn) {
         Facts facts(log, level, &tiers);
         dl::Evaluator ev(dbook, facts);
         std::vector<qs::Effect> fx;

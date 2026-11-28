@@ -12,13 +12,14 @@
 //    32 + n x FItemInstance    Items: an int32 count, then each item as item_codec.h writes it (the exe refuses a count above 0x11111)
 //    32                        NodeActivityExperience (int32)
 //    32                        GuildActivityExperience (int32)
-//    32 + ...                  the experience map: an int32 count of entries
+//    32 + n x 160              the experience map: an int32 count of entries, then each as its key (two 64-bit words: the leveling type's record id and its record type id) and its
+//                              amount (an int32); a Destiny task's reward lists the Adventuring amount there
 //    32 + ...                  the currency map: an int32 count of entries
 //    32 + n x 128              SourceRewardTableIds: an int32 count, then each entry as two 64-bit words (the table's id and the word the client pairs with it)
 //
-//    Every recorded quest reward (the item-started quest of the treasure map, the quest log of a login) has the two maps and the id list EMPTY (six zero words in all).  The two
-//    maps are modelled only in that form: a non-empty map is refused by the reader, and the writer cannot be asked for one (the struct has no member for it).  The id list is
-//    read and written with its entries (a reward selector's window names its table there), at most kMaxRewardItems of them.
+//    The quest rewards recorded before the Destiny window (the item-started quest of the treasure map, the quest log of a login) have the two maps and the id list EMPTY (six zero words
+//    in all).  The currency map is modelled only in that form: a non-empty one is refused by the reader, and the writer cannot be asked for one (the struct has no member for it).  The
+//    experience map and the id list are read and written with their entries (a reward selector's window names its table in the id list), at most kMaxRewardItems of each.
 //
 //  FHashedVariable (the variables of one quest instance: RepQuestVariables' map element value)
 //
@@ -43,7 +44,7 @@ constexpr size_t kMaxRewardItems = 256;
 constexpr size_t kMaxHashedVariables = 4096;
 
 inline bool reward_instance_fits(const RewardInstance& r) {
-    if (r.items.size() > kMaxRewardItems || r.source_reward_tables.size() > kMaxRewardItems) return false;
+    if (r.items.size() > kMaxRewardItems || r.experience.size() > kMaxRewardItems || r.source_reward_tables.size() > kMaxRewardItems) return false;
     for (const ItemInstance& i : r.items) {
         if (!item_instance_fits(i)) return false;
     }
@@ -61,8 +62,17 @@ inline std::optional<RewardInstance> read_reward_instance(wire::PacketReader& r)
     }
     out.node_activity_experience = static_cast<int32_t>(r.read_uint32());
     out.guild_activity_experience = static_cast<int32_t>(r.read_uint32());
-    const uint32_t experience = r.read_uint32(), currency = r.read_uint32(), tables = r.read_uint32();
-    if (overran(r) || experience != 0 || currency != 0) return std::nullopt;   // the two maps stay unmodelled
+    const uint32_t experience = r.read_uint32();
+    if (overran(r) || experience > kMaxRewardItems || static_cast<size_t>(experience) * 160 > r.remaining_bits()) return std::nullopt;
+    for (uint32_t i = 0; i < experience; ++i) {
+        RewardExperience e;
+        e.type = r.read_uint64();
+        e.type_id = r.read_uint64();
+        e.amount = static_cast<int32_t>(r.read_uint32());
+        out.experience.push_back(e);
+    }
+    const uint32_t currency = r.read_uint32(), tables = r.read_uint32();
+    if (overran(r) || currency != 0) return std::nullopt;   // the currency map stays unmodelled
     if (tables > kMaxRewardItems || static_cast<size_t>(tables) * 128 > r.remaining_bits()) return std::nullopt;
     for (uint32_t i = 0; i < tables; ++i) {
         const uint64_t id = r.read_uint64(), paired = r.read_uint64();
@@ -80,7 +90,12 @@ inline bool write_reward_instance(emit::BunchWriter& out, const RewardInstance& 
     }
     out.write_uint32(static_cast<uint32_t>(r.node_activity_experience));
     out.write_uint32(static_cast<uint32_t>(r.guild_activity_experience));
-    out.write_uint32(0);   // the experience map
+    out.write_uint32(static_cast<uint32_t>(r.experience.size()));   // the experience map
+    for (const RewardExperience& e : r.experience) {
+        out.write_uint64(e.type);
+        out.write_uint64(e.type_id);
+        out.write_uint32(static_cast<uint32_t>(e.amount));
+    }
     out.write_uint32(0);   // the currency map
     out.write_uint32(static_cast<uint32_t>(r.source_reward_tables.size()));
     for (const auto& [id, paired] : r.source_reward_tables) {

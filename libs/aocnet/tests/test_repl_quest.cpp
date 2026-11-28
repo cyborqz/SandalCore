@@ -6,7 +6,8 @@
 //
 //  Quests, slice 1: the quest component's wire against what the retail client received and sent.
 //
-//    * The codecs (protocol/repl/quest_codec.h): an empty reward is six zero words, a reward with an item and a variable list round trip, a map or an id list that is not empty is refused.
+//    * The codecs (protocol/repl/quest_codec.h): an empty reward is six zero words, a reward with an item and a variable list round trip, a currency map that is not empty is refused, an
+//      experience map (a Destiny task's reward lists the Adventuring amount there) is read and written with its entries (32-bit count, then 128-bit key and 32-bit amount for each).
 //    * The component's schema (UQuestConsumerComponent): its seven fast arrays, and the item layout the quest cache has (the quest instance's own members first, its guid and record last).
 //    * Against the recordings (AOC_RECORDINGS_DIR, quest_blocks.txt: skipped without): the block a quest accept put on the wire (the cache item, the objective marker and the variables
 //      of the new quest) read to its last bit, every field written again from what was read: the recorded bits; the queue of the offer panel (QueuedSubDialogues, with its
@@ -117,7 +118,71 @@ void test_codecs() {
             wire::PacketReader r(d, bytes, n);
             return read_reward_instance(r);
         });
-        CHECK(!refused, "a reward whose experience map is not empty is refused");
+        CHECK(!refused, "a reward whose experience map claims an entry the data does not hold is refused");
+    }
+    {   // the experience map: the Adventuring amount of a Destiny task's reward (the key: the leveling type's record id, then its record type id; then the amount)
+        RewardInstance rw;
+        rw.experience.push_back({108651085518458ULL, 5949882024684912047ULL, 200});
+        rw.source_reward_tables.emplace_back(6064634614255452161ULL, 2615607320058196115ULL);
+        BunchWriter w;
+        CHECK(write_reward_instance(w, rw) && w.bit_pos() == 32 + 32 + 32 + (32 + 160) + 32 + (32 + 128), "a reward with one experience entry and one table id is the item count, two numbers, the map (a count and 160 bits), the currency count and the id list (a count and 128 bits)");
+        const Bits bits(w);
+        const size_t map_at = 32 + 32 + 32;   // after the item count and the two experience numbers
+        CHECK(bits.get(map_at, 32) == 1 && bits.get(map_at + 32, 64) == 108651085518458ULL && bits.get(map_at + 96, 64) == 5949882024684912047ULL && bits.get(map_at + 160, 32) == 200,
+              "... the entry is its count (1), the leveling type's record id, its record type id and the amount, in that order");
+        CHECK(bits.get(map_at + 192, 32) == 0 && bits.get(map_at + 224, 32) == 1 && bits.get(map_at + 256, 64) == 6064634614255452161ULL, "... the currency count is 0 and the id list follows the map");
+        const auto back = with_exact(bits, [&](const uint8_t* d, size_t bytes, size_t n) {
+            wire::PacketReader r(d, bytes, n);
+            return read_reward_instance(r);
+        });
+        CHECK(back && *back == rw && back->experience.size() == 1 && back->experience[0].amount == 200, "it reads back, the entry and the id list");
+        // a map of two entries, and a negative amount, round trip
+        RewardInstance two;
+        two.experience.push_back({108651085518458ULL, 5949882024684912047ULL, 2500});
+        two.experience.push_back({108651085518459ULL, 5949882024684912047ULL, -7});
+        BunchWriter w2;
+        CHECK(write_reward_instance(w2, two), "a map of two entries writes");
+        const Bits bits2(w2);
+        const auto back2 = with_exact(bits2, [&](const uint8_t* d, size_t bytes, size_t n) {
+            wire::PacketReader r(d, bytes, n);
+            return read_reward_instance(r);
+        });
+        CHECK(back2 && *back2 == two, "... and reads back in its order, a negative amount too");
+        // a reward with items AND a map: the item comes first, then the numbers, then the map
+        RewardInstance both;
+        ItemInstance item;
+        item.has_item = true;
+        item.record_id = 6064629147780775936LL;
+        item.quantity = 5;
+        item.quality = 21;
+        item.guid = {5, 6, 7, 8};
+        item.creation_time = 639049760260000000LL;
+        both.items.push_back(item);
+        both.experience.push_back({108651085518458ULL, 5949882024684912047ULL, 1000});
+        both.source_reward_tables.emplace_back(6064634676947910657ULL, 2615607320058196115ULL);
+        BunchWriter w3;
+        CHECK(write_reward_instance(w3, both), "a reward with an item, an experience entry and a table id writes");
+        const Bits bits3(w3);
+        const auto back3 = with_exact(bits3, [&](const uint8_t* d, size_t bytes, size_t n) {
+            wire::PacketReader r(d, bytes, n);
+            return read_reward_instance(r);
+        });
+        CHECK(back3 && *back3 == both, "... and reads back whole");
+        // what the reader refuses: a map that claims more entries than the bits hold, a count past the limit, a currency map that is not empty
+        Bits cut = bits;
+        cut.set(map_at, 3, 32);   // three entries claimed, one present
+        CHECK(!with_exact(cut, [&](const uint8_t* d, size_t bytes, size_t n) { wire::PacketReader r(d, bytes, n); return read_reward_instance(r); }), "a map that claims three entries when one is there is refused");
+        Bits huge = bits;
+        huge.set(map_at, 0xffffffffULL, 32);
+        CHECK(!with_exact(huge, [&](const uint8_t* d, size_t bytes, size_t n) { wire::PacketReader r(d, bytes, n); return read_reward_instance(r); }), "a count of a billion entries is refused");
+        Bits money = bits;
+        money.set(map_at + 192, 1, 32);   // a currency map of one entry
+        CHECK(!with_exact(money, [&](const uint8_t* d, size_t bytes, size_t n) { wire::PacketReader r(d, bytes, n); return read_reward_instance(r); }), "a currency map that is not empty is still refused (no capture has one)");
+        // the writer refuses a map past the limit
+        RewardInstance many;
+        for (size_t i = 0; i <= kMaxRewardItems; ++i) many.experience.push_back({1, 2, 3});
+        BunchWriter w4;
+        CHECK(!write_reward_instance(w4, many), "a map of more than the limit's entries is not written");
     }
     {   // variables
         HashedVariable v;
@@ -237,12 +302,13 @@ ItemProbe probe_cache_item(const Bits& payload) {
     });
 }
 
-// How far does a recorded cache item read?  Reads the item command by command (as read_element does), which says where it stops: the quests with a reward the codec does not read
-// stop at the reward.
+// How far does a recorded cache item read?  Reads the item command by command (as read_element does), which says where it stops: a quest with a reward the codec does not read (a currency
+// map that is not empty) would stop at the reward.  `rewards` holds the reward of each item that read.
 struct CachePrefix {
     bool        found = false;
     size_t      items = 0, objectives = 0, bits_before_reward = 0, bits_after_reward = 0;
     std::string stopped_at;   // the member that did not read ("" : the whole item read)
+    std::vector<RewardInstance> rewards;
 };
 CachePrefix read_cache_prefix(const Bits& payload) {
     CachePrefix out;
@@ -276,7 +342,11 @@ CachePrefix read_cache_prefix(const Bits& payload) {
                             for (size_t k = 0; k < count && ok; ++k) ok = read_element(sub, layout->table, r, {}).has_value();
                             if (ok && std::string(c.path) == "Quests.Objectives") out.objectives = count;
                         } else {
-                            ok = read_value(c, layout->table, r, {}).has_value();
+                            const auto value = read_value(c, layout->table, r, {});
+                            ok = value.has_value();
+                            if (ok && std::string(c.path) == "Quests.RewardInstance") {
+                                if (const auto* reward = value->get_if<RewardInstance>()) out.rewards.push_back(*reward);
+                            }
                         }
                         if (!ok) {
                             out.stopped_at = c.path;
@@ -295,8 +365,8 @@ CachePrefix read_cache_prefix(const Bits& payload) {
     return out;
 }
 
-/// A recorded block whose quest cache holds a reward the codec does not read (a quest that pays an item): each array on its own.  The marker and variable arrays are read and written
-/// again to the recorded bits; the cache item is read as far as the reward, and its front and back are where the layout puts them.
+/// A recorded block whose quest cache holds a reward with an experience map (a quest that pays experience): each array on its own.  The marker and variable arrays are read and written
+/// again to the recorded bits; the cache item is read to its last member, the reward's experience map included, and its front and back are where the layout puts them.
 void check_block_by_array(const Recorded& rec, const std::string& what, size_t expect_fields, size_t objectives) {
     const schema::ClassSchema& cls = quest_schema();
     const auto cache = fast_array_layout(cls, "ReplicatedQuestCache");
@@ -323,9 +393,21 @@ void check_block_by_array(const Recorded& rec, const std::string& what, size_t e
     });
     CHECK(seen == expect_fields, (what + ": " + std::to_string(expect_fields) + " arrays").c_str());
     const CachePrefix prefix = read_cache_prefix(rec.payload);
-    CHECK(prefix.found && prefix.stopped_at == "Quests.RewardInstance" && prefix.objectives == objectives,
-          (what + ": the quest cache item reads through its " + std::to_string(objectives) + " objectives and their lists, and stops at the reward (" + std::to_string(prefix.bits_before_reward) + " bits in, " +
-           std::to_string(prefix.bits_after_reward) + " left)").c_str());
+    CHECK(prefix.found && prefix.stopped_at.empty() && prefix.objectives == objectives,
+          (what + ": the quest cache item reads through its " + std::to_string(objectives) + " objectives and their lists AND its reward, to its last member (it stopped at '" + prefix.stopped_at + "', " +
+           std::to_string(prefix.bits_before_reward) + " bits in, " + std::to_string(prefix.bits_after_reward) + " left)").c_str());
+    // the reward the recorded quest pays: the experience map has entries (the old reader stopped there), each keyed by the leveling type's record type id and with an amount above 0
+    size_t map_entries = 0, keyed = 0;
+    for (const RewardInstance& reward : prefix.rewards) {
+        for (const RewardExperience& e : reward.experience) {
+            ++map_entries;
+            keyed += e.type_id == 5949882024684912047ULL && e.amount > 0 ? 1 : 0;
+            std::printf("  [info] %s: a recorded reward's experience entry: type %llu, type id %llu, amount %d (%zu item(s), %zu table id(s))\n", what.c_str(), static_cast<unsigned long long>(e.type),
+                        static_cast<unsigned long long>(e.type_id), e.amount, reward.items.size(), reward.source_reward_tables.size());
+        }
+    }
+    CHECK(!prefix.rewards.empty() && map_entries > 0 && keyed == map_entries,
+          (what + ": the recorded reward holds an experience map, each entry keyed by the leveling type's record type id (" + std::to_string(keyed) + " of " + std::to_string(map_entries) + ")").c_str());
     const ItemProbe probe = probe_cache_item(rec.payload);
     std::printf("  [info] %s: the item is %zu bits, its instigator item's type id is %llu and it ends with the record %llu\n", what.c_str(), probe.item_bits, static_cast<unsigned long long>(probe.type_id),
                 static_cast<unsigned long long>(probe.record));

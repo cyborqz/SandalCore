@@ -175,6 +175,24 @@ struct Facts : dl::Facts {
     }
 };
 
+/// The tasks of a track wait for the Claim button of their Rewards box when they are done (the engine holds them: quest/engine.h claim).  The tests of what finishes a task, written when a
+/// finished task counted at once, still ask the count of the track; their worlds claim every held task, as the Claim button does, unless a test of the hold turns it off (`auto_claim`).
+/// `w` is a World of this file or of destiny_tasks_tests.inc: a log, a book and `run_plain`.
+template <class W>
+inline void claim_held_tasks(W& w) {
+    for (int guard = 0; guard < 256; ++guard) {
+        int64_t held = 0;
+        for (const qs::QuestInstance& q : w.log.instances()) {
+            if (w.book.destiny_task_child(q.record) && qs::destiny_held(w.book, q)) {
+                held = q.record;
+                break;
+            }
+        }
+        if (held == 0) return;
+        w.run_plain([&](qs::Engine& e) { e.claim(held); });
+    }
+}
+
 /// The quest engine without a session: the part of the world that starts what a SubQuest objective asks for is played here.
 struct World {
     qs::QuestLog&            log;
@@ -183,10 +201,15 @@ struct World {
     double                   now = 100;
     dl::Book                 dbook;
     std::vector<qs::Effect>  seen;   // every effect, in order
+    bool                     auto_claim = true;   // claim every task that is held after each step (see claim_held_tasks)
 
     World(qs::QuestLog& l, const qs::QuestBook& b, int lvl = 1) : log(l), book(b), level(lvl) {}
 
     void run(const std::function<void(qs::Engine&)>& fn) {
+        run_plain(fn);
+        if (auto_claim) claim_held_tasks(*this);
+    }
+    void run_plain(const std::function<void(qs::Engine&)>& fn) {
         Facts facts(log, level);
         dl::Evaluator ev(dbook, facts);
         std::vector<qs::Effect> fx;
@@ -428,6 +451,40 @@ static std::map<int64_t, std::pair<std::string, std::string>> destiny_sent(const
         for (const SeenQuest& q : quests_in(b)) out[q.record] = {q.instance, q.parent};
     }
     return out;
+}
+
+/// ServerNCSCompleteCommission for the quest instance `g`, as the Claim button of a task's Rewards box sends it.
+static BunchWriter task_claim_request(const qs::Guid128& g) {
+    const schema::ClassSchema& pc = class_named("AoCPlayerControllerBP_C");
+    const schema::RpcSchema* rpc = pc.rpc("ServerNCSCompleteCommission");
+    const auto params = rpc ? repl::commission_request_params(*rpc, {g.a, g.b, g.c, g.d}) : std::nullopt;
+    return params ? actor_rpc(pc, "ServerNCSCompleteCommission", *params) : BunchWriter();
+}
+
+/// The session's claim of the tasks of its log that are held (done, waiting for the Claim button), sent as the client sends them, in one datagram (at most six: the claims have a budget);
+/// false when no task is held.  The harnesses of the tests of what finishes a task send these at each step (see claim_held_tasks).
+static bool claim_a_held_task(Harness& h) {
+    const qs::QuestBook* qb = h.fx.world ? h.fx.world->quests() : nullptr;
+    if (!qb || !h.s) return false;
+    std::vector<fake::Bunch> claims;
+    for (const qs::QuestInstance& q : h.s->quest_log().instances()) {
+        if (claims.size() >= 6) break;
+        if (qb->destiny_task_child(q.record) && qs::destiny_held(*qb, q)) claims.push_back(h.client.actor(h.pc_ch, task_claim_request(q.guid), true));
+    }
+    if (claims.empty()) return false;
+    h.client_sends(std::move(claims));
+    return true;
+}
+
+/// The data of a session harness with no reward table on the tasks of the tracks.  The tasks of the data name tables that the synthetic worlds have no reward book for, and a claim of a task
+/// whose table the world cannot roll is refused (nothing is lost): the tests of what finishes a task do not ask what it pays (the engine tests and test_worldd_items_session do).
+static content::QuestData tasks_without_tables(content::QuestData d) {
+    const qs::QuestBook book(d);
+    for (const qs::DestinyTaskRef& t : book.destiny_tasks()) {
+        const auto it = d.quests.find(t.child);
+        if (it != d.quests.end()) it->second.rewards.clear();
+    }
+    return d;
 }
 
 static BunchWriter destiny_request(const std::vector<int64_t>& tracks) {

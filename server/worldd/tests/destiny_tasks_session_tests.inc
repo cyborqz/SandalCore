@@ -55,10 +55,14 @@ struct TaskHarness : Harness {
     std::unique_ptr<qs::QuestWorker> worker;
     uint64_t                         npc = 0;
     bool                             ended = false;
+    bool                             auto_claim = true;   // the harness sends the claim of each task that is held (see QuestHarness)
 
     TaskHarness(FakeQuestApi& api_, const QuestTestData& data, svc::SavedQuestLog log, svc::Character r, const content_fixture::DbOptions& options = {}, bool fixture_dialogue = false,
                 int64_t npc_root = 0, int64_t npc_icd = 0, world::CityNodes* nodes = nullptr)
         : Harness(std::move(r), options), api(api_) {
+        before_tick = [this](Clock::time_point) {
+            if (auto_claim) claim_a_held_task(*this);
+        };
         record.quest_log = std::move(log);
         qs::QuestWorker::Config wc;
         wc.poll_interval = milliseconds(20);
@@ -74,7 +78,7 @@ struct TaskHarness : Harness {
         } else {
             fx.world->set_dialogue(*data.book);
         }
-        fx.world->set_quests(qs::QuestBook(data.quests));
+        fx.world->set_quests(qs::QuestBook(tasks_without_tables(data.quests)));
         fx.world->set_quest_worker(worker.get());
         fx.world->set_destiny_tracks(true);
         if (nodes) fx.world->set_city_nodes(nodes);

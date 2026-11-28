@@ -138,20 +138,29 @@ static std::optional<QuestTestData> quest_test_data(std::string& why) {
     return out;
 }
 
+static bool claim_a_held_task(Harness& h);   // (destiny_session_tests.inc)
+static content::QuestData tasks_without_tables(content::QuestData d);
+
 /// A session of a character with quests: Sosha Terim stands 8.5 m away.
+/// The tests of what finishes a Destiny task were written when a finished task counted at once; the tasks now wait for the Claim button of their Rewards box.  With `auto_claim` (the default)
+/// the harness sends that claim for each task that is held, a step after it is done, so that those tests still ask the count of the track; a test of the hold turns it off.
 struct QuestHarness : Harness {
     FakeQuestApi&                    api;
     std::unique_ptr<qs::QuestWorker> worker;
     uint64_t                         talker = 0;
     bool                             ended = false;
+    bool                             auto_claim = true;
 
     QuestHarness(FakeQuestApi& api_, const QuestTestData& data, svc::SavedQuestLog log, svc::Character r = cyb_record(), bool gm = false) : Harness(std::move(r)), api(api_) {
+        before_tick = [this](Clock::time_point) {
+            if (auto_claim) claim_a_held_task(*this);
+        };
         record.quest_log = std::move(log);
         qs::QuestWorker::Config wc;
         wc.poll_interval = milliseconds(20);
         worker = std::make_unique<qs::QuestWorker>(api, wc);
         fx.world->set_dialogue(*data.book);
-        fx.world->set_quests(qs::QuestBook(data.quests));
+        fx.world->set_quests(qs::QuestBook(tasks_without_tables(data.quests)));
         fx.world->set_quest_worker(worker.get());
         fx.world->set_gm_commands(gm);
         const spawns::OpenTemplate* vendor_t = fx.captured->template_for(spawns::kGmVendorArchetype);

@@ -517,6 +517,13 @@ void PlayerSession::seed_destiny(Connection& conn, Clock::time_point now) {
     const quest::QuestBook* qb = world_ ? world_->quests() : nullptr;
     const dialogue::Book* book = world_ ? world_->dialogue() : nullptr;
     if (!quests_on_ || !qb || !book || !world_->destiny_tracks()) return;
+    // the tasks that were finished and paid before the claims began come back once, to be claimed one more time: at the first look after the login, and never again (the mark is in the log,
+    // which this tick saves; quest/destiny.h).  A login that ends before this look re-opens them at the next one: nothing was changed.
+    if (quest_log_.variable(quest::kDestinyTasksReopened) == 0 && !qb->destiny_tasks().empty()) {
+        destiny_reopened_ = quest::destiny_reopen_tasks(*qb, quest_log_, quest_clock(now));
+        spdlog::info("[session] {}: the one-time re-open of the Destiny tasks: {} task(s) re-opened for a claim; the mark is set", name(), destiny_reopened_);
+        if (destiny_reopened_ != 0) quest_sync(conn, "the Destiny tasks were re-opened");
+    }
     const auto facts = dialogue_facts(nullptr);
     dialogue::Evaluator ev(*book, *facts);
     for (const content::QuestRow* def : quest::destiny_seeds(*qb, quest_log_, ev)) {
@@ -581,6 +588,22 @@ namespace {
 /// The most previews and the most items in one preview an answer holds (a track has four milestones; the codec refuses more than 256 items).
 constexpr size_t kMaxMilestonePreviews = 16, kMaxPreviewItems = 64;
 
+/// The FItemInstance a reward box lists for a rolled item: its quantity (at least one), its quality (the item record's default when the roll gave none) and the durability of that quality.
+repl::ItemInstance reward_preview_item(const combat::RolledItem& it, const content::ContentDb* db, int64_t created_ms) {
+    std::string error;
+    const auto rec = db ? db->item(it.item, error) : std::nullopt;
+    svc::InventoryItem item;
+    item.item_record_id = it.item;
+    item.quantity = static_cast<int32_t>(std::clamp<int64_t>(it.quantity, 1, 1000000));
+    item.quality = it.quality > 0 ? it.quality : (rec ? std::max(1, rec->default_quality) : 1);
+    item.durability = rec ? static_cast<float>(rec->max_durability_at(item.quality)) : 0.0f;
+    item.created_at_ms = created_ms;
+    return items::to_instance(item);
+}
+
+/// The full-bag callout of a claim that cannot be paid: the one the harvests show when the bag has no room for what they gave (the retail frame of a harvest whose rest goes to a pile).
+constexpr const char* kClaimNoRoomText = "Unable to loot, not enough inventory space.";
+
 /// One byte for each milestone: 1 when its quest is held (the Claim button is lit), 2 when it was claimed.
 std::vector<uint8_t> milestone_flags(const quest::QuestBook& qb, const quest::QuestLog& log, const content::DestinyTrackRow& track) {
     std::vector<uint8_t> out;
@@ -643,15 +666,7 @@ std::vector<repl::DestinyMilestonePreview> PlayerSession::destiny_previews(const
                 for (const std::vector<combat::RolledItem>* group : {&rolled.loot, &rolled.direct}) {
                     for (const combat::RolledItem& it : *group) {
                         if (p.reward.items.size() >= kMaxPreviewItems) break;
-                        std::string error;
-                        const auto rec = db ? db->item(it.item, error) : std::nullopt;
-                        svc::InventoryItem item;
-                        item.item_record_id = it.item;
-                        item.quantity = static_cast<int32_t>(std::clamp<int64_t>(it.quantity, 1, 1000000));
-                        item.quality = it.quality > 0 ? it.quality : (rec ? std::max(1, rec->default_quality) : 1);
-                        item.durability = rec ? static_cast<float>(rec->max_durability_at(item.quality)) : 0.0f;
-                        item.created_at_ms = created_ms;
-                        p.reward.items.push_back(items::to_instance(item));
+                        p.reward.items.push_back(reward_preview_item(it, db, created_ms));
                     }
                 }
             }
@@ -708,7 +723,7 @@ void PlayerSession::push_destiny_milestones(Connection& conn) {
     }
 }
 
-bool PlayerSession::destiny_milestone_held(int64_t quest) const {
+bool PlayerSession::destiny_claim_held(int64_t quest) const {
     const quest::QuestBook* qb = world_ ? world_->quests() : nullptr;
     const quest::QuestInstance* q = qb ? quest_log_.find(quest) : nullptr;
     return q && quest::destiny_held(*qb, *q);
@@ -762,15 +777,22 @@ void PlayerSession::on_complete_commission(Connection& conn, const repl::ClientR
         return;
     }
     const quest::DestinyMilestoneRef* milestone = qb->destiny_milestone_child(q->record);
-    if (!milestone) {   // a quest of any other kind, a commission of the boards among them
-        refuse_claim("not a Destiny milestone", "quest " + std::to_string(q->record) + " is no milestone's quest");
+    const bool task = milestone == nullptr && qb->destiny_task_child(q->record) != nullptr;
+    if (!milestone && !task) {   // a quest of any other kind, a commission of the boards and the three Destiny quests no track starts among them
+        refuse_claim("not a Destiny milestone or task", "quest " + std::to_string(q->record) + " is no milestone's or task's quest");
         return;
     }
     if (!quest::destiny_held(*qb, *q)) {
-        refuse_claim(q->status == quest::Status::Active ? "not held yet" : "claimed already", "the milestone's quest " + std::to_string(q->record) + (q->status == quest::Status::Active ? " is not done" : " is done"));
+        const bool active = q->status == quest::Status::Active;
+        refuse_claim(task ? (active ? "task not held yet" : "task claimed already") : (active ? "not held yet" : "claimed already"),
+                     std::string("the ") + (task ? "task's" : "milestone's") + " quest " + std::to_string(q->record) + (active ? " is not done" : " is done"));
         return;
     }
     const int64_t record = q->record;
+    if (task) {
+        claim_destiny_task(conn, record, now);
+        return;
+    }
     if (!claim_can_pay(record)) {   // (the client hides its button when it sends the claim: the next answer lights it again)
         const auto asked = destiny_milestones_told_.find(qb->destiny_tracks()[milestone->track].track_quest);
         if (asked != destiny_milestones_told_.end()) asked->second.clear();
@@ -785,6 +807,156 @@ void PlayerSession::on_complete_commission(Connection& conn, const repl::ClientR
     }
     ++destiny_claims_;
     spdlog::log(level_for(destiny_logged_, 40), "[session] {}: the Destiny milestone of quest {} was claimed", name(), record);
+}
+
+// ---- the tasks' Rewards box and Claim ------------------------------------------------------------------------------------------------------------------------
+
+/// What resolving the rewards of several tasks shares: the stat run the tables' expressions run as and the reward book (the world's, else one made of the tasks' tables).
+struct PlayerSession::TaskRewardRun {
+    std::unique_ptr<stats::CharacterStats::Evaluation> run;
+    std::optional<combat::RewardBook>                  local_book;
+    const combat::RewardBook*                          book = nullptr;
+    bool                                               tried = false, ok = false;
+};
+
+/// A task's reward as the claim pays it: the items the table rolls to (the loot, then the direct ones) and the Adventuring experience.
+struct PlayerSession::TaskReward {
+    std::vector<combat::RolledItem> items;
+    int64_t                         xp = 0;
+};
+
+bool PlayerSession::resolve_task_reward(const content::QuestRow& def, TaskRewardRun& st, TaskReward& out) {
+    const quest::QuestBook* qb = world_ ? world_->quests() : nullptr;
+    if (!qb || def.rewards.empty()) return false;
+    if (!st.tried) {
+        st.tried = true;
+        st.book = world_->rewards();
+        if (!st.book) {   // a world that made no book of its own (run with no combat, a test): one of the tables of every task
+            std::vector<int64_t> roots;
+            for (const quest::DestinyTaskRef& t : qb->destiny_tasks()) {
+                if (const content::QuestRow* d = qb->quest(t.child)) roots.insert(roots.end(), d->rewards.begin(), d->rewards.end());
+            }
+            std::string why_not;
+            if (auto made = world_->reward_book_of(roots, why_not)) {
+                st.local_book.emplace(std::move(*made));
+                st.book = &*st.local_book;
+            } else if (quest_told_.insert("no task reward tables").second) {
+                spdlog::info("[session] {}: the tasks' rewards are not shown: {} (told once)", name(), why_not);
+            }
+        }
+        std::string err;
+        st.run = st.book ? gather_run(err) : nullptr;
+        if (st.book && !st.run && quest_told_.insert("no task stat run").second) spdlog::info("[session] {}: the tasks' rewards are not shown: no stat run for the expressions ({}) (told once)", name(), err);
+        st.ok = st.book != nullptr && st.run != nullptr;
+    }
+    if (!st.ok || !st.book->table(def.rewards.front())) return false;
+    // the same context the claim rolls in (deliver_quest_rewards), with no random number generator: the tables of the tasks give everything they hold (algorithm All, one container, constant
+    // expressions), and a roll that needed a draw would give nothing here, so the box never shows what the claim would not pay
+    combat::RollContext ctx;
+    ctx.npc = st.run.get();
+    ctx.player_level = progress_.level;
+    ctx.loot_max_level = progress_.level;
+    ctx.narrative_level = def.level;
+    ctx.rng = nullptr;
+    if (const world::CityNodes* nodes = world_->city_nodes()) {
+        const GoodPosition at = checker_.good();
+        const world::NodeSite site = nodes->node_at(at.x, at.y);
+        ctx.nodes = nodes;
+        ctx.node = site.node_rank;
+        ctx.biome = site.biome;
+    }
+    const combat::Rolled rolled = st.book->roll(def.rewards, ctx);
+    out = TaskReward{};
+    out.items = rolled.loot;
+    out.items.insert(out.items.end(), rolled.direct.begin(), rolled.direct.end());
+    for (const combat::RolledXp& x : rolled.xp) {
+        if (x.type == "Adventuring") out.xp += x.amount;
+    }
+    return true;
+}
+
+quest::RewardPreview PlayerSession::task_reward_preview() {
+    auto shared = std::make_shared<TaskRewardRun>();
+    return [this, shared](const quest::QuestInstance& q) -> std::optional<repl::RewardInstance> {
+        const quest::QuestBook* qb = world_ ? world_->quests() : nullptr;
+        const content::QuestRow* def = qb ? qb->quest(q.record) : nullptr;
+        TaskReward reward;
+        if (!def || !resolve_task_reward(*def, *shared, reward)) return std::nullopt;
+        repl::RewardInstance box;
+        const content::ContentDb* db = world_->content();
+        const int64_t created_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+        for (const combat::RolledItem& it : reward.items) {
+            if (box.items.size() >= 64) break;
+            box.items.push_back(reward_preview_item(it, db, created_ms));
+        }
+        if (reward.xp > 0) {   // the experience of the box: the Adventuring amount of the experience map (the client's reward summary reads that key)
+            box.experience.push_back({static_cast<uint64_t>(content::kGuidAdventuring), static_cast<uint64_t>(content::kTypeLevelingTypeDef),
+                                      static_cast<int32_t>(std::min<int64_t>(reward.xp, std::numeric_limits<int32_t>::max()))});
+        }
+        for (const int64_t t : def->rewards) box.source_reward_tables.emplace_back(static_cast<uint64_t>(t), repl::kRewardTableTypeId);
+        return box;
+    };
+}
+
+bool PlayerSession::task_reward_fits(const content::QuestRow& def) {
+    if (def.rewards.empty()) return true;
+    TaskRewardRun st;
+    TaskReward reward;
+    if (!resolve_task_reward(def, st, reward)) return false;   // (claim_can_pay asked for a book and a stat run before this: not reached)
+    const content::ContentDb* db = world_->content();
+    const int64_t created = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count() * 1000;
+    std::vector<svc::InventoryItem> fresh;   // the stacks the claim hands to the inventory: the rolled items cut to the record's stack size, as deliver_harvest makes them
+    for (const combat::RolledItem& it : reward.items) {
+        std::string err;
+        const auto rec = db ? db->item(it.item, err) : std::nullopt;
+        const int64_t max_stack = rec ? std::max(1, rec->max_stack_size) : 1;
+        const int quality = it.quality > 0 ? it.quality : (rec ? std::max(1, rec->default_quality) : 1);
+        for (int64_t left = it.quantity; left > 0;) {
+            const int64_t take = std::min(left, max_stack);
+            svc::InventoryItem item;
+            item.container = svc::ItemContainer::Backpack;
+            item.item_record_id = it.item;
+            item.instance_guid = fresh_guid();
+            for (const svc::InventoryItem& other : fresh) {
+                if (other.instance_guid == item.instance_guid) item.instance_guid = fresh_guid();
+            }
+            item.quantity = static_cast<int32_t>(std::min<int64_t>(take, 1 << 20));
+            item.quality = quality;
+            item.durability = rec ? rec->max_durability_at(item.quality) : 0.0f;
+            item.created_at_ms = created;
+            fresh.push_back(std::move(item));
+            left -= take;
+        }
+    }
+    return fresh.empty() || inventory_.can_grant(fresh, item_catalog());
+}
+
+void PlayerSession::claim_destiny_task(Connection& conn, int64_t record, Clock::time_point now) {
+    const quest::QuestBook* qb = world_ ? world_->quests() : nullptr;
+    const content::QuestRow* def = qb ? qb->quest(record) : nullptr;
+    // a refusal sends the task's cache item again: the client's Claim button reads the item, and lights again when it arrives
+    const auto refuse_lit = [&](const char* kind, const std::string& what) {
+        if (quest::QuestInstance* held = quest_log_.find(record)) quest_log_.touch(*held);
+        quest_sync(conn, "a claim of a Destiny task was refused");
+        refuse_claim(kind, what);
+    };
+    if (!def || !claim_can_pay(record) || trade_commit_pending()) {
+        refuse_lit("task cannot be paid now", "the reward of the task " + std::to_string(record) + " cannot be given now (no room in the reply queue, a reward or a trade waits, or no reward table)");
+        return;
+    }
+    if (!task_reward_fits(*def)) {   // (a task that gives no item is never refused for room)
+        quest_toast(conn, kClaimNoRoomText, now);
+        refuse_lit("task: no room in the bags", "the items of the task " + std::to_string(record) + " do not fit the bags: nothing is paid, the task stays claimable");
+        return;
+    }
+    bool done = false;
+    quest_engine(conn, now, "a Destiny task was claimed", [&](quest::Engine& eng) { done = eng.claim(record); });
+    if (!done) {
+        refuse_claim("task: the engine refused", "the task of quest " + std::to_string(record) + " is not held in the character's log");
+        return;
+    }
+    ++destiny_task_claims_;
+    spdlog::log(level_for(destiny_logged_, 40), "[session] {}: the Destiny task of quest {} was claimed", name(), record);
 }
 
 }}  // namespace aoc::worldd

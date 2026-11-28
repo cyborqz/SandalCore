@@ -20,7 +20,8 @@
 //    * A SubQuest objective that is active starts the quest it names (AutoGrant: the world does, with a StartQuest effect) and is done when that quest is finished, or fails when it fails
 //      (bWaitForCompletion); a quest that was finished before counts at once.  The Destiny tracks are made of these (quest/destiny.h).
 //    * The quest a Destiny milestone starts is done by its own start actions, but it is not completed: the engine holds it (every objective done, the quest active) until claim() is called
-//      for it, which completes it and pays its reward table; the milestone's objective in the track's own quest is done then.
+//      for it, which completes it and pays its reward table; the milestone's objective in the track's own quest is done then.  A task of a Destiny track is held the same way: its
+//      objective in the track's own quest (the one that starts it, and raises Destiny_Reward) is done when the task is claimed, not when its own objectives are.
 //  The engine settles after every event: it goes on until nothing changes any more (the game does one step each tick; the result is the same).
 // ============================================================================
 #pragma once
@@ -398,14 +399,21 @@ public:
     /// The Destiny window's Claim button: the quest `quest` of a milestone, held since the milestone opened, is completed now: its reward table is paid (a GrantRewards effect), the milestone's
     /// objective in the track's own quest is done, and the track's own quest is done when that was its last objective.  False (nothing changes, nothing is paid) when `quest` is no milestone's
     /// quest, is not held (not started, or not done yet), was claimed before, or its milestone is not open in the character's own quest of the track.
+    /// The quest of a task of a track, held since its objectives were done, is completed the same way: its table is paid, and the objective of the track's own quest that started it is done
+    /// (it raises Destiny_Reward by one and opens the milestones that wait for that count).  A task that was re-opened (destiny_reopen_tasks) has that objective done already, so completing
+    /// it counts nothing again: the settling skips an objective that is done.  A task needs no open objective in the parent (the track may be finished), and it is claimed once: it leaves the log.
     bool claim(int64_t quest) {
         QuestInstance* q = log_.find(quest);
         const DestinyMilestoneRef* m = book_.destiny_milestone_child(quest);
-        if (!sub_quests_ || !q || !m || !destiny_held(book_, *q) || log_.completions(quest) > 0) return false;
-        const QuestInstance* parent = log_.find(m->parent);
-        if (!parent || parent->status != Status::Active) return false;
-        const int i = index_of(*parent, m->objective);
-        if (i < 0 || !parent->objectives[static_cast<size_t>(i)].active) return false;
+        const DestinyTaskRef* t = m ? nullptr : book_.destiny_task_child(quest);
+        if (!sub_quests_ || !q || (!m && !t) || !destiny_held(book_, *q)) return false;
+        if (m) {
+            if (log_.completions(quest) > 0) return false;
+            const QuestInstance* parent = log_.find(m->parent);
+            if (!parent || parent->status != Status::Active) return false;
+            const int i = index_of(*parent, m->objective);
+            if (i < 0 || !parent->objectives[static_cast<size_t>(i)].active) return false;
+        }
         complete_quest(*q, /*claimed=*/true);
         return finish_event(true);
     }
@@ -600,10 +608,10 @@ private:
         return true;
     }
 
-    /// `claimed`: the Claim button asked for the quest of a Destiny milestone (claim()); any other way to complete one is held back (the quest stays, active, with its objectives done).
+    /// `claimed`: the Claim button asked for the quest of a Destiny milestone or task (claim()); any other way to complete one is held back (the quest stays, active, with its objectives done).
     bool complete_quest(QuestInstance& q, bool claimed = false) {
         if (q.status != Status::Active) return false;
-        if (!claimed && sub_quests_ && book_.destiny_milestone_child(q.record)) {   // (a world that does not give the Destiny tracks has no milestone)
+        if (!claimed && sub_quests_ && book_.destiny_claim_child(q.record)) {   // (a world that does not give the Destiny tracks has no milestone or task)
             log_.touch(q);
             return false;
         }

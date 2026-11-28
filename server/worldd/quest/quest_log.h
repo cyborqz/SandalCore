@@ -64,6 +64,11 @@ const char* create_name(Create c);
 /// The most quests one log holds (the game's own limit).
 inline constexpr size_t kMaxQuests = 500;
 
+/// The mark that a character's Destiny tasks were re-opened once (quest/destiny.h destiny_reopen_tasks): a player variable of the character's log, saved with it (the quest service's variable
+/// list), set to 1 at the first login after the claims of tasks began.  No quest, objective or dialogue of the data names a variable that starts with a tilde, and the quests' own variables
+/// start with "@" and a record id.  A GM's clear of everything keeps it (the re-open must never run twice).
+inline constexpr const char* kDestinyTasksReopened = "~destiny.tasks_reopened";
+
 enum class Status : int32_t { Active = 0, Completed = 1, Failed = 2, Paused = 3 };
 
 struct ObjectiveState {
@@ -182,8 +187,8 @@ private:
 };
 
 /// The variables the client keeps for one instance, in the order the game lists them: the quest's four, then each objective's seven.  (key, value).  `held`: the quest is a Destiny
-/// milestone's that waits for the Claim button (quest/destiny.h destiny_held): the client's Claim click sends its call only for a quest whose Completed AND Active are both above 0 (the game's
-/// "done, not handed in"), so the quest goes out as both.  In the log and on the disk it stays Active.
+/// milestone's or task's that waits for the Claim button (quest/destiny.h destiny_held): the client's Claim click sends its call only for a quest whose Completed AND Active are both above 0
+/// (the game's "done, not handed in"), so the quest goes out as both.  In the log and on the disk it stays Active.
 std::vector<std::pair<uint64_t, int32_t>> instance_variables(const QuestInstance& q, bool held = false);
 
 }  // namespace aoc::worldd::quest

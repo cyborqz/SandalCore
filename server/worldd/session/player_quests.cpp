@@ -83,7 +83,8 @@ void PlayerSession::init_quests(PlayerWorld& world, const svc::Character& charac
     quest::MarkerContext markers;
     markers.book = book;
     markers.points = &points;
-    if (!arrays || !quest::sync(*arrays, quest_log_, &err, &markers, book)) {
+    const quest::RewardPreview boxes = task_reward_preview();
+    if (!arrays || !quest::sync(*arrays, quest_log_, &err, &markers, book, &boxes)) {
         spdlog::warn("[session] {}: the quest log does not fit the quest component, so quests are off for this character: {}", pb_.setup().name, err);
         quests_on_ = false;
         return;
@@ -109,7 +110,8 @@ void PlayerSession::quest_sync(Connection& conn, const char* why) {
         markers.book = qb;
         markers.points = &*points;
     }
-    if (!arrays || !quest::sync(*arrays, quest_log_, &err, markers.points ? &markers : nullptr, qb)) {
+    const quest::RewardPreview boxes = task_reward_preview();
+    if (!arrays || !quest::sync(*arrays, quest_log_, &err, markers.points ? &markers : nullptr, qb, &boxes)) {
         spdlog::warn("[session] {}: the quest component is not brought in line with the log ({}): {}", name(), why, err);
         return;
     }
@@ -249,7 +251,7 @@ void PlayerSession::on_abandon_quests(Connection& conn, const repl::ClientRpc& r
             spdlog::log(level_for(quests_logged_, 100), "[session] {}: abandon of quest instance {}: the quest is already {}", name(), g.hex(), q->status == quest::Status::Completed ? "done" : q->status == quest::Status::Failed ? "failed" : "paused");
             continue;
         }
-        if (qb->destiny_milestone_child(q->record)) {   // a Destiny milestone's quest waits for the Claim button: it is not the player's to drop (it would only start again)
+        if (qb->destiny_milestone_child(q->record) || quest::destiny_held(*qb, *q)) {   // a Destiny milestone's quest, and a task's that is done, wait for the Claim button: not the player's to drop (a milestone's would only start again)
             ++quests_refused_;
             spdlog::log(level_for(quests_logged_, 100), "[session] {}: abandon of quest instance {}: the quest waits for the Claim button", name(), g.hex());
             continue;
@@ -286,8 +288,8 @@ void PlayerSession::apply_quest_command(Connection& conn, const svc::QuestComman
         }
         start_quest(conn, *def, 0, "a GM gave it", now);
     } else if (cmd.kind == "finish" || cmd.kind == "fail" || cmd.kind == "abandon") {
-        if (cmd.kind != "abandon" && destiny_milestone_held(def->guid)) {   // (finished with no payout it would count as claimed: only the Claim button completes it)
-            spdlog::warn("[session] {}: GM {} {}: refused, the quest is a Destiny milestone's that waits for the Claim button", name(), cmd.kind, def->name);
+        if (cmd.kind != "abandon" && destiny_claim_held(def->guid)) {   // (finished with no payout it would count as claimed: only the Claim button completes it)
+            spdlog::warn("[session] {}: GM {} {}: refused, the quest is a Destiny milestone's or task's that waits for the Claim button", name(), cmd.kind, def->name);
             return;
         }
         if (!end_quest(conn, def->guid, cmd.kind.c_str(), now)) spdlog::warn("[session] {}: GM {} {}: the quest is not in the log", name(), cmd.kind, def->name);
@@ -331,8 +333,8 @@ void PlayerSession::on_quest_debug_rpc(Connection& conn, const repl::ClientRpc& 
         start_quest(conn, *def, 0, "ServerDebugStartQuest", now);
     } else if (n == "ServerDebugEndQuest") {
         const int64_t id = quest_int_value(quest_rpc_value(rpc, "Guid"));
-        if (destiny_milestone_held(id)) {
-            spdlog::warn("[gm] {}: ServerDebugEndQuest {}: refused, the quest is a Destiny milestone's that waits for the Claim button", name(), id);
+        if (destiny_claim_held(id)) {
+            spdlog::warn("[gm] {}: ServerDebugEndQuest {}: refused, the quest is a Destiny milestone's or task's that waits for the Claim button", name(), id);
             return;
         }
         if (end_quest(conn, id, "finish", now)) ++gm_rpcs_answered_;
@@ -343,8 +345,8 @@ void PlayerSession::on_quest_debug_rpc(Connection& conn, const repl::ClientRpc& 
         const char* const letters[4] = {"Guid.A", "Guid.B", "Guid.C", "Guid.D"};
         for (int i = 0; i < 4; ++i) *words[i] = static_cast<uint32_t>(quest_int_value(quest_rpc_value(rpc, letters[i])));
         const quest::QuestInstance* q = quest_log_.find_guid(g);
-        if (q && destiny_milestone_held(q->record)) {
-            spdlog::warn("[gm] {}: ServerDebugFailQuestByInstance {}: refused, the quest is a Destiny milestone's that waits for the Claim button", name(), g.hex());
+        if (q && destiny_claim_held(q->record)) {
+            spdlog::warn("[gm] {}: ServerDebugFailQuestByInstance {}: refused, the quest is a Destiny milestone's or task's that waits for the Claim button", name(), g.hex());
             return;
         }
         if (q && end_quest(conn, q->record, "fail", now)) ++gm_rpcs_answered_;

@@ -18,6 +18,11 @@
 //    * A milestone of a track (an objective of the track's own quest that opens at a count of tasks) starts its own quest when it opens.  That quest's start actions do all its work, and
 //      the engine HOLDS it: it stays in the log, active, with its one objective done, until the Claim button asks for it; the claim completes it (its reward table is paid then), which
 //      completes the milestone's objective, and the track's own quest when its last milestone is.  A milestone is claimed when its quest is recorded as finished.
+//    * A task of a track is held the same way (it is not given at once: the player claims it): when its required objectives are done its quest stays in the log, active, unpaid, and the
+//      Claim button of its Rewards box asks for it.  The track's parent objective of the task stays active until then, so the count (Destiny_Reward), the window's answer and the
+//      milestones that open at a count move at the claim.  The reward the box lists is the task's table resolved without a roll (the client reads it from the task's cache item).
+//    * The tasks that were finished and paid before the claims began are re-opened once for each character (destiny_reopen_tasks): each comes back as a held task, claimable once.  Its
+//      parent objective is done already, so its claim pays its table and raises nothing.
 //
 //  Pure logic over the log and the data: no network, no clock.
 // ============================================================================
@@ -101,9 +106,9 @@ inline std::vector<DestinyAnswer> destiny_answers(const QuestBook& book, const Q
     return out;
 }
 
-/// Whether `q` is the quest of a milestone that waits for the Claim button: a milestone's quest that is started and active, with every objective that is not optional done.
+/// Whether `q` is the quest of a milestone or of a task that waits for the Claim button: such a quest that is started and active, with every objective that is not optional done.
 inline bool destiny_held(const QuestBook& book, const QuestInstance& q) {
-    if (q.status != Status::Active || q.objectives.empty() || !book.destiny_milestone_child(q.record)) return false;
+    if (q.status != Status::Active || q.objectives.empty() || !book.destiny_claim_child(q.record)) return false;
     const content::QuestRow* d = book.quest(q.record);
     if (!d) return false;
     for (size_t i = 0; i < q.objectives.size(); ++i) {
@@ -140,6 +145,35 @@ inline std::vector<DestinyMilestone> destiny_milestones(const QuestBook& book, c
         }
     }
     return out;
+}
+
+/// The tasks of the tracks that the log records as finished and no longer holds (the character finished and was paid them before the Claim button was asked for), taken back into the log
+/// once, held: each one's objectives are done, its quest is active, and the Claim button of its Rewards box pays its table (its parent objective is done already: nothing counts again).
+/// Done at most once for a character: the mark kDestinyTasksReopened (a variable of the log, saved with it) is set whatever the number is, and a log that holds it re-opens nothing.
+/// Returns how many it re-opened (0: none, or the mark was set already).  A data with no tasks sets nothing.
+inline size_t destiny_reopen_tasks(const QuestBook& book, QuestLog& log, double now) {
+    if (book.destiny_tasks().empty() || log.variable(kDestinyTasksReopened) != 0) return 0;
+    size_t reopened = 0;
+    for (const DestinyTaskRef& t : book.destiny_tasks()) {
+        if (log.completions(t.child) == 0 || log.find(t.child)) continue;
+        const content::QuestRow* def = book.quest(t.child);
+        if (!def || def->objectives.empty() || log.instances().size() >= kMaxQuests) continue;
+        const Started s = log.start(*def, now, /*source=*/0, /*run_actions=*/false);
+        if (!s.instance) continue;
+        for (size_t i = 0; i < s.instance->objectives.size() && i < def->objectives.size(); ++i) {   // (every objective done, as the quest was when it was finished)
+            ObjectiveState& o = s.instance->objectives[i];
+            o.awake = true;
+            o.hidden = false;
+            o.active = false;
+            o.completed = o.succeeded = true;
+            o.failed = false;
+            o.count = static_cast<int32_t>(std::clamp<int64_t>(def->objectives[i].count, 0, 1 << 30));
+        }
+        ++reopened;
+    }
+    log.set_variable(kDestinyTasksReopened, 1);
+    if (reopened != 0) log.link_parents(book.data());
+    return reopened;
 }
 
 }  // namespace aoc::worldd::quest
