@@ -111,6 +111,7 @@ void PlayerSession::on_summon_trigger(Connection& conn, int32_t client_instance,
     r.world_time = pb_.setup().world_time + t;
     switch (mounts_->summon(r, t)) {
         case MountController::Outcome::Started:
+            break_stealth_for_action(conn, now);
             spdlog::log(level_for(mount_logged_, kLoggedMounts), "[session] {}: Summon_Mount: the mount of item {} is summoned (the ability item and the bar in {:.0f} ms, the mount in {:.0f} ms)", name(),
                         r.item_record, MountController::kItemDelay * 1000, MountController::kOpenDelay * 1000);
             quest_notified(conn, "PlayerFirstMountSummon", 1, now);   // the Destiny task that asks for a mount summoned: the server took the summon
@@ -390,6 +391,7 @@ bool PlayerSession::mount_up(Connection& conn, const world::WorldActor& a, Clock
     // a mounted rider has no Sprint and no Stamina use (stage 3 fix 2: a play test of 2026-10-08 sprinted on through the mount-up and drained to 0 mounted): a running Sprint ends
     // the way a Sprint ends (ClientEndAbility, MoveSpeedMult 1.0, the StaminaRegeneration item) before the possession goes out
     abilities_->set_mounted(true, t);
+    if (pipeline_) pipeline_->break_stealth_on_action(t);
     take_ability_events();
     flush_abilities(conn);
     // retail's three packets within a millisecond [R: 910 packets 306, 307, 310]: the PlayerController, the mount, the pawn and the PlayerController again

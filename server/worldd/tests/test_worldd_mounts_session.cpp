@@ -1375,6 +1375,28 @@ static void find_mount_records() {
 #include "destiny_task_rig.h"
 #include "mounts_session_destiny_tasks_tests.inc"
 
+static void test_stealth_breaks_on_mount_summon() {
+    std::printf("mount summon breaks active stealth on accepted start; refused summon keeps stealth\n");
+    Harness h(cyb_record(), /*real_world=*/true);
+    h.play();
+    constexpr int64_t kCamoEffect = 6064630841868877827ll;
+    CHECK(h.s->ability_pipeline() && h.s->ability_pipeline()->grant_effect(kCamoEffect, h.s->ability_pipeline()->now()),
+          "granted Ranger_Camouflage effect");
+    h.run(milliseconds(200));
+    CHECK(h.s->bootstrap().stealthed(), "player is stealthed before mount summon");
+    // Refused summon (empty slot and locked mount slot) must NOT break stealth
+    h.client_sends({h.client.actor(h.pawn_ch, summon_trigger(h, 87, 40, nullptr), true)});
+    h.run(milliseconds(200));
+    CHECK(h.s->bootstrap().stealthed() && mount_count(h) == 0, "empty-slot refused mount summon keeps stealth active");
+    summon_with(h, kLockedSlot, 88);
+    h.run(milliseconds(4500));
+    CHECK(h.s->bootstrap().stealthed() && h.s->mounts()->stats().refused == 1 && mount_count(h) == 0, "locked-slot refused mount summon keeps stealth active");
+    // Accepted summon MUST break stealth immediately
+    summon_with(h, kMountSlot, 89);
+    h.run(milliseconds(2500));
+    CHECK(mount_count(h) == 1 && !h.s->bootstrap().stealthed(), "accepted mount summon breaks stealth");
+}
+
 int main() {
     spdlog::set_level(spdlog::level::off);
     find_mount_records();
@@ -1390,6 +1412,7 @@ int main() {
     test_item_abilities();
     test_item_ability_arrives_with_the_item();
     test_item_abilities_in_a_real_world();
+    test_stealth_breaks_on_mount_summon();
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

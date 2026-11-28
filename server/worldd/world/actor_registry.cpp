@@ -190,4 +190,21 @@ void ActorRegistry::off_remove(uint32_t handle) {
     listeners_.erase(std::remove_if(listeners_.begin(), listeners_.end(), [handle](const auto& p) { return p.first == handle; }), listeners_.end());
 }
 
+bool ActorRegistry::record_hit_confirms(uint64_t id, std::vector<PlayerInfo::HitConfirmNote> notes) {
+    check_not_frozen("record_hit_confirms");
+    if (notes.empty()) return true;
+    WorldActor* a = find(id);
+    if (!a || a->kind != ActorKind::Player) return false;
+    auto& ring = a->player.hit_confirms;
+    for (PlayerInfo::HitConfirmNote& n : notes) {
+        n.serial = ++a->player.hit_confirm_serial;
+        ring.push_back(std::move(n));
+    }
+    if (ring.size() > PlayerInfo::kMaxHitConfirms) {
+        ring.erase(ring.begin(), ring.begin() + static_cast<std::ptrdiff_t>(ring.size() - PlayerInfo::kMaxHitConfirms));
+    }
+    ++hit_confirm_serial_;
+    return true;
+}
+
 }  // namespace aoc::worldd::world

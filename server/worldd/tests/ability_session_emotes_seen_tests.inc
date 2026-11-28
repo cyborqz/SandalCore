@@ -31,15 +31,17 @@ static const world::WorldActor* shown_pawn_of(Run& r) {
 
 /// One element of the ReplicatedActiveAbilities array of the shown pawn.
 struct ShownItem {
-    int32_t     element = 0;
-    int64_t     ability = 0, instance = 0;
-    uint64_t    montage = 0, instigator = 0;
-    float       cast_duration = 0, position = 0, play_rate = 0;
-    bool        jump = false, predicted = true;
-    int32_t     counter = 0;
-    uint16_t    mesh_yaw = 0;
-    size_t      targets = 0, target_transforms = 0;
-    std::string group;
+    int32_t                      element = 0;
+    int64_t                      ability = 0, instance = 0;
+    uint64_t                     montage = 0, instigator = 0;
+    float                        cast_duration = 0, position = 0, play_rate = 0;
+    bool                         jump = false, predicted = true, pvp_force = false;
+    int32_t                      counter = 0;
+    uint16_t                     mesh_yaw = 0;
+    size_t                       targets = 0, target_transforms = 0;
+    emit::FIntrepidNetworkGUID   first_target;
+    repl::Vec3d                  first_transform{};
+    std::string                  group;
 };
 
 static const repl::Subobject* shown_ability_component(const world::WorldActor& a) {
@@ -65,8 +67,29 @@ static std::vector<ShownItem> shown_items(const world::WorldActor& a) {
         };
         if (const repl::Value* v = val(1)) si.ability = v->get_if<int64_t>() ? *v->get_if<int64_t>() : 0;
         if (const repl::Value* v = val(2)) si.instance = v->get_if<int64_t>() ? *v->get_if<int64_t>() : 0;
-        if (const repl::Value* v = val(3)) si.targets = v->get_if<repl::ArrayValue>() ? v->get_if<repl::ArrayValue>()->elements.size() : 0;
-        if (const repl::Value* v = val(4)) si.target_transforms = v->get_if<repl::ArrayValue>() ? v->get_if<repl::ArrayValue>()->elements.size() : 0;
+        if (const repl::Value* v = val(3)) {
+            if (const auto* arr3 = v->get_if<repl::ArrayValue>()) {
+                si.targets = arr3->elements.size();
+                if (!arr3->elements.empty()) {
+                    const auto it3 = arr3->elements[0].values.find(1);
+                    if (it3 != arr3->elements[0].values.end() && it3->second.get_if<emit::FIntrepidNetworkGUID>()) {
+                        si.first_target = *it3->second.get_if<emit::FIntrepidNetworkGUID>();
+                    }
+                }
+            }
+        }
+        if (const repl::Value* v = val(4)) {
+            if (const auto* arr4 = v->get_if<repl::ArrayValue>()) {
+                si.target_transforms = arr4->elements.size();
+                if (!arr4->elements.empty()) {
+                    const auto it4 = arr4->elements[0].values.find(2);
+                    if (it4 != arr4->elements[0].values.end() && it4->second.get_if<repl::Vec3d>()) {
+                        si.first_transform = *it4->second.get_if<repl::Vec3d>();
+                    }
+                }
+            }
+        }
+        if (const repl::Value* v = val(5)) si.pvp_force = v->get_if<bool>() && *v->get_if<bool>();
         if (const repl::Value* v = val(8)) si.cast_duration = v->get_if<float>() ? *v->get_if<float>() : 0.0f;
         if (const repl::Value* v = val(9)) si.predicted = v->get_if<bool>() && *v->get_if<bool>();
         if (const repl::Value* v = val(10)) si.group = v->get_if<repl::NameValue>() ? v->get_if<repl::NameValue>()->text : std::string();
@@ -208,12 +231,13 @@ static void test_a_sit_is_shown_to_the_other_players() {
     const auto rest_montage = bootstrap::montage_for(bootstrap::kRestMontagePath);
     CHECK(rest_montage.has_value(), "(the Rest montage's id is known)");
     CHECK(items.size() == 1 && items[0].ability == kRest && rest_montage && items[0].montage == rest_montage->guid.ObjectId, "sit: one item, the Rest's, with the Rest montage");
-    CHECK(pawn->version > version && pawn->ability_exports.size() == 1, "...the pawn counts the change and carries the montage's export, which the update of any viewer that has not got it takes along");
+    CHECK(pawn->version > version && pawn->ability_exports.size() == 2, "...the pawn counts the change and carries both the montage export and the caster's collision cylinder export");
     bool owners = false;
     for (const auto& [eid, a] : r.m.abilities) owners = owners || (a.ability == kRest && !items.empty() && a.instance == items[0].instance && a.animation_counter == items[0].counter);
     CHECK(owners, "it is the owner's item: the same ServerInstanceId and AnimationCounter");
-    CHECK(items.size() == 1 && items[0].targets == 0 && !items[0].jump && items[0].position == 0.0f && items[0].group == "DefaultGroup" && items[0].instigator == pawn->actor.guid.ObjectId,
-          "without the caster's collision cylinder as the target (the other players have no such object), no jump, MontageGroup DefaultGroup, the pawn itself as the instigator");
+    CHECK(items.size() == 1 && items[0].targets == 1 && items[0].first_target == r.h.s->bootstrap().setup().guids.collision_cylinder && !items[0].jump && items[0].position == 0.0f &&
+              items[0].group == "DefaultGroup" && items[0].instigator == pawn->actor.guid.ObjectId,
+          "mirrors self target cylinder (matching owner parity), no jump, MontageGroup DefaultGroup, the pawn itself as the instigator");
     CHECK(items.size() == 1 && !items[0].predicted, "it says the client did not predict it (bBranchPredictedOnAutonomous 0), as the game's own item of an emote does");
     const int32_t element = items.empty() ? 0 : items[0].element;
 
@@ -228,7 +252,7 @@ static void test_a_sit_is_shown_to_the_other_players() {
     items = shown_items(*pawn);
     CHECK(items.size() == 1 && items[0].element != element && !items[0].jump && items[0].counter == 3 && items[0].montage == (rest_montage ? rest_montage->guid.ObjectId : 0),
           "a third sit: the ended item is replaced by a new one (AnimationCounter 3)");
-    CHECK(pawn->ability_exports.size() == 1, "(one export, not two)");
+    CHECK(pawn->ability_exports.size() == 2, "(montage + self cylinder export, deduplicated)");
     CHECK(!r.h.s->abilities_failed() && r.m.unreadable == 0, "(the owner's own view is as before: abilities on, every chain reads)");
 }
 
@@ -389,8 +413,8 @@ static void test_sprint_and_dodge_are_shown_to_the_other_players() {
             again_elem = si.element;
         }
     }
-    CHECK(has_rest && has_sprint && pawn->ability_exports.size() == 2,
-          "a Sprint after /sit shows both the Rest SitEnd jump and the Sprint item with both exports");
+    CHECK(has_rest && has_sprint && pawn->ability_exports.size() == 3,
+          "a Sprint after /sit shows both the Rest SitEnd jump and the Sprint item with both montage exports and self cylinder export");
     r.cancel(again);
     r.play(0.3, true);
     items = shown_items(*pawn);
@@ -399,8 +423,8 @@ static void test_sprint_and_dodge_are_shown_to_the_other_players() {
         if (si.ability == kRest && si.montage != 0) rest_live = true;
         if (si.element == again_elem && si.ability == kSprint && si.group == "Sprint" && si.montage == 0 && si.counter == 1) sprint_cleared = true;
     }
-    CHECK(items.size() == 2 && rest_live && sprint_cleared && pawn->ability_exports.size() == 1,
-          "cancelling Sprint clears Sprint in place with Montage=0 and drops only Sprint's export while keeping Rest");
+    CHECK(items.size() == 2 && rest_live && sprint_cleared && pawn->ability_exports.size() == 2,
+          "cancelling Sprint clears Sprint in place with Montage=0 and drops only Sprint's export while keeping Rest and its cylinder export");
 
     // Same-tick Sprint stop + /sit: Sprint's in-place Montage=0 stop is NEVER collapsed into a bare delete when Rest starts on the same tick
     r.trigger(kSprint);
@@ -419,7 +443,7 @@ static void test_sprint_and_dodge_are_shown_to_the_other_players() {
         if (si.element == sprint3_elem && si.ability == kSprint && si.group == "Sprint" && si.montage == 0 && si.counter == 1) sprint3_stopped = true;
         if (si.ability == kRest && si.group == "DefaultGroup" && rest_montage && si.montage == rest_montage->guid.ObjectId) rest_started = true;
     }
-    CHECK(items.size() == 2 && sprint3_stopped && rest_started && pawn->ability_exports.size() == 1,
+    CHECK(items.size() == 2 && sprint3_stopped && rest_started && pawn->ability_exports.size() == 2,
           "stopping Sprint and starting /sit on the same tick keeps Sprint's in-place Montage=0 stop alongside the new Rest item");
 }
 
@@ -463,8 +487,8 @@ static void test_combat_cast_bar_and_branch_are_shown_to_the_other_players() {
           "MagmaField is dynamically added to observer ReplicatedRecordsToLoad with TypeId");
     CHECK(items.size() == 1 && items[0].ability == magma->row.guid && std::fabs(items[0].cast_duration - 2.0f) < 1e-3f &&
               items[0].montage != 0 && items[0].instigator == pawn->actor.guid.ObjectId &&
-              items[0].targets == 0 && items[0].target_transforms == 0,
-          "MagmaField observer item mirrors exact CastDuration (2.0 s), montage, instigator and empty targets");
+              items[0].targets == 0 && items[0].target_transforms == 1 && std::fabs(items[0].first_transform.x - (kX + 300.0)) < 1.0,
+          "MagmaField observer item mirrors exact CastDuration (2.0 s), montage, instigator, empty targets and ground TargetTransform");
     CHECK(pawn->ability_exports.size() == 1, "MagmaField montage export is attached");
     CHECK(shown_has_no_private_ability_lists(*pawn), "KnownAbilities and Cooldowns remain absent during combat cast");
     const int32_t counter_start = items.empty() ? 0 : items[0].counter;
@@ -486,8 +510,11 @@ static void test_combat_cast_bar_and_branch_are_shown_to_the_other_players() {
     r.send_trigger(frost->row.guid, frost_id, &frost_trig);
     r.play(0.3, false);
     items = shown_items(*pawn);
-    CHECK(items.size() == 1 && items[0].ability == frost->row.guid && items[0].montage != 0 && !items[0].jump && pawn->ability_exports.size() == 1,
-          "Frostbolt cast replaces MagmaField on observer pawn with Frostbolt montage and export");
+    CHECK(items.size() == 1 && items[0].ability == frost->row.guid && items[0].montage != 0 && !items[0].jump &&
+              items[0].targets == 1 && items[0].first_target.ObjectId == wolf->npc.collision_cylinder &&
+              items[0].first_target.ServerId == wolf->actor.guid.ServerId && items[0].first_target.Randomizer == wolf->actor.guid.Randomizer &&
+              items[0].target_transforms == 1 && pawn->ability_exports.size() == 2,
+          "Frostbolt cast replaces MagmaField on observer pawn with full 3-word target cylinder GUID, TargetTransform, montage and target cylinder export");
     const int32_t frost_elem = items.empty() ? 0 : items[0].element;
     const int32_t frost_ctr = items.empty() ? 0 : items[0].counter;
     {
@@ -558,8 +585,9 @@ static void test_cancel_dodge_interrupt_and_death_clear_shown_abilities() {
         r.send_trigger(frost->row.guid, f1, &f1_trig);
         r.play(0.3, false);
         std::vector<ShownItem> items = shown_items(*pawn);
-        CHECK(items.size() == 1 && items[0].ability == frost->row.guid && items[0].montage != 0 && pawn->ability_exports.size() == 1,
-              "Frostbolt starts on observer pawn");
+        CHECK(items.size() == 1 && items[0].ability == frost->row.guid && items[0].montage != 0 &&
+                  items[0].targets == 1 && pawn->ability_exports.size() == 2,
+              "Frostbolt starts on observer pawn with montage and target cylinder export");
         const int64_t f1_srv = items.empty() ? -1 : items[0].instance;
         const int32_t f1_elem = items.empty() ? 0 : items[0].element;
         const int32_t f1_ctr = items.empty() ? 0 : items[0].counter;
@@ -608,7 +636,8 @@ static void test_cancel_dodge_interrupt_and_death_clear_shown_abilities() {
         r.send_trigger(frost->row.guid, f3, &f3_trig);
         r.play(0.3, false);
         items = shown_items(*pawn);
-        CHECK(items.size() == 1 && items[0].ability == frost->row.guid && items[0].montage != 0 && pawn->ability_exports.size() == 1,
+        CHECK(items.size() == 1 && items[0].ability == frost->row.guid && items[0].montage != 0 &&
+                  items[0].targets == 1 && pawn->ability_exports.size() == 2,
               "third Frostbolt prunes retired Dodge and starts live on observer pawn");
         const int32_t f3_elem = items.empty() ? 0 : items[0].element;
         const int32_t f3_ctr = items.empty() ? 0 : items[0].counter;
@@ -707,3 +736,240 @@ static void test_an_emote_before_the_pawn_is_shown_reaches_it_when_it_is() {
 }
 
 AOC_REGISTER_TEST(test_an_emote_before_the_pawn_is_shown_reaches_it_when_it_is);
+
+static const repl::Value* shown_stealth_value(const world::WorldActor& a) {
+    return a.actor.obj.schema ? a.actor.obj.state.get(*a.actor.obj.schema, "StealthInfo.bInStealth") : nullptr;
+}
+
+static std::optional<float> shown_everyone_stat(const world::WorldActor& a, int64_t record) {
+    for (const repl::Subobject& s : a.actor.subobjects) {
+        if (!s.obj.schema || std::string_view(s.obj.schema->name) != "UAoCStatsComponent") continue;
+        repl::FastArrays arrays = s.obj.arrays;
+        const repl::FastArrayState* arr = arrays.get(*s.obj.schema, "StatRepInt32EveryoneProxy");
+        if (!arr) return std::nullopt;
+        for (const repl::FastArrayItem& it : arr->items()) {
+            const auto f = it.values.values.find(1);
+            const auto* st = f != it.values.values.end() ? f->second.get_if<repl::StatInt32Inst>() : nullptr;
+            if (st && st->record == record) return std::bit_cast<float>(st->value);
+        }
+    }
+    return std::nullopt;
+}
+
+static void test_observer_pvp_force_and_stealth_and_action_breaks() {
+    std::printf("observer bPvpForceFlag, StealthInfo.bInStealth, live StealthLevel, untouched-stealth no-op, allow-lists and action stealth-breaks\n");
+    if (!ability_rig::real_db_present()) {
+        std::printf("  (no content.db at %s: skipped)\n", ability_rig::real_db_path().c_str());
+        return;
+    }
+
+    // 1. Untouched player's observer pawn does NOT have StealthInfo.bInStealth set in RepState, and bPvpForceFlag mirrors on targeted casts
+    {
+        const svc::Character mage = class25(8, "Mage", 17750);
+        WolfWorld ww;
+        ww.level = 25;
+        Run r(0, true, &mage, [&](PlayerWorld& w) { ww.prepare(w); });
+        CHECK(ww.ground && ww.wolf != 0, "(Mage world with Wolf)");
+        if (!ww.ground || ww.wolf == 0) return;
+        emote_phase_in(r);
+        const world::WorldActor* pawn = shown_pawn_of(r);
+        const world::WorldActor* wolf = r.h.fx.world->registry().find(ww.wolf);
+        CHECK(pawn && wolf, "(observer pawn and Wolf ready)");
+        if (!pawn || !wolf) return;
+        CHECK(shown_stealth_value(*pawn) == nullptr, "never-stealthed observer pawn leaves StealthInfo.bInStealth unset");
+
+        const abilities::Catalog* cat = r.h.fx.world->ability_catalog();
+        const abilities::AbilityDef* frost = cat ? cat->ability_named("Mage_Frostbolt") : nullptr;
+        CHECK(frost != nullptr, "(Frostbolt in catalog)");
+        if (!frost) return;
+        r.h.s->teach_ability(frost->row.guid);
+        const int32_t id = r.next_id++;
+        const schema::RpcSchema* rpc = class_named("UAoCAbilityComponent").rpc("ServerTriggerAbility");
+        repl::RpcParams p;
+        bool ok = rpc && repl::set_rpc_param(*rpc, p, "AbilityGuid", repl::Value::i64(frost->row.guid));
+        if (ok && id != 0) ok = repl::set_rpc_param(*rpc, p, "ClientInstanceId", repl::Value::i64(id));
+        ok = ok && repl::set_rpc_param(*rpc, p, "InputVector", repl::Value(repl::Vec2d{1, 0}));
+        repl::ArrayValue targets;
+        repl::ElementState te;
+        te.values[1] = repl::Value(inline_cylinder_of(*wolf));
+        targets.elements.push_back(std::move(te));
+        ok = ok && repl::set_rpc_param(*rpc, p, "Targets", repl::Value(std::move(targets)));
+        ok = ok && repl::set_rpc_param(*rpc, p, "bPvpForceFlag", repl::Value::boolean(true));
+        ok = ok && repl::set_rpc_param(*rpc, p, "ItemData.Slot", repl::Value::i64(-1));
+        ok = ok && repl::set_rpc_param(*rpc, p, "ItemData.ItemInstance", repl::Value(repl::ItemInstance{}));
+        ok = ok && repl::set_rpc_param(*rpc, p, "ItemData.Location", repl::Value::u64(24));
+        const BunchWriter trig = ok ? ability_rpc(r.h.ability_guid(), "ServerTriggerAbility", p) : BunchWriter();
+        r.send_trigger(frost->row.guid, id, &trig);
+        r.play(0.3, false);
+        const auto items = shown_items(*pawn);
+        CHECK(items.size() == 1 && items[0].pvp_force && items[0].targets == 1 && items[0].target_transforms == 1 &&
+                  items[0].first_target.ObjectId == wolf->npc.collision_cylinder,
+              "targeted cast with bPvpForceFlag=true mirrors bPvpForceFlag, full target cylinder GUID and TargetTransform");
+    }
+
+    // 2. Ranger_Camouflage: observer StealthInfo.bInStealth + StealthLevel live drop, Sprint allowed, refused interact keeps stealth, action break ends stealth + fires 60 s cooldown
+    {
+        const svc::Character ranger = class25(1, "Ranger", 17746);
+        Run r(0, true, &ranger);
+        emote_phase_in(r);
+        const world::WorldActor* pawn = shown_pawn_of(r);
+        CHECK(pawn != nullptr, "(Ranger observer pawn ready)");
+        if (!pawn) return;
+        const abilities::Catalog* cat = r.h.fx.world->ability_catalog();
+        const abilities::AbilityDef* camo = cat ? cat->ability_named("Ranger_Camouflage") : nullptr;
+        CHECK(camo != nullptr, "(Ranger_Camouflage in catalog)");
+        if (!camo) return;
+        r.h.s->teach_ability(camo->row.guid);
+        const auto sl_before = shown_everyone_stat(*pawn, bootstrap::kStatStealthLevel);
+        CHECK(shown_stealth_value(*pawn) == nullptr && sl_before && std::fabs(*sl_before - 25.0f) < 1e-3f,
+              "before Camouflage: observer StealthInfo.bInStealth unset, StealthLevel 25");
+
+        r.trigger(camo->row.guid);
+        r.play(0.15, false);
+        if (!camo->hits.empty()) {
+            const int64_t tg = camo->targetings.empty() ? kTargetingSelf : camo->targetings[0].guid;
+            r.send_reliable(hit_request_bunch(r.h.s->bootstrap().setup(), camo->row.guid, tg, camo->hits[0].hit_guid));
+        }
+        r.play(0.6, false);
+        const repl::Value* st_on = shown_stealth_value(*pawn);
+        const auto sl_on = shown_everyone_stat(*pawn, bootstrap::kStatStealthLevel);
+        CHECK(st_on && st_on->get_if<bool>() && *st_on->get_if<bool>() && r.h.s->bootstrap().stealthed() &&
+                  sl_on && std::fabs(*sl_on - 20.0f) < 1e-3f,
+              "in Camouflage: observer StealthInfo.bInStealth=true and StealthLevel dropped to 20");
+
+        // Sprint is allowed in Camouflage (keeps stealth on both owner and observer)
+        const int32_t sp = r.trigger(kSprint);
+        r.play(0.3, true);
+        st_on = shown_stealth_value(*pawn);
+        CHECK(st_on && st_on->get_if<bool>() && *st_on->get_if<bool>() && r.h.s->bootstrap().stealthed(),
+              "Sprint and walking in Camouflage keep observer StealthInfo.bInStealth=true");
+        r.cancel(sp);
+        r.play(0.2, false);
+
+        // Refused interact (non-existent interactable component) does NOT break stealth
+        {
+            const schema::RpcSchema* irpc = class_named("PlayerPawn_C").rpc("ServerInteractWithInteractableComponent");
+            repl::RpcParams ip;
+            if (irpc && repl::set_rpc_param(*irpc, ip, "Interactable", repl::Value(emit::FIntrepidNetworkGUID::from_u64(999998)))) {
+                BunchWriter field;
+                bool failed = false;
+                if (repl::write_rpc_field(class_named("PlayerPawn_C"), *irpc, ip, field, {}, &failed) > 0 && !failed) {
+                    BunchWriter b;
+                    repl::BlockHeader h;
+                    repl::write_content_block(b, h, field, false);
+                    r.send_reliable(b);
+                }
+            }
+            r.play(0.2, false);
+            st_on = shown_stealth_value(*pawn);
+            CHECK(st_on && st_on->get_if<bool>() && *st_on->get_if<bool>(), "refused interact does NOT break Camouflage");
+        }
+
+        // Accepted action break via AbilityPipeline::break_stealth_on_action drops stealth, restores StealthLevel 25, and triggers Camouflage's 60 s cooldown
+        CHECK(r.h.s->ability_pipeline() && r.h.s->ability_pipeline()->break_stealth_on_action(r.h.s->ability_pipeline()->now()),
+              "break_stealth_on_action ends Camouflage");
+        r.play(0.2, false);
+        const repl::Value* st_off = shown_stealth_value(*pawn);
+        const auto sl_off = shown_everyone_stat(*pawn, bootstrap::kStatStealthLevel);
+        const bool has_camo_cd = std::any_of(r.m.cooldowns.begin(), r.m.cooldowns.end(), [&](const auto& kv) { return kv.second == camo->row.guid; });
+        CHECK(st_off && st_off->get_if<bool>() && !*st_off->get_if<bool>() && !r.h.s->bootstrap().stealthed() &&
+                  sl_off && std::fabs(*sl_off - 25.0f) < 1e-3f && has_camo_cd,
+              "after action stealth-break: observer bInStealth=false, StealthLevel restored to 25, Camouflage cooldown started");
+    }
+
+    // 3. Rogue_Stealth: observer bInStealth=true, Dodge/Sprint/Rest allowed, accepted world interact (shrine/station) breaks stealth
+    {
+        const svc::Character rogue = class25(5, "Rogue", 17752);
+        Run r(0, true, &rogue);
+        emote_phase_in(r);
+        const world::WorldActor* pawn = shown_pawn_of(r);
+        CHECK(pawn != nullptr, "(Rogue observer pawn ready)");
+        if (!pawn) return;
+        const abilities::Catalog* cat = r.h.fx.world->ability_catalog();
+        const abilities::AbilityDef* st = cat ? cat->ability_named("Rogue_Stealth") : nullptr;
+        CHECK(st != nullptr, "(Rogue_Stealth in catalog)");
+        if (!st) return;
+        r.h.s->teach_ability(st->row.guid);
+        r.trigger(st->row.guid);
+        r.play(0.15, false);
+        if (!st->hits.empty()) {
+            const int64_t tg = st->targetings.empty() ? kTargetingSelf : st->targetings[0].guid;
+            r.send_reliable(hit_request_bunch(r.h.s->bootstrap().setup(), st->row.guid, tg, st->hits[0].hit_guid));
+        }
+        r.play(0.6, false);
+        const repl::Value* sv = shown_stealth_value(*pawn);
+        CHECK(sv && sv->get_if<bool>() && *sv->get_if<bool>(), "Rogue_Stealth sets observer StealthInfo.bInStealth=true");
+        // Dodge & Rest are allowed in Rogue Stealth
+        r.trigger(kDodge);
+        r.play(0.8, false);
+        sv = shown_stealth_value(*pawn);
+        CHECK(sv && sv->get_if<bool>() && *sv->get_if<bool>(), "Dodge keeps Rogue_Stealth active on observer pawn");
+        say_emote(r, "sit");
+        r.play(0.4, false);
+        sv = shown_stealth_value(*pawn);
+        CHECK(sv && sv->get_if<bool>() && *sv->get_if<bool>(), "Rest (/sit) keeps Rogue_Stealth active on observer pawn");
+        say_emote(r, "sit");
+        r.play(0.3, false);
+        CHECK(r.h.s->ability_pipeline() && r.h.s->ability_pipeline()->break_stealth_on_action(r.h.s->ability_pipeline()->now()),
+              "break_stealth_on_action ends Rogue_Stealth");
+        r.play(0.2, false);
+        sv = shown_stealth_value(*pawn);
+        CHECK(sv && sv->get_if<bool>() && !*sv->get_if<bool>(), "after action break, Rogue observer StealthInfo.bInStealth=false");
+    }
+
+    // 4. Direct take_damage breaks Camouflage; death (including < 5% MaxHP lethal hit in Rogue_Stealth and /kill) clears stealth on death tick and after respawn
+    {
+        const svc::Character ranger = class25(1, "Ranger", 17746);
+        Run r(0, true, &ranger);
+        emote_phase_in(r);
+        const world::WorldActor* pawn = shown_pawn_of(r);
+        const abilities::Catalog* cat = r.h.fx.world->ability_catalog();
+        const abilities::AbilityDef* camo = cat ? cat->ability_named("Ranger_Camouflage") : nullptr;
+        CHECK(pawn && camo && !camo->hits.empty(), "(Ranger and Camouflage ready for direct take_damage test)");
+        if (!pawn || !camo || camo->hits.empty()) return;
+        r.h.s->teach_ability(camo->row.guid);
+        r.trigger(camo->row.guid);
+        r.play(0.15, false);
+        r.send_reliable(hit_request_bunch(r.h.s->bootstrap().setup(), camo->row.guid,
+                                          camo->targetings.empty() ? kTargetingSelf : camo->targetings[0].guid, camo->hits[0].hit_guid));
+        r.play(0.6, false);
+        CHECK(r.h.s->bootstrap().stealthed(), "(Ranger entered Camouflage before direct take_damage)");
+        r.h.s->take_damage(r.h.conn, 10.0, r.h.t);
+        r.play(0.1, false);
+        const repl::Value* sv = shown_stealth_value(*pawn);
+        const bool has_camo_cd = std::any_of(r.m.cooldowns.begin(), r.m.cooldowns.end(), [&](const auto& kv) { return kv.second == camo->row.guid; });
+        CHECK(!r.h.s->dead() && !r.h.s->bootstrap().stealthed() && sv && sv->get_if<bool>() && !*sv->get_if<bool>() && has_camo_cd,
+              "direct non-lethal take_damage breaks Ranger_Camouflage on owner and observer and starts cooldown");
+    }
+    {
+        const svc::Character rogue = class25(5, "Rogue", 17752);
+        Run r(0, true, &rogue);
+        emote_phase_in(r);
+        const world::WorldActor* pawn = shown_pawn_of(r);
+        const abilities::Catalog* cat = r.h.fx.world->ability_catalog();
+        const abilities::AbilityDef* st = cat ? cat->ability_named("Rogue_Stealth") : nullptr;
+        CHECK(pawn && st && !st->hits.empty(), "(Rogue and Rogue_Stealth ready for <5% lethal hit & death test)");
+        if (!pawn || !st || st->hits.empty()) return;
+        r.h.s->teach_ability(st->row.guid);
+        r.trigger(st->row.guid);
+        r.play(0.15, false);
+        r.send_reliable(hit_request_bunch(r.h.s->bootstrap().setup(), st->row.guid,
+                                          st->targetings.empty() ? kTargetingSelf : st->targetings[0].guid, st->hits[0].hit_guid));
+        r.play(0.6, false);
+        CHECK(r.h.s->bootstrap().stealthed(), "(Rogue entered Rogue_Stealth before <5% lethal hit)");
+        // Reduce Health to 10 (< 5% of MaxHealth) then deal 15 lethal damage: fragility threshold not crossed, death MUST clear stealth!
+        r.h.s->set_current_value(kHealthStat, 10.0f);
+        r.h.s->take_damage(r.h.conn, 15.0, r.h.t);
+        r.play(0.1, false);
+        const repl::Value* sv = shown_stealth_value(*pawn);
+        CHECK(r.h.s->dead() && !r.h.s->bootstrap().stealthed() && sv && sv->get_if<bool>() && !*sv->get_if<bool>(),
+              "<5% MaxHP lethal hit in Rogue_Stealth clears stealth on owner and observer on the death tick");
+        // Respawn/revive must keep stealth cleared
+        CHECK(r.h.s->gm_revive(r.h.conn, r.h.t, "test").ok, "(Rogue revived)");
+        r.play(0.1, false);
+        sv = shown_stealth_value(*pawn);
+        CHECK(!r.h.s->dead() && !r.h.s->bootstrap().stealthed() && sv && sv->get_if<bool>() && !*sv->get_if<bool>(),
+              "stealth remains cleared after respawn/revive");
+    }
+}
+AOC_REGISTER_TEST(test_observer_pvp_force_and_stealth_and_action_breaks);

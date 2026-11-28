@@ -674,6 +674,9 @@ public:
 
     /// Takes every instance of an effect record off the caster (a dispel, an item's end); true when there was one.
     bool remove_effect(int64_t effect_guid, double now);
+    /// Ends active stealth effects (Camouflage, Rogue Stealth, Phase Out) when the player starts a non-cast action
+    /// (gathering, world interact, mount summon), firing their End hits (e.g., Camouflage's cooldown). True if any ended.
+    bool break_stealth_on_action(double now);
 
     /// The character moves or stands, as the formulas that ask read it.
     void set_moving(bool moving);
@@ -899,6 +902,7 @@ private:
         bool                                  self_reachable = true;   // E1 stage 3 fix: the ability's mask names Self, Ally, Party or Raid (a projectile may land on the caster)
         std::vector<uint64_t>                 target_actors;      // plan E1, stage 3: the other actors the call named (validated)
         std::optional<AimPlace>               place;              // the place the call aimed at (a ground-targeted cast), when it names one
+        bool                                  pvp_force = false;  // bPvpForceFlag carried by the trigger
         bool                                  loop = false;       // a song or a toggle: the item, the cost and the cooldown only
         double                                cooldown = 0;
         int                                   max_charges = 1;
@@ -1259,7 +1263,7 @@ void   step_multi_hit(Cast& cast, double t);
     /// since it was put on passes 5 % of MaxHealth.
     void   break_stealth_on_damage(double damage, double now);
     /// Takes every instance of an effect off as a hit that removes it does: its End hits run (remove_effect is the plain take-off, which runs none).  False when it was not on.
-    bool   end_effect(int64_t effect_guid, double now);
+    bool   end_effect(int64_t effect_guid, double now, const char* note = "damage took the stealth off");
     void   restore_stacks(bootstrap::AbilityChange& c, const abilities::EffectDef& def, int stacks, double t);   // stacks a cost took go back on (the instance keeps its time; one that has gone comes back whole)
     bootstrap::EffectItem effect_item(const EffectInst& e) const;
     void   run_effect_hits(bootstrap::AbilityChange& c, const EffectInst& e, const char* const* phases, size_t n, double t);

@@ -134,6 +134,7 @@ void PlayerSession::on_shrine_interact(Connection& conn, const world::WorldActor
     if (combat_flag_) return ignore("the player is in combat (the interaction is not allowed in combat)");
     if (a.shrine.place == 0) return ignore("it stands for no place");
     if (!within_budget(vendor_budget_, "an Emberspring", now) || !room_for(2)) return;
+    break_stealth_for_action(conn, now);
     pending_attune_ = a.shrine.place;
     ++shrine_uses_;
     spdlog::log(level_for(shrine_logged_, 40), "[embersprings] {}: uses the Emberspring {} ({:.0f} m away): the prompt to make it the home", name(), a.shrine.name, distance / 100.0);

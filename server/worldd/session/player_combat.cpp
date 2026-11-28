@@ -481,6 +481,7 @@ void PlayerSession::open_loot(Connection& conn, const combat::Corpse& corpse, co
     if (std::hypot(actor.x - at.x, actor.y - at.y) > kInteractRangeCm) return ignore("it is " + std::to_string(static_cast<int>(std::hypot(actor.x - at.x, actor.y - at.y) / 100.0)) + " m away");
     const content::ContentDb* db = world_ ? world_->content() : nullptr;
     if (!db || !room_for(2)) return;
+    break_stealth_for_action(conn, now);
     repl::StoragePayload data;
     data.maximum_items = static_cast<int32_t>(corpse.loot.size());
     data.client_retrieve_only = true;

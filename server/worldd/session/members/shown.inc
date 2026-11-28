@@ -9,6 +9,8 @@ public:
     /// The mount the pawn the other players are shown has out and the mount it rides, as that pawn says them now (guid.ObjectId 0: none) (tests).
     protocol::emit::FIntrepidNetworkGUID shown_mountable_pet() const { return shown_pet_; }
     protocol::emit::FIntrepidNetworkGUID shown_mount() const { return shown_mount_; }
+    /// Mutable ability pipeline accessor (tests).
+    AbilityPipeline* ability_pipeline() { return pipeline_ ? &*pipeline_ : nullptr; }
 
 private:
     /// Every tick, after sync_presence and run_emotes (tick_logic, so that the registry is written before the view passes): brings the pawn the other players are shown in line with the
@@ -40,6 +42,13 @@ private:
     void sync_shown_death();
     /// The death bit the pawn the other players are shown carries now (tests).
     bool shown_dead() const { return shown_dead_; }
+    /// StealthInfo.bInStealth mirrored to the observer pawn whenever stealth enters or leaves.
+    void sync_shown_stealth();
+    bool shown_stealthed() const { return shown_stealthed_; }
+    /// Publishes this player's confirmed hits and fans out other players' confirmed hits via unreliable ClientHitConfirmations to awake observers.
+    void sync_shown_hit_confirms(Connection& conn);
+    /// Ends active stealth effects on an accepted non-cast player action (gathering, fishing, interact, mount summon) and flushes the resulting ability change.
+    void break_stealth_for_action(Connection& conn, Clock::time_point now);
     /// BaseCharacterInfo.bTradeInProgress synced to the observer pawn.
     void sync_shown_trade();
     bool shown_trade_in_progress() const { return shown_trade_in_progress_; }
@@ -80,10 +89,17 @@ private:
     bool                                 shown_level_dirty_ = false;
     int                                  shown_level_ = 0;
     bool                                 shown_dead_ = false;      // the death bit the pawn the others are shown carries
+    bool                                 shown_stealthed_ = false; // StealthInfo.bInStealth on the observer pawn
     bool                                 shown_trade_in_progress_ = false;
     size_t                               shown_death_logged_ = 0;
     /// The announcement serial each other player's pawn had when this session last looked at it (a pawn it never looked at is not an effect to play: its open has the level).
     std::unordered_map<uint64_t, uint64_t> shown_level_ups_;
     uint64_t                             shown_level_ups_seen_ = 0;     // the registry's count when it last looked
     uint64_t                             shown_players_seen_ = 0;       // ... and its count of the players that came in or went (a new player is looked at once before it levels)
+    /// Confirmed hits instigated by this player queued for publishing into world_pawn_->player.hit_confirms on the next tick_logic.
+    std::vector<world::PlayerInfo::HitConfirmNote> pending_shown_hit_confirms_;
+    /// Last hit-confirmation serial seen for each other player's pawn (initialized on first sight so late joiners never replay past hits).
+    std::unordered_map<uint64_t, uint64_t> shown_hit_confirms_;
+    uint64_t                             shown_hit_confirms_seen_ = 0;
+    uint64_t                             shown_hit_players_seen_ = 0;
 private:

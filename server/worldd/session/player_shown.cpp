@@ -32,9 +32,11 @@
 
 #include "bootstrap/character_setup.h"
 #include "bootstrap/observer_rider.h"
+#include "bootstrap/stealth_effects.h"
 #include "combat/pvp.h"   // #23 (MrJambix)
 #include "content/content_db.h"
 #include "items/inventory.h"
+#include "protocol/repl/hit_codec.h"
 #include "protocol/repl/move_packed.h"
 #include "protocol/repl/rpc.h"
 #include "session/player_session_util.h"
@@ -45,6 +47,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <set>
 #include <string>
 
 namespace aoc { namespace worldd {
@@ -76,6 +79,8 @@ void PlayerSession::run_shown(Connection& conn, Clock::time_point now) {
     sync_shown_level_ups(conn);
     sync_shown_stats();
     sync_shown_death();
+    sync_shown_stealth();
+    sync_shown_hit_confirms(conn);
     sync_shown_trade();
     sync_shown_stance();   // (Social, seeing other players: their combat stances; the declaration is in session/members/stance.inc)
     sync_shown_guild();    // (social, step 9: the guild's name over the nameplate; session/members/guild.inc)
@@ -252,7 +257,8 @@ void PlayerSession::sync_shown_level() {
 
 void PlayerSession::sync_shown_stats() {
     static constexpr int64_t kLiveStats[] = {content::kGuidHealth,      content::kGuidMaxHealth,     content::kGuidMana,
-                                             content::kGuidMaxMana,    combat::pvp::kStatCorruption, combat::pvp::kStatCorruptionTier};   // #23 (MrJambix)
+                                             content::kGuidMaxMana,    combat::pvp::kStatCorruption, combat::pvp::kStatCorruptionTier,
+                                             bootstrap::kStatStealthLevel};   // #23 (MrJambix)
     const world::WorldActor* now = registry_->find(world_pawn_);
     if (!now || !pb_.observer_live_stats_differ(now->actor, kLiveStats)) return;   // (the version of the shown pawn moves only on a change)
     bool ok = false;
@@ -278,6 +284,95 @@ void PlayerSession::sync_shown_death() {
     }
     shown_dead_ = dead_;
     spdlog::log(level_for(shown_death_logged_), "[players] {}: the other players are shown it {}", name(), dead_ ? "dead" : "alive again");
+}
+
+void PlayerSession::sync_shown_stealth() {
+    const bool in_stealth = pb_.stealthed();
+    if (in_stealth == shown_stealthed_) return;
+    bool ok = false;
+    const bool done = show_in_pawn(world::Change::State, [&](world::WorldActor& w) { ok = pb_.set_observer_stealth(w.actor, in_stealth); });
+    if (!done || !ok) {
+        if (++shown_failures_ <= kLoggedPerKind) {
+            spdlog::warn("[players] {}: the pawn the other players are shown does not take its stealth state ({}): they do not see it", name(),
+                         done ? "a value does not fit" : "the pawn is not in the world");
+        }
+        return;
+    }
+    shown_stealthed_ = in_stealth;
+}
+
+void PlayerSession::break_stealth_for_action(Connection& conn, Clock::time_point now) {
+    if (!pipeline_) return;
+    if (!pipeline_->break_stealth_on_action(ability_seconds(now))) return;
+    take_ability_events();
+    flush_abilities(conn);
+}
+
+void PlayerSession::sync_shown_hit_confirms(Connection& conn) {
+    if (!pending_shown_hit_confirms_.empty()) {
+        std::vector<world::PlayerInfo::HitConfirmNote> notes = std::move(pending_shown_hit_confirms_);
+        pending_shown_hit_confirms_.clear();
+        registry_->record_hit_confirms(world_pawn_, std::move(notes));
+    }
+    const uint64_t serial = registry_->hit_confirm_serial();
+    const uint64_t epoch = registry_->player_epoch();
+    if (serial == shown_hit_confirms_seen_ && epoch == shown_hit_players_seen_) return;
+    const uint64_t me = static_cast<uint64_t>(pb_.setup().player_id);
+    const protocol::emit::FIntrepidNetworkGUID my_pawn = pb_.setup().guids.pawn;
+    const protocol::emit::FIntrepidNetworkGUID my_cyl = pb_.setup().guids.collision_cylinder;
+    repl::HitConfirmations batch;
+    std::vector<std::pair<protocol::emit::FIntrepidNetworkGUID, protocol::emit::FIntrepidNetworkGUID>> batch_exports;
+    const auto flush_batch = [&]() {
+        if (batch.hits.empty()) return;
+        std::optional<bootstrap::Send> send_it = pb_.observer_hit_confirmations(batch, batch_exports);
+        if (!send_it) {
+            if (++shown_failures_ <= kLoggedPerKind) {
+                spdlog::warn("[players] {}: {} observer hit confirmation(s) do not build: dropped", name(), batch.hits.size());
+            }
+        } else if (send(conn, *send_it) != Outcome::Sent) {
+            if (++shown_failures_ <= kLoggedPerKind) {
+                spdlog::warn("[players] {}: {} observer hit confirmation(s) were not taken by the connection: dropped", name(), batch.hits.size());
+            }
+        }
+        batch.hits.clear();
+        batch_exports.clear();
+    };
+    registry_->for_each_player([&](const world::WorldActor& a) {
+        if (a.owner == me) return;
+        const uint64_t latest = a.player.hit_confirm_serial;
+        auto it = shown_hit_confirms_.find(a.id);
+        if (it == shown_hit_confirms_.end()) {
+            shown_hit_confirms_.emplace(a.id, latest);
+            return;
+        }
+        if (it->second == latest) return;
+        if (!view_ || view_->state_of(a.id) != world::ClientState::Awake) {
+            it->second = latest;
+            return;
+        }
+        for (const world::PlayerInfo::HitConfirmNote& rec : a.player.hit_confirms) {
+            if (rec.serial <= it->second) continue;
+            // Exclude any hit that already targeted this player: target players receive ClientHitConfirmationsReliable directly.
+            bool targets_me = false;
+            for (const repl::HitTarget& t : rec.hit.targets) {
+                if (t.hit_comp == my_pawn || t.hit_comp == my_cyl) {
+                    targets_me = true;
+                    break;
+                }
+            }
+            if (targets_me) continue;
+            batch.hits.push_back(rec.hit);
+            for (const auto& pair : rec.target_exports) batch_exports.push_back(pair);
+            if (batch.hits.size() >= kConfirmsPerCall) flush_batch();
+        }
+        it->second = latest;
+    });
+    flush_batch();
+    for (auto it = shown_hit_confirms_.begin(); it != shown_hit_confirms_.end();) {
+        it = registry_->find(it->first) ? std::next(it) : shown_hit_confirms_.erase(it);
+    }
+    shown_hit_confirms_seen_ = serial;
+    shown_hit_players_seen_ = epoch;
 }
 
 void PlayerSession::sync_shown_trade() {

@@ -30,6 +30,7 @@
 #include "net/endpoint.h"
 #include "protocol/repl/ability_rpc.h"
 #include "protocol/repl/block_reader.h"
+#include "protocol/repl/hit_rpc.h"
 #include "protocol/repl/move_packed.h"
 #include "protocol/repl/replicator.h"
 #include "protocol/repl/rpc_fields.h"
@@ -1167,6 +1168,68 @@ static void test_death_and_the_look(const char* path) {
     }
 }
 
+/// Fishing breaks stealth only when the cast is accepted; refused casts (no rod, cooldown) keep stealth intact.
+static void test_fishing_breaks_stealth(const char* path) {
+    std::printf("fishing breaks stealth on accepted cast and keeps it on refusal\n");
+    const auto enter_camouflage = [](Rig& rig, Player& p, int64_t& camo_guid) -> bool {
+        const abilities::Catalog* cat = rig.world->ability_catalog();
+        const abilities::AbilityDef* camo = cat ? cat->ability_named("Ranger_Camouflage") : nullptr;
+        if (!camo || camo->hits.empty()) return false;
+        camo_guid = camo->row.guid;
+        p.s->teach_ability(camo->row.guid);
+        p.send_reliable(trigger_bunch(p.s->bootstrap().setup().guids.ability, camo->row.guid, ++p.next_id));
+        rig.run(milliseconds(200));
+        const schema::RpcSchema* hrpc = class_named("UAoCAbilityComponent").rpc("RequestHitVerification_Server");
+        repl::HitRequest req;
+        req.ability_guid = camo->row.guid;
+        req.hit_guid = camo->hits[0].hit_guid;
+        req.targeting_guid = camo->targetings.empty() ? repl::kTargetingDefaultSelf : camo->targetings[0].guid;
+        req.components.push_back({p.s->bootstrap().setup().guids.pawn, std::nullopt, 0.0f});
+        req.actor_location = repl::quantize_vector(1, kCx, kCy, kCz);
+        const auto hp = hrpc ? repl::hit_request_params(*hrpc, req) : std::nullopt;
+        if (!hp) return false;
+        p.send_reliable(ability_rpc(p.s->bootstrap().setup().guids.ability, "RequestHitVerification_Server", *hp));
+        rig.run(milliseconds(600));
+        return p.s->bootstrap().stealthed();
+    };
+    {   // Refused fishing cast (no rod worn) must keep Ranger_Camouflage active
+        Rig rig;
+        if (!rig.open(path)) return;
+        svc::Character rec = record_of("bbec5c86eb101fe5f38c87f0fa22e7d1", "ranger", /*rod_durability=*/-1.0f);
+        rec.class_id = 1;
+        rec.class_name = "Ranger";
+        rec.archetype_id = 17746;
+        rec.level = 25;
+        Player& p = rig.add_player(rec);
+        rig.settle();
+        int64_t camo_guid = 0;
+        CHECK(enter_camouflage(rig, p, camo_guid), "Ranger enters Camouflage before attempting fishing");
+        const int32_t refused = p.cast();
+        rig.run(milliseconds(400));
+        CHECK(ended_with(*p.mirror, refused) && p.s->fishing_casts() == 0 && p.s->fishing_refused() == 1 && p.s->bootstrap().stealthed(),
+              "refused fishing cast (no rod) leaves Ranger_Camouflage intact");
+    }
+    {   // Accepted fishing cast drops stealth and starts Camouflage's cooldown; a subsequent refused cast on cooldown keeps stealth
+        Rig rig;
+        if (!rig.open(path)) return;
+        svc::Character rec = record_of("bbec5c86eb101fe5f38c87f0fa22e7d2", "ranger", /*rod_durability=*/150.0f);
+        rec.class_id = 1;
+        rec.class_name = "Ranger";
+        rec.archetype_id = 17746;
+        rec.level = 25;
+        Player& p = rig.add_player(rec);
+        rig.settle();
+        int64_t camo_guid = 0;
+        CHECK(enter_camouflage(rig, p, camo_guid), "Ranger with rod enters Camouflage");
+        p.cast();
+        rig.run(milliseconds(400));
+        const bool camo_cd = std::any_of(p.mirror->cooldowns_set.begin(), p.mirror->cooldowns_set.end(),
+                                         [&](const SeenCooldown& c) { return c.ability == camo_guid; });
+        CHECK(p.s->fishing_casts() == 1 && !p.s->bootstrap().stealthed() && camo_cd,
+              "accepted fishing cast drops Ranger_Camouflage and starts its cooldown");
+    }
+}
+
 int main() {
     spdlog::set_level(spdlog::level::info);
     auto sink = std::make_shared<spdlog::sinks::ostream_sink_mt>(g_log);
@@ -1188,6 +1251,7 @@ int main() {
     test_promotion_while_fishing(path);
     test_rod_wears_out(path);
     test_death_and_the_look(path);
+    test_fishing_breaks_stealth(path);
     std::printf("%d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

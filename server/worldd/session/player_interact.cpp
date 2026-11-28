@@ -129,7 +129,14 @@ void PlayerSession::on_interact(Connection& conn, const repl::ClientRpc& rpc, Cl
         if (const combat::Corpse* corpse = npc_world_->aftermath()->corpse_by_interactable(req->interactable.ObjectId)) return open_loot(conn, *corpse, *a, now);
     }
     // the Marketplace Manager: his window opens at the market of the node he stands in
-    if (a->kind == world::ActorKind::Npc && market::is_manager(a->npc)) return open_marketplace(conn, *a);
+    if (a->kind == world::ActorKind::Npc && market::is_manager(a->npc)) {
+        const uint64_t prev_manager = pb_.market_window.manager;
+        pb_.market_window.manager = 0;
+        open_marketplace(conn, *a);
+        if (pb_.market_window.manager == a->id) break_stealth_for_action(conn, now);
+        else pb_.market_window.manager = prev_manager;
+        return;
+    }
     // quests: an NPC with a conversation opens the talking window
     if (a->kind == world::ActorKind::Npc && (a->npc.dialogue_root != 0 || npc_offers_quests(*a))) {
         const auto opened = dialogue_opens_;
@@ -148,6 +155,7 @@ void PlayerSession::on_interact(Connection& conn, const repl::ClientRpc& rpc, Cl
                 return ignore("the shopkeeper is " + std::to_string(static_cast<int>(std::sqrt(dx * dx + dy * dy + dz * dz) / 100.0)) + " m away (a shop opens within 12 m)");
             }
             if (!room_for(1)) return;
+            break_stealth_for_action(conn, now);
             const vendor::TownShops* shops = world_->town_shops();
             vendor_actor_ = a->id;
             vendor_def_ = shop;
@@ -170,6 +178,7 @@ void PlayerSession::on_interact(Connection& conn, const repl::ClientRpc& rpc, Cl
     }
     if (!def) return ignore("the actor " + a->npc.name + " has nothing to offer yet");
     if (!room_for(1)) return;
+    break_stealth_for_action(conn, now);
     vendor_actor_ = a->id;
     vendor_def_ = def->guid;
     vendor_by_talk_ = false;

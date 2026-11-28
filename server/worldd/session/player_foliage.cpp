@@ -206,6 +206,7 @@ void PlayerSession::on_foliage_interact(Connection& conn, const repl::ClientRpc&
     if (!seconds) return refuse("no duration", why);
     const uint64_t me = static_cast<uint64_t>(pb_.setup().player_id);
     if (!f->store().lock(row, me)) return refuse("instance busy", "another player is cutting it");
+    break_stealth_for_action(conn, now);
 // ~ C Y B :: CoA ~
 
     foliage_ = FoliageRun{};

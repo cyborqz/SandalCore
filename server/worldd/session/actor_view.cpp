@@ -189,7 +189,7 @@ const repl::Actor& ActorView::view_of(const world::WorldActor& a, repl::Actor& s
     return scratch;
 }
 
-std::optional<repl::Emission> ActorView::build_open(const world::WorldActor& a, repl::ActorShadow& work, bool first, bool* private_form) {
+std::optional<repl::Emission> ActorView::build_open(const world::WorldActor& a, repl::ActorShadow& work, bool first, bool* private_form, Clock::time_point now) {
     bool failed = false;
     repl::Actor scratch;
     const repl::Actor* shown = &view_of(a, scratch);
@@ -197,6 +197,46 @@ std::optional<repl::Emission> ActorView::build_open(const world::WorldActor& a, 
         if (shown != &scratch) scratch = *shown;
         a.first_open_form(scratch);
         shown = &scratch;
+    }
+    if (a.kind == world::ActorKind::Player && !a.player.active_montages.empty() && now != Clock::time_point{}) {
+        bool any_adjust = false;
+        for (const world::PlayerInfo::ActiveMontageClock& mc : a.player.active_montages) {
+            if (mc.play_rate > 0.0f && std::chrono::duration<double>(now - mc.started).count() > 0.05) {
+                any_adjust = true;
+                break;
+            }
+        }
+        if (any_adjust) {
+            if (shown != &scratch) scratch = *shown;
+            repl::Subobject* ability = nullptr;
+            for (repl::Subobject& s : scratch.subobjects) {
+                if (s.obj.schema && std::string_view(s.obj.schema->name) == "UAoCAbilityComponent") {
+                    ability = &s;
+                    break;
+                }
+            }
+            repl::FastArrayState* arr = ability ? ability->obj.arrays.get(*ability->obj.schema, "ReplicatedActiveAbilities") : nullptr;
+            if (arr) {
+                for (const world::PlayerInfo::ActiveMontageClock& mc : a.player.active_montages) {
+                    const double elapsed = std::chrono::duration<double>(now - mc.started).count();
+                    if (elapsed <= 0.05 || mc.play_rate <= 0.0f) continue;
+                    const repl::FastArrayItem* item = arr->find(mc.element);
+                    if (!item) continue;
+                    const auto m_it = item->values.values.find(11);
+                    const auto* montage = m_it != item->values.values.end() ? m_it->second.get_if<protocol::emit::FIntrepidNetworkGUID>() : nullptr;
+                    if (!montage || !montage->is_valid()) continue;
+                    double pos = static_cast<double>(mc.base_position) + elapsed * static_cast<double>(mc.play_rate);
+                    const double cap = mc.cast_duration > 0.0f ? static_cast<double>(mc.cast_duration) : 60.0;
+                    if (pos > cap) pos = cap;
+                    if (!std::isfinite(pos) || pos < 0.0) continue;
+                    repl::ElementState es = item->values;
+                    es.values[13] = repl::Value::f32(static_cast<float>(pos));
+                    es.values[14] = repl::Value::boolean(true);
+                    arr->set_values(mc.element, std::move(es));
+                }
+            }
+            shown = &scratch;
+        }
     }
     if (private_form) *private_form = shown != &a.actor;
     const repl::Actor& actor = *shown;
@@ -238,7 +278,7 @@ bool ActorView::open(Connection& conn, const world::WorldActor& a, Entry& e, boo
         }
     }
     bool private_form = false;
-    auto em = build_open(a, work, first, &private_form);
+    auto em = build_open(a, work, first, &private_form, now);
     if (!em) {
         e.broken = true;
         ++stats_.broken;
@@ -471,7 +511,8 @@ void ActorView::on_removed(const world::WorldActor& a) {
 bool ActorView::for_this_player(const world::WorldActor& a) const {
     if (a.kind == world::ActorKind::Player) return a.owner != config_.player_id;   // another player's pawn; never this player's own   (#14 review: it said "and PlayerState")
     if (a.kind == world::ActorKind::Mount) return true;                            // a summoned mount is for every player who is near it (Social: riders on their mounts); getting on it is its owner's alone
-    return a.owner == 0 || a.owner == config_.player_id;                           // (another player's lingering zones are not for this connection)
+    if (a.kind == world::ActorKind::Effect) return true;                           // visible lingering zones (ground circles) are shown to nearby observers too
+    return a.owner == 0 || a.owner == config_.player_id;
 }
 
 void ActorView::log_player(const world::WorldActor& a, bool sees, const char* why) {

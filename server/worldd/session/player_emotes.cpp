@@ -30,6 +30,7 @@
 
 #include <spdlog/spdlog.h>
 
+#include <algorithm>
 #include <bit>
 #include <map>
 #include <optional>
@@ -146,12 +147,26 @@ bool same_f32(float a, float b) {
     return std::bit_cast<uint32_t>(a) == std::bit_cast<uint32_t>(b);
 }
 
+bool same_f64(double a, double b) {
+    return std::bit_cast<uint64_t>(a) == std::bit_cast<uint64_t>(b);
+}
+
+bool same_transforms(const std::vector<repl::Vec3d>& a, const std::vector<repl::Vec3d>& b) {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i) {
+        if (!same_f64(a[i].x, b[i].x) || !same_f64(a[i].y, b[i].y) || !same_f64(a[i].z, b[i].z)) return false;
+    }
+    return true;
+}
+
 /// Whether two items are shown to the other players alike: every mirrored field (bit-exact for floats so subtle changes are never missed).
 bool shown_alike(const bootstrap::ActiveAbilityItem& a, const bootstrap::ActiveAbilityItem& b) {
-    return a.ability_guid == b.ability_guid && a.server_instance_id == b.server_instance_id && same_f32(a.cast_duration, b.cast_duration) &&
-           a.montage_path == b.montage_path && a.montage_guid == b.montage_guid && a.montage_group == b.montage_group && same_f32(a.play_rate, b.play_rate) &&
-           same_f32(a.montage_position, b.montage_position) && a.may_jump_to_position == b.may_jump_to_position && a.branch_predicted == b.branch_predicted &&
-           a.animation_counter == b.animation_counter && a.mesh_yaw == b.mesh_yaw;
+    return a.ability_guid == b.ability_guid && a.server_instance_id == b.server_instance_id && a.targets_self == b.targets_self &&
+           a.target_objects == b.target_objects && a.target_actors == b.target_actors && same_transforms(a.target_transforms, b.target_transforms) &&
+           a.pvp_force == b.pvp_force && same_f32(a.cast_duration, b.cast_duration) && a.montage_path == b.montage_path &&
+           a.montage_guid == b.montage_guid && a.montage_group == b.montage_group && same_f32(a.play_rate, b.play_rate) &&
+           same_f32(a.montage_position, b.montage_position) && a.may_jump_to_position == b.may_jump_to_position &&
+           a.branch_predicted == b.branch_predicted && a.animation_counter == b.animation_counter && a.mesh_yaw == b.mesh_yaw;
 }
 
 /// The montage of an item with its export: uses explicit/known retail NetGUIDs first, falling back to a deterministic path-derived NetGUID for unrecorded asset paths so observers can resolve every montage.
@@ -221,15 +236,36 @@ bool ensure_shown_records(repl::Subobject& comp, const repl::Actor& owner_pawn, 
     return comp.obj.state.set(cls, "ReplicatedRecordsToLoad", repl::Value(std::move(records)));
 }
 
-/// An element of ReplicatedActiveAbilities as another player's client is shown it: all 17 handles of the item, leaving owner-only Targets/TargetTransforms empty and naming the shown pawn as Instigator.
-repl::ElementState shown_item_state(const bootstrap::ActiveAbilityItem& a, const protocol::emit::FIntrepidNetworkGUID& pawn, const protocol::emit::FIntrepidNetworkGUID& montage) {
+/// An element of ReplicatedActiveAbilities as another player's client is shown it: all 17 handles of the item, mirroring self/target 3-word GUIDs, target transforms, PvP force flag, and naming the shown pawn as Instigator.
+repl::ElementState shown_item_state(const bootstrap::ActiveAbilityItem& a, const protocol::emit::FIntrepidNetworkGUID& pawn,
+                                    const protocol::emit::FIntrepidNetworkGUID& self_cylinder, const protocol::emit::FIntrepidNetworkGUID& montage) {
     repl::ElementState es;
     auto& v = es.values;
     v[1] = repl::Value::i64(a.ability_guid);
     v[2] = repl::Value::i64(a.server_instance_id);
-    v[3] = repl::Value(repl::ArrayValue{});   // Targets: empty
-    v[4] = repl::Value(repl::ArrayValue{});   // TargetTransforms: empty
-    v[5] = repl::Value::boolean(false);       // bPvpForceFlag
+    repl::ArrayValue targets;
+    if (a.targets_self && self_cylinder.is_valid()) {
+        repl::ElementState t;
+        t.values[1] = repl::Value(self_cylinder);
+        targets.elements.push_back(std::move(t));
+    }
+    for (const protocol::emit::FIntrepidNetworkGUID& g : a.target_objects) {
+        if (!g.is_valid()) continue;
+        repl::ElementState t;
+        t.values[1] = repl::Value(g);
+        targets.elements.push_back(std::move(t));
+    }
+    v[3] = repl::Value(std::move(targets));
+    repl::ArrayValue transforms;
+    for (const repl::Vec3d& p : a.target_transforms) {
+        repl::ElementState tt;
+        tt.values[1] = repl::Value(repl::Quat{0.0, 0.0, 0.0});
+        tt.values[2] = repl::Value(p);
+        tt.values[3] = repl::Value(repl::Vec3d{1.0, 1.0, 1.0});
+        transforms.elements.push_back(std::move(tt));
+    }
+    v[4] = repl::Value(std::move(transforms));
+    v[5] = repl::Value::boolean(a.pvp_force); // bPvpForceFlag
     v[6] = repl::Value::i64(0);               // ReplicatedProgressInfo.NumDisruptiveHits
     v[7] = repl::Value::f32(0);               // .TotalDisruptionSeconds
     v[8] = repl::Value::f32(a.cast_duration); // .CastDuration
@@ -273,7 +309,6 @@ void PlayerSession::note_shown_abilities(const bootstrap::AbilityChange& change)
 
 void PlayerSession::run_shown_abilities(Connection& conn, Clock::time_point now) {
     (void)conn;
-    (void)now;
     if (!shown_abilities_dirty_ || !registry_ || world_pawn_ == 0) return;   // (before the pawn the others are shown is in the world, the items wait here)
     shown_abilities_dirty_ = false;
     std::vector<int64_t> gone, changed, fresh;   // the instances to take off the shown pawn, to change on it, and to put on it
@@ -302,15 +337,37 @@ void PlayerSession::run_shown_abilities(Connection& conn, Clock::time_point now)
             failed = true;
         }
         const protocol::emit::FIntrepidNetworkGUID pawn = actor.actor.guid;
+        const protocol::emit::FIntrepidNetworkGUID self_cylinder = pb_.setup().guids.collision_cylinder;
         const auto guid_of = [](const bootstrap::ActiveAbilityItem& item) {
             const auto montage = montage_of(item);
             return montage ? montage->guid : protocol::emit::FIntrepidNetworkGUID{};
+        };
+        const auto erase_clock = [&](int32_t element) {
+            auto& clocks = actor.player.active_montages;
+            clocks.erase(std::remove_if(clocks.begin(), clocks.end(), [element](const world::PlayerInfo::ActiveMontageClock& c) { return c.element == element; }), clocks.end());
+        };
+        const auto set_clock = [&](int32_t element, const bootstrap::ActiveAbilityItem& item) {
+            if (!montage_of(item)) {
+                erase_clock(element);
+                return;
+            }
+            for (world::PlayerInfo::ActiveMontageClock& c : actor.player.active_montages) {
+                if (c.element == element) {
+                    c.base_position = item.montage_position;
+                    c.play_rate = item.play_rate;
+                    c.cast_duration = item.cast_duration;
+                    c.started = now;
+                    return;
+                }
+            }
+            actor.player.active_montages.push_back({element, item.montage_position, item.play_rate, item.cast_duration, now});
         };
         // Prune previously retired (Montage == 0) elements right as a new ability starts; elements retired on this tick are appended below so a same-tick stop is never collapsed into a delete.
         if (!fresh.empty() && !shown_abilities_retired_.empty()) {
             for (const int32_t element : shown_abilities_retired_) {
                 array->remove(element);
                 array->mark_array_dirty();
+                erase_clock(element);
             }
             shown_abilities_retired_.clear();
         }
@@ -319,6 +376,7 @@ void PlayerSession::run_shown_abilities(Connection& conn, Clock::time_point now)
             if (!montage_of(shown.item).has_value()) {
                 array->remove(shown.element);
                 array->mark_array_dirty();   // (a removal moves the array's key by two, as the owner's pawn does)
+                erase_clock(shown.element);
                 shown_abilities_seen_.erase(instance);
                 continue;
             }
@@ -337,6 +395,7 @@ void PlayerSession::run_shown_abilities(Connection& conn, Clock::time_point now)
                 }
                 array->remove(shown.element);
                 array->mark_array_dirty();
+                erase_clock(shown.element);
                 shown_abilities_seen_.erase(instance);
             } else {
                 // Stop a still-playing ability on observers with an in-place Montage=0 change and incremented AnimationCounter, then keep its element retired until a later tick adds a fresh ability.
@@ -344,8 +403,13 @@ void PlayerSession::run_shown_abilities(Connection& conn, Clock::time_point now)
                 cleared.montage_path.clear();
                 cleared.montage_guid = 0;
                 cleared.branch_predicted = false;
+                cleared.targets_self = false;
+                cleared.target_objects.clear();
+                cleared.target_actors.clear();
+                cleared.target_transforms.clear();
                 cleared.animation_counter = shown.item.animation_counter + 1;
-                if (array->change(shown.element, shown_item_state(cleared, pawn, protocol::emit::FIntrepidNetworkGUID{}))) {
+                if (array->change(shown.element, shown_item_state(cleared, pawn, self_cylinder, protocol::emit::FIntrepidNetworkGUID{}))) {
+                    erase_clock(shown.element);
                     shown_abilities_retired_.push_back(shown.element);
                     shown_abilities_seen_.erase(instance);
                 } else {
@@ -359,21 +423,49 @@ void PlayerSession::run_shown_abilities(Connection& conn, Clock::time_point now)
             if (montage_of(shown.item).has_value() && !montage_of(item).has_value() && item.animation_counter == shown.item.animation_counter) {
                 item.animation_counter = shown.item.animation_counter + 1;
             }
-            if (array->change(shown.element, shown_item_state(item, pawn, guid_of(item)))) shown.item = item;
-            else failed = true;
+            const bootstrap::ActiveAbilityItem prev = shown.item;
+            if (array->change(shown.element, shown_item_state(item, pawn, self_cylinder, guid_of(item)))) {
+                shown.item = item;
+                if (!montage_of(item)) {
+                    erase_clock(shown.element);
+                } else if (prev.montage_path != item.montage_path || prev.montage_guid != item.montage_guid ||
+                           !same_f32(prev.montage_position, item.montage_position) || !same_f32(prev.play_rate, item.play_rate) ||
+                           prev.animation_counter != item.animation_counter) {
+                    set_clock(shown.element, item);
+                }
+            } else {
+                failed = true;
+            }
         }
         for (const int64_t instance : fresh) {
             const bootstrap::ActiveAbilityItem& item = shown_abilities_.at(instance);
-            const auto element = array->add(shown_item_state(item, pawn, guid_of(item)));
-            if (element) shown_abilities_seen_[instance] = ShownAbility{*element, item};
-            else failed = true;
+            const auto element = array->add(shown_item_state(item, pawn, self_cylinder, guid_of(item)));
+            if (element) {
+                shown_abilities_seen_[instance] = ShownAbility{*element, item};
+                set_clock(*element, item);
+            } else {
+                failed = true;
+            }
         }
-        // The montages' exports ride with the AbilityComponent's block until each connection has acknowledged them: one deduplicated chain per live montage.
+        // The active montages' and target cylinders' exports ride with the AbilityComponent's block until each connection has acknowledged them.
+        // Items whose montage has been cleared carry no exports so retired items never retain stale target or montage exports.
         actor.ability_exports.clear();
-        std::set<uint64_t> named;
+        std::set<uint64_t> named_montages;
+        std::set<uint64_t> named_targets;
         for (const auto& [instance, shown] : shown_abilities_seen_) {
             const auto montage = montage_of(shown.item);
-            if (montage && named.insert(montage->guid.ObjectId).second) actor.ability_exports.push_back(montage->chain);
+            if (!montage) continue;
+            if (named_montages.insert(montage->guid.ObjectId).second) actor.ability_exports.push_back(montage->chain);
+            if (shown.item.targets_self && pawn.is_valid() && self_cylinder.is_valid() && named_targets.insert(self_cylinder.ObjectId).second) {
+                actor.ability_exports.push_back(bootstrap::PlayerBootstrap::npc_component_export(pawn, self_cylinder));
+            }
+            for (size_t i = 0; i < shown.item.target_objects.size() && i < shown.item.target_actors.size(); ++i) {
+                const auto& t_actor = shown.item.target_actors[i];
+                const auto& t_comp = shown.item.target_objects[i];
+                if (t_actor.is_valid() && t_comp.is_valid() && named_targets.insert(t_comp.ObjectId).second) {
+                    actor.ability_exports.push_back(bootstrap::PlayerBootstrap::npc_component_export(t_actor, t_comp));
+                }
+            }
         }
     });
     if (!done || failed) {

@@ -1382,6 +1382,36 @@ static void test_levels() {
     CHECK(q.s->professions().level(id::kHerbalism) == 10 && q.s->professions().xp(id::kHerbalism) >= held && q.s->professions().xp(id::kHerbalism) <= 49999, "a Novice at level 10 stays at level 10; the XP is held below the Apprentice's first level");
 }
 
+static void test_stealth_breaks_on_gather_start() {
+    std::printf("gather start breaks active stealth on accepted harvest; refused gather keeps stealth\n");
+    Rig rig;
+    if (!rig.open(g_path)) return;
+    const uint64_t near_node = rig.add_node(id::kDaffodil, 0, 150, 61);
+    const uint64_t far_node = rig.add_node(id::kDaffodil, 0, 1800, 62);
+    svc::Character rc = record_of("0000000000000000000000000000aa01", "stealthed_gatherer");
+    rc.class_id = 1;
+    rc.class_name = "Ranger";
+    rc.archetype_id = 17746;
+    rc.level = 25;
+    Player& p = rig.add_player(std::move(rc));
+    play(p);
+    constexpr int64_t kCamoEffect = 6064630841868877827ll;
+    CHECK(p.s->ability_pipeline() && p.s->ability_pipeline()->grant_effect(kCamoEffect, p.s->ability_pipeline()->now()),
+          "granted Ranger_Camouflage effect");
+    rig.run(milliseconds(200));
+    CHECK(p.s->bootstrap().stealthed(), "player is stealthed before gather");
+
+    // Refused gather (out of range) must NOT break stealth
+    p.send_now(interact(rig.component_of(far_node)), p.pawn_ch);
+    rig.run(milliseconds(200));
+    CHECK(p.s->bootstrap().stealthed() && p.s->harvests_started() == 0, "out-of-range refused gather keeps stealth active");
+
+    // Accepted gather start MUST immediately break stealth on owner and observer pawn
+    p.send_now(interact(rig.component_of(near_node)), p.pawn_ch);
+    rig.run(milliseconds(200));
+    CHECK(p.s->harvests_started() == 1 && !p.s->bootstrap().stealthed(), "accepted gather start breaks stealth");
+}
+
 #include "gather_session_registered.inc"
 
 int main() {
@@ -1414,6 +1444,7 @@ int main() {
     test_backpack_full_blocks_nothing();
     test_relog_keeps_the_resource_bag();
     test_levels();
+    test_stealth_breaks_on_gather_start();
     g_fail += aoc_tests::run();
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;

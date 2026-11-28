@@ -451,7 +451,8 @@ void PlayerSession::flush_abilities(Connection& conn) {
         for (size_t i = 0; i < n; ++i) batch.push_back(pending_confirms_[i]);
         const GoodPosition at = checker_.good();
         const bootstrap::PlayerBootstrap::Checkpoint checkpoint = pb_.checkpoint();
-        std::optional<bootstrap::Send> send_it = pb_.hit_confirmations(batch, repl::Vec3d{at.x, at.y, at.z});
+        std::vector<bootstrap::PlayerBootstrap::BuiltHitConfirm> built;
+        std::optional<bootstrap::Send> send_it = pb_.hit_confirmations(batch, repl::Vec3d{at.x, at.y, at.z}, &built);
         if (!send_it) {
             spdlog::warn("[session] {}: {} hit confirmation(s) do not build: dropped", name(), n);
             pending_confirms_.erase(pending_confirms_.begin(), pending_confirms_.begin() + static_cast<std::ptrdiff_t>(n));
@@ -460,6 +461,16 @@ void PlayerSession::flush_abilities(Connection& conn) {
         switch (send(conn, *send_it)) {
             case Outcome::Sent:
                 confirms_sent_ += n;
+                for (bootstrap::PlayerBootstrap::BuiltHitConfirm& b : built) {
+                    if (!b.by_self) continue;
+                    if (pending_shown_hit_confirms_.size() >= world::PlayerInfo::kMaxHitConfirms) {
+                        pending_shown_hit_confirms_.erase(pending_shown_hit_confirms_.begin());
+                    }
+                    world::PlayerInfo::HitConfirmNote note;
+                    note.hit = std::move(b.hit);
+                    note.target_exports = std::move(b.target_exports);
+                    pending_shown_hit_confirms_.push_back(std::move(note));
+                }
                 pending_confirms_.erase(pending_confirms_.begin(), pending_confirms_.begin() + static_cast<std::ptrdiff_t>(n));
                 break;
             case Outcome::Wait:
@@ -534,6 +545,7 @@ void PlayerSession::on_ability_trigger(Connection& conn, const repl::ClientRpc& 
         info.target_actors = actors_of(t->targets, t->inline_targets);
         if (trigger_place) info.place = AimPlace{trigger_place->x, trigger_place->y, trigger_place->z};
         info.item = t->item_slot != -1;
+        info.pvp_force = t->pvp_force;
     } else if (const auto prefix = repl::read_trigger_prefix(bunch.data.data(), bunch.data.size(), rpc.call.param_pos,
                                                              rpc.call.param_pos + rpc.call.param_bits)) {
         // The call does not read whole, but its first two parameters do: that is enough to refuse what worldd does not run.

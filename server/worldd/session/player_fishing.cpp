@@ -124,6 +124,7 @@ bool PlayerSession::fishing_takes_trigger(Connection& conn, int64_t ability, int
     fishing_.emplace(std::move(fresh));
     fishing_cooldown_until_ = sec + world_fishing->config().timing.cooldown;
     ++fishing_casts_;
+    break_stealth_for_action(conn, now);
     const std::string rod_name = tool.tool ? tool.tool->item_name : std::string("?");
     if (landing.lands) {
         spdlog::log(level_for(fishing_logged_, 24), "[fishing] {}: casts the line with {}: it comes down {:.0f} cm away on {} ({}, {}), a channel of {:.2f} s (base {:.2f} s)", name(), rod_name,

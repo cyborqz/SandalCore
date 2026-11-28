@@ -200,6 +200,27 @@ struct PlayerInfo {
     uint64_t level_up_serial = 0;
     int64_t  level_up_category = 0;   // BroadcastPlayLevelUpEffects' Category (the LevelingTypeDef) and its InLevel
     int      level_up_level = 0;
+
+    /// Timing of active ability montages currently playing on this observer pawn, used by ActorView::build_open
+    /// to advance MontagePosition on initial opens for late-joining observers without per-tick updates.
+    struct ActiveMontageClock {
+        int32_t                               element = 0;
+        float                                 base_position = 0.0f;
+        float                                 play_rate = 1.0f;
+        float                                 cast_duration = 0.0f;
+        std::chrono::steady_clock::time_point started{};
+    };
+    std::vector<ActiveMontageClock> active_montages;
+
+    /// Recent confirmed hits instigated by this player for observer ClientHitConfirmations fan-out.
+    static constexpr size_t kMaxHitConfirms = 32;
+    struct HitConfirmNote {
+        uint64_t          serial = 0;
+        repl::HitInstance hit;
+        std::vector<std::pair<protocol::emit::FIntrepidNetworkGUID, protocol::emit::FIntrepidNetworkGUID>> target_exports;
+    };
+    uint64_t                    hit_confirm_serial = 0;
+    std::vector<HitConfirmNote> hit_confirms;
 };
 
 struct WorldActor {
@@ -296,6 +317,10 @@ public:
         check_not_frozen("note_level_up");
         ++level_up_serial_;
     }
+    /// How many hit-confirmation batches players' pawns have published for observer multicast fan-out.
+    uint64_t hit_confirm_serial() const { return hit_confirm_serial_; }
+    /// Appends confirmed hits instigated by the player pawn `id` into its bounded observer ring without bumping actor version counters.
+    bool record_hit_confirms(uint64_t id, std::vector<PlayerInfo::HitConfirmNote> notes);
     /// How many Player actors have come in or gone (a session reads the players' announcements when this moves too: a player that joined has to be watched for its next level-up, also in
     /// a tick in which another player left, where the number of players stays).
     uint64_t player_epoch() const { return player_epoch_; }
@@ -380,6 +405,7 @@ private:
     bool                                          frozen_ = false;
     double                                        clock_ = 0;
     uint64_t                                      level_up_serial_ = 0;   // every level-up counted by note_level_up
+    uint64_t                                      hit_confirm_serial_ = 0; // every hit-confirmation batch published for observers
     uint64_t                                      player_epoch_ = 0;      // every Player actor that came in or went (player_epoch)
     std::vector<uint64_t>                         player_ids_;            // the Player actors held, in the order they came in (for_each_player)
 };

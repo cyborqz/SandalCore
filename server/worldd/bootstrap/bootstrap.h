@@ -909,11 +909,21 @@ public:
     /// Reliable, on the pawn's channel; the client shows the combat-log line and no floating text.  nullopt when the call does not build.
     std::optional<Send> effect_refused(int64_t effect_guid, const emit::FIntrepidNetworkGUID& target, bool immune);
 
+    /// One confirmed hit produced by hit_confirmations(), for forwarding to nearby observers via unreliable ClientHitConfirmations.
+    struct BuiltHitConfirm {
+        repl::HitInstance                                                              hit;
+        std::vector<std::pair<emit::FIntrepidNetworkGUID, emit::FIntrepidNetworkGUID>> target_exports;
+        bool                                                                           by_self = false;
+    };
     /// Plan D2, stage 2: ClientHitConfirmationsReliable on the PlayerController: the hits of `confirms`, each one on the pawn (HitComp, Instigator
     /// and, for an ability's or an effect's hit, Source are its guid) with the stat mods the client draws its floating numbers from. `at` is the
     /// impact location (the pawn's position, cm). The InstGuid of each hit is the bootstrap's own counter. nullopt for an empty list or a call that
-    /// does not build.
-    std::optional<Send> hit_confirmations(const std::vector<HitConfirm>& confirms, const repl::Vec3d& at);
+    /// does not build. When `out_built` is given, appends each built hit instance (matching the exact InstGuid and target data sent to the owner).
+    std::optional<Send> hit_confirmations(const std::vector<HitConfirm>& confirms, const repl::Vec3d& at, std::vector<BuiltHitConfirm>* out_built = nullptr);
+    /// Unreliable ClientHitConfirmations on the PlayerController (field 170) for nearby observers of other players' confirmed hits.
+    /// Exports any unacknowledged target CollisionCylinders via this connection's PC export acks, skipping this player's own pawn.
+    std::optional<Send> observer_hit_confirmations(const repl::HitConfirmations& hits,
+                                                   std::span<const std::pair<emit::FIntrepidNetworkGUID, emit::FIntrepidNetworkGUID>> target_exports) const;
     /// E1 stage 3 fix 2: the export chain of another actor's collision cylinder (`component`, owned by `actor`): what the ability update and the hit
     /// confirmations carry so the client can resolve the Targets and HitComps that name an NPC's cylinder [R: retail's "CollisionCylinder" export, flags 7,
     /// checksum 0xb876932f, the NPC actor as the outer].
@@ -970,6 +980,10 @@ public:
     /// ... the death bit (CombatInfo.bIsDead): the pawn the other players are shown says whether this player is dead, as his own pawn does.  Social, seeing
     /// other players: their death (the update that carries Health and Mana 0 carries the bit too).
     bool set_observer_dead(repl::Actor& shown, bool dead);
+    /// Whether the owner's pawn currently carries an active stealth effect (StealthInfo.bInStealth).
+    bool stealthed() const { return !stealth_keys_.empty(); }
+    /// Sets StealthInfo.bInStealth on the observer pawn so nearby players hide/reveal the stealthed character.
+    bool set_observer_stealth(repl::Actor& shown, bool in_stealth);
     /// The five stance bits the pawn the other players are shown carries, as the player's own pawn says them: CombatInfo.bIsTargeting, bInCombat, bPvPForceFlag,
     /// InPvpSuppressionArea and bInPVPCombat.  Social, seeing other players: their combat stances (one update carries them with whatever else moved in the tick).
     struct ObserverStance {

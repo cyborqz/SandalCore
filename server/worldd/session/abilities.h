@@ -142,6 +142,8 @@ struct TriggerInfo {
     std::optional<AimPlace> place;
     /// The server starts the ability itself (an emote word): the client began no instance of it, so a refusal sends it no ClientEndAbility.
     bool by_server = false;
+    /// Whether the trigger carried bPvpForceFlag.
+    bool pvp_force = false;
 };
 
 class AbilityRuntime {

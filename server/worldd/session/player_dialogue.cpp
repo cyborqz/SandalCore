@@ -187,6 +187,7 @@ bool PlayerSession::open_dialogue(Connection& conn, const world::WorldActor& npc
     if (r.outcome != dialogue::Outcome::Changed) {
         if (r.silent) {   // quests: a placeholder with nothing to show whose entering did its work: the click is answered, no window opens
             spdlog::log(level_for(dialogue_logged_), "[session] {}: talks to {}: {}", name(), npc.npc.name, r.why);
+            break_stealth_for_action(conn, now);
             run_talk_actions(conn, r, npc, now);
             return true;
         }
@@ -195,6 +196,7 @@ bool PlayerSession::open_dialogue(Connection& conn, const world::WorldActor& npc
         return false;
     }
     ++dialogue_opens_;
+    break_stealth_for_action(conn, now);
     const dialogue::Talk::State& s = talk_.state();
     spdlog::log(level_for(dialogue_logged_), "[session] {}: talks to {} (node {}, {} line(s) shown)", name(), npc.npc.name, s.shown_node, s.lines.size());
     run_talk_actions(conn, r, npc, now);   // quests: what entering the greeting's nodes does

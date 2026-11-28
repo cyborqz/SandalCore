@@ -71,6 +71,7 @@ void PlayerSession::on_station_interact(Connection& conn, const world::WorldActo
         return ignore("the station is " + std::to_string(static_cast<int>(distance / 100.0)) + " m away (a window opens within " + std::to_string(static_cast<int>(crafting::kStationRangeCm / 100.0)) + " m)");
     }
     if (!room_for(1)) return;
+    break_stealth_for_action(conn, now);
     const protocol::repl::StationTax tax = crafting::station_tax(a.station.tax_tag);
     const FIntrepidNetworkGUID guid = a.actor.guid;
     ++station_opens_;

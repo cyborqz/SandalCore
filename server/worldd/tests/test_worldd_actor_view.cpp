@@ -78,6 +78,7 @@ struct Seen {
     bool     open, close, reliable;
     uint32_t reason;
     size_t   bits;
+    std::vector<uint8_t> data;
 };
 
 struct Pair {
@@ -97,7 +98,7 @@ struct Pair {
             bytes += p.size();
             for (auto& b : cl.receive(p, t)) {
                 if (b.channel == 0) continue;
-                seen.push_back({b.channel, b.open, b.close, b.reliable, b.close_reason, b.bits});
+                seen.push_back({b.channel, b.open, b.close, b.reliable, b.close_reason, b.bits, b.data});
             }
         }
         t += dt;
@@ -575,8 +576,8 @@ static void test_view_cap_and_exports() {
 }
 
 static void test_view_owner_and_component_index() {
-    std::printf("the view: a player's own actors; the registry's component index\n");
-    // an effect owned by player 7 is for player 7's connection only, and its open carries the export the actor names (the pawn's mesh)
+    std::printf("the view: a player's own actors, visible lingering zones, and the registry's component index\n");
+    // a visible lingering zone (ActorKind::Effect) is shown to both its owner and nearby observers, while an owner-scoped NPC stays private to its owner
     for (const uint64_t player : {7ull, 8ull}) {
         world::ActorRegistry reg;
         Pair p;
@@ -589,14 +590,17 @@ static void test_view_owner_and_component_index() {
         fx.owner = 7;
         fx.open_exports.push_back({link(0xC001, "CharacterMesh0", false, 0x77aa)});
         reg.add(std::move(fx));
+        world::WorldActor priv = make_npc(3010, 5000, 0, "Wolf");
+        priv.owner = 7;
+        reg.add(std::move(priv));
         run(v, p, 0, 0, 2);
         const auto s = take(p);
         if (player == 7) {
-            CHECK(v.state_of(3000) == world::ClientState::Awake && !s.empty() && s[0].open, "player 7's effect is opened for player 7");
-// C-Y-B x CoA
-
+            CHECK(v.state_of(3000) == world::ClientState::Awake && v.state_of(3010) == world::ClientState::Awake && !s.empty(),
+                  "player 7 sees its own lingering zone and owner-scoped actor");
         } else {
-            CHECK(v.state_of(3000) == world::ClientState::None && s.empty() && v.tracked() == 0, "...and never sent to player 8");
+            CHECK(v.state_of(3000) == world::ClientState::Awake && v.state_of(3010) == world::ClientState::None && v.tracked() == 1,
+                  "player 8 sees player 7's visible lingering zone but not player 7's private actor");
         }
     }
     // the export is in the chain: a chain with the mesh export has an export bunch more than the same actor without

@@ -76,6 +76,7 @@ void PlayerSession::sync_presence(Clock::time_point now) {
             return;
         }
         world_pawn_ = pid;
+        shown_stealthed_ = pb_.stealthed();
         presence_at_ = g;
         presence_moving_ = false;
         presence_moved_at_ = now;

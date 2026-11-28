@@ -1223,7 +1223,7 @@ bool AbilityPipeline::remove_effect(int64_t effect_guid, double now) {
     return true;
 }
 
-bool AbilityPipeline::end_effect(int64_t effect_guid, double now) {
+bool AbilityPipeline::end_effect(int64_t effect_guid, double now, const char* note) {
     advance(now);
     AbilityChange c;
     std::vector<EffectInst> ended;   // the instances that are gone altogether: their End hits fire (Camouflage's 60 s cooldown after the damage that ended it)
@@ -1239,7 +1239,7 @@ bool AbilityPipeline::end_effect(int64_t effect_guid, double now) {
     sync_engine_effects();
     for (const EffectInst& gone : ended) run_effect_hits(c, gone, kEndPhases, 1, now_);
     recompute(c);
-    emit({std::move(c), std::nullopt, now_, "damage took the stealth off"});
+    emit({std::move(c), std::nullopt, now_, note ? note : "an effect ended"});
     return true;
 }
 
@@ -1247,13 +1247,22 @@ void AbilityPipeline::break_stealth_on_damage(double damage, double now) {
     // the game's Incoming reaction of Camouflage ends it on any damage at all; Rogue_Stealth's fragile definition ends it once the damage taken since it was
     // put on passes 5 % of MaxHealth (the text's "damage taken exceeds 5 % of your max health while the effect is active").  The effect ends as it does when
     // an action ends it: its End hit runs (Camouflage's 60 s cooldown).
-    if (stacks_of(bootstrap::kEffectRangerCamouflage) > 0) end_effect(bootstrap::kEffectRangerCamouflage, now);
+    if (stacks_of(bootstrap::kEffectRangerCamouflage) > 0) end_effect(bootstrap::kEffectRangerCamouflage, now, "damage took the stealth off");
     if (stacks_of(bootstrap::kEffectRogueStealth) > 0) {
         stealth_damage_ += damage;
         const double max = stat_now(content::kGuidMaxHealth);
-        if (max > 0 && stealth_damage_ > max * 0.05) end_effect(bootstrap::kEffectRogueStealth, now);
+        if (max > 0 && stealth_damage_ > max * 0.05) end_effect(bootstrap::kEffectRogueStealth, now, "damage took the stealth off");
     }
     if (stacks_of(bootstrap::kEffectRogueStealth) == 0) stealth_damage_ = 0;
+}
+
+bool AbilityPipeline::break_stealth_on_action(double now) {
+    bool any = false;
+    if (stacks_of(bootstrap::kEffectRangerCamouflage) > 0) any = end_effect(bootstrap::kEffectRangerCamouflage, now, "an action took the stealth off") || any;
+    if (stacks_of(bootstrap::kEffectRogueStealth) > 0) any = end_effect(bootstrap::kEffectRogueStealth, now, "an action took the stealth off") || any;
+    if (stacks_of(bootstrap::kEffectSummonerPhaseOut) > 0) any = end_effect(bootstrap::kEffectSummonerPhaseOut, now, "an action took the stealth off") || any;
+    if (stacks_of(bootstrap::kEffectRogueStealth) == 0) stealth_damage_ = 0;
+    return any;
 }
 
 void AbilityPipeline::set_moving(bool moving) {
@@ -1784,7 +1793,10 @@ double AbilityPipeline::take_damage(double amount, double now) {
     recompute(c);
     const double through = before - stat_now(content::kGuidHealth);
     emit({std::move(c), std::nullopt, now_, "damage reaches the character"});
-    if (amount > 0) stand_up_uses(now_);   // (damage that comes to the session directly is neither a reaction's nor an effect's: the meal's and the drink's rule names it)
+    if (amount > 0) {
+        stand_up_uses(now_);   // (damage that comes to the session directly is neither a reaction's nor an effect's: the meal's and the drink's rule names it)
+        break_stealth_on_damage(amount, now_);
+    }
     return through;
 }
 
@@ -2661,6 +2673,25 @@ void AbilityPipeline::set_dead(bool dead) {
                 zones_.erase(zones_.begin() + static_cast<std::ptrdiff_t>(i));
             } else if (zones_[i].state == Zone::State::Open) {
                 end_zone(zones_[i].id, now_, false, "a zone ends with its caster");
+            }
+        }
+        // stealth effects never persist through death: clear them on the death tick so owner and observer pawns drop bInStealth immediately
+        {
+            AbilityChange sc;
+            bool stealth_gone = false;
+            for (size_t i = 0; i < effects_.size();) {
+                if (bootstrap::applies_stealth(effects_[i].def->row.guid)) {
+                    remove_instance(sc, i);
+                    stealth_gone = true;
+                } else {
+                    ++i;
+                }
+            }
+            stealth_damage_ = 0;
+            if (stealth_gone) {
+                sync_engine_effects();
+                recompute(sc);
+                emit({std::move(sc), std::nullopt, now_, "stealth ends with death"});
             }
         }
     }
@@ -4272,6 +4303,7 @@ Refusal AbilityPipeline::trigger(int64_t ability, int32_t client_id, double now,
     cast.self_reachable = (row.applicable_targets & kFriendly) != 0;
     cast.target_actors = target_actors;
     cast.place = info.place;
+    cast.pvp_force = info.pvp_force;
     cast.loop = loop;
     cast.toggle_off = (loop && stacks_of(loop_effect) > 0) || (is_toggle && !own_effects.empty() && stacks_of(own_effects[0]->row.guid) > 0);   // on: this press ends it
     if (!cast.toggle_off) {
@@ -4748,11 +4780,17 @@ void AbilityPipeline::step_item(Cast& cast, double t) {
     while (instances_.size() > 32) instances_.pop_front();
     item.branch_predicted = !cast.by_server;   // [R: the retail server's item for an emote says bBranchPredictedOnAutonomous 0; an ability the client triggered says 1]
     item.targets_self = cast.target;
+    item.pvp_force = cast.pvp_force;
     if (combat_) {
         for (const uint64_t id : cast.target_actors) {
             item.target_objects.push_back(combat_->hit_component_of(id));
             item.target_actors.push_back(combat_->guid_of(id));
+            const combat::TargetInfo ti = combat_->inspect(id);
+            if (ti.exists) item.target_transforms.push_back(protocol::repl::Vec3d{ti.position.x, ti.position.y, ti.position.z});
         }
+    }
+    if (item.target_transforms.empty() && cast.place) {
+        item.target_transforms.push_back(protocol::repl::Vec3d{cast.place->x, cast.place->y, cast.place->z});
     }
     for (const content::MontageRow& m : def.montages) {
         if (m.anim_index != cast.animation_index) continue;

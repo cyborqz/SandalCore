@@ -2950,10 +2950,12 @@ const repl::Actor* PlayerBootstrap::lingering_actor(uint64_t actor_id) const {
     return it == effect_actors_.end() ? nullptr : &it->second.actor;
 }
 
-std::optional<Send> PlayerBootstrap::hit_confirmations(const std::vector<HitConfirm>& confirms, const repl::Vec3d& at) {
+std::optional<Send> PlayerBootstrap::hit_confirmations(const std::vector<HitConfirm>& confirms, const repl::Vec3d& at, std::vector<BuiltHitConfirm>* out_built) {
     if (!ok_ || !second_state_added_ || confirms.empty()) return std::nullopt;
     const SessionGuids& g = setup_.guids;
     repl::HitConfirmations out;
+    std::vector<BuiltHitConfirm> built;
+    if (out_built) built.reserve(confirms.size());
     // E1 stage 3 fix 2: the targets' collision cylinders, exported with the call unless the client acknowledged them (the client draws the impact, the hit
     // reaction and the floating number on the actor the HitComp resolves to: an unresolved one draws nothing)
     std::vector<repl::ExportChain> exports;
@@ -2967,6 +2969,7 @@ std::optional<Send> PlayerBootstrap::hit_confirmations(const std::vector<HitConf
         h.instigator = c.instigator ? *c.instigator : g.pawn;
         if (c.source) h.source = *c.source;   // E1 stage 3 fix 3: the target a projectile landed on, for the hit that fires one from there
         else if (c.source_is_actor) h.source = c.instigator ? *c.instigator : g.pawn;
+        std::vector<std::pair<FIntrepidNetworkGUID, FIntrepidNetworkGUID>> hit_exports;
         if (!c.targets.empty()) {
             for (const HitTargetOut& o : c.targets) {
                 repl::HitTarget t;
@@ -2976,8 +2979,9 @@ std::optional<Send> PlayerBootstrap::hit_confirmations(const std::vector<HitConf
                 for (const HitStatModOut& m : o.mods) t.stat_mods.push_back({m.stat_mod_guid, m.value, m.effective});
                 t.flags = o.flags;
                 h.targets.push_back(std::move(t));
-                if (o.cylinder.is_valid() && o.component.is_valid() && !(o.component == g.pawn) && exported.insert(o.cylinder.ObjectId).second) {
-                    exports.push_back(npc_component_export(o.component, o.cylinder));
+                if (o.cylinder.is_valid() && o.component.is_valid() && !(o.component == g.pawn)) {
+                    if (out_built) hit_exports.emplace_back(o.component, o.cylinder);
+                    if (exported.insert(o.cylinder.ObjectId).second) exports.push_back(npc_component_export(o.component, o.cylinder));
                 }
             }
         } else if (!c.no_target) {
@@ -2990,10 +2994,33 @@ std::optional<Send> PlayerBootstrap::hit_confirmations(const std::vector<HitConf
         }
         h.predicted_on_autonomous = c.predicted_autonomous;
         h.predicted_on_simulated = c.predicted_simulated;
+        if (out_built) {
+            const bool by_self = !c.instigator || *c.instigator == g.pawn;
+            built.push_back(BuiltHitConfirm{h, std::move(hit_exports), by_self});
+        }
         out.hits.push_back(std::move(h));
     }
     if (!repl::hit_confirmations_fit(out)) return std::nullopt;
-    return finish(Role::PlayerController, false, "ClientHitConfirmationsReliable", repl::client_hit_confirmations(pc_, out, true, acks_, exports));
+    auto sent = finish(Role::PlayerController, false, "ClientHitConfirmationsReliable", repl::client_hit_confirmations(pc_, out, true, acks_, exports));
+    if (sent && out_built) {
+        for (BuiltHitConfirm& b : built) out_built->push_back(std::move(b));
+    }
+    return sent;
+}
+
+std::optional<Send> PlayerBootstrap::observer_hit_confirmations(
+    const repl::HitConfirmations& hits,
+    std::span<const std::pair<FIntrepidNetworkGUID, FIntrepidNetworkGUID>> target_exports) const {
+    if (!ok_ || !second_state_added_ || hits.hits.empty() || !repl::hit_confirmations_fit(hits)) return std::nullopt;
+    std::vector<repl::ExportChain> exports;
+    std::set<uint64_t> exported;
+    const FIntrepidNetworkGUID& own_pawn = setup_.guids.pawn;
+    for (const auto& [actor, cylinder] : target_exports) {
+        if (!actor.is_valid() || !cylinder.is_valid() || actor == own_pawn) continue;
+        if (exported.insert(cylinder.ObjectId).second) exports.push_back(npc_component_export(actor, cylinder));
+    }
+    return finish(Role::PlayerController, false, "ClientHitConfirmations",
+                  repl::client_hit_confirmations(pc_, hits, /*reliable=*/false, acks_, exports));
 }
 
 repl::ExportChain PlayerBootstrap::npc_component_export(const FIntrepidNetworkGUID& actor, const FIntrepidNetworkGUID& component) {

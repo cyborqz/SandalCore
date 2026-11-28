@@ -267,7 +267,8 @@ private:
     /// The open of `a` on a new channel (the shadow `work` is reset first), with the exports its blocks need.
     /// `first`: the connection has never had the actor (a kept shadow is what it had), so the actor's `first_open_form` is what it is shown.
     /// `private_form` (when given) is set to whether the open shows this connection a form of the actor of its own (the interaction state, the first-open form), not the registry's.
-    std::optional<protocol::repl::Emission> build_open(const world::WorldActor& a, protocol::repl::ActorShadow& work, bool first = true, bool* private_form = nullptr);
+    std::optional<protocol::repl::Emission> build_open(const world::WorldActor& a, protocol::repl::ActorShadow& work, bool first = true, bool* private_form = nullptr,
+                                                       Clock::time_point now = Clock::time_point{});
     uint32_t allocate_channel(const Connection& conn) const;
     void     release(Entry& e);
     /// Sends the open of `a` on a fresh channel (`snapshot`: its Dormancy close is due after the delay). False when it could not go out now.

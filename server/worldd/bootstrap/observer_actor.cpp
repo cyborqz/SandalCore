@@ -102,6 +102,7 @@ std::optional<repl::Actor> PlayerBootstrap::observer_pawn() const {
     set("Instigator", object(g.pawn));
     // #14 review: no PlayerState is set (the owner's pawn names its own PlayerState, whose PlayerNamePrivate is the login's ?Name= text, chosen by the client); the pawn names none
     set("ReplicatedMovementMode", Value::u64(repl::kMoveWalking));
+    if (!stealth_keys_.empty()) set("StealthInfo.bInStealth", Value::boolean(true));
     // the components that show the character, in the owner's block order (Alignment, BaseCharacterInfo, CombatInfo, Stats, Appearance)
     struct Want {
         const FIntrepidNetworkGUID*            guid;
@@ -234,6 +235,11 @@ bool PlayerBootstrap::set_observer_dead(repl::Actor& shown, bool dead) {
     repl::Subobject* combat = shown.find(setup_.guids.combat_info);
     if (!combat || !combat->obj.schema || !combat->obj.schema->command("bIsDead")) return false;
     return combat->obj.state.set(*combat->obj.schema, "bIsDead", Value::boolean(dead));
+}
+
+bool PlayerBootstrap::set_observer_stealth(repl::Actor& shown, bool in_stealth) {
+    if (!ok_ || !second_state_added_ || !shown.obj.schema || !shown.obj.schema->command("StealthInfo.bInStealth")) return false;
+    return shown.obj.state.set(*shown.obj.schema, "StealthInfo.bInStealth", Value::boolean(in_stealth));
 }
 
 bool PlayerBootstrap::set_observer_stance(repl::Actor& shown, const ObserverStance& stance) {

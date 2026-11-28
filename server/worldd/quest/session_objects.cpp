@@ -93,6 +93,7 @@ void PlayerSession::on_prop_interact(Connection& conn, const world::WorldActor& 
         if (!ev.holds(row.requirement)) return ignore("its rule does not hold (the objective it belongs to is not active)");
     }
     if (!within_budget(vendor_budget_, "a quest object", now) || !room_for(2)) return;
+    break_stealth_for_action(conn, now);
     if (row.channel > 0.05) {
         prop_using_ = true;
         prop_actor_ = a.id;

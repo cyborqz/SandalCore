@@ -175,6 +175,7 @@ void PlayerSession::begin_channel(Connection& conn, const world::WorldActor& nod
     by.character = repl::GuidValue{cg[0], cg[1], cg[2], cg[3]};
     by.pawn = pb_.setup().guids.pawn;
     if (!board.begin(node.id, by, now, std::chrono::duration<double>(*seconds), why)) return refuse("node refused", why);
+    break_stealth_for_action(conn, now);
     gather_.node = node.id;
     gather_.target = node.actor.guid;
     gather_.def = def;
