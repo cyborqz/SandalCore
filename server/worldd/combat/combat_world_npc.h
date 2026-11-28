@@ -64,6 +64,8 @@ public:
     bool                                   flags_in_combat = false;
     uint64_t                               flags_target = 0;
     bool                                   returning = false;
+    double                                 link_radius_cm = 0;      // how far from it the creatures of its side join a fight it begins (its senses row's link radius; 0: none)
+    bool                                   joined_by_link = false;  // the fight it is in began through another creature's link, so it links no one; a reset clears it
     const npc_kits::Kit*                   kit = nullptr;
     CombatWorld::Attack                    next;
     double                                 next_attack_at = 0;

@@ -255,6 +255,7 @@ void test_dead_and_hostile() {
 }  // namespace
 
 #include "npc_ai_unreachable_tests.inc"
+#include "npc_ai_pack_tests.inc"
 
 int main() {
     test_threat();
@@ -262,6 +263,7 @@ int main() {
     test_fight_and_leash();
     test_dead_and_hostile();
     test_nav_abuse();
+    test_pack_join();
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

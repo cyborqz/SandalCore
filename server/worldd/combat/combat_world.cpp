@@ -266,6 +266,7 @@ CombatWorld::Npc* CombatWorld::make_combatant(const world::WorldActor& a) {
         e.hearing_vertical_cm = std::max(0.0, row->hearing_vertical);
         p.sense_interval = row->pc_interval >= 0 ? row->pc_interval : kBlueprintPlayerLookSeconds;
         p.anchor_at_fight_start = row->leash_at_fight_start;
+        n->link_radius_cm = std::max(0.0, row->link_radius);
         if (a.npc.leash_radius_cm <= 0 && row->leash_distance >= 0) p.leash_radius_cm = row->leash_distance;
     }
     const double run = std::max({bp.max_run_speed, bp.max_walk_speed, 300.0});
@@ -1775,6 +1776,7 @@ Delivery CombatWorld::land_hit(Npc& nn, uint64_t attacker, const Resolved& r, do
 void CombatWorld::kill(Npc& n, uint64_t killer, double now, bool gm) {
     if (n.dead) return;
     n.dead = true;
+    n.joined_by_link = false;
     clear_effects(n);   // a dead creature burns no more and shows no effect
     if (is_pet(n.actor_id)) drop_effects_of_pet(n.actor_id);   // ... and a dead pet holds nothing on the creatures any more
     n.killer = killer;
@@ -2320,6 +2322,7 @@ void CombatWorld::begin_reset(Npc& n, double now) {
     (void)now;
     ++stats_.resets;
     n.returning = true;
+    n.joined_by_link = false;   // (the fight it was pulled into is over)
     n.attackers.clear();
     // the buffs an ally gave it end with the fight it was in; a player's effects stay (a burn follows the creature home)
     effects::Book::Changes changes;
@@ -2403,6 +2406,8 @@ void CombatWorld::think(Npc& n, double now) {
         if (pursue(n, target, speed, stop)) n.ai.path_to_target_found();
         else n.ai.no_path_to_target(now);
     };
+    // a fight the creature began itself (it noticed a player or was hurt: not one it was pulled into) pulls the creatures beside it, once everything of its own step is done
+    const bool pulls_pack = o.began_fight && !o.began_reset && o.target != 0 && !n.joined_by_link;
     if (o.began_fight) {
         ++stats_.aggros;
         n.fight_began = now;
@@ -2499,6 +2504,7 @@ void CombatWorld::think(Npc& n, double now) {
         }
         if (allowed) start_attack(n, o.target, now, have_pick ? &picked : nullptr);
     }
+    if (pulls_pack) link_pack(n, o.target, now);
 }
 // Cyb + C-O-A
 
@@ -2543,13 +2549,7 @@ void CombatWorld::tick(double now) {
                 fill_stats(*a);
                 continue;
             }
-            auto h = hostile_by_archetype_.find(a->npc.archetype);
-            if (h == hostile_by_archetype_.end()) {
-                const npc::MotionStats bp = motion_.get(a->npc.archetype);
-                const std::vector<int64_t> al(bp.alignments.begin(), bp.alignments.end());
-                h = hostile_by_archetype_.emplace(a->npc.archetype, data_.relation(al, CombatData::player_alignments()) == Relation::Hostile).first;
-            }
-            if (h->second) todo.insert(id);
+            if (hostile_archetype(a->npc.archetype)) todo.insert(id);
         }
     }
     for (const auto& [id, n] : npcs_) {

@@ -589,6 +589,7 @@ public:
     size_t combatants() const { return npcs_.size(); }
     struct Stats {
         uint64_t aggros = 0, resets = 0, kills = 0, npc_attacks = 0, npc_hits = 0, npc_misses = 0, player_hits = 0, refused_no_attack = 0;
+        uint64_t pack_joins = 0;   // the creatures that joined a fight through the link of the creature beside them (combat/combat_pack_aggro.cpp)
     };
     const Stats& stats() const { return stats_; }
 
@@ -882,6 +883,10 @@ private:
     void  launch(Npc& n, uint64_t target, const abilities::AbilityDef& ability, const PlannedFire& fire, double now);
     void  advance_flights(double now);
     void  kill(Npc& n, uint64_t killer, double now, bool gm = false);
+    /// Pack aggro (combat/combat_pack_aggro.cpp): a creature that began a fight of its own fights `target`; the creatures of its side within its link radius join it in the same step.
+    void  link_pack(Npc& noticer, uint64_t target, double now);
+    /// Whether the Blueprint's creatures are hostile to players (looked at once for each Blueprint).
+    bool  hostile_archetype(const std::string& archetype);
     /// The part of apply_hit_to_npc that moves the stats and starts the fight; `log` says whether the hit gets its line in the log.
     Delivery land_hit(Npc& n, uint64_t attacker, const Resolved& resolved, double now, bool log, uint64_t threat_to = 0, const HitOrigin* origin = nullptr);
     // ---- a player's pet, and what reacts to a hit (combat/combat_pets.cpp)

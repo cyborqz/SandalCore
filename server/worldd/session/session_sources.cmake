@@ -14,6 +14,7 @@ target_sources(worldd_core PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/bootstrap/between_players.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/bootstrap/observer_actor.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/bootstrap/observer_rider.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/combat/combat_pack_aggro.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/combat/combat_pets.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/combat/combat_players.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/combat/combat_pvp.cpp
