@@ -85,6 +85,7 @@ void PlayerSession::quest_engine(Connection& conn, Clock::time_point now, const 
     apply_quest_effects(conn, effects, now);
     if (quest_log_.wire_pending()) quest_sync(conn, why);
     push_destiny(conn);
+    push_destiny_milestones(conn);
 }
 
 void PlayerSession::apply_quest_effects(Connection& conn, std::vector<quest::Effect>& effects, Clock::time_point now) {
@@ -156,6 +157,14 @@ void PlayerSession::grant_quest_rewards(Connection& conn, const std::vector<int6
 bool PlayerSession::deliver_quest_rewards(Connection& conn, const std::vector<int64_t>& tables, const char* why, Clock::time_point now, int64_t quest) {
     if (trade_commit_pending()) return false;   // defer quest reward delivery until the in-flight trade commit settles
     const combat::RewardBook* book = world_ ? world_->rewards() : nullptr;
+    std::optional<combat::RewardBook> local_book;   // a world that made no book of its own (run with no combat, a test) rolls these tables from content.db, as a chest does
+    if (!book && world_) {
+        std::string why_not;
+        if (auto made = world_->reward_book_of(tables, why_not)) {
+            local_book.emplace(std::move(*made));
+            book = &*local_book;
+        }
+    }
     if (!book) {
         if (quest_told_.insert("no reward tables").second) spdlog::warn("[session] {}: the reward tables of {} are not given: this world has no reward tables", name(), why);
         return true;
@@ -565,6 +574,219 @@ void PlayerSession::on_destiny_client_data(Connection& conn, const repl::ClientR
     queue("ClientReceiveDestinyClientData", [reply = std::move(reply)](bootstrap::PlayerBootstrap& pb) { return pb.destiny_client_data(reply); }, conn, /*must_build=*/true);
 }
 
+// ---- the milestones and the Claim ------------------------------------------------------------------------------------------------------------------------------
+
+namespace {
+
+/// The most previews and the most items in one preview an answer holds (a track has four milestones; the codec refuses more than 256 items).
+constexpr size_t kMaxMilestonePreviews = 16, kMaxPreviewItems = 64;
+
+/// One byte for each milestone: 1 when its quest is held (the Claim button is lit), 2 when it was claimed.
+std::vector<uint8_t> milestone_flags(const quest::QuestBook& qb, const quest::QuestLog& log, const content::DestinyTrackRow& track) {
+    std::vector<uint8_t> out;
+    for (const quest::DestinyMilestone& m : quest::destiny_milestones(qb, log, track)) out.push_back(static_cast<uint8_t>((m.held ? 1 : 0) | (m.claimed ? 2 : 0)));
+    return out;
+}
+
+}  // namespace
+
+std::vector<repl::DestinyMilestonePreview> PlayerSession::destiny_previews(const content::DestinyTrackRow& track) {
+    std::vector<repl::DestinyMilestonePreview> out;
+    const quest::QuestBook* qb = world_ ? world_->quests() : nullptr;
+    if (!qb) return out;
+    std::vector<quest::DestinyMilestone> list = quest::destiny_milestones(*qb, quest_log_, track);
+    if (list.size() > kMaxMilestonePreviews) list.resize(kMaxMilestonePreviews);
+    // the tables roll from the world's book, else from one made of just these tables
+    const combat::RewardBook* book = world_->rewards();
+    std::optional<combat::RewardBook> local_book;
+    if (!book) {
+        std::vector<int64_t> roots;
+        for (const quest::DestinyMilestone& m : list) {
+            if (const content::QuestRow* d = qb->quest(m.child)) roots.insert(roots.end(), d->rewards.begin(), d->rewards.end());
+        }
+        std::string why_not;
+        if (auto made = world_->reward_book_of(roots, why_not)) {
+            local_book.emplace(std::move(*made));
+            book = &*local_book;
+        } else if (quest_told_.insert("no milestone reward tables").second) {
+            spdlog::info("[session] {}: the milestones' rewards are not shown: {} (told once)", name(), why_not);
+        }
+    }
+    std::string err;
+    std::unique_ptr<stats::CharacterStats::Evaluation> run = book ? gather_run(err) : nullptr;
+    if (book && !run && quest_told_.insert("no milestone stat run").second) spdlog::info("[session] {}: the milestones' rewards are not shown: no stat run for the rolls ({}) (told once)", name(), err);
+    const content::ContentDb* db = world_->content();
+    const int64_t created_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    stats::SplitMix rng{0x7e57ab1edea1f00dull};   // (the 23 tables of the data have one container and no dice; a fixed seed keeps a table that had some from changing between two looks)
+    for (const quest::DestinyMilestone& m : list) {
+        repl::DestinyMilestonePreview p;
+        p.quest = m.child;
+        p.claimed = m.claimed;
+        const content::QuestRow* def = qb->quest(m.child);
+        if (def) {
+            for (const int64_t t : def->rewards) p.reward.source_reward_tables.emplace_back(static_cast<uint64_t>(t), repl::kRewardTableTypeId);
+            if (book && run) {
+                combat::RollContext ctx;
+                ctx.npc = run.get();   // the expressions run as the character
+                ctx.player_level = progress_.level;
+                ctx.loot_max_level = progress_.level;
+                ctx.narrative_level = def->level;
+                ctx.rng = &rng;
+                if (const world::CityNodes* nodes = world_->city_nodes()) {
+                    const GoodPosition at = checker_.good();
+                    const world::NodeSite site = nodes->node_at(at.x, at.y);
+                    ctx.nodes = nodes;
+                    ctx.node = site.node_rank;
+                    ctx.biome = site.biome;
+                }
+                const combat::Rolled rolled = book->roll(def->rewards, ctx);
+                for (const std::vector<combat::RolledItem>* group : {&rolled.loot, &rolled.direct}) {
+                    for (const combat::RolledItem& it : *group) {
+                        if (p.reward.items.size() >= kMaxPreviewItems) break;
+                        std::string error;
+                        const auto rec = db ? db->item(it.item, error) : std::nullopt;
+                        svc::InventoryItem item;
+                        item.item_record_id = it.item;
+                        item.quantity = static_cast<int32_t>(std::clamp<int64_t>(it.quantity, 1, 1000000));
+                        item.quality = it.quality > 0 ? it.quality : (rec ? std::max(1, rec->default_quality) : 1);
+                        item.durability = rec ? static_cast<float>(rec->max_durability_at(item.quality)) : 0.0f;
+                        item.created_at_ms = created_ms;
+                        p.reward.items.push_back(items::to_instance(item));
+                    }
+                }
+            }
+        }
+        out.push_back(std::move(p));
+    }
+    return out;
+}
+
+void PlayerSession::send_destiny_milestones(Connection& conn, const content::DestinyTrackRow& track) {
+    std::vector<repl::DestinyMilestonePreview> previews = destiny_previews(track);
+    ++destiny_milestone_answers_;
+    queue("ClientReceiveDestinyTrackMilestoneRewards", [root = track.track_quest, previews = std::move(previews)](bootstrap::PlayerBootstrap& pb) { return pb.destiny_milestone_rewards(root, previews); }, conn,
+          /*must_build=*/true);
+}
+
+void PlayerSession::on_destiny_milestones(Connection& conn, const repl::ClientRpc& rpc, Clock::time_point now) {
+    const quest::QuestBook* qb = world_ ? world_->quests() : nullptr;
+    if (!quests_on_ || !qb) {
+        ++destiny_refused_;
+        spdlog::log(level_for(destiny_logged_, 20), "[session] {}: ServerGetDestinyTrackMilestoneRewards is ignored: quests are off for this character", name());
+        return;
+    }
+    if (!within_budget(destiny_milestone_budget_, "ServerGetDestinyTrackMilestoneRewards", now) || !room_for(2)) return;
+    const std::optional<int64_t> asked = repl::parse_destiny_milestone_request(rpc.call);
+    if (!asked) {   // a call that does not read: no answer
+        ++destiny_refused_;
+        spdlog::log(level_for(destiny_logged_, 20), "[session] {}: ServerGetDestinyTrackMilestoneRewards does not read: not answered", name());
+        return;
+    }
+    const content::DestinyTrackRow* track = qb->destiny_track(*asked);
+    if (!track) {   // a quest that is no track: an answer with no milestones
+        ++destiny_milestone_answers_;
+        spdlog::log(level_for(destiny_logged_, 20), "[session] {}: the Destiny window asks the milestones of {}, which is no track: an empty answer", name(), *asked);
+        queue("ClientReceiveDestinyTrackMilestoneRewards", [root = *asked](bootstrap::PlayerBootstrap& pb) { return pb.destiny_milestone_rewards(root, {}); }, conn, /*must_build=*/true);
+        return;
+    }
+    destiny_milestones_told_[track->track_quest] = milestone_flags(*qb, quest_log_, *track);
+    spdlog::log(level_for(destiny_logged_, 20), "[session] {}: the Destiny window asks the milestones of track {}: {} of them", name(), track->track_quest, destiny_milestones_told_[track->track_quest].size());
+    send_destiny_milestones(conn, *track);
+}
+
+void PlayerSession::push_destiny_milestones(Connection& conn) {
+    const quest::QuestBook* qb = world_ ? world_->quests() : nullptr;
+    if (destiny_milestones_told_.empty() || !quests_on_ || !qb) return;
+    for (auto& [root, told] : destiny_milestones_told_) {
+        const content::DestinyTrackRow* track = qb->destiny_track(root);
+        if (!track) continue;
+        std::vector<uint8_t> flags = milestone_flags(*qb, quest_log_, *track);
+        if (flags == told || !room_for(2)) continue;
+        told = std::move(flags);
+        spdlog::log(level_for(destiny_logged_, 20), "[session] {}: the milestones of track {} changed: the client is told again", name(), root);
+        send_destiny_milestones(conn, *track);
+    }
+}
+
+bool PlayerSession::destiny_milestone_held(int64_t quest) const {
+    const quest::QuestBook* qb = world_ ? world_->quests() : nullptr;
+    const quest::QuestInstance* q = qb ? quest_log_.find(quest) : nullptr;
+    return q && quest::destiny_held(*qb, *q);
+}
+
+void PlayerSession::refuse_claim(const char* kind, const std::string& what) {
+    ++destiny_claims_refused_;
+    if (quest_told_.insert(std::string("claim refused: ") + kind).second) spdlog::info("[session] {}: ServerNCSCompleteCommission is refused ({}): {} (told once for each kind)", name(), kind, what);
+}
+
+bool PlayerSession::claim_can_pay(int64_t quest) {
+    const quest::QuestBook* qb = world_ ? world_->quests() : nullptr;
+    const content::QuestRow* def = qb ? qb->quest(quest) : nullptr;
+    if (!def || !quest_rewards_waiting_.empty() || !room_for(16 + world_->auto_grants().size() + 4)) return false;
+    std::vector<int64_t> tables = def->rewards;   // (what the finished quest pays: its own tables and its objectives')
+    for (const content::QuestObjectiveRow& o : def->objectives) tables.insert(tables.end(), o.rewards.begin(), o.rewards.end());
+    if (tables.empty()) return true;   // a quest that pays nothing
+    const combat::RewardBook* book = world_->rewards();
+    std::optional<combat::RewardBook> local_book;
+    if (!book) {
+        std::string why_not;
+        if (auto made = world_->reward_book_of(tables, why_not)) {
+            local_book.emplace(std::move(*made));
+            book = &*local_book;
+        }
+    }
+    if (!book) return false;
+    for (const int64_t t : tables) {
+        if (!book->table(t)) return false;   // (a table the book lacks pays nothing)
+    }
+    std::string err;
+    return gather_run(err) != nullptr;
+}
+
+void PlayerSession::on_complete_commission(Connection& conn, const repl::ClientRpc& rpc, Clock::time_point now) {
+    const quest::QuestBook* qb = world_ ? world_->quests() : nullptr;
+    if (!quests_on_ || !qb || !world_->destiny_tracks()) {
+        refuse_claim("quests are off", "quests or the Destiny tracks are off for this character");
+        return;
+    }
+    if (!within_budget(destiny_claim_budget_, "ServerNCSCompleteCommission", now)) return;
+    const std::optional<std::array<uint32_t, 4>> words = repl::parse_commission_request(rpc.call);
+    if (!words) {
+        refuse_claim("a call that does not read", "its parameters do not decode");
+        return;
+    }
+    const quest::Guid128 guid{(*words)[0], (*words)[1], (*words)[2], (*words)[3]};
+    const quest::QuestInstance* q = quest_log_.find_guid(guid);
+    if (!q) {   // a guid the log does not hold: stale (the quest was claimed and left, or the character logged in again) or made up
+        refuse_claim("no such instance", "no quest of the log has the guid " + guid.hex());
+        return;
+    }
+    const quest::DestinyMilestoneRef* milestone = qb->destiny_milestone_child(q->record);
+    if (!milestone) {   // a quest of any other kind, a commission of the boards among them
+        refuse_claim("not a Destiny milestone", "quest " + std::to_string(q->record) + " is no milestone's quest");
+        return;
+    }
+    if (!quest::destiny_held(*qb, *q)) {
+        refuse_claim(q->status == quest::Status::Active ? "not held yet" : "claimed already", "the milestone's quest " + std::to_string(q->record) + (q->status == quest::Status::Active ? " is not done" : " is done"));
+        return;
+    }
+    const int64_t record = q->record;
+    if (!claim_can_pay(record)) {   // (the client hides its button when it sends the claim: the next answer lights it again)
+        const auto asked = destiny_milestones_told_.find(qb->destiny_tracks()[milestone->track].track_quest);
+        if (asked != destiny_milestones_told_.end()) asked->second.clear();
+        refuse_claim("cannot be paid now", "the reward of quest " + std::to_string(record) + " cannot be given now (no room in the reply queue, a reward waits, or no reward table)");
+        return;
+    }
+    bool done = false;
+    quest_engine(conn, now, "a Destiny milestone was claimed", [&](quest::Engine& eng) { done = eng.claim(record); });
+    if (!done) {
+        refuse_claim("the engine refused", "the milestone of quest " + std::to_string(record) + " is not open in the character's own quest of the track");
+        return;
+    }
+    ++destiny_claims_;
+    spdlog::log(level_for(destiny_logged_, 40), "[session] {}: the Destiny milestone of quest {} was claimed", name(), record);
+}
+
 }}  // namespace aoc::worldd
 
 namespace aoc::worldd::bootstrap {
@@ -582,6 +804,18 @@ std::optional<Send> PlayerBootstrap::destiny_client_data(std::span<const repl::D
     call.rpc = "ClientReceiveDestinyClientData";
     call.params = *params;
     return rpcs(Role::PlayerController, "ClientReceiveDestinyClientData", std::span<const repl::RpcRequest>(&call, 1));
+}
+
+std::optional<Send> PlayerBootstrap::destiny_milestone_rewards(int64_t track, std::span<const repl::DestinyMilestonePreview> previews) {
+    if (!ok_ || !second_state_added_) return std::nullopt;
+    const schema::RpcSchema* rpc = pc_.obj.schema->rpc("ClientReceiveDestinyTrackMilestoneRewards");
+    if (!rpc) return std::nullopt;
+    const std::optional<repl::RpcParams> params = repl::destiny_milestone_rewards_params(*rpc, track, previews);
+    if (!params) return std::nullopt;
+    repl::RpcRequest call;
+    call.rpc = "ClientReceiveDestinyTrackMilestoneRewards";
+    call.params = *params;
+    return rpcs(Role::PlayerController, "ClientReceiveDestinyTrackMilestoneRewards", std::span<const repl::RpcRequest>(&call, 1));
 }
 
 }  // namespace aoc::worldd::bootstrap

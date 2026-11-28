@@ -28,6 +28,7 @@
 #include "quest/quest_wire.h"
 #include "world/zoi_surface.h"
 
+#include <atomic>
 #include <mutex>
 #include <span>
 #include <thread>
@@ -60,6 +61,7 @@ public:
         return r;
     }
     svc::CallStatus save_log(const std::string& id, const svc::SavedQuestLog& log) override {
+        while (hold_.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));   // (a test holds the saves: the service is slow)
         std::lock_guard<std::mutex> lock(mu_);
         logs_[id] = log;
         ++saves_;
@@ -86,6 +88,8 @@ public:
         std::lock_guard<std::mutex> lock(mu_);
         return logs_[id];
     }
+    /// While held, a save waits (the worker's thread is inside it): the quest service is slow.  Release it before the test ends.
+    void hold_saves(bool on) { hold_.store(on); }
     size_t saves() {
         std::lock_guard<std::mutex> lock(mu_);
         return saves_;
@@ -97,6 +101,7 @@ private:
     std::map<std::string, std::vector<svc::QuestCommand>> inbox_;
     size_t  saves_ = 0;
     int64_t next_ = 0;
+    std::atomic<bool> hold_{false};
 };
 
 struct QuestTestData {

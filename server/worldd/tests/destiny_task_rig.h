@@ -19,6 +19,7 @@
 #include "svc/services.h"
 
 #include <chrono>
+#include <cstdio>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -51,13 +52,22 @@ public:
         return aoc::worldd::svc::CallStatus::Ok;
     }
     /// A game master's command for the character `id`: "give" with the quest's name.
-    void give(const std::string& id, const std::string& quest) {
+    void give(const std::string& id, const std::string& quest) { queue(id, "give", quest); }
+    /// ... any command (kind "give", "finish", "fail", "abandon", "clear", "set-var"): `quest` is the quest's design name, `name` and `value` a variable's.
+    void queue(const std::string& id, const std::string& kind, const std::string& quest = {}, const std::string& name = {}, int64_t value = 0) {
         std::lock_guard<std::mutex> lock(mu_);
         aoc::worldd::svc::QuestCommand c;
         c.id = ++next_;
-        c.kind = "give";
+        c.kind = kind;
         c.quest = quest;
+        c.name = name;
+        c.value = value;
         inbox_[id].push_back(std::move(c));
+    }
+    /// The quest log the service holds for the character `id` (what the session saved last).
+    aoc::worldd::svc::SavedQuestLog log(const std::string& id) {
+        std::lock_guard<std::mutex> lock(mu_);
+        return logs_[id];
     }
 
 private:
@@ -66,6 +76,46 @@ private:
     std::map<std::string, std::vector<aoc::worldd::svc::QuestCommand>> inbox_;
     int64_t                                                       next_ = 0;
 };
+
+/// The saved quest log of a character that reached a Destiny milestone before the milestones started their quests (what the first Destiny builds saved): the track's own quest is in the log
+/// with its milestone objective `open_objective` active (hidden and awake, started at 195.4), the milestone's own quest is nowhere and no completion is recorded for it.  The track's
+/// count (the quest variable Destiny_Reward) is `count`; `more` are further variables of the log.
+inline aoc::worldd::svc::SavedQuestLog saved_open_milestone(const aoc::worldd::quest::QuestBook& book, int64_t own, int64_t open_objective, int64_t count,
+                                                           const std::vector<aoc::worldd::svc::SavedVariable>& more = {}) {
+    namespace svc = aoc::worldd::svc;
+    svc::SavedQuestLog log;
+    const aoc::worldd::content::QuestRow* def = book.quest(own);
+    if (!def) return log;
+    char hex[40];
+    svc::SavedQuest q;
+    std::snprintf(hex, sizeof hex, "%08x%08x%08x%08x", 0x51aed001u, static_cast<uint32_t>(own), 0x00c0ffeeu, 1u);
+    q.instance_guid = hex;
+    q.record_id = own;
+    q.status = 0;
+    q.start_time = 100;
+    uint32_t n = 0;
+    for (const aoc::worldd::content::QuestObjectiveRow& o : def->objectives) {
+        svc::SavedObjective so;
+        std::snprintf(hex, sizeof hex, "%08x%08x%08x%08x", 0x51aed002u, static_cast<uint32_t>(own), 0x00c0ffeeu, ++n);
+        so.instance_guid = hex;
+        so.record_id = o.guid;
+        so.awake = o.awake;
+        so.hidden = o.hidden;
+        so.active = o.awake && o.activation.empty();   // (a task is active; a milestone's objective waits for its rule)
+        if (o.guid == open_objective) {
+            so.active = so.awake = so.hidden = true;
+            so.start_time = 195.4;
+        }
+        q.objectives.push_back(std::move(so));
+    }
+    log.instances.push_back(std::move(q));
+    svc::SavedVariable v;
+    v.name = "@" + std::to_string(own) + ".Destiny_Reward";
+    v.value = count;
+    log.variables.push_back(std::move(v));
+    for (const svc::SavedVariable& m : more) log.variables.push_back(m);
+    return log;
+}
 
 /// A task quest of one objective of the kind `type` that counts `count`: it starts active, and finishing it pays nothing but is seen as a finished quest.
 inline aoc::worldd::content::QuestRow task(int64_t guid, const std::string& name, const char* type, int64_t count) {

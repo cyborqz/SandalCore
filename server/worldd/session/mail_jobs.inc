@@ -306,6 +306,7 @@ bool PlayerWorld::character_writes_pending(const std::string& character_id) cons
     if (market_listings_.saving(character_id)) return true;
     const MailJobs* jobs = mail_jobs(false);
     if (jobs && jobs->claim_open(character_id)) return true;
+    if (quest_worker_ && quest_worker_->pending(character_id)) return true;   // (the quest log is saved apart from the bags: a login before its save would read the log from before a claim)
     return sink_ && sink_->character_busy(character_id);
 }
 

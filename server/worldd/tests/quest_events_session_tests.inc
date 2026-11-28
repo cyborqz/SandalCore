@@ -317,7 +317,8 @@ static void test_events_session() {
         h.run(milliseconds(300));
         CHECK(log.quest_variable(dt::own(0), "Destiny_Reward") == 2, "three Dodges in a fight complete the Dodge task: Destiny_Reward is 2");
         const qs::QuestInstance* own = log.find(dt::own(0));
-        CHECK(own && own->objectives[8].active && log.find(dt::milestone_quest(0, 0)) == nullptr, "the second finished task makes the first milestone's objective active; its quest stays unstarted (the Claim comes later)");
+        CHECK(own && own->objectives[8].active && log.find(dt::milestone_quest(0, 0)) != nullptr && log.find(dt::milestone_quest(0, 0))->status == qs::Status::Active,
+              "the second finished task makes the first milestone's objective active; its quest is started and waits in the log for the Claim");
         // a Dodge asked for after the task is done changes nothing
         const int64_t reward_now = log.quest_variable(dt::own(0), "Destiny_Reward");
         settle(true);

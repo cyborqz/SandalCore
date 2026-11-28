@@ -14,6 +14,10 @@
 //      quests and the tasks only: seeds() names the own quests whose gate holds now and that are neither in the log nor finished.
 //    * ClientReceiveDestinyClientData answers each track the client names: its track quest, the guid of the track's OWN quest instance (the guid the window blacklists and looks up in
 //      the cache; zero when the character has none), how many of the eight tasks are done (the quest variable Destiny_Reward), the eight and whether the quest is in the log and active.
+//      A track that is finished (its own quest done, and out of the log a moment later) stays in the window as an active row at eight of eight, with no guid.
+//    * A milestone of a track (an objective of the track's own quest that opens at a count of tasks) starts its own quest when it opens.  That quest's start actions do all its work, and
+//      the engine HOLDS it: it stays in the log, active, with its one objective done, until the Claim button asks for it; the claim completes it (its reward table is paid then), which
+//      completes the milestone's objective, and the track's own quest when its last milestone is.  A milestone is claimed when its quest is recorded as finished.
 //
 //  Pure logic over the log and the data: no network, no clock.
 // ============================================================================
@@ -45,7 +49,7 @@ inline std::vector<const content::QuestRow*> destiny_seeds(const QuestBook& book
         if (o.type != "SubQuest" || o.sub_quest == 0) continue;
         if (!ev.holds(o.activation)) continue;
         const content::QuestRow* own = book.quest(o.sub_quest);
-        if (own && log.can_start(own, ev, /*bypass_rules=*/false) == Create::Ok) out.push_back(own);
+        if (own && log.completions(own->guid) == 0 && log.can_start(own, ev, /*bypass_rules=*/false) == Create::Ok) out.push_back(own);   // (a track that was finished is never taken again)
     }
     return out;
 }
@@ -53,10 +57,10 @@ inline std::vector<const content::QuestRow*> destiny_seeds(const QuestBook& book
 /// One track of the window's answer.
 struct DestinyAnswer {
     int64_t track_quest = 0;      // the quest the client named (echoed)
-    Guid128 guid;                 // the track's own quest instance in the log (zero: none)
-    int32_t completed = 0;        // the tasks done: the quest variable Destiny_Reward, never above `total`
+    Guid128 guid;                 // the track's own quest instance in the log (zero: none; zero for a finished track too)
+    int32_t completed = 0;        // the tasks done: the quest variable Destiny_Reward, never above `total` (a finished track: `total`)
     int32_t total = 0;            // the tasks: the own quest's objectives that have no activation rule
-    bool    active = false;       // the quest is in the log and active
+    bool    active = false;       // the quest is in the log and active (a finished track: yes, the window draws it as an active row at eight of eight)
 };
 
 /// The answer for the track the client names by `track_quest` (a _02_Root record); nullopt for a quest that is no track of the data.
@@ -70,7 +74,13 @@ inline std::optional<DestinyAnswer> destiny_answer(const QuestBook& book, const 
     for (const content::QuestObjectiveRow& o : own->objectives) {
         if (o.activation.empty()) ++a.total;
     }
-    if (const QuestInstance* q = log.find(own->guid)) {
+    const QuestInstance* q = log.find(own->guid);
+    if (log.completions(own->guid) > 0 || (q && q->status == Status::Completed)) {   // the track is finished: the quest is recorded done (or is done and about to leave the log)
+        a.completed = a.total;
+        a.active = true;
+        return a;
+    }
+    if (q) {
         a.guid = q->guid;
         a.active = q->status == Status::Active;
         a.completed = static_cast<int32_t>(std::clamp<int64_t>(log.quest_variable(own->guid, kDestinyRewardVariable), 0, a.total));
@@ -87,6 +97,47 @@ inline std::vector<DestinyAnswer> destiny_answers(const QuestBook& book, const Q
         const bool again = std::any_of(out.begin(), out.end(), [&](const DestinyAnswer& a) { return a.track_quest == tracks[i]; });
         if (again) continue;
         if (auto a = destiny_answer(book, log, tracks[i])) out.push_back(*a);
+    }
+    return out;
+}
+
+/// Whether `q` is the quest of a milestone that waits for the Claim button: a milestone's quest that is started and active, with every objective that is not optional done.
+inline bool destiny_held(const QuestBook& book, const QuestInstance& q) {
+    if (q.status != Status::Active || q.objectives.empty() || !book.destiny_milestone_child(q.record)) return false;
+    const content::QuestRow* d = book.quest(q.record);
+    if (!d) return false;
+    for (size_t i = 0; i < q.objectives.size(); ++i) {
+        const bool optional = i < d->objectives.size() && d->objectives[i].optional;
+        if (!optional && !q.objectives[i].completed) return false;
+    }
+    return true;
+}
+
+/// One milestone of a track, as the window's milestone list shows it.
+struct DestinyMilestone {
+    int64_t objective = 0;     // the milestone objective of the track's own quest
+    int64_t child = 0;         // the milestone's quest
+    bool    held = false;      // the quest is in the log and waits for the Claim button
+    bool    claimed = false;   // the quest was claimed: it is recorded as finished (or is done and about to leave the log)
+    bool operator==(const DestinyMilestone&) const = default;
+};
+
+/// The milestones of `track`, in the data's order (the window's: 2, 4, 6, 8 tasks; Combat 3, 6, 8).  An objective that starts no quest is left out.
+inline std::vector<DestinyMilestone> destiny_milestones(const QuestBook& book, const QuestLog& log, const content::DestinyTrackRow& track) {
+    std::vector<DestinyMilestone> out;
+    const content::QuestRow* own = track.quest != 0 ? book.quest(track.quest) : nullptr;
+    if (!own) return out;
+    for (const int64_t m : track.milestones) {
+        for (const content::QuestObjectiveRow& o : own->objectives) {
+            if (o.guid != m || o.sub_quest == 0) continue;
+            DestinyMilestone d;
+            d.objective = m;
+            d.child = o.sub_quest;
+            const QuestInstance* q = log.find(o.sub_quest);
+            d.held = q && destiny_held(book, *q);
+            d.claimed = log.completions(o.sub_quest) > 0 || (q && q->status == Status::Completed);
+            out.push_back(d);
+        }
     }
     return out;
 }

@@ -181,7 +181,9 @@ private:
     std::mt19937_64 rng_;
 };
 
-/// The variables the client keeps for one instance, in the order the game lists them: the quest's four, then each objective's seven.  (key, value).
-std::vector<std::pair<uint64_t, int32_t>> instance_variables(const QuestInstance& q);
+/// The variables the client keeps for one instance, in the order the game lists them: the quest's four, then each objective's seven.  (key, value).  `held`: the quest is a Destiny
+/// milestone's that waits for the Claim button (quest/destiny.h destiny_held): the client's Claim click sends its call only for a quest whose Completed AND Active are both above 0 (the game's
+/// "done, not handed in"), so the quest goes out as both.  In the log and on the disk it stays Active.
+std::vector<std::pair<uint64_t, int32_t>> instance_variables(const QuestInstance& q, bool held = false);
 
 }  // namespace aoc::worldd::quest

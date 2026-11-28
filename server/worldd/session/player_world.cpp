@@ -1940,6 +1940,26 @@ double PlayerWorld::place_height(const world::Place& place) const {
     return place.z + kPlaceLiftCm;
 }
 
+std::optional<combat::RewardBook> PlayerWorld::reward_book_of(const std::vector<int64_t>& roots, std::string& why) const {
+    if (!content_ || !ability_catalog()) {
+        why = "this world has no content.db or no ability tables";
+        return std::nullopt;
+    }
+    auto tables = content_->loot_tables(roots, why);
+    if (!tables) return std::nullopt;
+    if (tables->empty()) {
+        why = "content.db holds none of the reward tables";
+        return std::nullopt;
+    }
+    int64_t decay = 0;
+    std::string ignored;
+    if (const auto r = content_->xp_rule("adventuring_decay", ignored)) decay = *r;
+    std::optional<combat::RewardBook> book;
+    book.emplace(*ability_catalog(), std::move(*tables), decay);
+    if (auto variations = content_->gather_data(ignored)) book->set_quality_rules(std::move(variations->quality_expr), [this](int64_t item, int quality) { return item_rarity(item, quality); });
+    return book;
+}
+
 int PlayerWorld::item_quality(int64_t item) const {
     const auto it = quality_cache_.find(item);
     if (it != quality_cache_.end()) return it->second;

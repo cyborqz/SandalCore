@@ -459,6 +459,9 @@ public:
     /// Null until load_ground made the fights (and when combat is off).
     combat::Aftermath*        aftermath() { return aftermath_.get(); }
     const combat::RewardBook* rewards() const { return rewards_ ? &*rewards_ : nullptr; }
+    /// A reward book of the tables `roots` (and the sub tables they reach) read from content.db, for a world that has not made its own (a world run with no combat, a test): it rolls the tables as the
+    /// world's own book does, the items' quality by their variations.  nullopt, with `why`, when this world has no content.db or no ability tables, or holds none of the tables.
+    std::optional<combat::RewardBook> reward_book_of(const std::vector<int64_t>& roots, std::string& why) const;
     /// Makes the NPC of a spawn point again (the registry gets a new actor; the NPCs' world its life): the new actor id, 0 when it could not.
     uint64_t respawn_npc(uint32_t spawn_ref, double now);
     /// Where a dead player comes back (research/combat 5): the nearest respawn shrine of the area to `(from_x, from_y)`, else the login spot.  The height is the

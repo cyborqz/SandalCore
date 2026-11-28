@@ -69,6 +69,8 @@ public:
 
     /// Waits until no save is queued or running, at most `max_wait`; true when none was.
     bool flush(std::chrono::milliseconds max_wait);
+    /// Whether a save of the character's log is queued, running or waiting to try again (a login of the same character has to wait for it: it would read the log from before).
+    bool pending(const std::string& character_id) const;
     size_t saved() const;
     size_t failed() const;
 

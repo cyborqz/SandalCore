@@ -13,17 +13,37 @@
 
 #include <cctype>
 #include <cstdint>
+#include <map>
 #include <set>
 #include <string>
 #include <vector>
 
 namespace aoc::worldd::quest {
 
+/// The milestone of a Destiny track that a quest belongs to (QuestBook::destiny_milestone_child): the quest a milestone objective of the track's own quest starts, which waits for the Claim button.
+struct DestinyMilestoneRef {
+    size_t  track = 0;       // the index in QuestBook::destiny_tracks()
+    int64_t parent = 0;      // the track's own quest
+    int64_t objective = 0;   // the milestone objective of the parent that starts the quest
+    int64_t child = 0;       // the quest (its rewards are paid by the claim)
+};
+
 class QuestBook {
 public:
     QuestBook() = default;
     explicit QuestBook(content::QuestData data) : d_(std::move(data)) {
-        for (const content::DestinyTrackRow& t : d_.destiny_tracks) milestones_.insert(t.milestones.begin(), t.milestones.end());
+        for (size_t t = 0; t < d_.destiny_tracks.size(); ++t) {
+            const content::DestinyTrackRow& track = d_.destiny_tracks[t];
+            milestones_.insert(track.milestones.begin(), track.milestones.end());
+            // the quest each milestone objective of the track's own quest starts
+            const auto own = d_.quests.find(track.quest);
+            if (own == d_.quests.end()) continue;
+            for (const int64_t m : track.milestones) {
+                for (const content::QuestObjectiveRow& o : own->second.objectives) {
+                    if (o.guid == m && o.sub_quest != 0) children_[o.sub_quest] = {t, own->first, m, o.sub_quest};
+                }
+            }
+        }
     }
 
     const content::QuestRow* quest(int64_t guid) const {
@@ -82,8 +102,8 @@ public:
         const auto it = d_.item_crate.find(item);
         return it == d_.item_crate.end() ? 0 : it->second;
     }
-    /// The Destiny window (quest/destiny.h): the tracks in the data's order, the track a quest record names (its _02_Root; null for none), and whether an objective is one of the tracks'
-    /// milestone objectives (a milestone's quest waits for the Claim button, which comes with the next part).
+    /// The Destiny window (quest/destiny.h): the tracks in the data's order, the track a quest record names (its _02_Root; null for none), whether an objective is one of the tracks'
+    /// milestone objectives, and the quest each one starts (it waits for the Claim button).
     const std::vector<content::DestinyTrackRow>& destiny_tracks() const { return d_.destiny_tracks; }
     const content::DestinyTrackRow* destiny_track(int64_t track_quest) const {
         for (const content::DestinyTrackRow& t : d_.destiny_tracks) {
@@ -92,6 +112,11 @@ public:
         return nullptr;
     }
     bool destiny_milestone(int64_t objective) const { return milestones_.count(objective) != 0; }
+    /// The milestone a quest is the quest of (the quest a track's milestone objective starts; it waits for the Claim button); null for any other quest.
+    const DestinyMilestoneRef* destiny_milestone_child(int64_t quest) const {
+        const auto it = children_.find(quest);
+        return it == children_.end() ? nullptr : &it->second;
+    }
     size_t quests() const { return d_.quests.size(); }
     const content::QuestData& data() const { return d_; }
 
@@ -128,6 +153,7 @@ public:
 private:
     content::QuestData d_;
     std::set<int64_t>  milestones_;   // the Destiny tracks' milestone objectives
+    std::map<int64_t, DestinyMilestoneRef> children_;   // the quest of each milestone -> the milestone
 };
 
 }  // namespace aoc::worldd::quest

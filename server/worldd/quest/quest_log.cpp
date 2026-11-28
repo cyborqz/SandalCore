@@ -497,11 +497,11 @@ size_t QuestLog::load(const svc::SavedQuestLog& saved, const content::QuestData&
     return dropped;
 }
 
-std::vector<std::pair<uint64_t, int32_t>> instance_variables(const QuestInstance& q) {
+std::vector<std::pair<uint64_t, int32_t>> instance_variables(const QuestInstance& q, bool held) {
     std::vector<std::pair<uint64_t, int32_t>> out;
     const auto put = [&](const std::string& name, bool on) { out.emplace_back(city_hash64(name), on ? 1 : 0); };
     // the order the game lists them in (a quest with one objective, captured: Completed, Active, Failed, Paused; then the objective's Completed, Active, Failed, Succeeded, Hidden, Count, Awake)
-    put(quest_variable_name(q.record, "Completed"), q.status == Status::Completed);
+    put(quest_variable_name(q.record, "Completed"), q.status == Status::Completed || held);
     put(quest_variable_name(q.record, "Active"), q.status == Status::Active);
     put(quest_variable_name(q.record, "Failed"), q.status == Status::Failed);
     put(quest_variable_name(q.record, "Paused"), q.status == Status::Paused);

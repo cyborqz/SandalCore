@@ -468,6 +468,8 @@ public:
     std::optional<Send> siege_cooldowns();
     /// The PlayerController's ClientReceiveDestinyClientData (quest/destiny.h): the Destiny window's tracks.  nullopt before the pawn's second state or when the RPC does not build.
     std::optional<Send> destiny_client_data(std::span<const repl::DestinyTrackReply> tracks);
+    /// The PlayerController's ClientReceiveDestinyTrackMilestoneRewards: the milestones of the track `track` (its _02_Root quest), one preview each.  The same conditions as destiny_client_data.
+    std::optional<Send> destiny_milestone_rewards(int64_t track, std::span<const repl::DestinyMilestonePreview> previews);
 
     /// The reply to ServerUpdateAccountCombatSettings (pkt#620): the PlayerController's
     /// CharacterInGameSettings.CombatSettings.* properties the caller extracted from the client's request, as an update

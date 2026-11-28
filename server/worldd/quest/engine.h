@@ -19,12 +19,15 @@
 //      ticks, succeeds or fails, and when a quest starts, ticks, succeeds or fails.  An action may have a condition of its own.
 //    * A SubQuest objective that is active starts the quest it names (AutoGrant: the world does, with a StartQuest effect) and is done when that quest is finished, or fails when it fails
 //      (bWaitForCompletion); a quest that was finished before counts at once.  The Destiny tracks are made of these (quest/destiny.h).
+//    * The quest a Destiny milestone starts is done by its own start actions, but it is not completed: the engine holds it (every objective done, the quest active) until claim() is called
+//      for it, which completes it and pays its reward table; the milestone's objective in the track's own quest is done then.
 //  The engine settles after every event: it goes on until nothing changes any more (the game does one step each tick; the result is the same).
 // ============================================================================
 #pragma once
 
 #include "dialogue/requirement.h"
 #include "items/rarity.h"
+#include "quest/destiny.h"
 #include "quest/quest_book.h"
 #include "quest/quest_log.h"
 #include "vendor/sell_rules.h"
@@ -392,6 +395,21 @@ public:
         return finish_event(any);
     }
 
+    /// The Destiny window's Claim button: the quest `quest` of a milestone, held since the milestone opened, is completed now: its reward table is paid (a GrantRewards effect), the milestone's
+    /// objective in the track's own quest is done, and the track's own quest is done when that was its last objective.  False (nothing changes, nothing is paid) when `quest` is no milestone's
+    /// quest, is not held (not started, or not done yet), was claimed before, or its milestone is not open in the character's own quest of the track.
+    bool claim(int64_t quest) {
+        QuestInstance* q = log_.find(quest);
+        const DestinyMilestoneRef* m = book_.destiny_milestone_child(quest);
+        if (!sub_quests_ || !q || !m || !destiny_held(book_, *q) || log_.completions(quest) > 0) return false;
+        const QuestInstance* parent = log_.find(m->parent);
+        if (!parent || parent->status != Status::Active) return false;
+        const int i = index_of(*parent, m->objective);
+        if (i < 0 || !parent->objectives[static_cast<size_t>(i)].active) return false;
+        complete_quest(*q, /*claimed=*/true);
+        return finish_event(true);
+    }
+
     // ---- actions of a dialogue (the game runs them as the quest's own) -------------------------------------------------------------------------------------------------
 
     /// One action of a conversation line or node: ActivateObjective, RevealObjective or FailObjective on the quest and objective it names, GiveItems (reward tables).  Anything else is not the
@@ -582,8 +600,13 @@ private:
         return true;
     }
 
-    bool complete_quest(QuestInstance& q) {
+    /// `claimed`: the Claim button asked for the quest of a Destiny milestone (claim()); any other way to complete one is held back (the quest stays, active, with its objectives done).
+    bool complete_quest(QuestInstance& q, bool claimed = false) {
         if (q.status != Status::Active) return false;
+        if (!claimed && sub_quests_ && book_.destiny_milestone_child(q.record)) {   // (a world that does not give the Destiny tracks has no milestone)
+            log_.touch(q);
+            return false;
+        }
         q.status = Status::Completed;
         q.end_time = now_;
         log_.touch(q);
@@ -758,7 +781,7 @@ private:
 
     /// A SubQuest objective that is active: it starts its quest (kind AutoGrant; the world does, through a StartQuest effect, which asks the quest's own rules again), and is done when
     /// that quest is finished (bWaitForCompletion; else as soon as the character has it).  1: done, -1: the quest failed (so does the objective), 0: it goes on.  The one the Destiny
-    /// tracks list as a milestone does not start its quest yet (the Claim button's rewards come with the next slice).
+    /// tracks list as a milestone starts its quest like any other, and that quest is held until the Claim button (complete_quest); a milestone whose quest was finished is done, never started again.
     int sub_quest(QuestInstance& q, size_t i, const content::QuestObjectiveRow& r) {
         const ObjectiveState& o = q.objectives[i];
         if (const QuestInstance* child = log_.find(r.sub_quest)) {
@@ -771,13 +794,9 @@ private:
             told("an objective starts the quest " + std::to_string(r.sub_quest) + ", which the data does not hold");
             return 0;
         }
-        if (!child->repeatable && log_.completions(child->guid) > 0) return 1;   // finished before (a log that was saved between the child's end and the parent's)
+        if ((!child->repeatable || book_.destiny_milestone(o.record)) && log_.completions(child->guid) > 0) return 1;   // finished before (a log that was saved between the child's end and the parent's; a claimed milestone)
         if (r.sub_kind != "AutoGrant") {
             told("a SubQuest objective of the kind " + (r.sub_kind.empty() ? std::string("None") : r.sub_kind) + " is not done yet");
-            return 0;
-        }
-        if (book_.destiny_milestone(o.record)) {
-            told("the Destiny milestones' quests wait for the Claim button: not started yet");
             return 0;
         }
         if (granted_.insert({q.record, o.record}).second) {

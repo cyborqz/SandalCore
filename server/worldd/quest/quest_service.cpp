@@ -182,6 +182,11 @@ bool QuestWorker::flush(std::chrono::milliseconds max_wait) {
     return idle_cv_.wait_for(lock, max_wait, [this] { return entries_.empty() && !in_flight_; });
 }
 
+bool QuestWorker::pending(const std::string& character_id) const {
+    std::lock_guard<std::mutex> lock(mu_);
+    return entries_.count(character_id) != 0;   // (an entry leaves the map when its save was answered, or given up)
+}
+
 size_t QuestWorker::saved() const {
     std::lock_guard<std::mutex> lock(mu_);
     return saved_;

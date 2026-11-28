@@ -5,6 +5,7 @@
 #include "quest/quest_wire.h"
 
 #include "protocol/repl/rep_block.h"
+#include "quest/destiny.h"
 #include "protocol/schema/generated/index.h"
 
 #include <string_view>
@@ -110,12 +111,12 @@ std::optional<ElementState> cache_item(const repl::FastArrayLayout& layout, cons
     return es;
 }
 
-std::optional<ElementState> variables_item(const repl::FastArrayLayout& layout, const QuestInstance& q) {
+std::optional<ElementState> variables_item(const repl::FastArrayLayout& layout, const QuestInstance& q, bool held) {
     const Layout top(layout.element, layout.table);
     ElementState es;
     if (!top.zeroed(es)) return std::nullopt;
     repl::HashedVariable vars;
-    vars.variables = instance_variables(q);
+    vars.variables = instance_variables(q, held);
     bool ok = top.set(es, "Items.Value", Value(std::move(vars)));
     ok = top.set_guid(es, "Items.Key", q.guid) && ok;
     if (!ok) return std::nullopt;
@@ -172,7 +173,7 @@ std::optional<ElementState> giver_item(const repl::FastArrayLayout& layout, int6
     return es;
 }
 
-bool sync(repl::FastArrays& arrays, QuestLog& log, std::string* error, MarkerContext* markers) {
+bool sync(repl::FastArrays& arrays, QuestLog& log, std::string* error, MarkerContext* markers, const QuestBook* book) {
     const auto fail = [&](const char* why) {
         if (error) *error = why;
         return false;
@@ -189,7 +190,7 @@ bool sync(repl::FastArrays& arrays, QuestLog& log, std::string* error, MarkerCon
     for (QuestInstance& q : log.instances_for_wire()) {
         if (q.cache_id != repl::kIndexNone && q.vars_id != repl::kIndexNone && !q.wire_dirty) continue;
         const auto ci = cache_item(cache->layout(), q);
-        const auto vi = variables_item(vars->layout(), q);
+        const auto vi = variables_item(vars->layout(), q, book && destiny_held(*book, q));
         if (!ci || !vi) return fail("a quest does not fit the layout of the quest component's arrays");
         if (q.cache_id == repl::kIndexNone) {
             const auto id = cache->add(*ci);

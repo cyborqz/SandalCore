@@ -9,8 +9,8 @@
 //  other four at level 5), each track's own quest with eight task objectives (each starts a task quest and raises the quest variable Destiny_Reward when that quest is done) and four
 //  hidden milestone objectives (open at 2, 4, 6 and 8 tasks), and the track quest the client names (a quest with one objective that starts the own quest).
 //
-//    the engine      a SubQuest objective starts its quest once, is done when that quest is, fails with it, counts a quest that was finished before, and leaves the milestones' quests
-//                    alone; an awake SubQuest objective whose rule does not hold starts inactive; the parent of a started quest is found again from the log and the data
+//    the engine      a SubQuest objective starts its quest once, is done when that quest is, fails with it, counts a quest that was finished before, and starts the milestones' quests
+//                    too (held until the Claim: destiny_rewards_tests.inc); an awake SubQuest objective whose rule does not hold starts inactive; the parent of a started quest is found again from the log and the data
 //    the login       a new character at level 1 gets the First Steps and Combat tracks (own quest and eight tasks each) and nothing else: no master quest, no track quest, no
 //                    milestone quest; each task's cache item names its track's quest instance; a second pass changes nothing; a relog brings the same instances back
 //    level 5         the other four tracks start; the level task of every track completes and raises Destiny_Reward to 1; a task that is done at 2 opens the first milestone but starts no quest
@@ -39,6 +39,7 @@ inline int64_t slot(int t, int i) { return base(t) + 200 + i; }          // the 
 inline int64_t task_objective(int t, int i) { return base(t) + 400 + i; }
 inline int64_t milestone_slot(int t, int j) { return base(t) + 300 + j; }
 inline int64_t milestone_quest(int t, int j) { return base(t) + 500 + j; }
+inline int64_t milestone_table(int t, int j) { return base(t) + 700 + j; }   // the reward table of milestone j's quest
 inline int64_t master_slot(int t) { return kMaster + 10 + t; }
 
 // the data's order: First Steps, Initiate Adventuring, Gathering, Processing, Crafting, Combat
@@ -134,8 +135,17 @@ inline QuestTestData data() {
             d.quests[k.guid] = k;
         }
         for (int j = 0; j < 4; ++j) {
+            // the game's own milestone quest: one Custom objective, which the quest's start actions activate and succeed; one reward table
             content::QuestRow k = quest(milestone_quest(t, j), "Milestone_" + std::to_string(t) + "_" + std::to_string(j));
-            k.objectives.push_back(custom(base(t) + 600 + j, "Claim", rule("PlayerVariable", "NeverSet", 1)));
+            k.objectives.push_back(custom(base(t) + 600 + j, "Claim", rule("LocalQuestVariable", "Destiny_Reward", 2 * (j + 1))));
+            for (const char* action : {"ActivateObjective", "SucceedObjective"}) {
+                content::QuestAction a;
+                a.action = action;
+                a.quest = k.guid;
+                a.objective = base(t) + 600 + j;
+                k.start_actions.push_back(std::move(a));
+            }
+            k.rewards.push_back(milestone_table(t, j));
             d.quests[k.guid] = k;
         }
         content::DestinyTrackRow track;
@@ -294,13 +304,15 @@ static void test_destiny_sub_quest_engine() {
     log.finish(dt::task(0, 1));
     w.settle();
     CHECK(log.quest_variable(dt::own(0), "Destiny_Reward") == 1 && log.find(dt::task(0, 1)) == nullptr && log.completions(dt::task(0, 1)) == 1, "the finished task leaves the log and counts once");
-    // a second task: two done opens the first milestone's objective, whose quest waits for the Claim button
+    // a second task: two done opens the first milestone's objective, which starts its quest; the quest is held until the Claim button
     log.set_variable("DestinyTask_0_2", 1);
     w.settle();
     q = log.find(dt::own(0));
     CHECK(log.quest_variable(dt::own(0), "Destiny_Reward") == 2 && q && q->objectives[8].active && !q->objectives[9].active, "two tasks done: Destiny_Reward 2 opens the first milestone's objective and no other");
-    CHECK(log.find(dt::milestone_quest(0, 0)) == nullptr && w.count(qs::Effect::Kind::StartQuest, dt::milestone_quest(0, 0)) == 0, "... and its quest is not started");
-    CHECK(told_about(w, "Claim button") >= 1, "... which is told");
+    const qs::QuestInstance* held = log.find(dt::milestone_quest(0, 0));
+    CHECK(held && w.count(qs::Effect::Kind::StartQuest, dt::milestone_quest(0, 0)) == 1, "... and its quest is started, once");
+    CHECK(held && qs::destiny_held(book, *held) && w.count(qs::Effect::Kind::GrantRewards, dt::milestone_quest(0, 0)) == 0 && w.count(qs::Effect::Kind::QuestDone, dt::milestone_quest(0, 0)) == 0,
+          "... and held: in the log, active, its objective done, nothing paid");
 
     // a child that fails fails the objective
     qs::QuestInstance* failing = log.find(dt::task(0, 3));
@@ -404,7 +416,7 @@ static void test_destiny_answers_pure() {
 
 /// A quest session of a world that gives the Destiny tracks (the real worldd turns that on; the tests of the other quests leave it off).
 struct DestinyHarness : QuestHarness {
-    DestinyHarness(FakeQuestApi& api_, const QuestTestData& data, svc::SavedQuestLog log, svc::Character r = cyb_record()) : QuestHarness(api_, data, std::move(log), std::move(r)) {
+    DestinyHarness(FakeQuestApi& api_, const QuestTestData& data, svc::SavedQuestLog log, svc::Character r = cyb_record(), bool gm = false) : QuestHarness(api_, data, std::move(log), std::move(r), gm) {
         fx.world->set_destiny_tracks(true);   // (the session looks at the tracks on its first quest tick: after the join, so this is in time)
     }
 };
@@ -547,13 +559,14 @@ static void test_destiny_level_5() {
         }
         CHECK(reward_one, "the level task of each track is done at level 5: its objective of the own quest succeeded and Destiny_Reward is 1");
         CHECK(no_milestone, "the milestones stay inactive and their quests are not in the log");
-        // two more tasks of First Steps: Destiny_Reward 3; the milestone at 2 is open, its quest is not started
+        // a task more of First Steps: Destiny_Reward 2; the milestone at 2 is open, its quest is started and held
         api.queue(kCyb, "set-var", {}, "DestinyTask_0_1", 1);
         h.commands();
         h.run(milliseconds(1500));
         const qs::QuestInstance* o = log.find(dt::own(0));
-        CHECK(log.quest_variable(dt::own(0), "Destiny_Reward") == 2 && o && o->objectives[8].active && log.find(dt::milestone_quest(0, 0)) == nullptr,
-              "a second task done: Destiny_Reward 2, the first milestone is open and no quest is started for it");
+        CHECK(log.quest_variable(dt::own(0), "Destiny_Reward") == 2 && o && o->objectives[8].active && log.find(dt::milestone_quest(0, 0)) != nullptr &&
+                  log.find(dt::milestone_quest(0, 0))->status == qs::Status::Active && log.find(dt::milestone_quest(0, 0))->objectives[0].completed,
+              "a second task done: Destiny_Reward 2, the first milestone is open and its quest is started and held");
         h.saved();
     }
     // a relog at level 5: no duplicates, and the counts are back (the variables are saved with the log)
