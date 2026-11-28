@@ -100,6 +100,8 @@ struct NpcInfo {
     /// Gathering stage 3, "Hunting": the PlayerInteractionDef its InteractableComponent's first input names (the block's InteractionInputData[0].PlayerInteractDefinition; 0: none).  For a
     /// huntable creature it is the Hunting_<kind> def, which names the gathering interaction its corpse is harvested with (gather/gathering.h hunt_kind); for a vendor it is the vendor's.
     int64_t     interact_def = 0;
+    /// The Destiny tasks: the InteractableComponentDef its population record names (the instance's, else the asset's; 0: none), what an Interact objective names (the Storage Clerk's).
+    int64_t     interactable_def = 0;
     /// E1 stage 3 fix 3: the ObjectId of its CollisionCylinder (0: none), minted INSIDE the actor's own block (the actor's + 4, retail's slot: the
     /// AlignmentComponent's - 2 in 211 of 211 captured exports). The hit confirmations and the ability items name it and export it as the actor's
     /// "CollisionCylinder". A GUID outside the block (the draft's + 24) was the next-minted object's (the next NPC's AlignmentComponent, a dance's

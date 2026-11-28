@@ -370,6 +370,7 @@ void PlayerSession::run_quests(Connection& conn, Clock::time_point now) {
             }
         }
     }
+    quest_node_tick(conn, now);   // the Destiny task that asks to enter another node
     // quests: the places, the items carried, the rules; the rewards that waited
     tick_quests(conn, now);
     // the save

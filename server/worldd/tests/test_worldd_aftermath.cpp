@@ -646,6 +646,29 @@ void test_dropped_pile_look(Fixture& f) {
     CHECK_OK(s.after->corpse_of(second)->remaining() == 1, "the second drop still holds its stack");
 }
 
+/// The Destiny task that asks for elite kills: the kill reward carries the elite rank of the creature that died (0 for a normal creature, the rank its stat shape holds otherwise).
+void test_kill_reward_carries_the_elite_rank(Fixture& f) {
+    std::printf("the kill reward carries the creature's elite rank (the Destiny star enemies task)\n");
+    Scene s(f, 12);
+    CHECKF(s.ok(), "the scene: %s %s", s.rig.problem.c_str(), s.w.problem.c_str());
+    if (!s.ok()) return;
+    const uint64_t normal = s.wolf(10, 100);
+    s.kill(normal);
+    CHECK(s.player->kills.size() == 1 && s.player->kills[0].elite == 0, "a normal Wolf's kill reward says rank 0");
+    for (const int rank : {1, 2}) {
+        const uint64_t id = s.wolf(10, 500.0 + 400.0 * rank);
+        combat::Fighter* fighter = s.world->fighter_of(id);
+        CHECK(fighter != nullptr, "(the creature has a fighter)");
+        if (!fighter) return;
+        stats::NpcShape shape = fighter->stats().npc();
+        shape.elite_rank = rank;
+        fighter->stats().set_npc(shape);
+        const size_t before = s.player->kills.size();
+        s.kill(id);
+        CHECKF(s.player->kills.size() == before + 1 && s.player->kills.back().elite == rank, "a Wolf whose stat shape is elite rank %d: its kill reward says rank %d", rank, rank);
+    }
+}
+
 #include "aftermath_dropped_pile_tests.inc"
 #include "aftermath_loot_light_tests.inc"
 
@@ -661,6 +684,7 @@ int main() {
     }
     test_kill(f);
     test_kill_reward_names_the_creature(f);
+    test_kill_reward_carries_the_elite_rank(f);
     test_respawn(f);
     test_hostile(f);
     test_huntable(f);

@@ -738,6 +738,13 @@ bool PlayerSession::complete_quick_make(Connection& conn, Clock::time_point now)
     // the materials, the price and the product are saved together
     hand_over_inventory("a craft was made", /*periodic=*/false);
     if (!changes.empty() || xp.changed()) hand_over_progress(leveled ? "a level-up" : "a craft was made");
+    {   // the Destiny tasks that ask for items crafted: each stack that was made
+        std::vector<QuestStack> crafted;
+        for (const MadeProduct& m : made_products) {
+            for (const svc::InventoryItem& it : m.stacks) crafted.push_back({it.item_record_id, it.quantity, it.quality});
+        }
+        quest_made(conn, "Craft", crafted, now);
+    }
 
     std::string line = "made " + recipe.name + " at " + station_name + ": ";
     for (size_t i = 0; i < rewards.products.size(); ++i) {

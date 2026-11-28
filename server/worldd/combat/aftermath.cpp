@@ -243,6 +243,7 @@ void Aftermath::on_death(const DeathEvent& d) {
                 kr.blueprint = d.blueprint;
                 kr.level = d.level;
                 kr.instance = d.info ? d.info->instance_guid : 0;
+                kr.elite = static_cast<int>(std::lround(npc->stats().npc().elite_rank));
                 for (const RolledXp& x : rolled.xp) {
                     const int64_t amount = book_->xp_for(x.amount, ctx);
                     if (x.type == "Adventuring") kr.adventuring_xp += amount;

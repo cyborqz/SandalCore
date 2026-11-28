@@ -317,7 +317,7 @@ void PlayerSession::quest_kill(Connection& conn, const combat::KillReward& k, Cl
     const quest::QuestBook* qb = world_ ? world_->quests() : nullptr;
     std::set<std::string> tags;
     if (qb && quest::listens(quest_log_, *qb, "Kill", [](const content::QuestObjectiveRow& r) { return r.kill_query != nullptr; })) tags = creature_tags(k);
-    quest_engine(conn, now, "a kill", [&](quest::Engine& eng) { eng.kill(k.instance, 0, tags); });
+    quest_engine(conn, now, "a kill", [&](quest::Engine& eng) { eng.kill(k.instance, k.elite, tags); });
 }
 
 std::set<std::string> PlayerSession::creature_tags(const combat::KillReward& k) const {
@@ -484,6 +484,10 @@ void PlayerSession::tick_quests(Connection& conn, Clock::time_point now) {
         const WaitingReward& w = quest_rewards_waiting_.front();
         if (!deliver_quest_rewards(conn, w.tables, w.why.c_str(), now, w.quest)) break;
         quest_rewards_waiting_.pop_front();
+    }
+    if (quest_recheck_) {   // a certification changed or a group was joined: a Destiny task's rule is looked at now
+        quest_recheck_ = false;
+        quest_checked_ = Clock::time_point{};
     }
     if (now - quest_checked_ < kQuestTick) return;
     quest_checked_ = now;

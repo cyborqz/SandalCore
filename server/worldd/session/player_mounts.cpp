@@ -113,6 +113,7 @@ void PlayerSession::on_summon_trigger(Connection& conn, int32_t client_instance,
         case MountController::Outcome::Started:
             spdlog::log(level_for(mount_logged_, kLoggedMounts), "[session] {}: Summon_Mount: the mount of item {} is summoned (the ability item and the bar in {:.0f} ms, the mount in {:.0f} ms)", name(),
                         r.item_record, MountController::kItemDelay * 1000, MountController::kOpenDelay * 1000);
+            quest_notified(conn, "PlayerFirstMountSummon", 1, now);   // the Destiny task that asks for a mount summoned: the server took the summon
             break;
         case MountController::Outcome::Refused:
             spdlog::log(level_for(mount_logged_, kLoggedMounts), "[session] {}: Summon_Mount is refused (no ground in front of the player, a mount under lock or a dead player): \"{}\"", name(),

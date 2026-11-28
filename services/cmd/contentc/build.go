@@ -44,7 +44,8 @@ import (
 // potion's HealingMod reads its own Health), so the stat program changes.
 // 52 kept the quest each SubQuest objective starts, the Destiny window's six tracks (the destiny_track table), the ability tags and the must-be-in-combat flag of a UseAbility objective, and the tag query of a Kill objective
 // 53 added bad_word, the client's English bad-word list (the Marketplace's storefront descriptions)
-const Version = "53"
+// 54 kept the filters of the gathering, skill and finished-quest objectives in the quest data (a harvest's professions, items and rarities, the leveling types of the skills that count, the quest flavors that count and whether the quests finished before count)
+const Version = "54"
 
 // Options say what Build reads and writes.
 type Options struct {

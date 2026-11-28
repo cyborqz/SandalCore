@@ -24,6 +24,7 @@
 #pragma once
 
 #include "dialogue/requirement.h"
+#include "items/rarity.h"
 #include "quest/quest_book.h"
 #include "quest/quest_log.h"
 #include "vendor/sell_rules.h"
@@ -341,10 +342,37 @@ public:
     }
 
     /// The character collected `count` of the item `item` in the way `how` (Purchase, Sell, Craft, Process, Equip): every active Collect objective of that kind that names the item counts.
-    bool collected(const std::string& how, int64_t item, int64_t count) {
+    /// `rarity` is the rarity the items have (Common 0 ... Artifact 6; -1: not asked, which keeps the objective's rarities out of it): an objective that lists rarities counts the items of those only.
+    bool collected(const std::string& how, int64_t item, int64_t count, int rarity = -1) {
         bool any = false;
         each_active("Collect", [&](QuestInstance& q, size_t i, const content::QuestObjectiveRow& r) {
-            if (r.collect_type != how || std::find(r.items.begin(), r.items.end(), item) == r.items.end()) return;
+            if (r.collect_type != how || std::find(r.items.begin(), r.items.end(), item) == r.items.end() || !rarity_counts(r, rarity)) return;
+            update_objective(q, i, r, count);
+            any = true;
+        });
+        return finish_event(any);
+    }
+
+    /// The character harvested `count` of the item `item` (a rarity `rarity`: Common 0 ... Artifact 6) working the profession `profession` (a node, a tree or plant, a fishing spot, a hunted corpse): every
+    /// active Gather objective that names the profession (none named: any), the item (no filter: any) and the rarity (none named: any) counts them.
+    bool gathered(int64_t profession, int64_t item, int64_t count, int rarity) {
+        bool any = false;
+        each_active("Gather", [&](QuestInstance& q, size_t i, const content::QuestObjectiveRow& r) {
+            if (!r.gather_professions.empty() && std::find(r.gather_professions.begin(), r.gather_professions.end(), profession) == r.gather_professions.end()) return;
+            if ((!r.items.empty() || !r.tags.empty()) && std::find(r.items.begin(), r.items.end(), item) == r.items.end()) return;   // (tags and no item: a query nothing satisfies)
+            if (!rarity_counts(r, rarity)) return;
+            update_objective(q, i, r, count);
+            any = true;
+        });
+        return finish_event(any);
+    }
+
+    /// The character bought `count` ranks of a skill tree whose leveling type is `leveling_type` (a refund and the ranks a level gives by itself are no purchase): every active SkillTreeChange
+    /// objective that names the type (none named: any) counts them.
+    bool skill_ranks_bought(int64_t leveling_type, int64_t count) {
+        bool any = false;
+        each_active("SkillTreeChange", [&](QuestInstance& q, size_t i, const content::QuestObjectiveRow& r) {
+            if (!r.leveling_types.empty() && std::find(r.leveling_types.begin(), r.leveling_types.end(), leveling_type) == r.leveling_types.end()) return;
             update_objective(q, i, r, count);
             any = true;
         });
@@ -432,6 +460,55 @@ private:
         e.kind = Effect::Kind::Told;
         e.text = what;
         fx_.push_back(std::move(e));
+    }
+
+    /// Whether an item of rarity `rarity` is one the objective counts: it lists no rarity, or the rarity is not asked (-1), or the objective lists it.
+    static bool rarity_counts(const content::QuestObjectiveRow& r, int rarity) {
+        if (r.rarities.empty() || rarity < 0) return true;
+        for (const std::string& name : r.rarities) {
+            if (items::rarity_named(name) == rarity) return true;
+        }
+        return false;
+    }
+
+    /// Whether the quest `q` was started (through its parents' SubQuest objectives) by the quest `record`.
+    bool descends_from(const QuestInstance& q, int64_t record) const {
+        const QuestInstance* at = &q;
+        for (int depth = 0; depth < 16 && at && !at->parent.zero(); ++depth) {
+            at = log_.find_guid(at->parent);
+            if (at && at->record == record) return true;
+        }
+        return false;
+    }
+
+    /// Whether a CompleteQuest objective of the quest `q` counts the quest `done` (of flavor `flavor`): the flavor is one it lists, and `done` is neither `q` nor a quest that started it.
+    bool counts_quest(const QuestInstance& q, const content::QuestObjectiveRow& r, const QuestInstance& done, const std::string& flavor) const {
+        if (std::find(r.quest_flavors.begin(), r.quest_flavors.end(), flavor) == r.quest_flavors.end()) return false;
+        return done.record != q.record && !descends_from(q, done.record);
+    }
+
+    /// How many quests a retroactive CompleteQuest objective of the quest `q` finds finished: those the log records as finished (a record, how often) and those that are done and still in the log, of
+    /// the flavors it lists, except `q` itself and the quests that started it.
+    int64_t finished_quests(const QuestInstance& q, const content::QuestObjectiveRow& r) const {
+        int64_t n = 0;
+        for (const auto& [record, times] : log_.completed()) {
+            const content::QuestRow* d = book_.quest(record);
+            if (d && record != q.record && std::find(r.quest_flavors.begin(), r.quest_flavors.end(), d->flavor) != r.quest_flavors.end()) n += times;
+        }
+        for (const QuestInstance& done : log_.instances()) {
+            if (done.status != Status::Completed) continue;
+            const content::QuestRow* d = book_.quest(done.record);
+            if (d && counts_quest(q, r, done, d->flavor)) ++n;
+        }
+        return n;
+    }
+
+    /// The quest `done` was completed: every active CompleteQuest objective that counts it counts one more (a retroactive one reads the log instead: tick_quest).
+    void count_completed_quest(const QuestInstance& done, const content::QuestRow& d) {
+        each_active("CompleteQuest", [&](QuestInstance& q, size_t i, const content::QuestObjectiveRow& r) {
+            if (r.retroactive || !counts_quest(q, r, done, d.flavor)) return;
+            update_objective(q, i, r, 1);
+        });
     }
 
     static int index_of(const QuestInstance& q, int64_t objective) {
@@ -527,6 +604,7 @@ private:
         done.kind = Effect::Kind::QuestDone;
         done.quest = q.record;
         fx_.push_back(std::move(done));
+        if (d) count_completed_quest(q, *d);   // (the Destiny task that asks for finished quests)
         return true;
     }
 
@@ -762,6 +840,15 @@ private:
                 if (r.type == "Collect" && (r.collect_type.empty() || r.collect_type == "InventoryUpdate") && (!r.items.empty() || !r.tags.empty())) {
                     // the count follows the items carried (the bag), up to what the objective asks for
                     const int64_t have = std::min<int64_t>(facts_.item_count(r.items, r.items.empty() ? r.tags : std::vector<std::string>()), std::max<int64_t>(r.count, 0));
+                    if (have != o.count) {
+                        o.count = static_cast<int32_t>(have);
+                        log_.touch(q);
+                        any = true;
+                    }
+                }
+                if (r.type == "CompleteQuest" && r.retroactive) {
+                    // the quests finished before the objective began count: the count is what the log records, up to what the objective asks for (the same at every look, however often it is made)
+                    const int64_t have = std::min<int64_t>(finished_quests(q, r), std::max<int64_t>(r.count, 0));
                     if (have != o.count) {
                         o.count = static_cast<int32_t>(have);
                         log_.touch(q);

@@ -8,3 +8,4 @@
 // ============================================================================
 #include "gather_session_pile_tests.inc"
 #include "gather_session_sit_tests.inc"
+#include "gather_session_destiny_tasks_tests.inc"

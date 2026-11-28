@@ -39,3 +39,4 @@
 #include "session/members/trade.inc"
 #include "session/members/destiny.inc"
 #include "session/members/quest_events.inc"
+#include "session/members/destiny_events.inc"

@@ -25,3 +25,4 @@
 #include "ability_session_raid_tests.inc"
 #include "ability_session_rest_end_tests.inc"   // #20 (war-drayv)
 #include "ability_session_rest_stand_tests.inc"
+#include "ability_session_destiny_tasks_tests.inc"

@@ -1369,6 +1369,7 @@ private:
     struct HarvestFrame {
         std::string                  what;            // the log's name of the thing harvested ("Plant_Daffodil_Medium_1 (node 12)"); also the pile's record
         int64_t                      profession = 0;  // the profession whose XP the harvest gives
+        bool                         gathered = false;   // a node, a tree or plant, a fishing spot or a hunted corpse: what the quests' Gather objectives count (a reward or a chest is none)
         const gather::Harvest*       harvest = nullptr;
         std::string                  tool_guid;       // the tool's instance and Equipment slot (the wear)
         int                          tool_slot = 0;

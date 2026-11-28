@@ -142,6 +142,7 @@ struct KillReward {
     std::string shown;            // what the logs call it: the name the game shows beside the Blueprint's leaf ("Slate Wolf (Wolf)"); the same as `name` when the creature names itself
     int         level = 0;
     int64_t     instance = 0;     // quests, slice 2: its population instance (0: none), what a Kill objective names
+    int         elite = 0;        // the Destiny tasks: its elite rank (0 a normal creature, 1 and up the star enemies), what a Kill objective with an elite filter reads
     int64_t     adventuring_xp = 0;
     int64_t     weapon_xp = 0;    // every equipped weapon line gets this (the data's Weapon experience; not modelled by the session yet)
     int64_t     node_xp = 0;      // the node's share (not modelled)

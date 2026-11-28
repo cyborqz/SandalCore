@@ -1171,6 +1171,12 @@ struct QuestObjectiveRow {
     bool        in_combat = false;         // UseAbility: only a use in a fight counts
     std::vector<std::string> ability_tags; // ... the tags the counted abilities carry (the abilities themselves are in `abilities`)
     std::shared_ptr<const TagQuery> kill_query;   // Kill: the creatures it counts, by tag (`tag_query` says the record has one); null: none
+    // The Destiny tasks' kinds (quest_objective.detail "gp", "lt", "cf", "retro"): what a Gather, a SkillTreeChange and a CompleteQuest objective count.  The item filter of a Gather objective is
+    // `items`, `tags` and `rarities` above (as a Collect objective's: the items its tag query accepts; tags and no items: nothing counts).
+    std::vector<int64_t>     gather_professions;   // Gather: the professions whose harvests count (empty: any)
+    std::vector<int64_t>     leveling_types;       // SkillTreeChange: the leveling types whose trees count (empty: any)
+    std::vector<std::string> quest_flavors;        // CompleteQuest: the flavors of the quests that count ("Quest", "Commission")
+    bool                     retroactive = false;  // ... and whether the quests finished before the objective began count too
 };
 
 struct QuestRow {

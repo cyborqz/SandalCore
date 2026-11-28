@@ -25,6 +25,7 @@ target_sources(worldd_core PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/world/duels.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/world/duels.h
     ${CMAKE_CURRENT_SOURCE_DIR}/net/endpoint_phases.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/quest/session_destiny_events.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/quest/session_givers.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/quest/session_handin.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/quest/session_objects.cpp

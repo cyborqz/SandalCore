@@ -611,6 +611,14 @@ func objectiveDetail(w *writer, orow designdb.Row, abilitiesByTags func([]string
 		if boolOf(au["bMustBeInCombat"]) {
 			data["cmb"] = 1
 		}
+	case "Gather":
+		if err := gatherData(w, data, structOf(f["GatherableObjectiveData"])); err != nil {
+			return "", err
+		}
+	case "SkillTreeChange":
+		skillTreeData(data, structOf(f["SkillTreeChangeData"]))
+	case "CompleteQuest":
+		completeQuestData(data, structOf(f["CompleteQuestObjectiveData"]))
 	case "Custom":
 		// the rule is ONE criterion: kept as a requirement of one criterion (an ALL over it) so that the conversations' evaluator reads it
 		rule := structOf(structOf(f["CustomData"])["CustomRule"])

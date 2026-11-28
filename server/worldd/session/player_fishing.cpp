@@ -292,6 +292,7 @@ void PlayerSession::fishing_result(Connection& conn, Clock::time_point now) {
     frame.what = "fishing in " + run.water + " (" + run.def->name + ")";
     frame.tag = "fishing";
     frame.profession = run.def->profession_guid;
+    frame.gathered = true;
     frame.harvest = &*harvest;
     frame.tool_guid = run.tool_guid;
     frame.tool_slot = items::equip::FishingRod;

@@ -355,6 +355,13 @@ void PlayerSession::on_processing_request(Connection& conn, const repl::ClientRp
     // the job is deleted and the items are in the bags: saved together
     hand_over_inventory("a job was collected", /*periodic=*/false);
     if (!changes.empty() || xp.changed()) hand_over_progress(leveled ? "a level-up" : "a job was collected");
+    {   // the Destiny tasks that ask for items processed: each stack the job made
+        std::vector<QuestStack> processed;
+        for (const std::vector<svc::InventoryItem>& stacks : by_product) {
+            for (const svc::InventoryItem& it : stacks) processed.push_back({it.item_record_id, it.quantity, it.quality});
+        }
+        quest_made(conn, "Process", processed, now);
+    }
 
     std::string line = "collected " + recipe_it->second.name + " x" + std::to_string(job.quantity) + " at " + station_name + " (" + key + "): ";
     for (size_t i = 0; i < rewards.products.size(); ++i) {

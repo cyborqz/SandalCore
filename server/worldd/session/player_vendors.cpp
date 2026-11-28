@@ -301,6 +301,8 @@ void PlayerSession::buy_from_town_shop(Connection& conn, const repl::VendorPurch
             if (&other != &it && other.instance_guid == it.instance_guid) it.instance_guid = fresh_guid();
         }
     }
+    std::vector<QuestStack> bought_stacks;   // (what the Destiny task that asks for bought items counts, once the purchase is paid)
+    for (const svc::InventoryItem& it : fresh) bought_stacks.push_back({it.item_record_id, it.quantity, it.quality});
     // paying in Glint: the stacks give first, and the goods must fit behind that; any failure puts the bags back as they were
     const items::Inventory kept = inventory_;
     items::Outcome paid;
@@ -328,6 +330,7 @@ void PlayerSession::buy_from_town_shop(Connection& conn, const repl::VendorPurch
         queue("purchase answer", [paid_events, bought, glint_delta](bootstrap::PlayerBootstrap& pb) { return pb.item_payment_answer(items::kGlintTier, glint_delta, paid_events, bought); }, conn, /*must_build=*/true);
         spdlog::log(level_for(vendor_logged_), "[session] {}: bought {} line(s) at the shop for {} Glint T1: {} + {} storage event(s)", name(), quote.lines.size(), quote.total, paid.events.size(),
                     outcome.events.size());
+        quest_made(conn, "Purchase", bought_stacks, now);
         return;
     }
     // the answer: the callout first, then the Add events (in one chain), then the new balance in the pawn's Currencies; each Add carries the "Acquired" toast of the item feed
@@ -347,6 +350,7 @@ void PlayerSession::buy_from_town_shop(Connection& conn, const repl::VendorPurch
     queue("Currencies", [](bootstrap::PlayerBootstrap& pb) { return pb.currencies_update(); }, conn, /*must_build=*/true);
     spdlog::log(level_for(vendor_logged_), "[session] {}: bought {} line(s) at the shop for {} copper ({} -> {}): {} storage event(s)", name(), quote.lines.size(), quote.total, before,
                 wallet_.copper(), outcome.events.size());
+    quest_made(conn, "Purchase", bought_stacks, now);
 }
 
 // ============================================================================================================================

@@ -372,6 +372,7 @@ bool PlayerSession::complete_gather(Connection& conn, Clock::time_point now) {
     frame.what = node_name;
     if (hunt) frame.tag = "hunt";
     frame.profession = def.profession_guid;
+    frame.gathered = true;
     frame.harvest = &*harvest;
     frame.tool_guid = gather_.tool_guid;
     frame.tool_slot = gather_.tool_slot;
@@ -590,6 +591,11 @@ void PlayerSession::deliver_harvest(Connection& conn, Clock::time_point now, con
     spdlog::log(level_for(gather_done_logged_, 40), "[{}] {}: {}", frame.tag, name(), line);
     if (!changes.empty() || xp.changed()) hand_over_progress(leveled ? "a level-up" : "a harvest");
     if (inventory_dirty_) hand_over_inventory("a harvest", /*periodic=*/false);
+    if (frame.gathered) {   // the Destiny tasks that ask for gathering: what the harvest rolled (a stack that went to a pile was gathered too)
+        std::vector<QuestStack> gathered_stacks;
+        for (const combat::LootStack& s : stacks) gathered_stacks.push_back({s.item, s.quantity, s.quality});
+        quest_gathered(conn, frame.profession, gathered_stacks, now);
+    }
 }
 
 /// The client calls of gathering from resource nodes (session/rpc_table.h).

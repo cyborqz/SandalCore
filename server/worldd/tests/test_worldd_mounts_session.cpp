@@ -233,8 +233,9 @@ struct Harness {
     uint32_t pawn_ch = 0, pc_ch = 0;
     svc::Character record;
 
-    explicit Harness(svc::Character r, bool real_world = false) : fx(real_world), record(std::move(r)) {
+    explicit Harness(svc::Character r, bool real_world = false, const std::function<void(PlayerWorld&)>& prepare = {}) : fx(real_world), record(std::move(r)) {
         fx.world->set_position_sink(&sink);
+        if (prepare) prepare(*fx.world);   // (the Destiny tasks' test gives the world its quests before the session joins)
         // no NPCs and no ground: the world is the player's
         s = PlayerSession::join(conn, *fx.world, record, identity(), world_time_at(t), error);
         if (!s) {
@@ -1371,10 +1372,14 @@ static void find_mount_records() {
     }
 }
 
+#include "destiny_task_rig.h"
+#include "mounts_session_destiny_tasks_tests.inc"
+
 int main() {
     spdlog::set_level(spdlog::level::off);
     find_mount_records();
     test_summon_and_desummon();
+    test_destiny_task_mount_summon();
     test_refusals_and_hostile();
     test_cancel_by_damage();
     test_world();

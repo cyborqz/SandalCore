@@ -33,3 +33,5 @@
 #include "quest_events_session_tests.inc"
 #include "quest_book_loads_tests.inc"
 #include "area_session_market_search_tests.inc"
+#include "destiny_tasks_tests.inc"
+#include "destiny_tasks_session_tests.inc"

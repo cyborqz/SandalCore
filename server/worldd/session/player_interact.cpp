@@ -131,7 +131,13 @@ void PlayerSession::on_interact(Connection& conn, const repl::ClientRpc& rpc, Cl
     // the Marketplace Manager: his window opens at the market of the node he stands in
     if (a->kind == world::ActorKind::Npc && market::is_manager(a->npc)) return open_marketplace(conn, *a);
     // quests: an NPC with a conversation opens the talking window
-    if (a->kind == world::ActorKind::Npc && (a->npc.dialogue_root != 0 || npc_offers_quests(*a)) && open_dialogue(conn, *a, now)) return;
+    if (a->kind == world::ActorKind::Npc && (a->npc.dialogue_root != 0 || npc_offers_quests(*a))) {
+        const auto opened = dialogue_opens_;
+        if (open_dialogue(conn, *a, now)) {
+            if (dialogue_opens_ != opened) quest_npc_opened(conn, *a, now);   // (a conversation that opened, not a click on one that is open: the Destiny task that asks to talk to the Storage Clerk)
+            return;
+        }
+    }
     const vendor::GmVendors* gm = world_ ? world_->gm_vendors() : nullptr;
     const vendor::GmVendor* def = (gm && a->npc.is_gm_vendor) ? gm->find(a->npc.vendor_guid) : nullptr;
     // vendors, step 0: a shopkeeper of a town whose data links it to a switched-on shop opens that shop's window

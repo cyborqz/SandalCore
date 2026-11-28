@@ -610,6 +610,9 @@ void PlayerSession::on_party_accept(Connection& conn, const repl::ClientRpc& rpc
     group->members.push_back(this);
     party_group_ = group;
     if (raid) add_to_squad(*group, *this);
+    for (PlayerSession* member : group->members) {
+        if (member) member->quest_group_joined();   // (the Destiny task that asks for a group: the one that joined and the one it joined)
+    }
     send_party_frame(*group, "a member joined the party");
     if (first_two_members) send_party_settings(*group);
     spdlog::log(level_for(party_logged_, 20), "[party] {}: joins the group ({} member(s))", name(), group->members.size());

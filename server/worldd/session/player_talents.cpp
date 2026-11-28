@@ -370,6 +370,16 @@ void PlayerSession::on_purchase(Connection& conn, const repl::ClientRpc& rpc, Cl
                 name(), bought, refunded, build->refund_only() ? " (a respec)" : "", effects.effects_added.size(), effects.effects_removed.size(), known_.size());
     progress_changed_ = true;
     hand_over_progress("a talent change");
+    {   // the Destiny tasks that ask for skill ranks: the ranks bought in each leveling type's trees (a refund and the ranks a level gives by itself are none of them)
+        std::vector<std::pair<int64_t, int64_t>> by_type;
+        for (const talents::Change& c : plan.changes) {
+            if (!c.purchase || !c.ref.tree) continue;
+            const auto at = std::find_if(by_type.begin(), by_type.end(), [&](const std::pair<int64_t, int64_t>& e) { return e.first == c.ref.tree->leveling_type; });
+            if (at == by_type.end()) by_type.emplace_back(c.ref.tree->leveling_type, 1);
+            else ++at->second;
+        }
+        quest_skill_ranks(conn, by_type, now);
+    }
 }
 
 void PlayerSession::on_set_slot(Connection& conn, const repl::ClientRpc& rpc, Clock::time_point now) {

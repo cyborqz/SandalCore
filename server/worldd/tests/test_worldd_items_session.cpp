@@ -661,8 +661,10 @@ struct Harness {
     size_t mirrored = 0;                // chains of `got` the mirror has absorbed
 // C-Y-B with C-O-A
 
-    explicit Harness(svc::Character record = cyb_record(), bool with_sink = true, bool real_db = false, const char* real_path = nullptr) : fx(real_db, real_path) {
+    explicit Harness(svc::Character record = cyb_record(), bool with_sink = true, bool real_db = false, const char* real_path = nullptr, const std::function<void(PlayerWorld&)>& prepare = {})
+        : fx(real_db, real_path) {
         if (with_sink) fx.world->set_position_sink(&sink);
+        if (prepare) prepare(*fx.world);   // (the Destiny tasks' tests give the world its quests before the session joins)
         s = PlayerSession::join(conn, *fx.world, record, identity(), world_time_at(t), error);
         if (!s) {
             std::printf("  [FAIL] the session does not join: %s\n", error.c_str());

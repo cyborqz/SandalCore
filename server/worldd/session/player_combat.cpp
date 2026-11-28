@@ -645,6 +645,7 @@ void PlayerSession::on_loot_request(Connection& conn, const repl::ClientRpc& rpc
         after->emptied(corpse->npc, npc_world_->world_clock());
         loot_actor_ = 0;
     }
+    quest_notified(conn, "LootItem", static_cast<int64_t>(removed.size()), now);   // the Destiny task that asks for loot: each stack taken (the corpse and the window are done with)
 }
 // ~ C.O.A - C Y B ~
 

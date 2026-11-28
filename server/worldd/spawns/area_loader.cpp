@@ -101,6 +101,7 @@ std::optional<world::WorldActor> make_data_actor(const DataSpawn& s, const Minte
     }
     auto w = instantiate(*open, mint, p, error);
     if (!w) return std::nullopt;
+    if (s.instance) w->npc.interactable_def = s.instance->interact_component != 0 ? s.instance->interact_component : (s.asset ? s.asset->interact_component : 0);   // (what an Interact objective names)
     // the mailbox's class reads the plain actor's properties and the four guid words, not the state-machine actor's own properties the quest object's branch writes
     if (s.open && is_mailbox_path(s.open->archetype_path)) keep_mailbox_actor_properties(w->actor.obj);
     if (s.looks) {   // a humanoid is dressed and named by the data, not by the recording its open came from (a failure leaves the recorded look: the NPC still stands)

@@ -306,6 +306,7 @@ bool PlayerSession::complete_foliage(Connection& conn, Clock::time_point now) {
     frame.tag = "foliage";
     frame.what = foliage_.name + " (" + foliage_.owner + " / " + foliage_.component + " #" + std::to_string(foliage_.index) + ")";
     frame.profession = foliage_.interaction->profession_guid;
+    frame.gathered = true;
     frame.harvest = &*harvest;
     frame.tool_guid = foliage_.tool_guid;
     frame.tool_slot = foliage_.tool_slot;

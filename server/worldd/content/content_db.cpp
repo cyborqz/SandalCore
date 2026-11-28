@@ -3449,6 +3449,8 @@ bool parse_objective_detail(const std::string& text, QuestObjectiveRow& o) {
     if (!json_ints(*d, "ab", o.abilities)) return false;
     o.in_combat = json_flag(*d, "cmb");
     if (!json_strings(*d, "tg", o.ability_tags)) return false;
+    if (!json_ints(*d, "gp", o.gather_professions) || !json_ints(*d, "lt", o.leveling_types) || !json_strings(*d, "cf", o.quest_flavors)) return false;   // the Destiny tasks' kinds
+    o.retroactive = json_flag(*d, "retro");
     if (const auto gq = d->find("gq"); gq != d->end()) {   // a Kill objective's tag query: {"tok": [...], "tags": [...]}
         if (!gq->is_object()) return false;
         auto q = std::make_shared<TagQuery>();

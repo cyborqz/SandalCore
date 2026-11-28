@@ -71,6 +71,7 @@ public:
     int64_t                         citizen_node = 0;
     const world::CityNodes*         nodes = nullptr;
     const quest::QuestLog*          quests = nullptr;   // quests: the character's log (null: it has none)
+    const professions::Professions* professions = nullptr;   // the Destiny tasks: the character's professions (null: the world has none)
 
     std::optional<int64_t> quest_count(int64_t quest, const std::string& query) const override { return quests ? quests->quest_count(quest, query) : std::nullopt; }
     std::optional<int64_t> objective_count(int64_t quest, int64_t objective, const std::string& query) const override {
@@ -99,6 +100,12 @@ public:
             return ExprValue::of(args[0].i == kNpc && has_npc ? node_at(npc_x, npc_y) : node_at(player_x, player_y));
         }
         if (name == "GetCharacterLevel" || name == "GetPlayerLevel") return ExprValue::of(level);
+        if (name == "GetPlayerProfessionCertificationLevel") {   // (the player, "Profession"): the character's certification tier in the profession, 0 Novice ... 4 GrandMaster
+            if (args.size() != 2 || args[0].i != kPlayer || !professions || !professions->valid()) return std::nullopt;
+            const professions::Profession* p = professions->book()->named(args[1].text);
+            if (!p) return std::nullopt;   // a profession the data does not have: unsupported, as any function this evaluator does not know
+            return ExprValue::of(professions->tier(p->guid));
+        }
         if (name == "Node_IsPlayerCitizen") return ExprValue::of(citizen_node != 0 ? 1 : 0);
         if (name == "Node_IsPlayerCitizenOfNode") {
             if (args.size() != 2) return std::nullopt;
@@ -140,6 +147,7 @@ std::unique_ptr<dialogue::Facts> PlayerSession::dialogue_facts(const world::Worl
     f->citizen_node = pb_.setup().citizen_node;
     f->nodes = world_ ? world_->city_nodes() : nullptr;
     if (quests_on_) f->quests = &quest_log_;
+    f->professions = professions_.valid() ? &professions_ : nullptr;
     return f;
 }
 

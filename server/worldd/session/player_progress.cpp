@@ -271,6 +271,7 @@ void PlayerSession::on_item_activated(Connection& conn, const repl::ItemUse& use
     // Gathering stage 2, the recipe items (contentc version 44): the recipes are learned, the item consumed as the data says and the client told; the inventory's save carries them
     if (!plan.learn_recipes.empty()) {
         if (const std::string why = learn_recipes_from_use(conn, plan, use, item); !why.empty()) return refuse(why);
+        quest_notified(conn, "ConsumableRecipe", 1, now);   // the Destiny task that asks for recipe items used: this one taught the character a recipe
         return;
     }
     // what the use grants, as fresh instances (their kind decides where the inventory puts them: a resource item to a resource container, the rest to the Backpack)
@@ -529,6 +530,7 @@ std::vector<professions::Change> PlayerSession::set_professions(const profession
     if (stats_) stats_->set_profession_levels(professions_.levels_by_name());
     for (const professions::Change& c : changes) {
         if (c.leveled()) profession_levels_gained_ += static_cast<size_t>(c.after.level - c.before.level);
+        if (c.promoted() || c.demoted()) quest_recheck_ = true;   // (a Destiny task asks for a certification: the quests look at their rules at the next tick, not the next second)
     }
     return changes;
 }
