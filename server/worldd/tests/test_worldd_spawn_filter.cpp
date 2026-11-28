@@ -21,13 +21,17 @@
 #include "spawns/area_loader.h"
 #include "spawns/captured_spawns.h"
 #include "spawns/generic_npc.h"
+#include "spawns/npc_looks.h"
 #include "spawns/population.h"
 #include "spawns/spawn_filter.h"
 #include "npc_appearance_key.h"
 
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <map>
+#include <memory>
 #include <set>
 #include <string>
 #include <vector>
@@ -447,6 +451,124 @@ static void test_real_area(const content::ContentDb& db, const spawns::CapturedD
     CHECK(count(hs, Why::Appearance) == 0 && with_humans.size() > after.size() + 300, "--spawn-humanoids brings the 300 and more humanoid points back");
 }
 
+/// The two starting bandit camps (the Lionhold south bandits' sets, 95 and 31 points), on the real data and as the world dresses people: every point is a Pop_Bandit_Mix, whose asset set draws a raider
+/// 3 times, and a healer, an arsonist, an archer and a captain once each.  Every point spawns, whichever kind its draw comes up with: the archers and the healers are in the world beside the others.
+/// The draw of a point is a hash of the point's own records (the same data always draws the same kinds), so the shares below are what the data gives and the roll's weights are checked against them.
+static void test_camps(const content::ContentDb& db, const spawns::CapturedData& captured, const npc::MotionTable& table, const std::string& motion_path) {
+    std::printf("the starting bandit camps\n");
+    std::string error;
+    const auto data = db.population_data(error);
+    if (!data) {
+        std::printf("  [FAIL] population_data: %s\n", error.c_str());
+        g_fail++;
+        return;
+    }
+    const auto combat_rows = db.combat_rows(error);
+    if (!combat_rows) {
+        std::printf("  [FAIL] the combat tables: %s\n", error.c_str());
+        g_fail++;
+        return;
+    }
+    const auto looks = spawns::NpcLooks::load(std::filesystem::path(motion_path).parent_path().string(), &table, &*combat_rows, &captured, error);
+    if (!looks) {
+        std::printf("  [FAIL] the people's looks: %s\n", error.c_str());
+        g_fail++;
+        return;
+    }
+    spawns::GenericNpcs generic(captured, &table, spawns::GenericConfig{});
+    spawns::TemplateSource templates{&captured, &generic, looks.get()};
+    SpawnContext ctx;   // (the world's own: the open world, the Kaelar area, noon; the people are dressed from the data, as PlayerWorld::load_area sets it up)
+    ctx.hour = 12;
+    ctx.looks_ok = [&looks](const content::NpcAssetRow& a) { return looks->can_dress(a); };
+    SpawnFilter filter(ctx, &table);
+    spawns::PopulationStats st;
+    const auto spawned = spawns::select_data_spawns(*data, templates, spawns::AreaConfig::riverlands(), st, &filter);
+
+    constexpr int64_t kCampOne = 6064632105600942117ll, kCampTwo = 6064632105534291984ll;   // PopSet_Lionhold_South_Bandits_02 and _01
+    struct Camp {
+        int64_t                      set;
+        size_t                       points;
+        std::map<std::string, size_t> kinds;
+        size_t                       spawned = 0, dressed = 0;
+    };
+    Camp camps[2] = {{kCampOne, 95, {}}, {kCampTwo, 31, {}}};
+    for (Camp& c : camps) {
+        const auto it = data->sets.find(c.set);
+        CHECK(it != data->sets.end() && it->second.members.size() == c.points, c.points == 95 ? "the camp's set has its 95 points" : "the second camp's set has its 31 points");
+    }
+    for (const spawns::DataSpawn& s : spawned) {
+        for (Camp& c : camps) {
+            if (s.set != c.set) continue;
+            ++c.spawned;
+            c.kinds[spawns::archetype_leaf(s.asset->archetype_path)]++;
+            c.dressed += s.open != nullptr && looks->can_dress(*s.asset) ? 1 : 0;
+        }
+    }
+    std::map<std::string, size_t> kinds;
+    for (const Camp& c : camps) {
+        std::string line;
+        for (const auto& [leaf, n] : c.kinds) {
+            kinds[leaf] += n;
+            line += (line.empty() ? "" : ", ") + leaf + " " + std::to_string(n);
+        }
+        std::printf("    the camp of %zu points: %zu spawned (%s)\n", c.points, c.spawned, line.c_str());
+    }
+    char text[256];
+    std::snprintf(text, sizeof text, "every point of the 95-point camp spawns (%zu of 95)", camps[0].spawned);
+    CHECK(camps[0].spawned == 95, text);
+    std::snprintf(text, sizeof text, "every point of the 31-point camp spawns (%zu of 31)", camps[1].spawned);
+    CHECK(camps[1].spawned == 31, text);
+    std::snprintf(text, sizeof text, "every one of them is a person the world dresses (%zu and %zu)", camps[0].dressed, camps[1].dressed);
+    CHECK(camps[0].dressed == camps[0].spawned && camps[1].dressed == camps[1].spawned, text);
+    // the roll's weights are 3 raiders to 1 each of the other four kinds: of the 126 points the raiders are three sevenths, 54, and every other kind 18, give or take what the draws of 126 points give
+    const auto n_of = [&kinds](const char* leaf) { const auto it = kinds.find(leaf); return it == kinds.end() ? size_t(0) : it->second; };
+    const size_t total = camps[0].spawned + camps[1].spawned;
+    std::printf("    both camps: %zu points: raiders %zu, healers %zu, arsonists %zu, archers %zu, captains %zu\n", total, n_of("Bandit_Raider"), n_of("Bandit_Healer"), n_of("Bandit_Arsonist"), n_of("Bandit_Archer"),
+                n_of("Bandit_Captain"));
+    CHECK(kinds.size() == 5 && n_of("Bandit_Raider") + n_of("Bandit_Healer") + n_of("Bandit_Arsonist") + n_of("Bandit_Archer") + n_of("Bandit_Captain") == total, "every point of the two camps is one of the five kinds of the mix");
+    const double expected_each = static_cast<double>(total) / 7.0, expected_raiders = 3.0 * expected_each;
+    const double spread_each = std::sqrt(static_cast<double>(total) * (1.0 / 7.0) * (6.0 / 7.0)), spread_raiders = std::sqrt(static_cast<double>(total) * (3.0 / 7.0) * (4.0 / 7.0));
+    bool shares_ok = std::fabs(static_cast<double>(n_of("Bandit_Raider")) - expected_raiders) <= 3.0 * spread_raiders;
+    for (const char* leaf : {"Bandit_Healer", "Bandit_Arsonist", "Bandit_Archer", "Bandit_Captain"}) shares_ok = shares_ok && std::fabs(static_cast<double>(n_of(leaf)) - expected_each) <= 3.0 * spread_each;
+    CHECK(shares_ok, "each kind's share is the 3:1:1:1:1 roll, within three standard deviations of 126 draws (raiders 54 +- 17, each other kind 18 +- 12)");
+    CHECK(n_of("Bandit_Archer") + n_of("Bandit_Healer") >= 20, "about two of seven are archers or healers: at least 20 of the 126");
+
+    // no archer or healer is held back in the whole area: not one of the points the filter dropped for want of a look names one
+    size_t held = 0;
+    std::string held_names;
+    if (const auto it = st.filtered_by_blueprint.find(Why::Appearance); it != st.filtered_by_blueprint.end()) {
+        for (const auto& [leaf, n] : it->second) {
+            if (leaf.find("Archer") == std::string::npos && leaf.find("Healer") == std::string::npos) continue;
+            held += n;
+            held_names += (held_names.empty() ? "" : ", ") + leaf + " " + std::to_string(n);
+        }
+    }
+    std::printf("    the Riverlands' archers and healers the filter holds back for want of a look: %zu%s%s\n", held, held_names.empty() ? "" : " (", held_names.empty() ? "" : (held_names + ")").c_str());
+    std::snprintf(text, sizeof text, "no point of the Riverlands is lost to an archer or a healer waiting for its fights (%zu)", held);
+    CHECK(held == 0, text);
+
+    // the archers and the healers the data places in the area, by Blueprint: each name the world lists spawns somewhere, and the kinds it leaves out (the Withered, the event scaled, the test
+    // Blueprints, the Dunir's and the Pirates', which no served region places) are none of the area's
+    std::map<std::string, size_t> placed;
+    for (const spawns::DataSpawn& s : spawned) {
+        const std::string leaf = spawns::archetype_leaf(s.asset->archetype_path);
+        if (leaf.find("Archer") != std::string::npos || leaf.find("Healer") != std::string::npos) placed[leaf]++;
+    }
+    std::string census;
+    for (const auto& [leaf, n] : placed) census += (census.empty() ? "" : ", ") + leaf + " " + std::to_string(n);
+    std::printf("    the archers and healers the Riverlands place: %s\n", census.c_str());
+    for (const auto& [leaf, n] : placed) {
+        char line[256];
+        std::snprintf(line, sizeof line, "%s (%zu points) is a name the world lists as one whose fights are built", leaf.c_str(), n);
+        CHECK(spawns::fighting_humanoid(leaf), line);
+    }
+    for (const char* leaf : {"Bandit_Archer", "Bandit_Healer"}) {
+        char line[256];
+        std::snprintf(line, sizeof line, "the plain %s is placed in the area (%zu points)", leaf, placed.count(leaf) ? placed[leaf] : size_t(0));
+        CHECK(placed.count(leaf) != 0, line);
+    }
+}
+
 int main() {
     test_conditions();
     test_points();
@@ -474,6 +596,7 @@ int main() {
     } else {
         test_answer_key(table);
         test_real_area(*db, *captured, table);
+        test_camps(*db, *captured, table, motion_path);
     }
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;

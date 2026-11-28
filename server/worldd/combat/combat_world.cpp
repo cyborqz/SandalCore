@@ -868,8 +868,10 @@ CombatWorld::Attack CombatWorld::choose_animated(Npc& n, const Fighter* target, 
         const bool attack = is_attack(*d, catalog_, data_.ids().health);
         const bool alert = is_alert_move(*d, catalog_, data_.ids().health);
         const bool state = is_state_move(*d, catalog_, data_.ids().health);
-        if (!attack && (!target || (!alert && !state))) continue;   // (a creature that only stands ready is not made to stand ready with a show: its approach is the attack's reach)
-        if (!attack && readies_an_attack(t, *n.anim, catalog_, data_.ids().health)) continue;
+        const bool heal = plays_heal(n, *d);
+        if (!attack && (!target || (!alert && !state && !heal))) continue;   // (a creature that only stands ready is not made to stand ready with a show: its approach is the attack's reach)
+        // (a heal is played for its own sake: the global timer it starts is the one the tree's shots wait on too, and no sequence of shots is what it readies)
+        if (!attack && !heal && readies_an_attack(t, *n.anim, catalog_, data_.ids().health)) continue;
         // a state the tree only enters after another move (no timer of its own, gated on one another fight task starts) is not the move the creature stands ready with: it does not set
         // the reach the creature waits at (the Bear's Pound, whose follow-up lunge reaches 24 m, after its Rear Up)
         if (ctx.preview && t.follow_up) continue;
@@ -1167,7 +1169,7 @@ bool CombatWorld::plan_cast(Npc& n, const abilities::AbilityDef& def, CastPlan& 
     // the montage's hit-window notify states (the game lands their hit on every tick of the state) and the montage the ability enters when a body obstructs the cast's root motion, whose hits land then
     plan_windows(def, *montage, out);
     plan_branch_hits(def, *montage, out);
-    if (out.hits.empty() && out.fires.empty() && out.windows.empty() && out.branch_hits.empty() && !is_alert_move(def, catalog_, data_.ids().health) && !is_state_move(def, catalog_, data_.ids().health)) return false;   // (an alert has no hit to land: the montage is the whole cast; a state carries the ability's own effects)
+    if (out.hits.empty() && out.fires.empty() && out.windows.empty() && out.branch_hits.empty() && !is_alert_move(def, catalog_, data_.ids().health) && !is_state_move(def, catalog_, data_.ids().health) && !plays_heal(n, def)) return false;   // (an alert has no hit to land: the montage is the whole cast; a state carries the ability's own effects)
     out.montage = montage;
     out.seconds = montage->seconds(1.0);
     return true;
@@ -1203,8 +1205,8 @@ void CombatWorld::start_attack(Npc& n, uint64_t target, double now, const Attack
             NpcCast cast;
             cast.ability = a.ability->row.guid;
             at = port->fighter().position();
-            // an alert (a growl, a yawp, a rally) names no target: the recorded casts of such moves carry an empty list of targets and a transform at the origin; so does a state (the Block)
-            if (!is_alert_move(*a.ability, catalog_, data_.ids().health) && !is_state_move(*a.ability, catalog_, data_.ids().health)) {
+            // an alert (a growl, a yawp, a rally) names no target: the recorded casts of such moves carry an empty list of targets and a transform at the origin; so does a state (the Block), and so does a heal
+            if (!is_alert_move(*a.ability, catalog_, data_.ids().health) && !is_state_move(*a.ability, catalog_, data_.ids().health) && !plays_heal(n, *a.ability)) {
                 cast.target = aim;
                 cast.target_guid = port->cylinder_guid();   // (the client's targeting finds the player by his collision cylinder's NetGUID, in full)
                 cast.tx = at.x;
@@ -1312,6 +1314,13 @@ void CombatWorld::start_attack(Npc& n, uint64_t target, double now, const Attack
         if (is_alert_move(*a.ability, catalog_, data_.ids().health) && now - n.alert_cast_logged_at >= kAlertCastLogSeconds) {
             n.alert_cast_logged_at = now;
             spdlog::info("[combat] {} ({}) plays the alert {}: no target, any effects it has land at its montage's hits", n.actor_id, log_name(n.actor_id, n.archetype, n.leaf), a.ability->row.name);
+        }
+        // a heal's cast is named once a second too: who it is for, and the move's own line says where its Health went
+        if (plays_heal(n, *a.ability) && now - n.alert_cast_logged_at >= kAlertCastLogSeconds) {
+            n.alert_cast_logged_at = now;
+            const Npc* ally = picked_ally != 0 ? combatant(picked_ally) : nullptr;
+            spdlog::info("[combat] {} ({}) plays the heal {} for {}", n.actor_id, log_name(n.actor_id, n.archetype, n.leaf), a.ability->row.name,
+                         ally ? fmt::format("{} ({})", ally->actor_id, log_name(ally->actor_id, ally->archetype, ally->leaf)) : std::string("nobody"));
         }
         p.animated = true;
         for (const PlannedHit& h : plan.hits) {
@@ -1424,7 +1433,8 @@ void CombatWorld::resolve_pending(double now) {
                 }
                 // an alert's hit reaches only its own side: the caster and its allies, by the same targeting record, and puts its effects on them; a selector's
                 // picked ally (a heal's target) is the one the hit lands on
-                if (is_alert_move(*p.ability, catalog_, data_.ids().health)) land_alert_hit(n, *p.ability, area, guid, now, p.alert_logged, p.pick);
+                // (a heal is the same kind of move: it reaches only its own side, and only the creature the selector picked)
+                if (is_alert_move(*p.ability, catalog_, data_.ids().health) || plays_heal(n, *p.ability)) land_alert_hit(n, *p.ability, area, guid, now, p.alert_logged, p.pick);
             }
             while (p.next_fire < p.timed_fires.size() && p.timed_fires[p.next_fire].first <= now && !stunned()) {
                 const PlannedFire fire = p.timed_fires[p.next_fire++].second;

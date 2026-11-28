@@ -786,6 +786,13 @@ private:
     /// creature a selector picked for the move (0: none): when it is a living creature that the hit's mask reaches as an ally, the hit lands on it instead of on the scanned creatures.  `logged`: the
     /// (effect, creature) pairs this cast has already named in the log (one line for each effect and pulse, listing the creatures it newly landed on, however many pulses put it there).
     void  land_alert_hit(Npc& caster, const abilities::AbilityDef& ability, const BiteArea& area, int64_t hit_guid, double now, std::set<std::pair<int64_t, uint64_t>>& logged, uint64_t picked = 0);
+    /// Whether the creature plays `def` as a heal (is_heal_move): only the camp healers do, the humanoids whose fights are built (spawns::fighting_humanoid); every other kind's heal is still held back.
+    /// A heal is played as an alert is (no target in the cast, its hit landed at the montage's notify by land_alert_hit), but it lands on the creature its tree's selector picked and on no other.
+    bool  plays_heal(const Npc& n, const abilities::AbilityDef& def) const;
+    /// What the hit's own Health term gives `target` from `caster` (a heal), worked out by the resolver every hit goes through: Health up to what the target is missing, in its stats and in what its clients
+    /// are shown.  No threat comes of it, no fight starts and nobody is told of a hit (a heal on a creature is its Health item rising).  `meta` is the landing's own (the ability, the target's effects).
+    /// Returns the Health the target gained.
+    double heal_creature(Npc& caster, Npc& target, const abilities::HitDef& hit, const HitMeta& meta);
     bool  animates(const Npc& n, const abilities::AbilityDef& def) const;
     /// Whether any task of the creature's tree that a fight can use is an attack it can play (its ability is in the data, its open lists it, its montage is read): a creature with none keeps the
     /// single swing every creature had before the trees.

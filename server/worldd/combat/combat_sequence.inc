@@ -65,8 +65,8 @@ CombatWorld::Attack CombatWorld::choose_chain(Npc& n, CondContext ctx, double di
             const abilities::AbilityDef* d = catalog_.ability(t.ability);
             if (!d || !animates(n, *d)) continue;
             const bool attack = is_attack(*d, catalog_, data_.ids().health);
-            if (!attack && !is_alert_move(*d, catalog_, data_.ids().health) && !is_state_move(*d, catalog_, data_.ids().health)) continue;
-            if (!attack && readies_an_attack(t, *n.anim, catalog_, data_.ids().health)) continue;
+            if (!attack && !is_alert_move(*d, catalog_, data_.ids().health) && !is_state_move(*d, catalog_, data_.ids().health) && !plays_heal(n, *d)) continue;
+            if (!attack && !plays_heal(n, *d) && readies_an_attack(t, *n.anim, catalog_, data_.ids().health)) continue;
             ctx.cooldown_over = [this, &n, from, &t](const std::string& name) {
                 if (from && links_the_pair(*from, t, name)) return true;
                 const auto until = n.cooldown_until.find(name);

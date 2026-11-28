@@ -7,7 +7,11 @@
 //  Where an alert's hits land: the hit's mask says Self, Ally, Party or Raid, and its targeting record says how far (a sphere, or a box, around the creature) and whether the line of sight counts.
 //  A Self bit reaches the caster (Party names it too, as the player's own hits do); an Ally bit reaches the living creatures on the caster's friendly side, by the same relation the player's hits
 //  use for the friendly side of a mask, inside the record, nearest first, up to the hit's cap.  Each of them gets the hit's effects through HitResolver::resolve_effects and
-//  CombatWorld::land_effect, the code a player's hits put their effects on a creature with.  (included by combat_world.cpp)
+//  CombatWorld::land_effect, the code a player's hits put their effects on a creature with.
+//
+//  A heal (a hit with a Health term that reaches the caster's side: the camp healers' Relief) lands the same way, on the creature the tree's selector picked and on no other: its Health term is worked
+//  out by the resolver every hit goes through and the creature gets it up to what it is missing (heal_creature), then the hit's effects go on it.  A pick that has died, gone or turned out to be an enemy
+//  of the caster's side gets nothing, and no creature takes its place.  (included by combat_world.cpp)
 // ============================================================================
 
 namespace {
@@ -52,8 +56,9 @@ void CombatWorld::land_alert_hit(Npc& caster, const abilities::AbilityDef& abili
     const abilities::HitDef* hit = catalog_.hit(hit_guid);
     if (!hit) return;
     const int mask = hit->row.applicable_targets;
+    const bool heal = is_heal_move(ability, catalog_, data_.ids().health);
     std::vector<Npc*> targets;
-    if ((mask & (1 | 8)) != 0) targets.push_back(&caster);   // Self (Party names the caster too, as the player's own hits do)
+    if (!heal && (mask & (1 | 8)) != 0) targets.push_back(&caster);   // Self (Party names the caster too, as the player's own hits do); a heal's Self is the caster only when it is the creature picked
     // the hit's own cap: 40 when it names none, as a player's hit is capped
     double max_targets = 40;
     if (hit->row.max_targets_expr != 0) {
@@ -67,7 +72,11 @@ void CombatWorld::land_alert_hit(Npc& caster, const abilities::AbilityDef& abili
     // a selector of the move picked the creature its effects are for (a heal's ally): the hit lands on that one, not on every creature of the side its record reaches
     Npc* chosen = picked != 0 && picked != caster.actor_id && (mask & (4 | 8 | 16)) != 0 ? combatant(picked) : nullptr;
     if (chosen && chosen->dead) chosen = nullptr;
-    if (chosen) {
+    if (heal) {
+        // the creature the selector picked (the caster itself when it picked itself), when it still lives and is not an enemy of the caster's side; no other takes its place
+        Npc* who = picked != 0 && picked == caster.actor_id ? &caster : chosen;
+        if (who && !who->dead && data_.relation(caster.aligns, who->aligns) != Relation::Hostile) targets.push_back(who);
+    } else if (chosen) {
         targets.assign(1, chosen);   // (the move is aimed at that one creature: its own targeting reached it, not the rest of the side)
     } else if ((mask & (4 | 8 | 16)) != 0) {
         const world::WorldActor* me = registry_.find(caster.actor_id);
@@ -113,6 +122,7 @@ void CombatWorld::land_alert_hit(Npc& caster, const abilities::AbilityDef& abili
         if (!resolver_.requirement_holds(caster, *target, *hit, meta)) continue;
         const BookView view(target->book, now);
         meta.target_effects = &view;
+        if (heal) heal_creature(caster, *target, *hit, meta);   // (the hit's own Health term first: an effect of the same hit may ask for what it raised)
         Resolved gate;
         std::string why;
         if (!resolver_.resolve_effects(caster, *target, *hit, meta, gate, why)) {
@@ -139,4 +149,37 @@ void CombatWorld::land_alert_hit(Npc& caster, const abilities::AbilityDef& abili
         spdlog::info("[combat] alert {} of caster {} ({}): {} ({}) lands on {}: {}{}", ability.row.name, caster.actor_id, log_name(caster.actor_id, caster.archetype, caster.leaf), l.effect->row.name, l.effect->row.guid, l.count, l.names,
                      l.count > kAlertLandingNames ? fmt::format(" and {} more", l.count - kAlertLandingNames) : std::string());
     }
+}
+
+bool CombatWorld::plays_heal(const Npc& n, const abilities::AbilityDef& def) const {
+    return is_heal_move(def, catalog_, data_.ids().health) && spawns::fighting_humanoid(n.archetype);
+}
+
+double CombatWorld::heal_creature(Npc& caster, Npc& target, const abilities::HitDef& hit, const HitMeta& meta) {
+    HitMeta landing = meta;
+    landing.instigator_actor = caster.actor_id;
+    landing.target_actor = target.actor_id;
+    Resolved r;
+    std::string why;
+    if (!resolver_.resolve(caster, target, hit, landing, r, why)) {
+        spdlog::debug("[combat] {} ({}): the Health of {} on {} does not run: {}", caster.leaf, caster.actor_id, hit.row.name, target.leaf, why);
+        return 0;
+    }
+    if (r.miss()) return 0;
+    const CombatStatIds& id = data_.ids();
+    const stats::StatValue* current = target.cs ? target.cs->find(id.health) : nullptr;
+    const stats::StatValue* maximum = target.cs ? target.cs->find(id.max_health) : nullptr;
+    if (!current || !maximum) return 0;
+    double gain = 0;
+    for (const ResolvedMod& m : r.mods) {
+        if (m.stat_guid == id.health && std::isfinite(m.value) && m.value > 0) gain += m.value;   // (a loss is no heal)
+    }
+    const double before = current->value;
+    const double after = std::min(before + gain, static_cast<double>(maximum->value));   // (a heal up to what the creature is missing, as a heal on a player is)
+    if (!(after > before)) return 0;
+    target.cs->set_current(id.health, static_cast<float>(after));
+    write_stat(registry_, target.actor_id, id.health, static_cast<float>(after));
+    spdlog::info("[combat] {} ({}) heals {} ({}) with {}: Health {:.1f} -> {:.1f}{}", log_name(caster.actor_id, caster.archetype, caster.leaf), caster.actor_id, log_name(target.actor_id, target.archetype, target.leaf), target.actor_id,
+                 hit.row.name, before, after, (r.flags & stats::kHitCrit) ? " (a critical hit)" : "");
+    return after - before;
 }

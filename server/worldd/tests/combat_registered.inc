@@ -61,3 +61,4 @@
 #include "combat_mage_review_tests.inc"
 #include "combat_mob_target_pick_tests.inc"
 #include "combat_mob_target_pick_review_tests.inc"
+#include "combat_camp_archers_healers_tests.inc"

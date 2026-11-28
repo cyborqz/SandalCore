@@ -94,6 +94,27 @@ inline bool is_alert_move(const abilities::AbilityDef& d, const abilities::Catal
     return true;
 }
 
+/// Whether an ability is a heal: it hurts nobody and opens no zone, and every hit it has is a plain hit (not a projectile or a zone) that reaches no enemy and takes nothing off anyone, and one of them
+/// carries a Health term whose expression runs and reaches the creatures of the caster's side (the Ally bit, or the Party and Raid bits).  The hits' other stats are left to the data's other moves: a
+/// hit that changes a stat but Health is not a heal here.  A hit that carries no stat at all (an empty marker, or the effect a heal puts on its target) goes with it.  What the move does is the world's
+/// to play: the hit's Health term on the creature the tree's selector picked, up to what that creature is missing, and the hit's effects with it (CombatWorld::land_alert_hit).
+inline bool is_heal_move(const abilities::AbilityDef& d, const abilities::Catalog& catalog, int64_t health_stat) {
+    if (hurts_enemies(d, catalog, health_stat) || !d.zones.empty() || d.hits.empty()) return false;
+    bool heals = false;
+    for (const content::AbilityHitRow& r : d.hits) {
+        if (r.source != "hit") return false;
+        const abilities::HitDef* hit = catalog.hit(r.hit_guid);
+        if (!hit || (hit->row.applicable_targets & 2) != 0 || !hit->zones.empty() || !hit->remove_effects.empty()) return false;
+        if (hit->mods.empty()) continue;
+        for (const content::ModRow& m : hit->mods) {
+            if (m.stat_guid != health_stat || m.value_expr == 0 || catalog.program(m.value_expr) < 0) return false;
+        }
+        if ((hit->row.applicable_targets & (4 | 8 | 16)) == 0) return false;
+        heals = true;
+    }
+    return heals;
+}
+
 /// Whether an ability is a state the creature enters: it hurts nobody, its hits are empty markers (no stat, no effect, no zone; the effect removals a state's own cleanup names are
 /// part of it) and the effects the ability itself lists are the state it puts on the creature (the Skeletons' Block: its hit carries nothing and its own effect is the shield state).
 /// The world plays it as a show with no target and puts the ability's own effects on the creature.
