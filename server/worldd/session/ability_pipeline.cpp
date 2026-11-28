@@ -2631,6 +2631,14 @@ void AbilityPipeline::set_dead(bool dead) {
         delayed_.clear();   // the hits a hit was to fire later are not fired
         taken_.clear();     // ... and the reactions to a hit he took are not run
         montage_clears_.clear();   // ... and an eating use's montage that jumped to its end is not cleared later
+        if (item_instance_) {
+            if (holds_item(*item_instance_)) {
+                AbilityChange c;
+                c.abilities_removed.push_back(*item_instance_);
+                emit({std::move(c), std::nullopt, now_, "the active ability ends with its caster"});
+            }
+            item_instance_.reset();
+        }
         // every cast ends with the caster, except a ball that has left: it flies on and goes on hurting what it touches. Its own steps and the hits they sent stay; nothing else of its cast does
         for (size_t i = casts_.size(); i-- > 0;) {
             Cast& c = casts_[i];
@@ -3518,11 +3526,14 @@ void AbilityPipeline::abort_cast(size_t index, double t, const char* why, bool g
                  paid ? (give_back ? "its cost was paid before the bar's end and is given back, nothing more happens" : "its cost was paid and is kept, nothing more happens") : "nothing is paid and nothing fires");
     AbilityChange c;
     if (give_back) refund(c, cast);
-    if (cast.montage_branch && !cast.item_due && holds_item(cast.instance)) {   // (its item was sent and is still the pawn's: it keeps its place, the montage cleared)
+    if (!cast.item_due && holds_item(cast.instance)) {   // (its item was sent and is still the pawn's: it keeps its place, the montage cleared)
         cast.item.montage_path.clear();
         cast.item.montage_guid = 0;
         cast.item.branch_predicted = cast.branch_predicted;
         cast.item.animation_counter = ++animation_counter_;
+        for (Instance& in : instances_) {
+            if (in.server_id == cast.instance) in.montage_cleared = true;
+        }
         c.abilities_changed.push_back(cast.item);
     }
     const std::string text = "the montage of " + cast.def->row.name + " is cleared: " + why;

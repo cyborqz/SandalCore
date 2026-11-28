@@ -185,7 +185,7 @@ void PlayerSession::run_mounts(Connection& conn, Clock::time_point now) {
 void PlayerSession::apply_mount_effects(Connection& conn, MountController::Effects&& fx) {
     // the pawn's ability item first (flushed with the next ability update), then what the PlayerController is told: retail's order in one packet
     if (!fx.ability.empty()) {
-        if (pb_.apply_ability_change(fx.ability)) {
+        if (apply_ability_change(fx.ability)) {
             abilities_dirty_ = true;
         } else {
             spdlog::warn("[session] {}: the Summon_Mount ability item cannot be applied to the pawn ({})", name(), pb_.error().empty() ? "no reason" : pb_.error());

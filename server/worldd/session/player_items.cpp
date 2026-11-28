@@ -265,7 +265,7 @@ void PlayerSession::sync_cargo(Connection& conn, Clock::time_point when) {
         cargo_effects_[effect] = e.effect_id;
     }
     if (!change.empty()) {
-        if (pb_.apply_ability_change(change)) {
+        if (apply_ability_change(change)) {
             queue_later("pawn state", [](bootstrap::PlayerBootstrap& pb) { return pb.pawn_state_update("the crate"); }, conn, when);
             spdlog::info("[session] {}: the crate on the back {}: {} effect item(s) added, {} removed", name(), crate ? "puts its effects on the pawn" : "is gone", added.size(), removed.size());
         } else {

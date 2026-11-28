@@ -51,7 +51,7 @@ PlayerSession::TickPlan PlayerSession::tick_logic(Connection& conn, Clock::time_
     // server's tick (before every view pass of the tick), after everything that can move the player (the moves, a teleport, a respawn, the floor net), so the registry is never written while the views
     // read it, and it makes no difference whether the server runs the view passes on threads.
     sync_presence(now);
-    run_emotes(conn, now);   // the emote items of this player's pawn, written to the pawn the other players are shown (session/player_emotes.cpp)
+    run_shown_abilities(conn, now);   // active abilities of this player's pawn, mirrored to the pawn the other players are shown (session/player_emotes.cpp)
     run_trade(conn, now);
     run_shown(conn, now);    // the pawn the other players are shown, in line with the player's mount and ride (session/player_shown.cpp)
     // E1 stage 3 fix: the client's synchronized clock, set again after the phase-in and every 120 s (see the phase-in above)

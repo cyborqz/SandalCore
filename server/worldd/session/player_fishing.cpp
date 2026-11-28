@@ -144,7 +144,7 @@ bool PlayerSession::fishing_takes_trigger(Connection& conn, int64_t ability, int
 bool PlayerSession::fishing_apply(Connection& conn, bootstrap::AbilityChange& change, const std::string& note) {
     if (change.empty()) return true;
     if (abilities_failed_) return false;
-    if (!pb_.apply_ability_change(change)) {
+    if (!apply_ability_change(change)) {
         abilities_off("the pawn's state does not take the fishing change (" + note + ": " + (pb_.error().empty() ? std::string("its items and the runtime's keys disagree") : pb_.error()) + ")");
         return false;
     }

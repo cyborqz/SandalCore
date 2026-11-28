@@ -16,19 +16,21 @@
 //  A refusal sends the client nothing: it starts no instance of its own for an emote, so there is none for a ClientEndAbility to end (TriggerInfo::by_server).
 //  Calls over the budget (kEmoteBurst, then one every kEmoteInterval) are dropped and counted.
 //
-//  The other players see the emotes.  The pawn they are shown (session/player_presence.cpp) has an AbilityComponent (bootstrap/observer_actor.cpp), and the emote ability items of this
-//  player's own pawn (the Rest's, Emote_Wave's ...) are written to its ReplicatedActiveAbilities: note_emote_items keeps the list when the ability changes are applied, run_emotes brings the
-//  shown pawn in line with it once a tick (in tick_logic, before the view passes read the registry).  Every view that holds the pawn, within the 150 m of the view, sends its client the
-//  update as it sends any actor's; the montage's export rides with it.  Only emotes are shown: the Sprint, the Dodge and the combat abilities are not.
+//  The other players see this player's abilities (emotes, Sprint, Dodge, combat casts, swings, combos, channels, fishing and mount summons).  The pawn they are shown
+//  (session/player_presence.cpp) has an AbilityComponent (bootstrap/observer_actor.cpp) starting with the emote records; active ability items of this player's own pawn are tracked via
+//  apply_ability_change -> note_shown_abilities, and run_shown_abilities brings the shown pawn in line once a tick (in tick_logic, before the view passes read the registry), dynamically
+//  adding any required ability records to ReplicatedRecordsToLoad in the same state update as ReplicatedActiveAbilities and attaching the active montages' exports.
 // ============================================================================
 #include "session/player_session.h"
 
 #include "bootstrap/constants.h"
+#include "content/content_db.h"
 #include "content/emote_commands.h"
 #include "protocol/repl/rpc_fields.h"
 
 #include <spdlog/spdlog.h>
 
+#include <bit>
 #include <map>
 #include <optional>
 #include <set>
@@ -136,20 +138,29 @@ void PlayerSession::emote_play(Connection& conn, int64_t ability, const std::str
     flush_abilities(conn);
 }
 
-// ---- the emotes the other players see -----------------------------------------------------------------------------------------------------------------------------
+// ---- the abilities the other players see --------------------------------------------------------------------------------------------------------------------------
 
 namespace {
 
-/// Whether two items are shown to the other players alike: everything of the item the other players are sent (its Targets and its instigator are theirs to resolve, not the owner's).
-bool shown_alike(const bootstrap::ActiveAbilityItem& a, const bootstrap::ActiveAbilityItem& b) {
-    return a.ability_guid == b.ability_guid && a.server_instance_id == b.server_instance_id && a.montage_path == b.montage_path && a.montage_guid == b.montage_guid &&
-           a.montage_group == b.montage_group && a.play_rate == b.play_rate && a.montage_position == b.montage_position && a.may_jump_to_position == b.may_jump_to_position &&
-           a.branch_predicted == b.branch_predicted && a.animation_counter == b.animation_counter && a.mesh_yaw == b.mesh_yaw;
+bool same_f32(float a, float b) {
+    return std::bit_cast<uint32_t>(a) == std::bit_cast<uint32_t>(b);
 }
 
-/// The montage of an item with its export, when the server knows its id (the same lookup the owner's item is made with).
+/// Whether two items are shown to the other players alike: every mirrored field (bit-exact for floats so subtle changes are never missed).
+bool shown_alike(const bootstrap::ActiveAbilityItem& a, const bootstrap::ActiveAbilityItem& b) {
+    return a.ability_guid == b.ability_guid && a.server_instance_id == b.server_instance_id && same_f32(a.cast_duration, b.cast_duration) &&
+           a.montage_path == b.montage_path && a.montage_guid == b.montage_guid && a.montage_group == b.montage_group && same_f32(a.play_rate, b.play_rate) &&
+           same_f32(a.montage_position, b.montage_position) && a.may_jump_to_position == b.may_jump_to_position && a.branch_predicted == b.branch_predicted &&
+           a.animation_counter == b.animation_counter && a.mesh_yaw == b.mesh_yaw;
+}
+
+/// The montage of an item with its export: uses explicit/known retail NetGUIDs first, falling back to a deterministic path-derived NetGUID for unrecorded asset paths so observers can resolve every montage.
 std::optional<bootstrap::MontageRef> montage_of(const bootstrap::ActiveAbilityItem& a) {
-    return a.montage_guid != 0 ? bootstrap::montage_for(a.montage_path, a.montage_guid) : bootstrap::montage_for(a.montage_path);
+    if (a.montage_path.empty()) return std::nullopt;
+    if (a.montage_guid != 0) return bootstrap::montage_for(a.montage_path, a.montage_guid);
+    if (const auto known = bootstrap::montage_for(a.montage_path)) return known;
+    const uint64_t synthesized = bootstrap::montage_id_for(a.montage_path);
+    return synthesized != 0 ? bootstrap::montage_for(a.montage_path, synthesized) : std::nullopt;
 }
 
 /// The AbilityComponent of an actor of the registry, or null.
@@ -160,19 +171,68 @@ repl::Subobject* ability_component_of(world::WorldActor& a) {
     return nullptr;
 }
 
-/// An element of ReplicatedActiveAbilities as another player's client is shown it: the 17 members of the owner's item (bootstrap.cpp's ability_state), but the caster's collision cylinder is
-/// no target (the other players have no such object: the cylinder is the owner's) and the instigator is the pawn they are shown.
+/// Copies the exact ReplicatedRecordsToLoad element for `ability_guid` from the owner's pawn when present, else constructs one with kTypeAbilityRecord.
+repl::ElementState record_element_for(const repl::Actor& owner_pawn, const protocol::emit::FIntrepidNetworkGUID& ability_comp_guid, int64_t ability_guid) {
+    if (const repl::Subobject* owner_comp = owner_pawn.find(ability_comp_guid); owner_comp && owner_comp->obj.schema) {
+        if (const repl::Value* v = owner_comp->obj.state.get(*owner_comp->obj.schema, "ReplicatedRecordsToLoad")) {
+            if (const auto* list = v->get_if<repl::ArrayValue>()) {
+                for (const repl::ElementState& e : list->elements) {
+                    const auto it = e.values.find(1);
+                    if (it != e.values.end() && it->second.get_if<int64_t>() && *it->second.get_if<int64_t>() == ability_guid) return e;
+                }
+            }
+        }
+    }
+    repl::ElementState e;
+    e.values[1] = repl::Value::i64(ability_guid);
+    e.values[2] = repl::Value::i64(content::kTypeAbilityRecord);
+    e.values[3] = repl::Value(repl::NameValue::hardcoded_name(0));
+    return e;
+}
+
+/// Ensures every ability GUID in `ability_guids` is listed in the observer AbilityComponent's ReplicatedRecordsToLoad (deduplicated and bounded to `max_dynamic` non-emote entries).
+bool ensure_shown_records(repl::Subobject& comp, const repl::Actor& owner_pawn, const protocol::emit::FIntrepidNetworkGUID& owner_ability_guid,
+                          const std::vector<int64_t>& ability_guids, size_t max_dynamic) {
+    if (!comp.obj.schema || ability_guids.empty()) return true;
+    const auto& cls = *comp.obj.schema;
+    repl::ArrayValue records;
+    if (const repl::Value* cur = comp.obj.state.get(cls, "ReplicatedRecordsToLoad")) {
+        if (const auto* arr = cur->get_if<repl::ArrayValue>()) records = *arr;
+    }
+    std::set<int64_t> present;
+    size_t dynamic_count = 0;
+    for (const repl::ElementState& e : records.elements) {
+        const auto it = e.values.find(1);
+        const int64_t* g = it == e.values.end() ? nullptr : it->second.get_if<int64_t>();
+        if (!g) continue;
+        if (present.insert(*g).second && !content::is_emote_ability(*g)) ++dynamic_count;
+    }
+    bool changed = false;
+    for (const int64_t guid : ability_guids) {
+        if (guid == 0 || present.count(guid) != 0) continue;
+        const bool is_emote = content::is_emote_ability(guid);
+        if (!is_emote && dynamic_count >= max_dynamic) continue;
+        records.elements.push_back(record_element_for(owner_pawn, owner_ability_guid, guid));
+        present.insert(guid);
+        if (!is_emote) ++dynamic_count;
+        changed = true;
+    }
+    if (!changed) return true;
+    return comp.obj.state.set(cls, "ReplicatedRecordsToLoad", repl::Value(std::move(records)));
+}
+
+/// An element of ReplicatedActiveAbilities as another player's client is shown it: all 17 handles of the item, leaving owner-only Targets/TargetTransforms empty and naming the shown pawn as Instigator.
 repl::ElementState shown_item_state(const bootstrap::ActiveAbilityItem& a, const protocol::emit::FIntrepidNetworkGUID& pawn, const protocol::emit::FIntrepidNetworkGUID& montage) {
     repl::ElementState es;
     auto& v = es.values;
     v[1] = repl::Value::i64(a.ability_guid);
     v[2] = repl::Value::i64(a.server_instance_id);
-    v[3] = repl::Value(repl::ArrayValue{});   // Targets: none
-    v[4] = repl::Value(repl::ArrayValue{});   // TargetTransforms: none
+    v[3] = repl::Value(repl::ArrayValue{});   // Targets: empty
+    v[4] = repl::Value(repl::ArrayValue{});   // TargetTransforms: empty
     v[5] = repl::Value::boolean(false);       // bPvpForceFlag
     v[6] = repl::Value::i64(0);               // ReplicatedProgressInfo.NumDisruptiveHits
     v[7] = repl::Value::f32(0);               // .TotalDisruptionSeconds
-    v[8] = repl::Value::f32(0);               // .CastDuration
+    v[8] = repl::Value::f32(a.cast_duration); // .CastDuration
     v[9] = repl::Value::boolean(a.branch_predicted);
     v[10] = repl::Value(repl::NameValue::plain(a.montage_group));
     v[11] = repl::Value(montage);
@@ -187,80 +247,139 @@ repl::ElementState shown_item_state(const bootstrap::ActiveAbilityItem& a, const
 
 }  // namespace
 
-void PlayerSession::note_emote_items(const bootstrap::AbilityChange& change) {
+bool PlayerSession::apply_ability_change(const bootstrap::AbilityChange& change) {
+    if (!pb_.apply_ability_change(change)) return false;
+    if (!change.abilities_removed.empty() || !change.abilities_added.empty() || !change.abilities_changed.empty()) {
+        note_shown_abilities(change);
+    }
+    return true;
+}
+
+void PlayerSession::note_shown_abilities(const bootstrap::AbilityChange& change) {
     bool touched = false;
-    for (const int64_t instance : change.abilities_removed) touched = emote_items_.erase(instance) > 0 || touched;
+    for (const int64_t instance : change.abilities_removed) touched = shown_abilities_.erase(instance) > 0 || touched;
     for (const bootstrap::ActiveAbilityItem& a : change.abilities_added) {
-        if (!content::is_emote_ability(a.ability_guid)) continue;
-        emote_items_[a.server_instance_id] = a;
+        shown_abilities_[a.server_instance_id] = a;
         touched = true;
     }
     for (const bootstrap::ActiveAbilityItem& a : change.abilities_changed) {
-        const auto it = emote_items_.find(a.server_instance_id);
-        if (it == emote_items_.end()) continue;
+        const auto it = shown_abilities_.find(a.server_instance_id);
+        if (it == shown_abilities_.end()) continue;
         it->second = a;
         touched = true;
     }
-    if (touched) emote_dirty_ = true;
+    if (touched) shown_abilities_dirty_ = true;
 }
 
-void PlayerSession::run_emotes(Connection& conn, Clock::time_point now) {
+void PlayerSession::run_shown_abilities(Connection& conn, Clock::time_point now) {
     (void)conn;
     (void)now;
-    if (!emote_dirty_ || !registry_ || world_pawn_ == 0) return;   // (before the pawn the others are shown is in the world, the items wait here)
-    emote_dirty_ = false;
+    if (!shown_abilities_dirty_ || !registry_ || world_pawn_ == 0) return;   // (before the pawn the others are shown is in the world, the items wait here)
+    shown_abilities_dirty_ = false;
     std::vector<int64_t> gone, changed, fresh;   // the instances to take off the shown pawn, to change on it, and to put on it
-    for (const auto& [instance, shown] : emote_seen_) {
-        const auto held = emote_items_.find(instance);
-        if (held == emote_items_.end()) gone.push_back(instance);
+    for (const auto& [instance, shown] : shown_abilities_seen_) {
+        const auto held = shown_abilities_.find(instance);
+        if (held == shown_abilities_.end()) gone.push_back(instance);
         else if (!shown_alike(shown.item, held->second)) changed.push_back(instance);
     }
-    for (const auto& [instance, item] : emote_items_) {
-        if (!emote_seen_.count(instance)) fresh.push_back(instance);
+    for (const auto& [instance, item] : shown_abilities_) {
+        if (!shown_abilities_seen_.count(instance)) fresh.push_back(instance);
     }
     if (gone.empty() && changed.empty() && fresh.empty()) return;
+    std::vector<int64_t> fresh_guids;
+    fresh_guids.reserve(fresh.size());
+    for (const int64_t instance : fresh) fresh_guids.push_back(shown_abilities_.at(instance).ability_guid);
     bool failed = false;
     const bool done = registry_->modify(world_pawn_, world::Change::State, [&](world::WorldActor& actor) {
         repl::Subobject* comp = ability_component_of(actor);
         repl::FastArrayState* array = comp ? comp->obj.arrays.get(*comp->obj.schema, "ReplicatedActiveAbilities") : nullptr;
-        if (!array) {
+        if (!comp || !array) {
             failed = true;
             return;
+        }
+        // Ensure required ability records are present in ReplicatedRecordsToLoad in the same state update before updating ReplicatedActiveAbilities.
+        if (!ensure_shown_records(*comp, pb_.pawn(), pb_.setup().guids.ability, fresh_guids, kMaxShownDynamicRecords)) {
+            failed = true;
         }
         const protocol::emit::FIntrepidNetworkGUID pawn = actor.actor.guid;
         const auto guid_of = [](const bootstrap::ActiveAbilityItem& item) {
             const auto montage = montage_of(item);
             return montage ? montage->guid : protocol::emit::FIntrepidNetworkGUID{};
         };
+        // Prune previously retired (Montage == 0) elements right as a new ability starts; elements retired on this tick are appended below so a same-tick stop is never collapsed into a delete.
+        if (!fresh.empty() && !shown_abilities_retired_.empty()) {
+            for (const int32_t element : shown_abilities_retired_) {
+                array->remove(element);
+                array->mark_array_dirty();
+            }
+            shown_abilities_retired_.clear();
+        }
         for (const int64_t instance : gone) {
-            array->remove(emote_seen_.at(instance).element);
-            array->mark_array_dirty();   // (a removal moves the array's key by two, as the owner's pawn does)
-            emote_seen_.erase(instance);
+            const ShownAbility& shown = shown_abilities_seen_.at(instance);
+            if (!montage_of(shown.item).has_value()) {
+                array->remove(shown.element);
+                array->mark_array_dirty();   // (a removal moves the array's key by two, as the owner's pawn does)
+                shown_abilities_seen_.erase(instance);
+                continue;
+            }
+            // If a fresh ability on this same tick plays a live montage in the same MontageGroup, remove the old element directly rather than emitting a same-delta Montage=0 change for that group.
+            bootstrap::ActiveAbilityItem* replacement = nullptr;
+            for (const int64_t next_id : fresh) {
+                bootstrap::ActiveAbilityItem& next = shown_abilities_.at(next_id);
+                if (next.montage_group == shown.item.montage_group && montage_of(next).has_value()) {
+                    replacement = &next;
+                    break;
+                }
+            }
+            if (replacement) {
+                if (replacement->ability_guid == shown.item.ability_guid && replacement->animation_counter == shown.item.animation_counter) {
+                    replacement->animation_counter = shown.item.animation_counter + 1;
+                }
+                array->remove(shown.element);
+                array->mark_array_dirty();
+                shown_abilities_seen_.erase(instance);
+            } else {
+                // Stop a still-playing ability on observers with an in-place Montage=0 change and incremented AnimationCounter, then keep its element retired until a later tick adds a fresh ability.
+                bootstrap::ActiveAbilityItem cleared = shown.item;
+                cleared.montage_path.clear();
+                cleared.montage_guid = 0;
+                cleared.branch_predicted = false;
+                cleared.animation_counter = shown.item.animation_counter + 1;
+                if (array->change(shown.element, shown_item_state(cleared, pawn, protocol::emit::FIntrepidNetworkGUID{}))) {
+                    shown_abilities_retired_.push_back(shown.element);
+                    shown_abilities_seen_.erase(instance);
+                } else {
+                    failed = true;
+                }
+            }
         }
         for (const int64_t instance : changed) {
-            ShownEmote& shown = emote_seen_.at(instance);
-            const bootstrap::ActiveAbilityItem& item = emote_items_.at(instance);
+            ShownAbility& shown = shown_abilities_seen_.at(instance);
+            bootstrap::ActiveAbilityItem& item = shown_abilities_.at(instance);
+            if (montage_of(shown.item).has_value() && !montage_of(item).has_value() && item.animation_counter == shown.item.animation_counter) {
+                item.animation_counter = shown.item.animation_counter + 1;
+            }
             if (array->change(shown.element, shown_item_state(item, pawn, guid_of(item)))) shown.item = item;
             else failed = true;
         }
         for (const int64_t instance : fresh) {
-            const bootstrap::ActiveAbilityItem& item = emote_items_.at(instance);
+            const bootstrap::ActiveAbilityItem& item = shown_abilities_.at(instance);
             const auto element = array->add(shown_item_state(item, pawn, guid_of(item)));
-            if (element) emote_seen_[instance] = ShownEmote{*element, item};
+            if (element) shown_abilities_seen_[instance] = ShownAbility{*element, item};
             else failed = true;
         }
-        // the montages' exports ride with the AbilityComponent's block until each connection has acknowledged them: one chain for each montage the shown items name
+        // The montages' exports ride with the AbilityComponent's block until each connection has acknowledged them: one deduplicated chain per live montage.
         actor.ability_exports.clear();
         std::set<uint64_t> named;
-        for (const auto& [instance, shown] : emote_seen_) {
+        for (const auto& [instance, shown] : shown_abilities_seen_) {
             const auto montage = montage_of(shown.item);
             if (montage && named.insert(montage->guid.ObjectId).second) actor.ability_exports.push_back(montage->chain);
         }
     });
     if (!done || failed) {
         if (++emote_shown_failures_ <= kLoggedPerKind) {
-            spdlog::warn("[emote] {}: the pawn the other players are shown does not take the emote items ({}): they do not see this player's emotes", name(),
-                         done ? "an item does not fit its array" : "the pawn is not in the world");
+            spdlog::warn("[abilities] {}: the pawn the other players are shown does not take the ability items ({}): they do not see this player's abilities", name(),
+                         done ? "an item or record does not fit" : "the pawn is not in the world");
         }
     }
 }

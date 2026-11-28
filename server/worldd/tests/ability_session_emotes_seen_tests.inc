@@ -2,11 +2,10 @@
 // Copyright (C) 2026 Cyb and contributors. Developed by Cyb; thanks to Hatemost and CoA (Creation of Ashes).
 // GNU AGPL v3 with additional terms under section 7: see LICENSE and NOTICE.
 // ============================================================================
-//  tests/ability_session_emotes_seen_tests.inc: the emotes the other players see (step 5 of the social track)
+//  tests/ability_session_emotes_seen_tests.inc: abilities shown to other players (emotes, Sprint, Dodge, combat casts, branch jumps, cancels, interrupts and death)
 //
-//  The pawn the other players are shown (an actor of kind Player in the world's registry) carries an AbilityComponent with the records of the emote abilities and, while the player's own pawn
-//  holds an emote's ability item (the Rest's, Emote_Wave's ...), the same item without what only the owner can resolve.  Every player whose view holds the pawn, within 150 m, gets it as the
-//  update of any other actor.  Only emotes are shown; the Sprint, the Dodge and the combat abilities are not (yet).
+//  The pawn the other players are shown (an actor of kind Player in the world's registry) carries an AbilityComponent starting with the emote records, dynamically adding records of cast
+//  abilities as they are used (without exposing KnownAbilities or Cooldowns), and mirroring active ability items (without owner-only Targets) with their CastDuration, MeshYaw and montage exports.
 //  (registered with AOC_REGISTER_TEST: test_worldd_ability_session.cpp runs it through aoc_tests::run; it is included from ability_session_registered.inc)
 // ============================================================================
 #include "content/emote_commands.h"
@@ -35,10 +34,11 @@ struct ShownItem {
     int32_t     element = 0;
     int64_t     ability = 0, instance = 0;
     uint64_t    montage = 0, instigator = 0;
-    float       position = 0, play_rate = 0;
+    float       cast_duration = 0, position = 0, play_rate = 0;
     bool        jump = false, predicted = true;
     int32_t     counter = 0;
-    size_t      targets = 0;
+    uint16_t    mesh_yaw = 0;
+    size_t      targets = 0, target_transforms = 0;
     std::string group;
 };
 
@@ -66,6 +66,8 @@ static std::vector<ShownItem> shown_items(const world::WorldActor& a) {
         if (const repl::Value* v = val(1)) si.ability = v->get_if<int64_t>() ? *v->get_if<int64_t>() : 0;
         if (const repl::Value* v = val(2)) si.instance = v->get_if<int64_t>() ? *v->get_if<int64_t>() : 0;
         if (const repl::Value* v = val(3)) si.targets = v->get_if<repl::ArrayValue>() ? v->get_if<repl::ArrayValue>()->elements.size() : 0;
+        if (const repl::Value* v = val(4)) si.target_transforms = v->get_if<repl::ArrayValue>() ? v->get_if<repl::ArrayValue>()->elements.size() : 0;
+        if (const repl::Value* v = val(8)) si.cast_duration = v->get_if<float>() ? *v->get_if<float>() : 0.0f;
         if (const repl::Value* v = val(9)) si.predicted = v->get_if<bool>() && *v->get_if<bool>();
         if (const repl::Value* v = val(10)) si.group = v->get_if<repl::NameValue>() ? v->get_if<repl::NameValue>()->text : std::string();
         if (const repl::Value* v = val(11)) si.montage = v->get_if<emit::FIntrepidNetworkGUID>() ? v->get_if<emit::FIntrepidNetworkGUID>()->ObjectId : 0;
@@ -73,8 +75,27 @@ static std::vector<ShownItem> shown_items(const world::WorldActor& a) {
         if (const repl::Value* v = val(13)) si.position = v->get_if<float>() ? *v->get_if<float>() : 0.0f;
         if (const repl::Value* v = val(14)) si.jump = v->get_if<bool>() && *v->get_if<bool>();
         if (const repl::Value* v = val(15)) si.counter = v->get_if<int64_t>() ? static_cast<int32_t>(*v->get_if<int64_t>()) : 0;
+        if (const repl::Value* v = val(16)) si.mesh_yaw = v->get_if<uint64_t>() ? static_cast<uint16_t>(*v->get_if<uint64_t>()) : 0;
         if (const repl::Value* v = val(17)) si.instigator = v->get_if<emit::FIntrepidNetworkGUID>() ? v->get_if<emit::FIntrepidNetworkGUID>()->ObjectId : 0;
         out.push_back(si);
+    }
+    return out;
+}
+
+/// The ability records the shown pawn's AbilityComponent asks the other players' clients to load (guid and TypeId).
+static std::vector<std::pair<int64_t, int64_t>> shown_record_entries(const world::WorldActor& a) {
+    std::vector<std::pair<int64_t, int64_t>> out;
+    const repl::Subobject* s = shown_ability_component(a);
+    const repl::Value* v = s ? s->obj.state.get(*s->obj.schema, "ReplicatedRecordsToLoad") : nullptr;
+    const repl::ArrayValue* list = v ? v->get_if<repl::ArrayValue>() : nullptr;
+    if (!list) return out;
+    for (const repl::ElementState& e : list->elements) {
+        const auto fg = e.values.find(1);
+        const auto ft = e.values.find(2);
+        if (fg != e.values.end() && fg->second.get_if<int64_t>()) {
+            const int64_t type_id = ft != e.values.end() && ft->second.get_if<int64_t>() ? *ft->second.get_if<int64_t>() : 0;
+            out.emplace_back(*fg->second.get_if<int64_t>(), type_id);
+        }
     }
     return out;
 }
@@ -82,15 +103,64 @@ static std::vector<ShownItem> shown_items(const world::WorldActor& a) {
 /// The ability records the shown pawn's AbilityComponent asks the other players' clients to load.
 static std::vector<int64_t> shown_records(const world::WorldActor& a) {
     std::vector<int64_t> out;
-    const repl::Subobject* s = shown_ability_component(a);
-    const repl::Value* v = s ? s->obj.state.get(*s->obj.schema, "ReplicatedRecordsToLoad") : nullptr;
-    const repl::ArrayValue* list = v ? v->get_if<repl::ArrayValue>() : nullptr;
-    if (!list) return out;
-    for (const repl::ElementState& e : list->elements) {
-        const auto f = e.values.find(1);
-        if (f != e.values.end() && f->second.get_if<int64_t>()) out.push_back(*f->second.get_if<int64_t>());
+    for (const auto& [guid, type_id] : shown_record_entries(a)) {
+        (void)type_id;
+        out.push_back(guid);
     }
     return out;
+}
+
+static size_t count_shown_record(const world::WorldActor& a, int64_t guid, int64_t* type_out = nullptr) {
+    size_t n = 0;
+    for (const auto& [g, t] : shown_record_entries(a)) {
+        if (g != guid) continue;
+        ++n;
+        if (type_out) *type_out = t;
+    }
+    return n;
+}
+
+static bool shown_has_no_private_ability_lists(const world::WorldActor& a) {
+    const repl::Subobject* comp = shown_ability_component(a);
+    if (!comp) return false;
+    if (comp->obj.state.get(*comp->obj.schema, "KnownAbilities") != nullptr) return false;
+    repl::FastArrays arrays = comp->obj.arrays;
+    const repl::FastArrayState* cooldowns = arrays.get(*comp->obj.schema, "Cooldowns");
+    return cooldowns == nullptr || cooldowns->items().empty();
+}
+
+static BunchWriter trigger_with_anim_input(const emit::FIntrepidNetworkGUID& ability, int64_t guid, int32_t id, int32_t anim_index, double in_x, double in_y) {
+    const schema::RpcSchema* rpc = class_named("UAoCAbilityComponent").rpc("ServerTriggerAbility");
+    repl::RpcParams p;
+    bool ok = rpc && repl::set_rpc_param(*rpc, p, "AbilityGuid", repl::Value::i64(guid));
+    if (ok && id != 0) ok = repl::set_rpc_param(*rpc, p, "ClientInstanceId", repl::Value::i64(id));
+    if (ok && anim_index != 0) ok = repl::set_rpc_param(*rpc, p, "AnimationIndex", repl::Value::i64(anim_index));
+    ok = ok && repl::set_rpc_param(*rpc, p, "InputVector", repl::Value(repl::Vec2d{in_x, in_y}));
+    ok = ok && repl::set_rpc_param(*rpc, p, "ItemData.Slot", repl::Value::i64(-1));
+    ok = ok && repl::set_rpc_param(*rpc, p, "ItemData.ItemInstance", repl::Value(repl::ItemInstance{}));
+    ok = ok && repl::set_rpc_param(*rpc, p, "ItemData.Location", repl::Value::u64(24));
+    if (!ok) return BunchWriter();
+    return ability_rpc(ability, "ServerTriggerAbility", p);
+}
+
+static BunchWriter trigger_at_place_bunch(const emit::FIntrepidNetworkGUID& ability, int64_t guid, int32_t id, double x, double y, double z) {
+    const schema::RpcSchema* rpc = class_named("UAoCAbilityComponent").rpc("ServerTriggerAbility");
+    repl::RpcParams p;
+    bool ok = rpc && repl::set_rpc_param(*rpc, p, "AbilityGuid", repl::Value::i64(guid));
+    if (ok && id != 0) ok = repl::set_rpc_param(*rpc, p, "ClientInstanceId", repl::Value::i64(id));
+    ok = ok && repl::set_rpc_param(*rpc, p, "InputVector", repl::Value(repl::Vec2d{1, 0}));
+    repl::ArrayValue transforms;
+    repl::ElementState tt;
+    tt.values[1] = repl::Value(repl::Quat{0.0, 0.0, 0.0});
+    tt.values[2] = repl::Value(repl::Vec3d{x, y, z});
+    tt.values[3] = repl::Value(repl::Vec3d{1.0, 1.0, 1.0});
+    transforms.elements.push_back(std::move(tt));
+    ok = ok && repl::set_rpc_param(*rpc, p, "TargetTransforms", repl::Value(std::move(transforms)));
+    ok = ok && repl::set_rpc_param(*rpc, p, "ItemData.Slot", repl::Value::i64(-1));
+    ok = ok && repl::set_rpc_param(*rpc, p, "ItemData.ItemInstance", repl::Value(repl::ItemInstance{}));
+    ok = ok && repl::set_rpc_param(*rpc, p, "ItemData.Location", repl::Value::u64(24));
+    if (!ok) return BunchWriter();
+    return ability_rpc(ability, "ServerTriggerAbility", p);
 }
 
 static void test_the_pawn_other_players_are_shown_holds_the_emote_records() {
@@ -219,37 +289,406 @@ static void test_a_wave_is_shown_to_the_other_players() {
 
 AOC_REGISTER_TEST(test_a_wave_is_shown_to_the_other_players);
 
-static void test_only_emotes_are_shown_to_the_other_players() {
-    std::printf("only the emotes are shown to the other players: a Sprint and a Dodge change nothing on the pawn they see\n");
+static void test_sprint_and_dodge_are_shown_to_the_other_players() {
+    std::printf("Sprint and Dodge are shown to other players with their records, montages, MeshYaw and exports, in-place Montage=0 stop, retire pruning and same-tick stop+start; refused triggers change nothing\n");
     Run r;
     emote_phase_in(r);
     const world::WorldActor* pawn = shown_pawn_of(r);
     CHECK(pawn != nullptr, "the player's pawn is in the registry for the other players");
     if (!pawn) return;
-    const uint32_t version = pawn->version;
+    CHECK(count_shown_record(*pawn, kSprint) == 0 && count_shown_record(*pawn, kDodge) == 0,
+          "initial observer pawn has neither Sprint nor Dodge in ReplicatedRecordsToLoad");
+
+    const auto sprint_montage = bootstrap::montage_for(bootstrap::kSprintMontagePath);
+    const auto rest_montage = bootstrap::montage_for(bootstrap::kRestMontagePath);
     const int32_t sprint = r.trigger(kSprint);
-    r.play(0.5, true);
-    CHECK(r.m.has_ability(kSprint), "(the owner runs a Sprint: its item is on the owner's pawn)");
+    r.play(0.4, true);
+    CHECK(r.m.has_ability(kSprint), "(the owner runs a Sprint)");
+    std::vector<ShownItem> items = shown_items(*pawn);
+    int64_t sprint_type = 0;
+    CHECK(count_shown_record(*pawn, kSprint, &sprint_type) == 1 && sprint_type == content::kTypeAbilityRecord,
+          "Sprint record is dynamically appended to ReplicatedRecordsToLoad with TypeId");
+    CHECK(items.size() == 1 && items[0].ability == kSprint && items[0].group == "Sprint" && sprint_montage &&
+              items[0].montage == sprint_montage->guid.ObjectId && items[0].counter == 0 && items[0].instigator == pawn->actor.guid.ObjectId &&
+              items[0].targets == 0 && items[0].target_transforms == 0,
+          "Sprint item is mirrored with Sprint group, montage, AnimationCounter 0, instigator and empty targets");
+    CHECK(pawn->ability_exports.size() == 1, "Sprint montage export rides on the observer pawn");
+    CHECK(shown_has_no_private_ability_lists(*pawn), "KnownAbilities and Cooldowns remain absent on the observer pawn");
+    const int32_t sprint1_elem = items.empty() ? 0 : items[0].element;
+
+    // Stopping Sprint must send an in-place Montage=0 change with incremented AnimationCounter and drop ability_exports
     r.cancel(sprint);
     r.play(0.3, true);
-    r.trigger(kDodge);
-    r.play(0.6, true);
-    CHECK(r.m.has_ability(kDodge), "(and a Dodge)");
-    CHECK(shown_items(*pawn).empty() && pawn->ability_exports.empty(), "the pawn the others see holds no ability item and no export");
-    // an emote in between is shown, and stays shown through the Sprint that follows
+    items = shown_items(*pawn);
+    CHECK(items.size() == 1 && items[0].element == sprint1_elem && items[0].ability == kSprint && items[0].group == "Sprint" &&
+              items[0].montage == 0 && items[0].counter == 1 && pawn->ability_exports.empty(),
+          "cancelling Sprint clears its montage in place with MontageGroup Sprint, AnimationCounter 1 and drops its export");
+
+    // A second Sprint prunes the retired first element, deduplicates ReplicatedRecordsToLoad, and starts fresh with AnimationCounter 0
+    const int32_t sprint2 = r.trigger(kSprint);
+    r.play(0.2, true);
+    items = shown_items(*pawn);
+    CHECK(count_shown_record(*pawn, kSprint) == 1, "a second Sprint does not duplicate its ReplicatedRecordsToLoad entry");
+    CHECK(items.size() == 1 && items[0].element != sprint1_elem && items[0].ability == kSprint && items[0].group == "Sprint" && sprint_montage &&
+              items[0].montage == sprint_montage->guid.ObjectId && items[0].counter == 0 && pawn->ability_exports.size() == 1,
+          "a second Sprint prunes the retired element and starts a fresh Sprint item with live montage and AnimationCounter 0");
+    const int32_t sprint2_elem = items.empty() ? 0 : items[0].element;
+    r.cancel(sprint2);
+    r.play(0.2, true);
+    items = shown_items(*pawn);
+    CHECK(items.size() == 1 && items[0].element == sprint2_elem && items[0].montage == 0 && items[0].counter == 1 && pawn->ability_exports.empty(),
+          "cancelling the second Sprint clears its montage in place too");
+
+    // Directional Dodge (forward montage index 5 with diagonal input (1, -1) -> MeshYaw 57344) prunes retired Sprint #2
+    const int32_t dodge_id = r.next_id++;
+    const BunchWriter dodge_trig = trigger_with_anim_input(r.h.ability_guid(), kDodge, dodge_id, 5, 1.0, -1.0);
+    r.send_trigger(kDodge, dodge_id, &dodge_trig);
+    r.play(0.2, true);
+    CHECK(r.m.has_ability(kDodge), "(the owner runs a directional Dodge)");
+    items = shown_items(*pawn);
+    const auto dodge_m = bootstrap::dodge_montage_for(5);
+    const auto dodge_ref = dodge_m ? bootstrap::montage_for(dodge_m->path) : std::nullopt;
+    int64_t dodge_type = 0;
+    CHECK(count_shown_record(*pawn, kDodge, &dodge_type) == 1 && dodge_type == content::kTypeAbilityRecord,
+          "Dodge record is dynamically appended to ReplicatedRecordsToLoad with TypeId");
+    CHECK(items.size() == 1 && items[0].element != sprint2_elem && items[0].ability == kDodge && dodge_ref &&
+              items[0].montage == dodge_ref->guid.ObjectId && items[0].mesh_yaw == 57344 && items[0].instigator == pawn->actor.guid.ObjectId,
+          "Dodge prunes retired Sprint and carries exact MeshYaw (57344), forward Dodge montage and instigator");
+    CHECK(pawn->ability_exports.size() == 1, "Dodge montage export rides on the observer pawn");
+    const int32_t dodge_elem = items.empty() ? 0 : items[0].element;
+
+    // Let Dodge expire (0.65 s cooldown -> in-place Montage=0 stop with incremented AnimationCounter)
+    r.play(0.7, false);
+    items = shown_items(*pawn);
+    CHECK(items.size() == 1 && items[0].element == dodge_elem && items[0].ability == kDodge && items[0].montage == 0 &&
+              items[0].counter == 1 && pawn->ability_exports.empty(),
+          "when Dodge ends its observer item clears its montage in place with incremented AnimationCounter and drops its export");
+    CHECK(shown_has_no_private_ability_lists(*pawn), "KnownAbilities and Cooldowns remain absent after Dodge");
+
+    // Refused trigger emits zero observer updates
+    const uint32_t ver_before = pawn->version;
+    const size_t records_before = shown_records(*pawn).size();
+    r.trigger(kNotRun);
+    r.play(0.3, false);
+    CHECK(pawn->version == ver_before && shown_items(*pawn).size() == 1 && shown_items(*pawn)[0].montage == 0 && shown_records(*pawn).size() == records_before,
+          "a refused trigger adds no record, adds no item and does not move the observer pawn's version");
+
+    // Sit interrupted by Sprint: retired Dodge is pruned, both Rest jump to SitEnd and Sprint appear, then Sprint clears in place on cancel
     say_emote(r, "sit");
     r.play(0.3, false);
-    CHECK(shown_items(*pawn).size() == 1, "(a sit is shown)");
+    CHECK(shown_items(*pawn).size() == 1 && shown_items(*pawn)[0].ability == kRest, "(a sit is shown and prunes retired Dodge)");
     const int32_t again = r.trigger(kSprint);
     r.play(0.3, true);
+    items = shown_items(*pawn);
+    bool has_rest = false, has_sprint = false;
+    int32_t again_elem = 0;
+    for (const ShownItem& si : items) {
+        if (si.ability == kRest && si.jump) has_rest = true;
+        if (si.ability == kSprint && si.montage != 0) {
+            has_sprint = true;
+            again_elem = si.element;
+        }
+    }
+    CHECK(has_rest && has_sprint && pawn->ability_exports.size() == 2,
+          "a Sprint after /sit shows both the Rest SitEnd jump and the Sprint item with both exports");
     r.cancel(again);
     r.play(0.3, true);
-    const std::vector<ShownItem> items = shown_items(*pawn);
-    CHECK(items.size() == 1 && items[0].ability == kRest, "a Sprint ends the Rest on the owner (its end section), and the others are shown that change, not the Sprint's item");
-    (void)version;
+    items = shown_items(*pawn);
+    bool rest_live = false, sprint_cleared = false;
+    for (const ShownItem& si : items) {
+        if (si.ability == kRest && si.montage != 0) rest_live = true;
+        if (si.element == again_elem && si.ability == kSprint && si.group == "Sprint" && si.montage == 0 && si.counter == 1) sprint_cleared = true;
+    }
+    CHECK(items.size() == 2 && rest_live && sprint_cleared && pawn->ability_exports.size() == 1,
+          "cancelling Sprint clears Sprint in place with Montage=0 and drops only Sprint's export while keeping Rest");
+
+    // Same-tick Sprint stop + /sit: Sprint's in-place Montage=0 stop is NEVER collapsed into a bare delete when Rest starts on the same tick
+    r.trigger(kSprint);
+    r.play(0.2, true);
+    items = shown_items(*pawn);
+    int32_t sprint3_elem = 0;
+    for (const ShownItem& si : items) {
+        if (si.ability == kSprint && si.montage != 0) sprint3_elem = si.element;
+    }
+    CHECK(sprint3_elem != 0 && sprint3_elem != again_elem, "(third Sprint prunes retired Sprint and plays live)");
+    say_emote(r, "sit");   // start_rest ends Sprint AND starts a new Rest in the same tick
+    r.play(0.2, false);
+    items = shown_items(*pawn);
+    bool sprint3_stopped = false, rest_started = false;
+    for (const ShownItem& si : items) {
+        if (si.element == sprint3_elem && si.ability == kSprint && si.group == "Sprint" && si.montage == 0 && si.counter == 1) sprint3_stopped = true;
+        if (si.ability == kRest && si.group == "DefaultGroup" && rest_montage && si.montage == rest_montage->guid.ObjectId) rest_started = true;
+    }
+    CHECK(items.size() == 2 && sprint3_stopped && rest_started && pawn->ability_exports.size() == 1,
+          "stopping Sprint and starting /sit on the same tick keeps Sprint's in-place Montage=0 stop alongside the new Rest item");
 }
 
-AOC_REGISTER_TEST(test_only_emotes_are_shown_to_the_other_players);
+AOC_REGISTER_TEST(test_sprint_and_dodge_are_shown_to_the_other_players);
+
+static void test_combat_cast_bar_and_branch_are_shown_to_the_other_players() {
+    std::printf("combat casts, CastDuration, branch jumps, unrecorded montages and clean montage clear are shown to other players\n");
+    if (!ability_rig::real_db_present()) {
+        std::printf("  (no content.db at %s: skipped)\n", ability_rig::real_db_path().c_str());
+        return;
+    }
+    const svc::Character mage = class25(8, "Mage", 17750);
+    WolfWorld ww;
+    ww.level = 25;
+    Run r(0, true, &mage, [&](PlayerWorld& w) { ww.prepare(w); });
+    CHECK(ww.ground && ww.wolf != 0, "(world with ground and Wolf)");
+    if (!ww.ground || ww.wolf == 0) return;
+    emote_phase_in(r);
+    const world::WorldActor* pawn = shown_pawn_of(r);
+    CHECK(pawn != nullptr, "observer pawn is in the registry");
+    if (!pawn) return;
+
+    const abilities::Catalog* cat = r.h.fx.world->ability_catalog();
+    const abilities::AbilityDef* magma = cat ? cat->ability_named("Mage_MagmaField") : nullptr;
+    const abilities::AbilityDef* frost = cat ? cat->ability_named("Mage_Frostbolt") : nullptr;
+    const abilities::AbilityDef* whirl = cat ? cat->ability_named("Fighter_Whirlwind") : nullptr;
+    CHECK(magma && frost && whirl, "(catalog has MagmaField, Frostbolt and Whirlwind)");
+    if (!magma || !frost || !whirl) return;
+    r.h.s->teach_ability(magma->row.guid);
+    r.h.s->teach_ability(frost->row.guid);
+    r.h.s->teach_ability(whirl->row.guid);
+
+    // 1. Cast-bar ability: Mage_MagmaField (DynamicCastDuration 2.0 s)
+    const int32_t magma_id = r.next_id++;
+    const BunchWriter magma_trig = trigger_at_place_bunch(r.h.ability_guid(), magma->row.guid, magma_id, kX + 300.0, kY, kZ);
+    r.send_trigger(magma->row.guid, magma_id, &magma_trig);
+    r.play(0.3, false);
+    std::vector<ShownItem> items = shown_items(*pawn);
+    int64_t magma_type = 0;
+    CHECK(count_shown_record(*pawn, magma->row.guid, &magma_type) == 1 && magma_type == content::kTypeAbilityRecord,
+          "MagmaField is dynamically added to observer ReplicatedRecordsToLoad with TypeId");
+    CHECK(items.size() == 1 && items[0].ability == magma->row.guid && std::fabs(items[0].cast_duration - 2.0f) < 1e-3f &&
+              items[0].montage != 0 && items[0].instigator == pawn->actor.guid.ObjectId &&
+              items[0].targets == 0 && items[0].target_transforms == 0,
+          "MagmaField observer item mirrors exact CastDuration (2.0 s), montage, instigator and empty targets");
+    CHECK(pawn->ability_exports.size() == 1, "MagmaField montage export is attached");
+    CHECK(shown_has_no_private_ability_lists(*pawn), "KnownAbilities and Cooldowns remain absent during combat cast");
+    const int32_t counter_start = items.empty() ? 0 : items[0].counter;
+
+    // Wait for cast completion (MagmaField ends ~4.6 s after trigger) -> montage clears and export drops
+    r.play(5.2, false);
+    items = shown_items(*pawn);
+    CHECK(items.size() == 1 && items[0].ability == magma->row.guid && items[0].montage == 0 && items[0].counter > counter_start &&
+              pawn->ability_exports.empty(),
+          "on cast end, observer item clears montage, increments AnimationCounter and drops ability_exports");
+
+    // 2. Branch jump: Mage_Frostbolt aimed at Wolf + ServerRequestBranchVerification
+    const world::WorldActor* wolf = r.h.fx.world->registry().find(ww.wolf);
+    CHECK(wolf != nullptr, "(Wolf in registry)");
+    if (!wolf) return;
+    r.h.s->set_current_value(kManaStat, r.m.stats[kMaxManaStat]);
+    const int32_t frost_id = r.next_id++;
+    const BunchWriter frost_trig = trigger_at_value(r.h.s->bootstrap().setup(), frost->row.guid, frost_id, repl::Value(inline_cylinder_of(*wolf)), 0);
+    r.send_trigger(frost->row.guid, frost_id, &frost_trig);
+    r.play(0.3, false);
+    items = shown_items(*pawn);
+    CHECK(items.size() == 1 && items[0].ability == frost->row.guid && items[0].montage != 0 && !items[0].jump && pawn->ability_exports.size() == 1,
+          "Frostbolt cast replaces MagmaField on observer pawn with Frostbolt montage and export");
+    const int32_t frost_elem = items.empty() ? 0 : items[0].element;
+    const int32_t frost_ctr = items.empty() ? 0 : items[0].counter;
+    {
+        constexpr int64_t kFrostboltBranch = 6064628890262700041ll;
+        const schema::RpcSchema* rpc = class_named("UAoCAbilityComponent").rpc("ServerRequestBranchVerification");
+        repl::RpcParams bp;
+        bool ok = rpc && repl::set_rpc_param(*rpc, bp, "Request.Branch.BranchGuid", repl::Value::i64(kFrostboltBranch));
+        ok = ok && repl::set_rpc_param(*rpc, bp, "Request.Branch.MontageIndex", repl::Value::i64(0));
+        ok = ok && repl::set_rpc_param(*rpc, bp, "Request.Branch.MeshYaw", repl::Value::u64(0));
+        ok = ok && repl::set_rpc_param(*rpc, bp, "Request.Branch.Instigator", repl::Value(r.h.s->bootstrap().setup().guids.pawn));
+        ok = ok && repl::set_rpc_param(*rpc, bp, "ClientInstanceId", repl::Value::i64(frost_id));
+        if (ok) r.send_reliable(ability_rpc(r.h.ability_guid(), "ServerRequestBranchVerification", bp));
+    }
+    r.play(0.4, false);
+    items = shown_items(*pawn);
+    CHECK(items.size() == 1 && items[0].element == frost_elem && items[0].jump && items[0].position > 0.0f && items[0].counter > frost_ctr,
+          "branch jump updates Frostbolt observer item in place with bMayJumpToPosition=true, MontagePosition>0 and incremented AnimationCounter");
+    r.play(2.5, false);
+    items = shown_items(*pawn);
+    CHECK(items.size() == 1 && items[0].montage == 0 && pawn->ability_exports.empty(),
+          "after Frostbolt ends, observer montage clears and ability_exports is empty");
+
+    // 3. Ability whose montage has no recorded net_guid in content.db (Fighter_Whirlwind on a Fighter)
+    {
+        const svc::Character fighter = class25(4, "Fighter", 17749);
+        Run fr(0, true, &fighter);
+        emote_phase_in(fr);
+        const world::WorldActor* fpawn = shown_pawn_of(fr);
+        CHECK(fpawn != nullptr, "(Fighter observer pawn in registry)");
+        if (!fpawn) return;
+        fr.h.s->teach_ability(whirl->row.guid);
+        fr.trigger(whirl->row.guid);
+        fr.play(0.3, false);
+        const std::vector<ShownItem> fitems = shown_items(*fpawn);
+        CHECK(fitems.size() == 1 && fitems[0].ability == whirl->row.guid && fitems[0].montage != 0 && fpawn->ability_exports.size() == 1,
+              "an ability without a recorded montage NetGUID still resolves a deterministic montage NetGUID and export for observers");
+    }
+}
+
+AOC_REGISTER_TEST(test_combat_cast_bar_and_branch_are_shown_to_the_other_players);
+
+static void test_cancel_dodge_interrupt_and_death_clear_shown_abilities() {
+    std::printf("early cancel, Dodge cancel, movement interrupt and caster death cleanly clear observer ability montages and exports\n");
+    if (!ability_rig::real_db_present()) {
+        std::printf("  (no content.db at %s: skipped)\n", ability_rig::real_db_path().c_str());
+        return;
+    }
+    // 1. Mid-cast cancel (ServerEndAbility), Dodge cancel, and caster death on a Mage
+    {
+        const svc::Character mage = class25(8, "Mage", 17750);
+        WolfWorld ww;
+        ww.level = 25;
+        Run r(0, true, &mage, [&](PlayerWorld& w) { ww.prepare(w); });
+        emote_phase_in(r);
+        const world::WorldActor* pawn = shown_pawn_of(r);
+        const world::WorldActor* wolf = r.h.fx.world->registry().find(ww.wolf);
+        const abilities::Catalog* cat = r.h.fx.world->ability_catalog();
+        const abilities::AbilityDef* frost = cat ? cat->ability_named("Mage_Frostbolt") : nullptr;
+        const abilities::AbilityDef* magma = cat ? cat->ability_named("Mage_MagmaField") : nullptr;
+        CHECK(pawn && wolf && frost && magma, "(Mage world, observer pawn and abilities ready)");
+        if (!pawn || !wolf || !frost || !magma) return;
+        r.h.s->teach_ability(frost->row.guid);
+        r.h.s->teach_ability(magma->row.guid);
+
+        // Early cancel via ServerEndAbility
+        const int32_t f1 = r.next_id++;
+        const BunchWriter f1_trig = trigger_at_value(r.h.s->bootstrap().setup(), frost->row.guid, f1, repl::Value(inline_cylinder_of(*wolf)), 0);
+        r.send_trigger(frost->row.guid, f1, &f1_trig);
+        r.play(0.3, false);
+        std::vector<ShownItem> items = shown_items(*pawn);
+        CHECK(items.size() == 1 && items[0].ability == frost->row.guid && items[0].montage != 0 && pawn->ability_exports.size() == 1,
+              "Frostbolt starts on observer pawn");
+        const int64_t f1_srv = items.empty() ? -1 : items[0].instance;
+        const int32_t f1_elem = items.empty() ? 0 : items[0].element;
+        const int32_t f1_ctr = items.empty() ? 0 : items[0].counter;
+        r.send_reliable(end_bunch(r.h.ability_guid(), f1_srv));
+        r.play(0.4, false);
+        items = shown_items(*pawn);
+        CHECK(items.size() == 1 && items[0].element == f1_elem && items[0].montage == 0 && items[0].counter > f1_ctr && pawn->ability_exports.empty(),
+              "ServerEndAbility mid-cast clears observer montage in place with incremented AnimationCounter and drops ability_exports");
+
+        // Dodge cancels cast bar
+        r.h.s->set_current_value(kManaStat, r.m.stats[kMaxManaStat]);
+        const int32_t f2 = r.next_id++;
+        const BunchWriter f2_trig = trigger_at_value(r.h.s->bootstrap().setup(), frost->row.guid, f2, repl::Value(inline_cylinder_of(*wolf)), 0);
+        r.send_trigger(frost->row.guid, f2, &f2_trig);
+        r.play(0.3, false);
+        CHECK(shown_items(*pawn).size() == 1 && shown_items(*pawn)[0].montage != 0, "second Frostbolt starts on observer pawn");
+        const int32_t d_id = r.next_id++;
+        const BunchWriter d_trig = trigger_with_anim_input(r.h.ability_guid(), kDodge, d_id, 5, 1.0, 0.0);
+        r.send_trigger(kDodge, d_id, &d_trig);
+        r.play(0.2, false);
+        items = shown_items(*pawn);
+        bool frost_cleared = false, dodge_playing = false;
+        int32_t dodge_elem = 0;
+        for (const ShownItem& si : items) {
+            if (si.ability == frost->row.guid && si.montage == 0) frost_cleared = true;
+            if (si.ability == kDodge && si.montage != 0) {
+                dodge_playing = true;
+                dodge_elem = si.element;
+            }
+        }
+        CHECK(frost_cleared && dodge_playing && pawn->ability_exports.size() == 1,
+              "Dodge mid-cast clears Frostbolt montage and plays Dodge with only Dodge's export");
+        r.play(0.8, false);
+        items = shown_items(*pawn);
+        bool dodge_stopped = false;
+        for (const ShownItem& si : items) {
+            if (si.element == dodge_elem && si.ability == kDodge && si.montage == 0 && si.counter == 1) dodge_stopped = true;
+        }
+        CHECK(dodge_stopped && pawn->ability_exports.empty() && std::none_of(items.begin(), items.end(), [](const ShownItem& si) { return si.montage != 0; }),
+              "after Dodge ends it clears in place with Montage=0 and AnimationCounter 1 and no observer export remains");
+
+        // Unpaid step_cost abort: drain Mana to 0 before Frostbolt's branch cost step fires
+        r.h.s->set_current_value(kManaStat, r.m.stats[kMaxManaStat]);
+        const int32_t f3 = r.next_id++;
+        const BunchWriter f3_trig = trigger_at_value(r.h.s->bootstrap().setup(), frost->row.guid, f3, repl::Value(inline_cylinder_of(*wolf)), 0);
+        r.send_trigger(frost->row.guid, f3, &f3_trig);
+        r.play(0.3, false);
+        items = shown_items(*pawn);
+        CHECK(items.size() == 1 && items[0].ability == frost->row.guid && items[0].montage != 0 && pawn->ability_exports.size() == 1,
+              "third Frostbolt prunes retired Dodge and starts live on observer pawn");
+        const int32_t f3_elem = items.empty() ? 0 : items[0].element;
+        const int32_t f3_ctr = items.empty() ? 0 : items[0].counter;
+        r.h.s->set_current_value(kManaStat, 0.0f);
+        {
+            constexpr int64_t kFrostboltBranch = 6064628890262700041ll;
+            const schema::RpcSchema* rpc = class_named("UAoCAbilityComponent").rpc("ServerRequestBranchVerification");
+            repl::RpcParams bp;
+            bool ok = rpc && repl::set_rpc_param(*rpc, bp, "Request.Branch.BranchGuid", repl::Value::i64(kFrostboltBranch));
+            ok = ok && repl::set_rpc_param(*rpc, bp, "Request.Branch.MontageIndex", repl::Value::i64(0));
+            ok = ok && repl::set_rpc_param(*rpc, bp, "Request.Branch.MeshYaw", repl::Value::u64(0));
+            ok = ok && repl::set_rpc_param(*rpc, bp, "Request.Branch.Instigator", repl::Value(r.h.s->bootstrap().setup().guids.pawn));
+            ok = ok && repl::set_rpc_param(*rpc, bp, "ClientInstanceId", repl::Value::i64(f3));
+            if (ok) r.send_reliable(ability_rpc(r.h.ability_guid(), "ServerRequestBranchVerification", bp));
+        }
+        r.play(0.6, false);
+        items = shown_items(*pawn);
+        CHECK(!r.m.has_ability(frost->row.guid) && items.size() == 1 && items[0].element == f3_elem && items[0].ability == frost->row.guid &&
+                  items[0].montage == 0 && items[0].counter > f3_ctr && pawn->ability_exports.empty(),
+              "unpaid step_cost abort clears observer montage in place with incremented AnimationCounter and drops ability_exports");
+
+        // Caster death mid-cast (MagmaField + Sprint) clears active items in place with incremented AnimationCounter immediately
+        r.h.s->set_current_value(kManaStat, r.m.stats[kMaxManaStat]);
+        const int32_t m1 = r.next_id++;
+        const BunchWriter m1_trig = trigger_at_place_bunch(r.h.ability_guid(), magma->row.guid, m1, kX + 300.0, kY, kZ);
+        r.send_trigger(magma->row.guid, m1, &m1_trig);
+        r.play(0.3, false);
+        r.trigger(kSprint);
+        r.play(0.2, true);
+        items = shown_items(*pawn);
+        CHECK(items.size() == 2 && pawn->ability_exports.size() == 2,
+              "MagmaField and Sprint are both active on observer pawn before death");
+        int32_t magma_elem = 0, magma_ctr = -1, sprint_elem = 0, sprint_ctr = -1;
+        for (const ShownItem& si : items) {
+            if (si.ability == magma->row.guid) {
+                magma_elem = si.element;
+                magma_ctr = si.counter;
+            }
+            if (si.ability == kSprint) {
+                sprint_elem = si.element;
+                sprint_ctr = si.counter;
+            }
+        }
+        r.h.s->take_damage(r.h.conn, 1.0e9, r.h.t);
+        r.play(0.1, false);
+        items = shown_items(*pawn);
+        bool magma_stopped = false, sprint_stopped = false;
+        for (const ShownItem& si : items) {
+            if (si.element == magma_elem && si.ability == magma->row.guid && si.montage == 0 && si.counter == magma_ctr + 1) magma_stopped = true;
+            if (si.element == sprint_elem && si.ability == kSprint && si.group == "Sprint" && si.montage == 0 && si.counter == sprint_ctr + 1) sprint_stopped = true;
+        }
+        CHECK(r.h.s->dead() && items.size() == 2 && magma_stopped && sprint_stopped && pawn->ability_exports.empty(),
+              "caster death clears active cast and Sprint montages in place with incremented AnimationCounter and drops all ability_exports on the death tick");
+    }
+
+    // 2. Movement interrupts Summoner pet summon
+    {
+        const svc::Character sum = class25(6, "Summoner", 17753);
+        Run r(0, true, &sum);
+        emote_phase_in(r);
+        const world::WorldActor* pawn = shown_pawn_of(r);
+        CHECK(pawn != nullptr, "(Summoner observer pawn in registry)");
+        if (!pawn) return;
+        const int64_t guardian = pets::kDefinitions[0].ability;
+        r.h.s->teach_ability(guardian);
+        r.h.s->set_current_value(kManaStat, r.m.stats[kMaxManaStat]);
+        r.trigger(guardian);
+        r.play(0.3, false);
+        std::vector<ShownItem> items = shown_items(*pawn);
+        CHECK(items.size() == 1 && items[0].ability == guardian && items[0].montage != 0 && pawn->ability_exports.size() == 1,
+              "Summoner Guardian summon starts on observer pawn with montage and export");
+        const int32_t sum_ctr = items.empty() ? 0 : items[0].counter;
+        r.play(0.3, true);   // moving cancels the summon
+        items = shown_items(*pawn);
+        CHECK(items.size() == 1 && items[0].montage == 0 && items[0].counter > sum_ctr && pawn->ability_exports.empty(),
+              "moving mid-summon clears the observer montage with incremented AnimationCounter and drops ability_exports");
+    }
+}
+
+AOC_REGISTER_TEST(test_cancel_dodge_interrupt_and_death_clear_shown_abilities);
 
 static void test_an_emote_before_the_pawn_is_shown_reaches_it_when_it_is() {
     std::printf("an emote made before the player's pawn is in the registry is shown when it gets there\n");

@@ -31,19 +31,26 @@ private:
     size_t        emotes_played_ = 0, emotes_refused_ = 0, emotes_dropped_ = 0;
     size_t        emote_logged_ = 0, emote_refusals_logged_ = 0, emote_unreadable_logged_ = 0, emote_shown_failures_ = 0;
 
-    // The emotes the other players see: the emote ability items of this player's own pawn (the Rest's, Emote_Wave's ...) are written to the pawn the other players are shown (the registry's
-    // actor of kind Player, session/player_presence.cpp), whose AbilityComponent every view that holds the pawn sends its client as it sends any actor's update.
-    /// The emote ability items the player's own pawn holds now, by ServerInstanceId, kept from the ability changes whether or not the pawn the others are shown is in the world yet.
-    std::map<int64_t, bootstrap::ActiveAbilityItem> emote_items_;
-    /// ... and the ones the pawn the others are shown holds: the element of its ReplicatedActiveAbilities and the item as it was written.
-    struct ShownEmote {
+    // The abilities the other players see: every active ability item of this player's own pawn (casts, weapon swings, combos, Sprint, Dodge, channels, fishing, mount summons and emotes)
+    // is mirrored to the pawn the other players are shown (the registry's actor of kind Player, session/player_presence.cpp), whose AbilityComponent dynamically loads their ability records
+    // and carries their montage exports.
+    /// Maximum unique non-emote ability records dynamically appended to the observer pawn's ReplicatedRecordsToLoad beyond the initial emotes.
+    static constexpr size_t kMaxShownDynamicRecords = 256;
+    /// Active ability items the player's own pawn holds now, by ServerInstanceId, kept from ability changes whether or not the observer pawn is in the world yet.
+    std::map<int64_t, bootstrap::ActiveAbilityItem> shown_abilities_;
+    /// ... and the ones the observer pawn currently holds: the element of its ReplicatedActiveAbilities and the item as it was written.
+    struct ShownAbility {
         int32_t                      element = 0;
         bootstrap::ActiveAbilityItem item;
     };
-    std::map<int64_t, ShownEmote> emote_seen_;
-    bool                          emote_dirty_ = false;   // emote_items_ changed since the other players' pawn was brought in line
-    /// Keeps emote_items_ in line with an ability change that was applied to the player's own pawn (take_ability_events).
-    void note_emote_items(const bootstrap::AbilityChange& change);
-    /// Every tick, after sync_presence: brings the pawn the other players are shown in line with emote_items_ when they differ (tick_logic, so that the registry is written before the view passes).
-    void run_emotes(Connection& conn, Clock::time_point now);
+    std::map<int64_t, ShownAbility> shown_abilities_seen_;
+    /// FastArray element ids of observer ability items retired in place with Montage cleared; pruned when the next fresh ability starts.
+    std::vector<int32_t>            shown_abilities_retired_;
+    bool                            shown_abilities_dirty_ = false;   // shown_abilities_ changed since the observer pawn was brought in line
+    /// Applies an AbilityChange to the player's own pawn and mirrors any active ability item changes into shown_abilities_.
+    bool apply_ability_change(const bootstrap::AbilityChange& change);
+    /// Keeps shown_abilities_ in line with an ability change that was applied to the player's own pawn.
+    void note_shown_abilities(const bootstrap::AbilityChange& change);
+    /// Every tick, after sync_presence: brings the observer pawn's ReplicatedRecordsToLoad, ReplicatedActiveAbilities and ability_exports in line with shown_abilities_ (tick_logic, before view passes).
+    void run_shown_abilities(Connection& conn, Clock::time_point now);
 private:

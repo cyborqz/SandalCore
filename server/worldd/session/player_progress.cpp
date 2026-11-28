@@ -131,7 +131,7 @@ void PlayerSession::apply_gear_stats(const char* what) {
         stats_->commit(std::move(next));
         return;
     }
-    if (!pb_.apply_ability_change(change)) {
+    if (!apply_ability_change(change)) {
         if (runtime_before) abilities_->restore_gear(*runtime_before);
         ++stat_updates_failed_;
         spdlog::error("[session] {}: the pawn does not take the stats of {} ({}): the client keeps the stats it has", name(), what,
@@ -208,13 +208,13 @@ void PlayerSession::finish_level_up(const leveling::XpResult& xp, bool class_cha
             bootstrap::AbilityChange refill;
             abilities_->refill_stamina(refill);
             stats_->set_current(content::kGuidStamina, static_cast<float>(abilities_->stamina()));   // (the engine's copy agrees with the runtime's)
-            if (pb_.apply_ability_change(refill)) abilities_dirty_ = true;
+            if (apply_ability_change(refill)) abilities_dirty_ = true;
             else spdlog::warn("[session] {}: the pawn does not take the Stamina of the new level", name());
         } else if (const stats::StatValue* sp = stats_->find(content::kGuidMaxStamina)) {
             set_current_value(content::kGuidStamina, sp->value);
         }
     }
-    if (!rank_effects.empty() && !pb_.apply_ability_change(rank_effects)) {
+    if (!rank_effects.empty() && !apply_ability_change(rank_effects)) {
         spdlog::warn("[session] {}: the pawn does not take the granted passives' effect items ({})", name(), pb_.error().empty() ? "keys disagree" : pb_.error());
         for (const bootstrap::EffectItem& e : rank_effects.effects_added) {
             for (auto it = rank_effects_.begin(); it != rank_effects_.end();) it = it->second == e.effect_id ? rank_effects_.erase(it) : std::next(it);
@@ -623,7 +623,7 @@ bool PlayerSession::apply_weapon_levels(const std::vector<weaponxp::Change>& cha
         if (!pb_.set_tree_ranks(tree->guid, book_->list(*tree))) spdlog::warn("[session] {}: the XPTracker does not take the list of tree {}", name(), tree->name);
     }
     if (lists_changed) push_abilities();
-    if (!effects.empty() && !pb_.apply_ability_change(effects)) {
+    if (!effects.empty() && !apply_ability_change(effects)) {
         spdlog::warn("[session] {}: the pawn does not take the weapon ranks' effect items ({}): the ranks stand without them", name(), pb_.error().empty() ? "keys disagree" : pb_.error());
         for (const bootstrap::EffectItem& e : effects.effects_added) {
             for (auto it = rank_effects_.begin(); it != rank_effects_.end();) it = it->second == e.effect_id ? rank_effects_.erase(it) : std::next(it);

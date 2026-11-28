@@ -342,7 +342,7 @@ void PlayerSession::on_purchase(Connection& conn, const repl::ClientRpc& rpc, Cl
     }
     if (lists_changed) push_abilities();
     if (!effects.empty()) {
-        if (!pb_.apply_ability_change(effects)) {
+        if (!apply_ability_change(effects)) {
             spdlog::warn("[session] {}: the pawn does not take the rank effects' items ({}): the ranks stand without them", name(),
                          pb_.error().empty() ? "keys disagree" : pb_.error());
             for (const bootstrap::EffectItem& e : effects.effects_added) {
@@ -511,7 +511,7 @@ void PlayerSession::run_timers(Connection& conn, Clock::time_point now) {
             it = markers_.erase(it);
         }
         if (!c.empty()) {
-            if (pb_.apply_ability_change(c)) abilities_dirty_ = true;
+            if (apply_ability_change(c)) abilities_dirty_ = true;
             else spdlog::warn("[session] {}: the pawn does not take the end of {} marker effect(s) ({})", name(), c.effects_removed.size(), pb_.error().empty() ? "keys disagree" : pb_.error());
         }
     }

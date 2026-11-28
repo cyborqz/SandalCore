@@ -204,7 +204,7 @@ bool PlayerSession::pvp_set_stat(int64_t record, double value) {
     sc.equipment = v->equip;
     sc.add_to_replication = v->replication;
     c.stats.push_back(sc);
-    if (!pb_.apply_ability_change(c)) return false;
+    if (!apply_ability_change(c)) return false;
     stats_->set_current(record, static_cast<float>(value));
     abilities_dirty_ = true;
     return true;

@@ -443,6 +443,30 @@ bool AbilityRuntime::end_rest(double now) {
     return true;
 }
 
+void AbilityRuntime::on_death(double now) {
+    if (!ok()) return;
+    advance(now);
+    if (sprint_) end_sprint(now_, Tell::No, "the Sprint ends: the player died", /*exertion=*/false);
+    if (rest_) {
+        AbilityChange c;
+        if (rest_->effect_key) {
+            c.effects_removed.push_back(*rest_->effect_key);
+            revert_mods(c, *rules_.effect(rules_.rest.effect_guid));
+        }
+        c.abilities_removed.push_back(rest_->instance);
+        rest_.reset();
+        emit({std::move(c), std::nullopt, now_, "the Rest ends: the player died"});
+    }
+    if (evasion_) {
+        AbilityChange c;
+        c.effects_removed.push_back(evasion_->effect_key);
+        evasion_.reset();
+        sync_regen(c, now_);
+        emit({std::move(c), std::nullopt, now_, "the Evasion ends: the player died"});
+    }
+    if (dodge_) end_dodge_items(now_);
+}
+
 // ---- Sprint ---------------------------------------------------------------------------------------------------------
 
 bool AbilityRuntime::take_charge(AbilityChange& c) {
@@ -534,6 +558,7 @@ void AbilityRuntime::start_dodge(int32_t id, double t, const TriggerInfo& info) 
     item.mesh_yaw = montage ? bootstrap::dodge_mesh_yaw(*montage, info.input_x, info.input_y) : 0;
     c.abilities_added.push_back(std::move(item));
     double items_until = t;
+    bool cooldown_listed = false;
     if (r.triggers_cooldown && r.cooldown > 0) {
         bootstrap::CooldownItem cd;
         cd.ability_guid = r.guid;
@@ -545,11 +570,12 @@ void AbilityRuntime::start_dodge(int32_t id, double t, const TriggerInfo& info) 
         c.cooldowns_set.push_back(cd);
         dodge_cooldown_until_ = t + r.cooldown;
         items_until = dodge_cooldown_until_;
+        cooldown_listed = true;
     }
     const int64_t key = next_effect_id();
     c.effects_added.push_back(effect_item(e, key, t));
     evasion_ = Evasion{key, t + e.duration};
-    dodge_ = Dodge{id, instance, std::max(items_until, evasion_->until)};
+    dodge_ = Dodge{id, instance, std::max(items_until, evasion_->until), cooldown_listed};
     sync_regen(c, t);   // the Evasion stops the regeneration: the StaminaRegeneration item says 0 with the Dodge's packet
     dash_until_ = std::max(dash_until_, evasion_->until + kDashMargin);
     emit({std::move(c), std::nullopt, t, "the Dodge starts"});
@@ -567,7 +593,7 @@ void AbilityRuntime::end_evasion(double t) {
 void AbilityRuntime::end_dodge_items(double t) {
     AbilityChange c;
     c.abilities_removed.push_back(dodge_->instance);
-    if (rules_.dodge.triggers_cooldown && rules_.dodge.cooldown > 0) c.cooldowns_removed.push_back(rules_.dodge.guid);
+    if (dodge_->cooldown_listed) c.cooldowns_removed.push_back(rules_.dodge.guid);
     dodge_.reset();
     emit({std::move(c), std::nullopt, t, "the Dodge ends: its cooldown is over"});
 }
@@ -575,7 +601,10 @@ void AbilityRuntime::end_dodge_items(double t) {
 bool AbilityRuntime::clear_cooldowns(double t) {
     if (dodge_cooldown_until_ < 0 || t >= dodge_cooldown_until_) return false;
     AbilityChange c;
-    if (rules_.dodge.triggers_cooldown && rules_.dodge.cooldown > 0) c.cooldowns_removed.push_back(rules_.dodge.guid);
+    if (!dodge_ || dodge_->cooldown_listed) {
+        if (rules_.dodge.triggers_cooldown && rules_.dodge.cooldown > 0) c.cooldowns_removed.push_back(rules_.dodge.guid);
+        if (dodge_) dodge_->cooldown_listed = false;
+    }
     dodge_cooldown_until_ = -1;
     if (dodge_) dodge_->until = std::max(t, evasion_ ? evasion_->until : t);   // the ability item stays until the Evasion it belongs to is over
     emit({std::move(c), std::nullopt, t, "the GM ended the Dodge's cooldown"});

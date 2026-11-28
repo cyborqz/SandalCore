@@ -258,6 +258,9 @@ public:
     /// The character stands up on the server's say (a second /sit): a Rest that runs ends the way its cancel ends it, the montage jumps to its end section and the effect follows.  False when no Rest runs.
     bool end_rest(double now);
 
+    /// The character died: ends any running Sprint, Rest or Dodge and removes their active ability items without sending ClientEndAbility.
+    void on_death(double now);
+
     /// Runs the timers that fell due up to `now`.
     void tick(double now);
 
@@ -312,6 +315,7 @@ private:
         int32_t client_id;
         int64_t instance;
         double  until;   // the cooldown's end: the ability item and the cooldown item go
+        bool    cooldown_listed = false;   // whether the Dodge's Cooldowns item is still listed (cleared early by clear_cooldowns)
     };
     struct Evasion {
         int64_t effect_key;

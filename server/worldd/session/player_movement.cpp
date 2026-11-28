@@ -385,7 +385,7 @@ void PlayerSession::apply_gm_speed(Connection* conn, Clock::time_point now) {
             change.stats.push_back(sc);
         }
         if (!change.empty()) {
-            if (pb_.apply_ability_change(change)) {
+            if (apply_ability_change(change)) {
                 abilities_dirty_ = true;
             } else {
                 spdlog::warn("[gm] {}: the pawn does not take the run speed ({})", name(), pb_.error().empty() ? std::string("its stat has no item") : pb_.error());

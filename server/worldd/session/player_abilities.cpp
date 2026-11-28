@@ -236,13 +236,12 @@ void PlayerSession::take_ability_events() {
     }
     for (AbilityEvent& e : events) {
         if (!e.change.empty()) {
-            if (!pb_.apply_ability_change(e.change)) {
+            if (!apply_ability_change(e.change)) {
                 abilities_off("the pawn's state does not take the ability change (" + e.note + ": " +
                               (pb_.error().empty() ? std::string("its items and the runtime's keys disagree") : pb_.error()) + ")");
                 return;
             }
             abilities_dirty_ = true;
-            note_emote_items(e.change);   // the emotes among the pawn's ability items: the other players are shown them (session/player_emotes.cpp)
         }
         for (const int64_t id : e.change.effects_removed) pet_effects_.erase(id);
         for (const auto& effect : e.change.effects_added) {
@@ -727,7 +726,7 @@ bool PlayerSession::set_current_value(int64_t record, float value) {
     sc.base = v->base;
     sc.equipment = v->equip;
     c.stats.push_back(sc);
-    if (!pb_.apply_ability_change(c)) return false;
+    if (!apply_ability_change(c)) return false;
     stats_->set_current(record, value);
     abilities_dirty_ = true;
     return true;

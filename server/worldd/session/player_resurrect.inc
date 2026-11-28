@@ -149,7 +149,7 @@ void PlayerSession::revive_in_place(const ResurrectOffer& offer, Clock::time_poi
         bootstrap::AbilityChange c;
         const double want = abilities_->max_stamina() * offer.stamina_ratio;
         if (want > abilities_->stamina()) abilities_->add_stamina(c, want - abilities_->stamina());
-        if (!c.empty() && pb_.apply_ability_change(c)) abilities_dirty_ = true;
+        if (!c.empty() && apply_ability_change(c)) abilities_dirty_ = true;
     }
     spdlog::log(level_for(resurrect_logged_), "[session] {}: comes back in place, raised by {} ({} % Health, {} % Mana)", name(), offer.instigator_name,
                 static_cast<int>(offer.health_ratio * 100.0), static_cast<int>(offer.mana_ratio * 100.0));
