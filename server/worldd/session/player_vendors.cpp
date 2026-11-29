@@ -26,6 +26,7 @@
 #include "session/gm_travel.h"
 #include "protocol/repl/rpc_fields.h"
 #include "items/acquired.h"
+#include "items/glint_payment.h"
 #include "vendor/node_tax.h"
 #include "vendor/sell_rules.h"
 #include "quest/quest_wire.h"
@@ -277,13 +278,18 @@ void PlayerSession::buy_from_town_shop(Connection& conn, const repl::VendorPurch
         if (unreadable) spdlog::warn("[session] {}: a shop predicate does not evaluate: the listing is not sold", name());
         return refuse(quote.refusal);
     }
-    // a price in Glint is paid with Glint T1 items of the bags (the material bags hold them); a price in money, from the purse
+    // a price in Glint is paid with the Glint items of the bags, of any kind (the material bags hold them), and the change comes back as Glint items (items/glint_payment.h); a price in money,
+    // from the purse
     const bool in_glint = quote.currency == items::kGlintTier;
     if (!in_glint && !wallet_.can_pay(quote.total)) {
         return refuse("the purse holds " + std::to_string(wallet_.copper()) + " copper and the cart costs " + std::to_string(quote.total) + " (not enough money)");
     }
-    if (in_glint && inventory_.count_of(items::kGlintT1Item) < quote.total) {
-        return refuse("the bags hold " + std::to_string(inventory_.count_of(items::kGlintT1Item)) + " Glint T1 and the cart costs " + std::to_string(quote.total) + " (not enough Glint)");
+    items::GlintPayment glint_plan;
+    if (in_glint) {
+        const items::CurrencyTier glint = items::glint_tier(world_->currencies());
+        glint_plan = items::plan_glint_payment(glint, items::glint_held(glint, inventory_), quote.total);
+        if (!glint_plan.ok) return refuse(glint_plan.refusal);
+        if (glint_plan.take.empty()) return refuse("the cart costs " + std::to_string(quote.total) + " Glint: there is nothing to take");
     }
     // the goods, as stacks, routed by the bag rule; a cart that does not fit whole is refused whole
     std::vector<svc::InventoryItem> fresh;
@@ -303,17 +309,29 @@ void PlayerSession::buy_from_town_shop(Connection& conn, const repl::VendorPurch
     }
     std::vector<QuestStack> bought_stacks;   // (what the Destiny task that asks for bought items counts, once the purchase is paid)
     for (const svc::InventoryItem& it : fresh) bought_stacks.push_back({it.item_record_id, it.quantity, it.quality});
-    // paying in Glint: the stacks give first, and the goods must fit behind that; any failure puts the bags back as they were
+    // the Glint change goes into the bags with the goods, ahead of them (the goods' Adds come last): one grant, all or nothing
+    if (in_glint && !glint_plan.change.empty()) {
+        std::string error;
+        std::vector<svc::InventoryItem> change = glint_change_stacks(*db, glint_plan, created, error);
+        if (change.empty()) return refuse(error);
+        fresh.insert(fresh.begin(), std::make_move_iterator(change.begin()), std::make_move_iterator(change.end()));
+        give_fresh_guids(inventory_, fresh);   // (every stack of the batch, the goods included, a guid that none of the others and no stack of the bags has)
+    }
+    // paying in Glint: the stacks give first, and the change and the goods must fit behind that; any failure puts the bags back as they were
     const items::Inventory kept = inventory_;
     items::Outcome paid;
     if (in_glint) {
-        paid = inventory_.take(items::kGlintT1Item, quote.total);
-        if (!paid.ok) return refuse(paid.refusal);
+        paid = items::take_glint(inventory_, glint_plan);
+        if (!paid.ok) {
+            inventory_ = kept;
+            return refuse(paid.refusal);
+        }
     }
     const items::Outcome outcome = inventory_.grant(std::move(fresh), item_catalog());
     if (!outcome.ok || (in_glint && paid.events.size() + outcome.events.size() > bootstrap::kMaxEventsPerChain)) {
         inventory_ = kept;
-        return refuse(outcome.ok ? "the payment and the goods are more events than one answer holds" : outcome.refusal);
+        if (!outcome.ok) return refuse(outcome.refusal + (in_glint && !glint_plan.change.empty() ? " (the Glint change has to fit with the goods)" : ""));
+        return refuse("the payment, the Glint change and the goods are more events than one answer holds");
     }
     const int64_t before = wallet_.copper();
     if (!in_glint) wallet_.pay(quote.total);   // checked above: it cannot be short
@@ -328,8 +346,8 @@ void PlayerSession::buy_from_town_shop(Connection& conn, const repl::VendorPurch
         add_item_toasts(bought, /*removals=*/false);
         const int64_t glint_delta = -quote.total;
         queue("purchase answer", [paid_events, bought, glint_delta](bootstrap::PlayerBootstrap& pb) { return pb.item_payment_answer(items::kGlintTier, glint_delta, paid_events, bought); }, conn, /*must_build=*/true);
-        spdlog::log(level_for(vendor_logged_), "[session] {}: bought {} line(s) at the shop for {} Glint T1: {} + {} storage event(s)", name(), quote.lines.size(), quote.total, paid.events.size(),
-                    outcome.events.size());
+        spdlog::log(level_for(vendor_logged_), "[session] {}: bought {} line(s) at the shop for {} Dull Glint (taken {}, given back {}): {} + {} storage event(s)", name(), quote.lines.size(), quote.total,
+                    glint_plan.taken, glint_plan.returned, paid.events.size(), outcome.events.size());
         quest_made(conn, "Purchase", bought_stacks, now);
         return;
     }

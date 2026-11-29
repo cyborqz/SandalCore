@@ -48,6 +48,7 @@
 #include "crafting/job.h"
 #include "items/inventory.h"
 #include "items/rarity.h"
+#include "items/glint_payment.h"
 #include "items/wallet.h"
 #include "protocol/repl/craft_rpc.h"
 
@@ -96,6 +97,7 @@ struct StartFacts {
     const items::Inventory*         inventory = nullptr;
     int64_t                         copper = 0;
     int64_t                         node_currency = 0;   // the character's node currency (a citizen crate is paid in it)
+    const items::CurrencyTier*      glint = nullptr;       // the Glint kinds a price in Glint is paid with (items/glint_payment.h); none: Dull alone
     size_t                          unfinished_here = 0;   // the player's jobs at this station that are not over
     size_t                          held_here = 0;         // ... and all of them, finished ones too
     bool                            quick = false;         // the station crafts at once (a crafting station): one unit, no queue, no job
@@ -488,8 +490,10 @@ inline Plan plan_start(const protocol::repl::StartCraft& req, const StartFacts& 
     plan.unit_taxed = taxed_unit(unit.value, f.tax, unit.tier);
     plan.cost = plan.unit_taxed * req.quantity;
     if (unit.tier == items::kGlintTier) {
-        const int64_t held = f.inventory->count_of(items::kGlintT1Item);
-        if (plan.cost > held) return refuse("the bags hold " + std::to_string(held) + " Glint T1 and the craft costs " + std::to_string(plan.cost) + " (not enough Glint)");
+        // the Glint of every kind counts: a bigger kind is broken for the price and its change comes back
+        const items::CurrencyTier glint = f.glint ? *f.glint : items::glint_tier(nullptr);
+        const items::GlintPayment pay = items::plan_glint_payment(glint, items::glint_held(glint, *f.inventory), plan.cost);
+        if (!pay.ok) return refuse("the craft costs " + std::to_string(plan.cost) + " Glint: " + pay.refusal);
     } else if (unit.tier == items::kNodeCurrencyTier) {
         if (plan.cost > f.node_currency) return refuse("the purse holds " + std::to_string(f.node_currency) + " node currency and the craft costs " + std::to_string(plan.cost));
     } else if (plan.cost > f.copper) {

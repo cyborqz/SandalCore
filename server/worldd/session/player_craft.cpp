@@ -47,6 +47,8 @@
 #include <random>
 #include <set>
 
+#include "session/player_session_util.h"
+
 namespace aoc { namespace worldd {
 
 namespace repl = ::aoc::protocol::repl;
@@ -296,6 +298,8 @@ void PlayerSession::on_quick_start(Connection& conn, const repl::StartCraft& req
     facts.rarity_facts = [this](int64_t item) { return world_->item_rarity_facts(item); };   // (the rarity the client shows for a stack: the inputs are found by it)
     facts.copper = wallet_.copper();
     facts.node_currency = wallet_.balance(items::kNodeCurrency);
+    const items::CurrencyTier glint_kinds = items::glint_tier(world_->currencies());
+    facts.glint = &glint_kinds;
     const crafting::Plan plan = crafting::plan_start(req, facts);
     if (!plan.ok) return refuse(plan.refusal);
     // (the room for the product is looked at when the craft ends, with the materials already out of the bags)
@@ -430,6 +434,8 @@ bool PlayerSession::complete_quick_make(Connection& conn, Clock::time_point now)
     facts.rarity_facts = [this](int64_t item) { return world_->item_rarity_facts(item); };   // (the rarity the client shows for a stack: the inputs are found by it)
     facts.copper = wallet_.copper();
     facts.node_currency = wallet_.balance(items::kNodeCurrency);
+    const items::CurrencyTier glint_kinds = items::glint_tier(world_->currencies());
+    facts.glint = &glint_kinds;
     const repl::StartCraft req = quick_.request;
     const crafting::Plan plan = crafting::plan_start(req, facts);
     if (!plan.ok) return fail(plan.refusal);
@@ -459,10 +465,18 @@ bool PlayerSession::complete_quick_make(Connection& conn, Clock::time_point now)
         return fail("the craft takes from " + std::to_string(taken.events.size()) + " stacks: more events than one answer holds");
     }
     const int64_t before = wallet_.copper();
-    items::Outcome glint_paid;   // the Glint T1 stacks that pay a price in Glint (the Remove events of the answer)
+    items::Outcome glint_paid;     // the Glint stacks that pay a price in Glint (the Remove events of the answer)
+    items::Outcome glint_change;   // the Glint that comes back as change (its Add events come before the product's, so the product's Add stays the last)
     if (plan.cost > 0) {   // (checked by the plan: none of them can be short)
         if (plan.currency == items::kGlintTier) {
-            glint_paid = inventory_.take(items::kGlintT1Item, plan.cost);
+            // the Glint of every kind pays, the biggest kinds first; a kind broken for the price gives its change back (items/glint_payment.h), which has to fit the bags with the materials gone
+            const items::GlintPayment pay = items::plan_glint_payment(glint_kinds, items::glint_held(glint_kinds, inventory_), plan.cost);
+            if (!pay.ok) {
+                inventory_ = kept_bags;
+                wallet_ = kept_purse;
+                return fail(pay.refusal);
+            }
+            glint_paid = items::take_glint(inventory_, pay);
             if (!glint_paid.ok) {
                 inventory_ = kept_bags;
                 wallet_ = kept_purse;
@@ -472,6 +486,30 @@ bool PlayerSession::complete_quick_make(Connection& conn, Clock::time_point now)
                 inventory_ = kept_bags;
                 wallet_ = kept_purse;
                 return fail("the Glint comes from " + std::to_string(glint_paid.events.size()) + " stacks: more events than the answers hold");
+            }
+            if (!pay.change.empty()) {
+                const content::ContentDb* change_db = world_->content();
+                std::string change_error = "worldd has no content.db to read the Glint change from";
+                std::vector<svc::InventoryItem> change;
+                if (change_db) {
+                    const int64_t change_created = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count() * 1000;
+                    change_error.clear();
+                    change = glint_change_stacks(*change_db, pay, change_created, change_error);
+                }
+                if (change.empty()) {
+                    inventory_ = kept_bags;
+                    wallet_ = kept_purse;
+                    return fail(change_error);
+                }
+                give_fresh_guids(inventory_, change);
+                glint_change = inventory_.grant(std::move(change), item_catalog());
+                if (!glint_change.ok) {
+                    const std::string why = glint_change.refusal;
+                    inventory_ = kept_bags;
+                    wallet_ = kept_purse;
+                    say(conn, kNoRoomText, now);
+                    return fail("the bags have no room for the Glint change (the player was told): " + why);
+                }
             }
         } else if (plan.currency == items::kNodeCurrencyTier) {
             wallet_.pay_currency(items::kNodeCurrency, plan.cost);
@@ -580,6 +618,7 @@ bool PlayerSession::complete_quick_make(Connection& conn, Clock::time_point now)
         return fail("the bags have no room for the " + std::to_string(fresh.size()) + " stack(s) of " + recipe.name + " (the player was told)");
     }
     std::vector<items::Outcome> granted;
+    if (glint_change.ok && !glint_change.events.empty()) granted.push_back(std::move(glint_change));   // the Glint change's Adds first: the product's Add is the last one and carries the craft's id
     bool equipment_changed = false;
     if (cargo) {
         items::Outcome o = inventory_.grant_cargo(made_products.front().stacks.front(), item_catalog());

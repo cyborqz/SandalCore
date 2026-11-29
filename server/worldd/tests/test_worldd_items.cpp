@@ -40,6 +40,7 @@
 #include "protocol/repl/storage_rpc.h"
 #include "protocol/schema/generated/index.h"
 #include "protocol/wire/packet_reader.h"
+#include "test_registry.h"
 // ~ C_Y_B - C O A ~
 
 #include <sqlite3.h>
@@ -2191,6 +2192,9 @@ static void test_acquired_popup() {
           "a Removed toast of 2 out of a stack of 7 says x2; the whole stack (count 0 or 7) says x7");
 }
 
+// the check files of this program that register their tests with AOC_REGISTER_TEST (see tests/README.md)
+#include "items_registered.inc"
+
 int main() {
     test_guids_and_ticks();
     test_from_items();
@@ -2218,6 +2222,7 @@ int main() {
     test_fuzz();
     test_review_fuzz();
     test_review_codec_noise();
+    g_fail += aoc_tests::run();   // every check registered in items_registered.inc
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

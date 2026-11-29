@@ -28,6 +28,7 @@
 #include "session/gm_travel.h"
 #include "protocol/repl/rpc_fields.h"
 #include "items/acquired.h"
+#include "items/glint_payment.h"
 #include "vendor/node_tax.h"
 #include "vendor/sell_rules.h"
 #include "quest/quest_wire.h"
@@ -113,6 +114,32 @@ inline void stacks_of(int64_t record, int32_t count, const content::ItemRecord& 
         it.created_at_ms = created_ms;
         left -= it.quantity;
         out.push_back(std::move(it));
+    }
+}
+
+/// The stacks a Glint payment gives back as change: each kind of `pay.change` as stacks of its record (a change holds at most a few of a kind: one stack), at the record's own quality and
+/// with its full durability, as the goods of a shop are made.  Empty with `error` set when a record is not in content.db.
+inline std::vector<svc::InventoryItem> glint_change_stacks(const content::ContentDb& db, const items::GlintPayment& pay, int64_t created_ms, std::string& error) {
+    std::vector<svc::InventoryItem> out;
+    for (const items::CurrencyLine& line : pay.change) {
+        std::string why;
+        const auto rec = db.item(line.item, why);
+        if (!rec) {
+            error = why.empty() ? "content.db has no item record " + std::to_string(line.item) + " for the Glint change" : "content.db failed: " + why;
+            return {};
+        }
+        stacks_of(line.item, static_cast<int32_t>(line.quantity), *rec, out, created_ms);
+    }
+    return out;
+}
+
+/// Gives each stack an instance guid that neither the inventory nor another stack of the batch has.
+inline void give_fresh_guids(const items::Inventory& bags, std::vector<svc::InventoryItem>& stacks) {
+    for (svc::InventoryItem& it : stacks) {
+        it.instance_guid = bags.fresh_guid();
+        for (const svc::InventoryItem& other : stacks) {
+            if (&other != &it && other.instance_guid == it.instance_guid) it.instance_guid = bags.fresh_guid();
+        }
     }
 }
 
