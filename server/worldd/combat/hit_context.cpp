@@ -9,6 +9,7 @@
 #include "stats/stat_engine.h"
 #include "stats/stat_program.h"
 
+#include <cmath>
 #include <cstdlib>
 
 namespace aoc::worldd::combat {
@@ -22,6 +23,16 @@ uint8_t hit_flag_bit(const std::string& name) {
     if (name == "Redirect") return stats::kHitRedirect;
     if (name == "ActiveBlock") return stats::kHitActiveBlock;
     return 0;
+}
+
+double angle_between_poses(const HitPose& from, const HitPose& to) {
+    constexpr double kPi = 3.14159265358979323846;
+    const double dx = to.x - from.x, dy = to.y - from.y;
+    if (std::hypot(dx, dy) < 1e-6) return 0.0;
+    double d = std::fmod(std::atan2(dy, dx) * 180.0 / kPi - from.facing, 360.0);
+    if (d > 180.0) d -= 360.0;
+    if (d < -180.0) d += 360.0;
+    return std::fabs(d);
 }
 
 bool tag_matches(const std::string& tag, const std::string& want) {
@@ -109,6 +120,22 @@ bool HitContext::host_fn(int fn, const std::string& name, const double* args, in
         case stats::kHostIsClient:
             out = 0;
             return true;
+        case stats::kHostAngleBetween: {
+            // GetAngleBetween(A, B) of the hit's two actors (the caster and the target, either way round): the way A faces against the direction to B.  Any other pair, or a caller that gave no
+            // places, is left to whoever runs the cast (it reads 0).
+            int a = 0, b = 0;
+            if (!parse_pair(name, a, b)) return false;
+            const auto pose_of = [&](int role) -> const HitPose* {
+                if (role == stats::kRoleCaster) return caster_pose.known ? &caster_pose : nullptr;
+                if (role == stats::kRoleTarget) return target_pose.known ? &target_pose : nullptr;
+                return nullptr;
+            };
+            const HitPose* from = pose_of(a);
+            const HitPose* to = pose_of(b);
+            if (!from || !to) return false;
+            out = a == b ? 0.0 : angle_between_poses(*from, *to);
+            return true;
+        }
         case stats::kHostSameActor: {
             int a = 0, b = 0;
             if (!parse_pair(name, a, b)) {

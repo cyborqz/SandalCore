@@ -1074,6 +1074,8 @@ private:
     /// The effects of the tree's carries-effect conditions that no source can ever put on `n` (see build_effect_sources); `task_held` reads them.
     void  mark_held_effects(Npc& n);
     bool  task_held(const Npc& n, const CreatureAbility& task) const;
+    /// Whether the owner's cooldown floor on `ability` is running for `n` (npc_ability_data.h, owner_cooldown_floor): no row of the ability may be chosen then, by any pick.
+    bool  owner_floor_runs(const Npc& n, int64_t ability) const;
     /// Everything the player applied goes (he left the area or died).
     void  drop_effects_of(uint64_t instigator);
     void  begin_reset(Npc& n, double now);

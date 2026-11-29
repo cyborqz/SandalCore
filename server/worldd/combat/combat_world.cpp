@@ -412,6 +412,11 @@ bool CombatWorld::task_held(const Npc& n, const CreatureAbility& task) const {
     return false;
 }
 
+bool CombatWorld::owner_floor_runs(const Npc& n, int64_t ability) const {
+    const auto until = n.floor_until.find(ability);
+    return until != n.floor_until.end() && now_ < until->second;
+}
+
 bool CombatWorld::holds_effect(uint64_t actor_id, int64_t effect_guid, double now) const {    const auto it = npcs_.find(actor_id);   // (a pet is an NPC as well as a port: its own effects and its book are the ones that count)
     if (it != npcs_.end()) return it->second->holds_effect(effect_guid, now);
     for (const PlayerPort* p : players_) {
@@ -892,6 +897,7 @@ CombatWorld::Attack CombatWorld::choose_animated(Npc& n, const Fighter* target, 
             const auto until = n.cooldown_until.find(g);
             if (until != n.cooldown_until.end() && now_ < until->second) ready = false;
         }
+        if (owner_floor_runs(n, t.ability)) ready = false;   // (the owner's floor on the ability, whichever row of it this is: the plain pick and the preview pick both come through here)
         if (!ready) continue;
         if (target) {
             if (t.max_distance >= 0 && distance > t.max_distance) {
@@ -1275,6 +1281,8 @@ void CombatWorld::start_attack(Npc& n, uint64_t target, double now, const Attack
         if (a.task) {   // (a timer the tree rolls anew each time takes a fresh number of seconds between its low and its high)
             for (const CooldownStart& c : a.task->starts) n.cooldown_until[c.name] = now + done + (c.high > c.low ? c.low + (c.high - c.low) * rng_.rand_double() : c.low);
         }
+        // the owner's floor on the ability (the goblin shamans' bombs: 20 s between two throws, from the start of this cast, whichever row of the ability plays): see owner_cooldown_floor
+        if (const double owner_floor = owner_cooldown_floor(a.ability->row.guid); owner_floor > 0) n.floor_until[a.ability->row.guid] = now + owner_floor;
         // (an attack whose tree walk speed the tables here do not give keeps the stop of a standing attack; so does one that stops the creature)
         if (a.task && (a.task->stop_movement || attack_keeps_its_stop(a.ability->row.name))) n.hold_until = now + plan.seconds;
         n.next_attack_at = now + plan.seconds;

@@ -489,7 +489,7 @@ void test_the_oozing_bombs_first_hit_lands_once_when_its_zone_is_placed(Fixture&
     if (field.caster == 0) return;
     field.world.add_threat(field.caster, field.player.actor_id(), 500.0, 0.0);
     const double dt = 1.0 / 15.0;
-    for (double now = dt; now <= 30.0 + 1e-9; now += dt) field.tick(now);
+    for (double now = dt; now <= 60.0 + 1e-9; now += dt) field.tick(now);   // (60 s, not 30: the owner's 20 s floor between two Oozing Bombs, so three bombs take 60 s with room to spare)
     field.player.rig().take();
     const size_t bombs = field.casts1.count(mob_children::kOozingBomb);
     const size_t from_zone = mob_children::count_hits(field.player, mob_children::kOozingFirstHit, content::kSourceTypeZone);

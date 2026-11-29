@@ -240,6 +240,29 @@ struct CooldownStart {
     double      low = 0, high = 0;
 };
 
+/// The COOLDOWN FLOORS: the fewest seconds between two casts of one ability by one creature, from any row of its tree.  A floor is the project owner's pick, not something the data says: the shamans' bombs
+/// came every 2 to 4 s, which is too often, and the data holds no longer time.  The data has no
+/// such cooldown: the Fire Bomb's ranged row starts a 3 s timer and its melee row a 10 s one, the Oozing Bomb's rows 2 s and 4 s, and neither ability has a cooldown of its own.  So the table is keyed by the
+/// ability, not by a row or a creature: every row of it, on every creature that has it, waits the same.  The floor runs from the start of a cast (CombatWorld::start_attack sets it where the cooldowns of the
+/// cast's row begin) and CombatWorld::owner_floor_runs asks it wherever a row is chosen: the plain pick and the preview pick (choose_animated) and the chain step (choose_chain).  No other ability and no
+/// other creature has a floor; an ability goes in this table only as a deliberate override of its data.
+struct OwnerCooldownFloor {
+    int64_t ability;   // the ability record's guid
+    double  seconds;
+};
+
+/// The owner's floor on an ability in seconds; 0: none.
+inline double owner_cooldown_floor(int64_t ability) {
+    static constexpr OwnerCooldownFloor kFloors[] = {
+        {6064631113649553408ll, 20.0},   // GoblinShaman_FireBomb
+        {6064629976325095562ll, 20.0},   // GoblinShaman_OozingBomb
+    };
+    for (const OwnerCooldownFloor& entry : kFloors) {
+        if (entry.ability == ability) return entry.seconds;
+    }
+    return 0.0;
+}
+
 /// One use-ability task of a creature Blueprint's state tree.
 struct CreatureAbility {
     int64_t     ability = 0;       // the ability record's guid

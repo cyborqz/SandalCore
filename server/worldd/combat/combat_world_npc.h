@@ -38,6 +38,11 @@ public:
         return a ? Vec3{a->x, a->y, a->z} : Vec3{};
     }
     double radius_cm() const override { return bp.radius; }
+    /// The way it faces: the registry actor's yaw (what its montages and its walk turn).
+    double facing_degrees() const override {
+        const world::WorldActor* a = world.registry_.find(actor_id);
+        return a ? a->yaw_degrees : 0.0;
+    }
     bool   alive() const override { return !dead; }
     const std::vector<int64_t>& alignments() const override { return aligns; }
     stats::CharacterStats&      stats() override { return *cs; }
@@ -73,6 +78,7 @@ public:
     const std::vector<CreatureAbility>*    anim = nullptr;   // the Blueprint's use-ability tasks when the creature attacks with its own animation
     NpcCastState                           cast;             // the attack the client is shown (combat/npc_ability_replicator.h)
     std::map<std::string, double>          cooldown_until;   // the name of a task's cooldown -> when it is over
+    std::map<int64_t, double>              floor_until;      // an ability's guid -> when the owner's floor on it is over (owner_cooldown_floor: the same for every row of the ability)
     std::vector<int64_t>                   chain;            // the abilities the tree plays next after the cast that just ended (CreatureAbility::next)
     const CreatureAbility*                 chain_from = nullptr;   // the task of that cast: the cooldown that links it to its chain step is open for the step
     double                                 hold_until = 0;   // the creature stands still, facing as it does, until then (the montage of an attack it stands for)

@@ -31,6 +31,18 @@ uint8_t hit_flag_bit(const std::string& name);
 /// A tag matches itself and its descendants ("Element.Physical.Slash" matches "Element.Physical").
 bool tag_matches(const std::string& tag, const std::string& want);
 
+/// Where an actor of a hit stands and which way it faces (cm; degrees, counted as the world counts a yaw: 0 along +X, turning towards +Y).  `known` is false when whoever resolves the hit
+/// gave none: GetAngleBetween then reads as it always did (0).
+struct HitPose {
+    bool   known = false;
+    double x = 0, y = 0;
+    double facing = 0;
+};
+
+/// The angle in degrees, 0 to 180, between the way `from` faces and the direction from `from` to `to` (GetAngleBetween(from, to): a backstab asks whether it is more than 90 for the
+/// target and the caster, the caster behind the target).  0 when the two stand on the same spot.
+double angle_between_poses(const HitPose& from, const HitPose& to);
+
 /// What the actor in the Target role holds in effects, for the reads only the host can answer (GetEffectRemainingDuration(GetTarget(), effect): a burning
 /// aura is applied again only when it has run down far enough; GetEffectCountByRecordAndInstigator(GetTarget(), effect, instigator): the stacks one
 /// caster put on it).  Whoever resolves a hit on an actor that keeps an effect list gives it.
@@ -53,6 +65,8 @@ struct HitContext {
     const stats::StatView*      target = nullptr;     // the target's (null: the hit is on the caster)
     double                      targets = 1;          // how many targets the hit has
     double                      distance_cm = 0;      // caster to target
+    HitPose                     caster_pose;          // where the caster stands and which way it faces (GetAngleBetween)
+    HitPose                     target_pose;          // ... and the target (a hit on the caster itself: not set)
     bool                        enemy = true;         // the target is the caster's enemy (IsEnemy(caster, target))
     bool                        neutral = false;      // ... neutral to it
     bool                        active_is_target = false;   // the caster's selected enemy (GetActiveTarget(caster, Harm)) is the target of this hit

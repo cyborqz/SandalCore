@@ -354,7 +354,7 @@ AOC_REGISTER_TEST(test_arsonist_fires_at_a_standing_player);
 void test_plain_goblin_shaman_throws_its_bomb_and_leaves_its_ooze(Fixture& f) {
     std::printf("a plain goblin shaman against a player 2.5 m away: its oozing bomb leaves at its montage's notify, flies, lands its damage when it arrives, and leaves an ooze that ticks once a "
                 "second for its six seconds (it was an instant hit)\n");
-    constexpr double kSeconds = 30.0, kDt = 1.0 / 15.0;
+    constexpr double kSeconds = 75.0, kDt = 1.0 / 15.0;   // (the owner's 20 s floor between two Oozing Bombs: three bombs that have also landed by the end take 75 s, as they took 30 s when it threw one every 4 s)
     constexpr int64_t kOozingZone = 6064629976727486795ll;
     combat::NpcAbilityData tables;
     if (!load_creature_tables(tables)) return;

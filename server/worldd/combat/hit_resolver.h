@@ -78,6 +78,9 @@ struct HitMeta {
     /// The caster's actor id and the target's, for GetEffectCountByRecordAndInstigator(GetTarget(), effect, GetInstigator()) (0: unknown, the read answers 0).
     uint64_t                 instigator_actor = 0;
     uint64_t                 target_actor = 0;
+    /// Where the caster and the target stand and which way they face, for GetAngleBetween (a backstab asks whether the caster is behind the target).  The resolver fills them from the two
+    /// fighters it is given; a caller that works from its own evaluations gives none and the read stays 0.
+    HitPose                  caster_pose, target_pose;
     bool                     cannot_miss = false;         // the hit rolls no miss, as if its record forced it: the tick of a damage over time (retail's recorded ticks never missed)
 };
 // (C-O-A ~ C.Y.B)

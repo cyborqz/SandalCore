@@ -82,6 +82,7 @@ CombatWorld::Attack CombatWorld::choose_chain(Npc& n, CondContext ctx, double di
                 }
             }
             if (!ready) continue;
+            if (owner_floor_runs(n, t.ability)) continue;   // (the owner's floor is not a cooldown the pair shares or links: no chain step gets through it)
             if (t.max_distance >= 0 && distance > t.max_distance) continue;
             if (t.min_distance >= 0 && distance < t.min_distance) continue;
             if (t.max_angle >= 0 && angle > t.max_angle) continue;

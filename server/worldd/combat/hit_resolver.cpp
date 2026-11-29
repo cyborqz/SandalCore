@@ -19,6 +19,12 @@ namespace {
 
 double clamp01(double v) { return std::isfinite(v) ? std::clamp(v, 0.0, 1.0) : 0.0; }
 
+// Where a fighter stands and which way it faces, for GetAngleBetween.
+HitPose pose_of(const Fighter& f) {
+    const Vec3 at = f.position();
+    return HitPose{true, at.x, at.y, f.facing_degrees()};
+}
+
 // The guids of the effects a compiled expression text asks the length of: CalcEffectDuration($#<record type>:<guid>$).
 std::vector<int64_t> effect_duration_refs(const std::string& text) {
     std::vector<int64_t> out;
@@ -93,7 +99,10 @@ bool HitResolver::resolve(Fighter& attacker, Fighter& target, const abilities::H
     ResolverHost host(rng_);
     const double dist = distance_cm(attacker.position(), target.position());
     const Relation rel = data_.relation(attacker.alignments(), target.alignments());
-    return resolve_with(*a, host, t.get(), dist, rel == Relation::Hostile, rel == Relation::Neutral, hit, meta, out, why);
+    HitMeta posed = meta;   // (the two places, for the formulas that ask which way the caster stands to the target)
+    posed.caster_pose = pose_of(attacker);
+    posed.target_pose = pose_of(target);
+    return resolve_with(*a, host, t.get(), dist, rel == Relation::Hostile, rel == Relation::Neutral, hit, posed, out, why);
 }
 // C_Y_B / CoA
 
@@ -130,6 +139,8 @@ bool HitResolver::resolve_with(stats::CharacterStats::Evaluation& attacker, Cont
     ctx.target = target && target != &attacker ? &target_view : nullptr;
     ctx.targets = meta.targets;
     ctx.distance_cm = distance_cm;
+    ctx.caster_pose = meta.caster_pose;
+    if (ctx.target) ctx.target_pose = meta.target_pose;
     ctx.enemy = enemy;
     ctx.neutral = neutral;
     ctx.active_is_target = meta.target_is_active;
@@ -243,6 +254,8 @@ void fill_context(HitContext& ctx, const CombatData& data, const abilities::HitD
     ctx.target = target_view;
     ctx.targets = meta.targets;
     ctx.distance_cm = distance_cm;
+    ctx.caster_pose = meta.caster_pose;
+    if (target_view) ctx.target_pose = meta.target_pose;
     ctx.enemy = enemy;
     ctx.neutral = neutral;
     ctx.active_is_target = meta.target_is_active;
@@ -276,7 +289,10 @@ bool HitResolver::resolve_effects(Fighter& attacker, Fighter& target, const abil
     ResolverHost host(rng_);
     const double dist = distance_cm(attacker.position(), target.position());
     const Relation rel = data_.relation(attacker.alignments(), target.alignments());
-    return resolve_effects_with(*a, host, t.get(), dist, rel == Relation::Hostile, rel == Relation::Neutral, hit, meta, out, why, self_rows);
+    HitMeta posed = meta;
+    posed.caster_pose = pose_of(attacker);
+    posed.target_pose = pose_of(target);
+    return resolve_effects_with(*a, host, t.get(), dist, rel == Relation::Hostile, rel == Relation::Neutral, hit, posed, out, why, self_rows);
 }
 
 bool HitResolver::resolve_effects_with(stats::CharacterStats::Evaluation& attacker, ContextHost& host, const stats::CharacterStats::Evaluation* target, double distance_cm,
@@ -485,8 +501,11 @@ bool HitResolver::requirement_holds(Fighter& attacker, Fighter& target, const ab
     if (!a->set_actor(stats::kRoleTarget, *t, err)) return false;
     const EvalView attacker_view(*a), target_view(*t);
     const Relation rel = data_.relation(attacker.alignments(), target.alignments());
+    HitMeta posed = meta;
+    posed.caster_pose = pose_of(attacker);
+    posed.target_pose = pose_of(target);
     HitContext ctx;
-    fill_context(ctx, data_, hit, meta, attacker_view, &target_view, distance_cm(attacker.position(), target.position()), rel == Relation::Hostile, rel == Relation::Neutral);
+    fill_context(ctx, data_, hit, posed, attacker_view, &target_view, distance_cm(attacker.position(), target.position()), rel == Relation::Hostile, rel == Relation::Neutral);
     ResolverHost host(rng_);
     host.set_context(&ctx);
     double v = 0;
