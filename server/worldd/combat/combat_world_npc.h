@@ -76,6 +76,9 @@ public:
     double                                 next_attack_at = 0;
     std::string                            archetype;
     const std::vector<CreatureAbility>*    anim = nullptr;   // the Blueprint's use-ability tasks when the creature attacks with its own animation
+    const CreatureMove*                    walking = nullptr;   // the walk of its tree it was on at its last look ...
+    double                                 walk_seen = -1e9;    // ... and when
+    const std::vector<CreatureMove>*       moves = nullptr;  // the Blueprint's movement tasks (npc_moves.tsv) when it has any the world can run: the creature walks as its tree says between its casts
     NpcCastState                           cast;             // the attack the client is shown (combat/npc_ability_replicator.h)
     std::map<std::string, double>          cooldown_until;   // the name of a task's cooldown -> when it is over
     std::map<int64_t, double>              floor_until;      // an ability's guid -> when the owner's floor on it is over (owner_cooldown_floor: the same for every row of the ability)

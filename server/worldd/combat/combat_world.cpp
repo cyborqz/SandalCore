@@ -288,6 +288,12 @@ CombatWorld::Npc* CombatWorld::make_combatant(const world::WorldActor& a) {
     // (A tree whose every attack waits on the fight clock or on the creature's health keeps its animation, and the creature swings the single swing until one of them opens: see think.)
     if (n->anim && !can_animate(*n)) n->anim = nullptr;
     stand_off_of(*n, n->stand_off_cm, n->shot_reach_cm);
+    // The tree's walks drive a creature that shoots (its fight attacks launch projectiles: it has a stand-off) and has at least one walk the tables say fully; every other creature keeps the approach it had.
+    n->moves = nullptr;
+    if (n->anim && anim_ && n->stand_off_cm > 0) {
+        const std::vector<CreatureMove>* walks = anim_->moves_of(a.npc.archetype);
+        if (walks && std::any_of(walks->begin(), walks->end(), [](const CreatureMove& m) { return m.usable(); })) n->moves = walks;
+    }
     if (n->anim) {   // its attacks start only where its tree's conditions hold: the reach is not stretched once a fight begins, and it walks up to just inside it (a chase ends at 96 % of the reach)
         p.attack_hysteresis = 1.0;
         p.chase_stop_fraction = 0.96;
@@ -302,6 +308,16 @@ CombatWorld::Npc* CombatWorld::make_combatant(const world::WorldActor& a) {
     return raw;
 }
 // (C_Y_B | C.O.A)
+
+double CombatWorld::stand_off_cm_of(uint64_t actor_id) const {
+    const auto it = npcs_.find(actor_id);
+    return it == npcs_.end() ? -1.0 : it->second->stand_off_cm;
+}
+
+size_t CombatWorld::tree_walks_of(uint64_t actor_id) const {
+    const auto it = npcs_.find(actor_id);
+    return it == npcs_.end() || !it->second->moves ? 0 : it->second->moves->size();
+}
 
 CombatWorld::Npc* CombatWorld::combatant(uint64_t actor_id) {
     if (const auto it = npcs_.find(actor_id); it != npcs_.end()) return it->second.get();
@@ -809,19 +825,15 @@ CombatWorld::Attack CombatWorld::choose_attack(Npc& n, bool single_swing) {
     return a;
 }
 
-CombatWorld::Attack CombatWorld::choose_animated(Npc& n, const Fighter* target, TreeWhy* why) {
-    Attack a;
-    a.windup_ms = static_cast<int>(cfg_.default_windup * 1000);
-    a.range_cm = static_cast<int>(cfg_.default_attack_range_cm);
-    if (!n.anim) return a;
+bool CombatWorld::tree_context(Npc& n, const Fighter* target, CondContext& ctx, double& distance, double& angle) {
     // how far the target is from the creature's surface (the AI measures its attack range so) and how far off the way the creature faces it stands: the tree's two conditions, asked every time
-    double distance = -1, angle = 0;
-    CondContext ctx;
+    distance = -1;
+    angle = 0;
     ctx.preview = target == nullptr;
     ctx.has_target = target != nullptr;
     if (target) {
         const world::WorldActor* w = registry_.find(n.actor_id);
-        if (!w) return a;
+        if (!w) return false;
         const Vec3 at = target->position();
         distance = distance_xy_cm(Vec3{w->x, w->y, w->z}, at) - n.radius_cm() - target->radius_cm();
         angle = angle_between_degrees(std::atan2(at.y - w->y, at.x - w->x) * 180.0 / 3.14159265358979323846, w->yaw_degrees);
@@ -856,6 +868,17 @@ CombatWorld::Attack CombatWorld::choose_animated(Npc& n, const Fighter* target, 
         n.fight_rolls.emplace(a.name, v);
         return v;
     };
+    return true;
+}
+
+CombatWorld::Attack CombatWorld::choose_animated(Npc& n, const Fighter* target, TreeWhy* why) {
+    Attack a;
+    a.windup_ms = static_cast<int>(cfg_.default_windup * 1000);
+    a.range_cm = static_cast<int>(cfg_.default_attack_range_cm);
+    if (!n.anim) return a;
+    double distance = -1, angle = 0;
+    CondContext ctx;
+    if (!tree_context(n, target, ctx, distance, angle)) return a;
     // PR #10 review: for each attack the creature can play, whether the fight clock or its health alone keep it shut now (every other condition counted as holding: no roll is drawn for this)
     CondContext timers = ctx;
     timers.timers_only = true;
@@ -2397,6 +2420,85 @@ bool CombatWorld::faces(const Npc& n, const Vec3& at, double tolerance_degrees) 
     return angle_between_degrees(std::atan2(at.y - w->y, at.x - w->x) * 180.0 / 3.14159265358979323846, w->yaw_degrees) <= tolerance_degrees;
 }
 
+bool CombatWorld::walk_by_tree(Npc& n, PlayerPort& port, const Attack* picked, double now, const std::function<void(uint64_t, double, double)>& chase) {
+    if (!n.moves || !npcs_world_ || !n.chain.empty()) return false;   // (a creature that is in the middle of a sequence of moves finishes it where it stands)
+    const world::WorldActor* w = registry_.find(n.actor_id);
+    if (!w) return false;
+    CondContext ctx;
+    double distance = 0, angle = 0;
+    if (!tree_context(n, &port.fighter(), ctx, distance, angle)) return false;
+    const Vec3 me{w->x, w->y, w->z};
+    // The creature takes a walk: the cooldowns the tree starts with it (the timers of the states it runs through, and its own task's) begin, once for each time it is taken: a walk it goes on with at the
+    // next look is the same one (it is the same walk when it was last seen within half a second); a step back is taken every time it is ordered.
+    const auto take = [&](const CreatureMove& m, bool again) {
+        const bool same = !again && n.walking == &m && now - n.walk_seen < 0.5;
+        n.walking = &m;
+        n.walk_seen = now;
+        if (same) return;
+        if (!m.task.empty() && m.cooldown > 0) n.cooldown_until[m.task] = now + m.cooldown;
+        for (const CooldownStart& c : m.starts) n.cooldown_until[c.name] = now + (c.high > c.low ? c.low + (c.high - c.low) * rng_.rand_double() : c.low);
+    };
+    // the walks are in the tree's order: the first whose conditions hold decides, and only the ones whose state comes before the attack the tree would play stand in its way
+    const int before = picked && picked->task ? picked->task->order : std::numeric_limits<int>::max();
+    for (const CreatureMove& m : *n.moves) {
+        if (!m.usable()) continue;
+        if (m.order >= before) break;
+        if (m.max_distance >= 0 && distance > m.max_distance) continue;
+        if (m.min_distance >= 0 && distance < m.min_distance) continue;
+        if (m.max_angle >= 0 && angle > m.max_angle) continue;
+        bool shut = false;
+        for (const std::string& gate : m.gates) {
+            const auto until = n.cooldown_until.find(gate);
+            if (until != n.cooldown_until.end() && now < until->second) shut = true;
+        }
+        for (const CondGroup& g : m.groups) shut = shut || !eval_group(g, ctx);
+        if (shut) continue;
+        // where it walks to: the creature's target of the fight, or the actor a selector of the tree kept in the variable the task reads (a walk to an ally is not made yet)
+        PlayerPort* aim = &port;
+        if (!m.target_var.empty()) {
+            const auto kept = n.bb_targets.find(m.target_var);
+            aim = kept != n.bb_targets.end() && kept->second != 0 ? player(kept->second) : nullptr;
+            if (!aim) continue;
+        }
+        const Vec3 at = aim->fighter().position();
+        const double gap = distance_xy_cm(me, at) - n.radius_cm() - aim->fighter().radius_cm();
+        const double speed = n.ai.params().chase_speed_cm_s * std::max(0.0, m.speed);
+        if (m.kind == CreatureMove::Kind::Backpedal) {
+            // a step straight away from the target for the task's seconds, facing it
+            const double length = std::hypot(me.x - at.x, me.y - at.y);
+            if (!(length > 1e-6) || !(m.duration > 0)) continue;
+            const double reach = speed * m.duration;
+            const nav::Vec3 dest{me.x + (me.x - at.x) / length * reach, me.y + (me.y - at.y) / length * reach, me.z};
+            if (!npcs_world_->order_move(n.actor_id, dest, speed, 0.0)) return false;
+            const uint64_t who = aim->actor_id();
+            npcs_world_->track_target(n.actor_id, [this, who](nav::Vec3& out) {
+                PlayerPort* p = player(who);
+                if (!p || !p->fighter().alive()) return false;
+                out = to_nav(p->fighter().position());
+                return true;
+            }, 0.0, now + m.duration);
+            n.next_attack_at = std::max(n.next_attack_at, now + m.duration);
+            take(m, true);
+            return true;
+        }
+        // a walk to the target: how near it brings the creature, and the nearest it goes while it does not see the target
+        double arrival = m.arrival_cm;
+        if (m.check_los && !line_clear(me, at)) arrival = std::min(arrival, m.no_los_cm);
+        if (gap > arrival + 5.0) {
+            chase(aim->actor_id(), speed, std::max(0.0, arrival) + n.radius_cm() + aim->fighter().radius_cm());
+            take(m, false);
+            return true;
+        }
+        // the creature is where the task wants it: a walk it was on ends here
+        const npc::Mover* mover = npcs_world_->mover(n.actor_id);
+        if (mover && mover->moving()) npcs_world_->stand_here(n.actor_id);
+        n.walking = nullptr;
+        return false;
+    }
+    n.walking = nullptr;
+    return false;
+}
+
 void CombatWorld::think(Npc& n, double now) {
     if (n.dead) return;
     n.expire_own_effects(now);   // (an effect of its own that has run out is gone: its tree's checks stop finding it)
@@ -2471,7 +2573,6 @@ void CombatWorld::think(Npc& n, double now) {
     // half way would leave the server's creature behind it.  The AI's walking and turning wait until the carry is over; a reset (the way home) and a death end it.
     const bool carried = npcs_world_ && (npcs_world_->root_motion_active(n.actor_id) || npcs_world_->displaced(n.actor_id));   // (a creature that is thrown or pushed waits as well, until it comes to rest)
     if (npcs_world_ && !o.began_reset && now >= n.hold_until && !carried) {   // (a creature that stands for a montage is not sent anywhere until it is over)
-        const nav::Vec3 here{a->x, a->y, a->z};
         switch (o.move) {
             case npc::ai::Orders::Move::ChaseTo: {
                 // (an attack that does not stop the creature may let it walk on during its montage, at the speed of the tree's own move-to-target task: a share of its run speed)
@@ -2480,7 +2581,7 @@ void CombatWorld::think(Npc& n, double now) {
                 break;
             }
             case npc::ai::Orders::Move::Stand:
-                if (before != npc::ai::State::Attack) npcs_world_->order_move(n.actor_id, here, 0.0, 0.0);
+                if (before != npc::ai::State::Attack) npcs_world_->stand_here(n.actor_id);
                 break;
             default: break;
         }
@@ -2499,7 +2600,10 @@ void CombatWorld::think(Npc& n, double now) {
                 picked = choose_animated(n, &port->fighter(), &why);
                 have_pick = picked.ability != nullptr;
             }
-            if (port && !have_pick && why.waits_on_timers) {
+            // a creature whose tree has walks takes the first one the tree allows (ahead of the attack, when its state comes first): the tree, not the reach of an attack, says how near it stands
+            if (port && n.moves && walk_by_tree(n, *port, have_pick ? &picked : nullptr, now, chase)) {
+                allowed = false;
+            } else if (port && !have_pick && why.waits_on_timers) {
                 // PR #10 review: a creature whose every attack with its own animation waits on the fight clock or on its health (a fight that has just begun, health not yet low enough) swings the single swing
                 // every creature had until one of them opens, and then plays that attack.  A creature that is merely out of range, off the angle, on a cooldown or short of a roll still waits, as above.
                 picked = choose_attack(n, true);
@@ -2509,7 +2613,7 @@ void CombatWorld::think(Npc& n, double now) {
                     allowed = false;
                 } else if (gap > picked.range_cm) {   // (the AI asks for an attack at the reach of the tree's attack: it walks up to the reach of the swing)
                     allowed = false;
-                    chase(o.target, n.ai.params().chase_speed_cm_s, std::max(0.0, picked.range_cm * n.ai.params().chase_stop_fraction) + n.radius_cm() + port->fighter().radius_cm());
+                    if (!n.moves) chase(o.target, n.ai.params().chase_speed_cm_s, std::max(0.0, picked.range_cm * n.ai.params().chase_stop_fraction) + n.radius_cm() + port->fighter().radius_cm());
                 } else {
                     have_pick = true;
                 }
@@ -2518,6 +2622,8 @@ void CombatWorld::think(Npc& n, double now) {
                 const Vec3 at = port->fighter().position();
                 if (why.off_angle) {
                     npcs_world_->turn_toward(n.actor_id, at.x, at.y);
+                } else if (n.moves) {
+                    // a creature whose tree has walks has walked as they say (or the tree allows none now): no attack's reach pulls it in, and no stand-off draws it
                 } else if (why.too_far) {
                     // it walks up to the reach of the nearest-reaching attack that is ready, not of the attack it stands ready with: a long-reaching special that waits for a timer (a captain's Bash, a
                     // raider's heavy slash) would otherwise park the creature at its reach until the timer ran out, looking at its target

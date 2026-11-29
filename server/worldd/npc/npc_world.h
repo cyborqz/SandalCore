@@ -203,10 +203,14 @@ public:
     bool displaced(uint64_t actor_id) const;
     /// Its velocity (cm/s) while displaced, else none.
     nav::Vec3 displacement_velocity(uint64_t actor_id) const;
-    /// Gives the feet back to the NPC's own behaviour.
+    /// Gives the feet back to the NPC's own behaviour (an NPC the AI ordered to walk or to stand).
     bool release(uint64_t actor_id);
     /// Stops the NPC where it stands and writes that it is still (a zero velocity); the NPC then stands for good (stage 3: it died).
     bool halt(uint64_t actor_id);
+    /// Claims the NPC where it stands for the AI: its walk, its chase and its turn end, its idle, wander leg or patrol pause with them (it stands until `release` gives it back its own life), and a turn
+    /// ordered afterwards (`turn_toward`) runs at the next step.  Unlike `halt` it keeps a Rotate To track that is running and does not end a displacement (a thrown or pushed NPC goes on until it
+    /// lands): it is the order to stand of a creature that is fought, where `halt` is the end of a creature.  False for an NPC the world does not hold.
+    bool stand_here(uint64_t actor_id);
     /// Turns a standing NPC to face the point (x, y) at once and publishes it (the facing a creature attacks with; it keeps it while it stands).  False for an NPC the world does not hold,
     /// and for one a montage is carrying (it keeps the facing it began with).
     bool face_toward(uint64_t actor_id, double x, double y);
@@ -346,6 +350,7 @@ private:
         bool         active = false;
         bool         reported_moving = false; // what the registry last got: walking or still
         bool         ordered_return = false;
+        bool         claimed = false;   // stood where it is by `stand_here`: `release` gives it back its own life
         bool         first_leg = false;       // a patrol's first leg goes to its start (waypoint `wp`) before it goes round
         bool         pending_ground = false;  // its chunk is not resident: it stands on the terrain and sleeps until `chunks_resident` says its ground is there
         bool         pending_ground_done = false;

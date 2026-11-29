@@ -467,6 +467,7 @@ void NpcWorld::step(double t) {
 void NpcWorld::go_idle(Npc& n) {
     n.mover.stop();
     n.ordered_return = false;
+    n.claimed = false;
     switch (n.setup.ambient) {
         case Ambient::Wander: {
             n.mode = Mode::Idle;
@@ -769,9 +770,24 @@ bool NpcWorld::set_locks(uint64_t id, bool no_walk, bool no_turn) {
     return true;
 }
 
+bool NpcWorld::stand_here(uint64_t id) {
+    const auto it = npcs_.find(id);
+    if (it == npcs_.end()) return false;
+    Npc& n = it->second;
+    if (n.rm) finish_root_motion(n, now_);
+    n.turning = false;
+    n.pursue = nullptr;
+    n.mover.stop();
+    n.mode = Mode::Stand;
+    n.ordered_return = false;
+    n.claimed = true;
+    commit(n, now_, true);
+    return true;
+}
+
 bool NpcWorld::release(uint64_t id) {
     const auto it = npcs_.find(id);
-    if (it == npcs_.end() || it->second.mode != Mode::Ordered) return false;
+    if (it == npcs_.end() || (it->second.mode != Mode::Ordered && !(it->second.mode == Mode::Stand && it->second.claimed))) return false;
     it->second.pursue = nullptr;
     go_idle(it->second);
     return true;
@@ -789,6 +805,7 @@ bool NpcWorld::halt(uint64_t id) {
     n.mover.stop();
     n.mode = Mode::Stand;
     n.ordered_return = false;
+    n.claimed = false;
     commit(n, now_, true);
     return true;
 }

@@ -7,7 +7,7 @@ using NpcAbilities;
 
 // npcabilities read [--dir CONTAINERFOLDER]... [--anim-end-dir CONTAINERFOLDER]... [--senses-dir CONTAINERFOLDER]... [--out-dir DIR] [--paks DIR] [--usmap FILE] [--check]
 //   Reads the creature Blueprints and the animation montages under the given container folders (for example AOC/Content/DesignAssets/Population/NPC/Beast/Rabid)
-//   and writes DIR/npc_abilities.tsv and DIR/npc_montages.tsv.  With --senses-dir it also reads what every creature Blueprint under those folders notices and how far it
+//   and writes DIR/npc_abilities.tsv, DIR/npc_montages.tsv and DIR/npc_moves.tsv.  With --senses-dir it also reads what every creature Blueprint under those folders notices and how far it
 //   follows (the intelligence component's settings) and writes DIR/npc_senses.tsv and DIR/npc_aggro_curves.tsv.
 //   --anim-end-dir names the folders whose montages export the time of their animation end notify (the montage table's anim_end column).
 //   With --check it writes nothing and exits 1 when DIR's files differ from a fresh read.
@@ -78,11 +78,11 @@ if (cmd == "looks")
     }
     return 0;
 }
-Reader.Collect(game, dirs, animEndDirs, out var abilities, out var montages, out int packages, out int failed);
+Reader.Collect(game, dirs, animEndDirs, out var abilities, out var montages, out var moves, out int packages, out int failed);
 if (failed > 0) { Console.Error.WriteLine($"{failed} of {packages} packages could not be read"); return 1; }
-string abilitiesText = Reader.AbilitiesTsv(abilities), montagesText = Reader.MontagesTsv(montages);
-Console.WriteLine($"npcabilities: {packages} packages, {abilities.Count} ability tasks of {abilities.Select(a => a.Archetype).Distinct().Count()} Blueprints, {montages.Count} montages");
-var fileList = new List<(string Name, string Text)> { (Reader.AbilitiesFile, abilitiesText), (Reader.MontagesFile, montagesText) };
+string abilitiesText = Reader.AbilitiesTsv(abilities), montagesText = Reader.MontagesTsv(montages), movesText = Reader.MovesTsv(moves);
+Console.WriteLine($"npcabilities: {packages} packages, {abilities.Count} ability tasks of {abilities.Select(a => a.Archetype).Distinct().Count()} Blueprints, {montages.Count} montages, {moves.Count} movement tasks of {moves.Select(m => m.Archetype).Distinct().Count()} Blueprints");
+var fileList = new List<(string Name, string Text)> { (Reader.AbilitiesFile, abilitiesText), (Reader.MontagesFile, montagesText), (Reader.MovesFile, movesText) };
 if (sensesDirs.Count > 0)
 {
     Reader.CollectSenses(game, sensesDirs, out var senses, out var aggroCurves, out int sensePackages, out int senseFailed);

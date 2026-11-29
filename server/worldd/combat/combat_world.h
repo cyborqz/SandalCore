@@ -430,6 +430,10 @@ public:
 
     // ---- players
     void add_player(PlayerPort* port);
+    /// How near its target a creature that shoots closes in between two casts (its tree's arrival distance, cm); -1: it does not shoot, or the world holds no such creature.
+    double stand_off_cm_of(uint64_t actor_id) const;
+    /// How many walks of its tree drive the creature between its casts (0: none, it keeps the approach it had).
+    size_t tree_walks_of(uint64_t actor_id) const;
     void remove_player(PlayerPort* port);
     /// The player is dead (his Health ran out): everything he put on the creatures ends at once, and so does what his pet put on them (it stands under his name), instead of at the next hit of an effect.
     // PvP: contributed by MrJambix in #23.
@@ -747,6 +751,14 @@ private:
     /// `single_swing`: the attack every creature had before the trees (its kit's, else the generic slash), whatever animation the creature has.
     Attack choose_attack(Npc& n, bool single_swing = false);
     Attack choose_animated(Npc& n, const Fighter* target, TreeWhy* why = nullptr);
+    /// What the tree's conditions are asked about for `n` and its `target` (null: the creature only stands ready): its distance, facing, health, clocks, effects, rolls and selectors, as `choose_animated`
+    /// and the walks ask them.  `distance` and `angle` are the surface distance to the target and how far off the creature's facing it stands.  False when the creature has no place in the world.
+    bool  tree_context(Npc& n, const Fighter* target, CondContext& ctx, double& distance, double& angle);
+    /// Between two casts a creature whose tree has movement tasks walks as the tree says: the first of them, in the tree's order, whose conditions hold, ahead of the attack the tree would play
+    /// (`picked`, null: none) when its state comes before that attack's.  A walk that brings the creature nearer its target than its arrival distance (or, while it does not see its target, the lesser
+    /// of that and its distance when it does not) is ordered with `chase`; a backpedal is ordered at once and runs its seconds.  Returns whether the creature is on a walk of the tree's now (no cast
+    /// starts then); false when the tree allows none, or the one it takes has the creature where it wants it.
+    bool  walk_by_tree(Npc& n, PlayerPort& port, const Attack* picked, double now, const std::function<void(uint64_t, double, double)>& chase);
     /// The move the tree plays next after the cast that just ended (`CreatureAbility::next`): the first of those tasks whose own conditions hold with the cooldown that links the pair open
     /// (the timer named for the move that ended or for the next one; a cooldown the pair shares stays shut).  An empty attack when none does (the chain is dropped and the tree is asked as usual).
     Attack choose_chain(Npc& n, CondContext ctx, double distance, double angle);

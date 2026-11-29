@@ -30,8 +30,13 @@
 //                        cone's distance and angle behind `cone_check` and the line of sight behind `los_check`), and the volumes it sweeps (`volumes` of them, `shapes` places the ones that can be
 //                        placed: spheres, boxes and cones); and what the ability's root motion does when a body comes ahead of the creature (see RootMotionFreeze)
 //
+//    npc_moves.tsv      archetype  order  class  movement  state  target  arrival  no_los  check_los  stop_at_arrival  speed  orientation  duration  task  cooldown  min_distance  max_distance  max_angle  gates  unknown  conds  why  starts
+//                        (beside npc_abilities.tsv; a folder without it has no walks) every movement task of a creature's fight, as its tree has them: where the creature walks (`target`), how near its target
+//                        the walk brings it (`arrival`; `no_los` when it does not see the target), the walk's speed, and the conditions of the states the task sits in (the same columns as the abilities
+//                        table says them in); `order` is the task's state in the same tree order as the abilities' (see CreatureMove)
+//
 //  A creature whose Blueprint is in the first table plays its attacks with their own animation (combat/npc_ability_replicator.h); one that is not
-//  keeps the single swing it always had.  Header only: both loaders are plain text.
+//  keeps the single swing it always had.  Header only: all the loaders are plain text.
 // ============================================================================
 #pragma once
 
@@ -41,6 +46,7 @@
 #include <charconv>
 #include <cmath>
 #include <cstdint>
+#include <filesystem>
 #include <fstream>
 #include <functional>
 #include <map>
@@ -284,6 +290,41 @@ struct CreatureAbility {
     double      rotate_speed = -1;     // ... at this many degrees a second (<= 0: its own rate) ...
     double      rotate_seconds = 0;    // ... for this long (0: until the ability is over)
     std::vector<CondGroup> groups; // the other conditions, one group per state of the task's way down: every group has to hold
+};
+
+/// One movement task of a creature Blueprint's fight (a line of npc_moves.tsv): a walk its state tree takes, in the tree's own order and under the conditions of the states it sits in.
+/// `order` is the place of its state in the tree, the number the use-ability tasks (`CreatureAbility::order`) are placed by: the creature tries the states in this order, a walk and an attack
+/// together, and takes the first whose conditions hold.
+struct CreatureMove {
+    enum class Kind : uint8_t {
+        ToTarget,    // walks to its target until it is `arrival_cm` from it (AoCSTT_MoveToTarget, and AoCSTT_Movement whose type is MoveToTarget)
+        Backpedal,   // walks straight away from its target for `duration` seconds, facing it (STT_Backpedal_C)
+        Unsaid,      // a movement task the tables name and do not say
+    };
+    Kind        kind = Kind::Unsaid;
+    std::string cls;               // the task's class
+    std::string movement;          // an AoCSTT_Movement task's movement type
+    std::string state;             // the states from Combat down, "Combat/Flame Throw/MoveTo"
+    std::string target_var;        // the blackboard variable that holds the actor it walks to (a selector's winner); empty: the creature's target of the fight
+    int         order = 0;
+    double      arrival_cm = 0;    // how near its target the walk brings the creature (cm between the two bodies' surfaces)
+    double      no_los_cm = 0;     // ... the nearest it goes while it does not see its target, when `check_los` (the lesser of the two counts)
+    bool        check_los = true;
+    bool        stop_at_arrival = true;
+    double      speed = 1;         // a share of the creature's own pace
+    double      duration = -1;     // a backpedal's seconds
+    std::string orientation;
+    std::string task;              // the task's own cooldown name and seconds (as a use-ability task has them)
+    double      cooldown = 0;
+    double      min_distance = -1, max_distance = -1, max_angle = -1;   // the conditions of its states, as `CreatureAbility` has them
+    std::vector<std::string> gates;
+    bool        unknown = false;   // a condition or a setting the table does not say: the creature does not take this walk
+    bool        off = false;       // a parameter of the tree switches the task off for this creature
+    std::string why;
+    std::vector<CondGroup> groups;
+    std::vector<CooldownStart> starts;   // the cooldowns the creature starts when it takes the walk, besides its own task's (`task` under `cooldown` seconds)
+    /// Whether the creature may take the walk at all: the table says everything about it.
+    bool usable() const { return !unknown && !off && kind != Kind::Unsaid; }
 };
 
 /// A montage an ability enters on one of its movement events (the `branches` column of the creature table): `event` names the condition the world can decide ("obstructed": a body in the
@@ -660,7 +701,15 @@ public:
             areas[ability][key] = area;
             freezes[ability] = rule;   // (the same on every line of the ability)
         }
+        std::map<std::string, std::vector<CreatureMove>> moves;
+        {
+            // the walks of the fights, beside the abilities table: a folder made before them has none (every creature keeps the one approach it had); a table that is there and does not read is an error
+            std::error_code ec;
+            const std::string moves_path = (std::filesystem::path(abilities_path).parent_path() / "npc_moves.tsv").string();
+            if (std::filesystem::exists(moves_path, ec) && !read_moves(moves_path, moves, error)) return false;
+        }
         abilities_ = std::move(abilities);
+        moves_ = std::move(moves);
         montages_ = std::move(montages);
         areas_ = std::move(areas);
         freezes_ = std::move(freezes);
@@ -671,6 +720,13 @@ public:
     bool   empty() const { return abilities_.empty(); }
     /// Every Blueprint's use-ability tasks, by archetype path.
     const std::map<std::string, std::vector<CreatureAbility>>& by_kind() const { return abilities_; }
+    /// Every Blueprint's movement tasks (npc_moves.tsv), by archetype path.
+    const std::map<std::string, std::vector<CreatureMove>>& moves_by_kind() const { return moves_; }
+    /// The movement tasks of the Blueprint with the archetype path, in the tree's order; null when the tables have none.
+    const std::vector<CreatureMove>* moves_of(const std::string& archetype) const {
+        const auto it = moves_.find(archetype);
+        return it == moves_.end() ? nullptr : &it->second;
+    }
     size_t kinds() const { return abilities_.size(); }
     size_t montages() const { return montages_.size(); }
 
@@ -767,6 +823,71 @@ private:
             }
         }
         return false;
+    }
+
+    /// Reads npc_moves.tsv: the movement tasks of every Blueprint, in the order the tree has them.  False, with `error`, for a table that does not read.
+    static bool read_moves(const std::string& path, std::map<std::string, std::vector<CreatureMove>>& out, std::string& error) {
+        static const std::string header =
+            "archetype\torder\tclass\tmovement\tstate\ttarget\tarrival\tno_los\tcheck_los\tstop_at_arrival\tspeed\torientation\tduration\ttask\tcooldown\tmin_distance\tmax_distance\tmax_angle\tgates\tunknown\tconds\twhy\tstarts";
+        std::vector<std::vector<std::string>> rows;
+        if (!read_table(path, header, rows, error)) return false;
+        const std::vector<std::string> columns = split(header, '\t');
+        for (const auto& r : rows) {
+            const auto bad_at = [&](size_t column) { return bad(path, r[0], columns[column], r[column], error); };
+            CreatureMove m;
+            m.cls = r[2];
+            m.movement = r[3];
+            m.state = r[4];
+            if (!number(r[1], m.order)) return bad_at(1);
+            if (r[5].rfind("bb:", 0) == 0) {
+                m.target_var = percent_decoded(r[5].substr(3));
+                if (m.target_var.empty()) return bad_at(5);
+            } else if (!r[5].empty() && r[5].rfind("expr:", 0) != 0) {
+                return bad_at(5);
+            }
+            if (!number(r[6], m.arrival_cm)) return bad_at(6);
+            if (!number(r[7], m.no_los_cm)) return bad_at(7);
+            if (!flag(r[8], m.check_los)) return bad_at(8);
+            if (!flag(r[9], m.stop_at_arrival)) return bad_at(9);
+            if (!number(r[10], m.speed)) return bad_at(10);
+            m.orientation = r[11];
+            if (!number(r[12], m.duration)) return bad_at(12);
+            m.task = r[13];
+            if (!number(r[14], m.cooldown)) return bad_at(14);
+            if (!number(r[15], m.min_distance)) return bad_at(15);
+            if (!number(r[16], m.max_distance)) return bad_at(16);
+            if (!number(r[17], m.max_angle)) return bad_at(17);
+            for (std::string& g : split(r[18], ';')) {
+                if (!g.empty()) m.gates.push_back(std::move(g));
+            }
+            if (!flag(r[19], m.unknown)) return bad_at(19);
+            if (!parse_conditions(r[20], m.groups)) return bad_at(20);
+            m.why = r[21];
+            for (const std::string& st : split(r[22], ';')) {   // "name=seconds" or "name=low~high", as the abilities table says its starts
+                if (st.empty()) continue;
+                const size_t eq = st.find('=');
+                CooldownStart c;
+                if (eq == std::string::npos) return bad_at(22);
+                c.name = st.substr(0, eq);
+                const std::string span = st.substr(eq + 1);
+                const size_t tilde = span.find('~');
+                if (tilde == std::string::npos) {
+                    if (!number(span, c.low)) return bad_at(22);
+                    c.high = c.low;
+                } else if (!number(span.substr(0, tilde), c.low) || !number(span.substr(tilde + 1), c.high) || c.high < c.low) {
+                    return bad_at(22);
+                }
+                m.starts.push_back(std::move(c));
+            }
+            m.off = !m.unknown && m.why == "off";
+            if (m.cls == "AoCSTT_MoveToTarget" || (m.cls == "AoCSTT_Movement" && m.movement == "MoveToTarget")) m.kind = CreatureMove::Kind::ToTarget;
+            else if (m.cls == "STT_Backpedal_C") m.kind = CreatureMove::Kind::Backpedal;
+            out[r[0]].push_back(std::move(m));
+        }
+        for (auto& [archetype, tasks] : out) {
+            std::stable_sort(tasks.begin(), tasks.end(), [](const CreatureMove& x, const CreatureMove& y) { return x.order < y.order; });
+        }
+        return true;
     }
 
     static std::string percent_decoded(const std::string& s) {
@@ -1067,6 +1188,7 @@ private:
     }
 
     std::map<std::string, std::vector<CreatureAbility>> abilities_;
+    std::map<std::string, std::vector<CreatureMove>>    moves_;
     std::map<std::string, MontageData>                  montages_;
     std::map<int64_t, std::map<int, BiteArea>>          areas_;
     std::map<int64_t, RootMotionFreezeRule>             freezes_;

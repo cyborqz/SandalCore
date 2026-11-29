@@ -260,10 +260,10 @@ struct World {
         return c;
     }
     bool ok() const { return rig.ok() && rig2.ok() && w.problem.empty(); }
-    uint64_t spawn(const std::string& path, double x, double y, double aggro, const spawns::OpenTemplate* made, int level = 7) {
+    uint64_t spawn(const std::string& path, double x, double y, double aggro, const spawns::OpenTemplate* made, int level = 7, npc::Ambient ambient = npc::Ambient::Stationary) {
         const auto bp = f.motion.find(path);
         if (!bp) return 0;
-        return w.spawn(path, x, y, level, aggro, bp->half_height, made, &*bp);
+        return w.spawn(path, x, y, level, aggro, bp->half_height, made, &*bp, ambient);
     }
     void place_second(double x, double y) {
         if (with_second) player2.rig_fighter().move_to({x, y, 1098});
@@ -292,12 +292,13 @@ struct Fight {
     uint64_t                        caster = 0;
     bool                            ready = false;
 
-    Fight(Fixture& fixture, const combat::NpcAbilityData& loaded, const char* leaf, double px, double py, bool second, double cx = 0, double cy = 0, double aggro = 4500)
+    Fight(Fixture& fixture, const combat::NpcAbilityData& loaded, const char* leaf, double px, double py, bool second, double cx = 0, double cy = 0, double aggro = 4500,
+          npc::Ambient ambient = npc::Ambient::Stationary)
         : f(fixture), tables(loaded), field(fixture, loaded, px, py, second) {
         const std::string path = creature_path(fixture, leaf);
         if (path.empty() || !make_bandit_open(fixture, loaded, path, made) || !made.open || !field.ok()) return;
         if (second) field.place_second(-20000, 0);   // (a second player far away: nobody notices him until the test brings him in)
-        caster = field.spawn(path, cx, cy, aggro, made.open);
+        caster = field.spawn(path, cx, cy, aggro, made.open, 7, ambient);
         field.caster = caster;
         ready = caster != 0;
     }

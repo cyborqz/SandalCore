@@ -666,64 +666,13 @@ public static partial class Reader
                     row.Arrival = ArrivalOf(info, path);
                 }
                 row.Starts = string.Join(";", starts.Distinct());
-                var onPath = new HashSet<int>(path);
-                var gates = new List<string>();
-                var groups = new List<string>();
                 var why = new SortedSet<string>(StringComparer.Ordinal);
-                bool off = false;
-                foreach (int ps in path)
-                {
-                    int cb = IntOf(states[ps], "EnterConditionsBegin", 0), cn = IntOf(states[ps], "EnterConditionsNum", 0);
-                    if (cn <= 0) continue;
-                    var tokens = new List<(string Operand, int Delta, Atom Atom)>();
-                    for (int c = cb; c < cb + cn && c < nodes.Length; c++)
-                    {
-                        string operand = tokens.Count == 0 ? "Copy" : TextOf(nodes[c], "Operand");
-                        tokens.Add((operand, IntOf(nodes[c], "DeltaIndent", 0), Encode(info, nodes[c], onPath, prm)));
-                    }
-                    foreach (var tk in tokens) if (tk.Atom.Unknown) { row.Unknown = true; why.Add(Uri.UnescapeDataString(tk.Atom.Text.Substring(1))); }
-                    foreach (var tk in tokens) if (tk.Atom.Kind == "cd" && tk.Atom.Name.Length > 0) row.Waits.Add(tk.Atom.Name);
-                    bool plain = tokens.Skip(1).All(x => x.Operand == "And") && tokens.All(x => x.Delta == 0);
-                    if (plain)
-                    {
-                        // a list of conditions that all have to hold: the table's own columns carry distance, angle and cooldown, `conds` the rest
-                        var rest = new List<string>();
-                        foreach (var (_, _, atom) in tokens)
-                        {
-                            if (atom.Unknown) continue;
-                            switch (atom.Kind)
-                            {
-                                case "dist":
-                                    if (atom.Inverse) row.MinDistance = Math.Max(row.MinDistance, (float)atom.Value);
-                                    else row.MaxDistance = row.MaxDistance < 0 ? (float)atom.Value : Math.Min(row.MaxDistance, (float)atom.Value);
-                                    break;
-                                case "ang":
-                                    row.MaxAngle = row.MaxAngle < 0 ? (float)atom.Value : Math.Min(row.MaxAngle, (float)atom.Value);
-                                    break;
-                                case "cd":
-                                    gates.Add(atom.Name);
-                                    break;
-                                default:
-                                    if (atom.Constant == "F") off = true;
-                                    else if (atom.Constant != "T") rest.Add(atom.Text);
-                                    break;
-                            }
-                        }
-                        if (rest.Count > 0) groups.Add(string.Join(" ", rest.Select((a, i) => (i == 0 ? "c0:" : "a0:") + a)));
-                    }
-                    else
-                    {
-                        // brackets or an `Or`: the group is kept whole, in the order the tree has it
-                        groups.Add(string.Join(" ", tokens.Select(x => (x.Operand == "Or" ? "o" : x.Operand == "And" ? "a" : "c") + (x.Delta > 0 ? "+" : "") + x.Delta.ToString(CultureInfo.InvariantCulture) + ":" + x.Atom.Text)));
-                    }
-                }
+                PathConditions(info, path, prm, row, why, out bool off);
                 if (Waiting.TryGetValue(row.Ability, out var waits))
                 {
                     row.Unknown = true;
                     why.Add(waits);
                 }
-                row.Gates = string.Join(";", gates);
-                row.Conds = string.Join("|", groups);
                 // a utility-score selector's winner is the task's target when the task reads the selector's blackboard; the atom says which (the reader's own Get BBCharacter
                 // task of that name feeding the Use Ability's StoredTarget)
                 if (row.Conds.Contains("pick(", StringComparison.Ordinal)) row.Conds = FixPickUses(row.Conds, ReadBlackboard(info, nodes[k]));
@@ -902,16 +851,18 @@ public static partial class Reader
     }
 
     /// <summary>Reads every package under the container folders: the creature Blueprints (their state trees' ability tasks) and the montages.</summary>
-    public static void Collect(Game g, IEnumerable<string> folders, IEnumerable<string> animEndFolders, out List<AbilityRow> abilities, out List<MontageRow> montages, out int packages, out int failed)
+    public static void Collect(Game g, IEnumerable<string> folders, IEnumerable<string> animEndFolders, out List<AbilityRow> abilities, out List<MontageRow> montages, out List<MoveRow> moves, out int packages, out int failed)
     {
         abilities = new List<AbilityRow>();
         montages = new List<MontageRow>();
+        moves = new List<MoveRow>();
         packages = 0; failed = 0;
         var dirs = folders.Select(f => f.Replace('\\', '/').TrimEnd('/') + "/").ToList();
         var endDirs = animEndFolders.Select(f => f.Replace('\\', '/').TrimEnd('/') + "/").ToList();
         var paths = g.Provider.Files.Keys.Where(k => k.EndsWith(".uasset", StringComparison.OrdinalIgnoreCase) && dirs.Any(d => k.StartsWith(d, StringComparison.OrdinalIgnoreCase)))
                                           .OrderBy(k => k, StringComparer.Ordinal).ToList();
         var treeCache = new Dictionary<string, List<AbilityRow>>();
+        var moveCache = new Dictionary<string, List<MoveRow>>();
         var bags = new Dictionary<string, Parameters.Bag?>();
         Parameters.Bag? BagOf(string containerPath, bool tree)
         {
@@ -942,6 +893,16 @@ public static partial class Reader
             var prm = Parameters.Effective(BagOf(ContainerPathOf(tree.Name), true), parametersPackage.Length > 0 ? BagOf(ContainerPathOf(parametersPackage), false) : null);
             string signature = tree.Name + "|" + string.Join(";", prm.OrderBy(x => x.Key, StringComparer.Ordinal).Select(x => x.Key + "=" + (x.Value is double d ? d.ToString("R", CultureInfo.InvariantCulture) : x.Value.ToString())));
             if (!treeCache.TryGetValue(signature, out var treeRows)) treeCache[signature] = treeRows = UseAbilityRows(treeObject, prm);
+            if (!moveCache.TryGetValue(signature, out var treeMoves)) moveCache[signature] = treeMoves = MoveRows(treeObject, prm);
+            foreach (var m in treeMoves)
+            {
+                moves.Add(new MoveRow
+                {
+                    Archetype = archetype, Order = m.Order, Index = m.Index, Class = m.Class, Movement = m.Movement, State = m.State, Target = m.Target, Arrival = m.Arrival, NoLos = m.NoLos, CheckLos = m.CheckLos,
+                    StopAtArrival = m.StopAtArrival, Speed = m.Speed, Orientation = m.Orientation, Duration = m.Duration, Task = m.Task, Cooldown = m.Cooldown, MinDistance = m.MinDistance,
+                    MaxDistance = m.MaxDistance, MaxAngle = m.MaxAngle, Gates = m.Gates, Unknown = m.Unknown, Conds = m.Conds, Why = m.Why, Starts = m.Starts
+                });
+            }
             foreach (var r in treeRows)
             {
                 abilities.Add(new AbilityRow
@@ -954,6 +915,7 @@ public static partial class Reader
         }
         abilities = abilities.OrderBy(a => a.Archetype, StringComparer.Ordinal).ThenBy(a => a.Order).ThenBy(a => a.Ability).ToList();
         montages = montages.OrderBy(m => m.Montage, StringComparer.Ordinal).ToList();
+        moves = moves.OrderBy(m => m.Archetype, StringComparer.Ordinal).ThenBy(m => m.Order).ThenBy(m => m.Index).ToList();
     }
 
     static string F(float v) => v.ToString("R", CultureInfo.InvariantCulture);

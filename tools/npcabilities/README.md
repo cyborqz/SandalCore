@@ -8,7 +8,7 @@ Reads what the creatures of the game attack with out of your own game files, for
 The folders it reads are listed in the script (`$NpcFolders`): one per creature kind, holding the kind's Blueprints and the animation montages beside them.
 A kind that is not listed keeps the single swing every creature had before. `--check` writes nothing and exits 1 when `--out-dir` holds different files.
 
-It writes three tables (five with `--senses-dir`):
+It writes four tables (six with `--senses-dir`):
 
 - `npc_abilities.tsv`: one line per use-ability task of a creature Blueprint's state tree: the Blueprint (as `npc_motion.tsv` names it), the ability record, the task's name,
   the seconds the creature waits before it uses the ability again, whether it stands still to use it, the task's place in the tree (`order`) and the conditions the tree puts on it:
@@ -54,6 +54,20 @@ It writes three tables (five with `--senses-dir`):
   `hit_windows` is `start:end:key` for every hit-window notify state of the montage (`AoCAnimNotifyState_AbilityHit`, kept in the event's `NotifyStateClass`, with the key in its `AbilityHitKey`): while
   the state is open its tick lands the hit of the ability that the key names, once on each target the hit's targeting record reaches; a state that allows several hits (`bEnableMultipleHits`) has a
   fourth field, `interval` (`HitIntervalInSeconds`, 0.001 when it names none), and lands the hit on a target again every `interval` seconds the target stays in reach.
+- `npc_moves.tsv`: one line per movement task of a creature Blueprint's fight, in the order its state tree has its states. A creature walks as its tree says: between two casts it takes the first
+  walk whose states' conditions hold, and the task says where it walks to and how near it comes. `archetype` and `order` are the ones `npc_abilities.tsv` uses (the place of the task's state in the tree,
+  so a walk and an attack are put in one order); `class` is the task's class (`AoCSTT_MoveToTarget`, `AoCSTT_Movement`, `STT_Backpedal_C`, or any other movement class a Combat state holds, which is
+  `unknown`), `movement` the type of an `AoCSTT_Movement` task (`MoveToTarget`, `MoveToLeashLocation`, `MoveToLocation`), `state` the states from Combat down. `target` is empty for the creature's own
+  target, `bb:NAME` for the actor a selector of the tree keeps in the variable NAME (the Flame Throw's "Target", the heal's "Heal Target"). `arrival` is ArrivalDistance (cm): the walk ends when the creature
+  is that near its target. `no_los` is MinDistanceIfNoLoS (0 when the task does not set it) and `check_los` bCheckLOSAtArrival (1 when the task does not set it): while the creature does not see its target the
+  arrival is the lesser of `arrival` and `no_los`, so it goes on walking until it sees the target again or is that near (the game's own move request keeps the lesser of the two).
+  `stop_at_arrival` is bStopAtArrival, `speed` the task's speed multiplier, `orientation` its OrientationType and `duration` the seconds a backpedal lasts (-1: not a timed task). A backpedal
+  (`STT_Backpedal_C`, Blueprint bytecode) whose speed multiplier is not 1 is `unknown` (`why` "speed multiplier N is not read"): nothing in the data says how the task moves the creature with it. `task` and `cooldown` are the
+  task's own cooldown name and seconds, and `starts` (the last column) the cooldowns the creature starts when it takes the walk besides its own, `name=seconds` joined by `;` as `npc_abilities.tsv` writes them: the timers of the
+  tasks of the states on the walk's way down, and of the state the tree runs just before it under the same parent when that state moves on to it (the Frost Spider's cooldown state in front of its step back). `min_distance`, `max_distance`, `max_angle`, `gates`, `unknown`, `conds` and `why` say the conditions of the states on the task's way down exactly as
+  `npc_abilities.tsv` says them (-1: none; `why` is `off` for a task a parameter of the tree switches off). A task whose class or settings the tool does not read is `unknown` and its `why` names it.
+  worldd reads it beside `npc_abilities.tsv` (the same folder; a folder without it has no walks, and every creature keeps the approach it had). A creature whose tree has no movement task is
+  not in it.
 - `npc_targeting.tsv` (`targeting.py`, from content.db): where each listed ability's hit lands, one line per targeting record of the ability (`key`):
   - `discovery` is how the record finds its target: `none`, `prefers_active` (what the creature fights now, else the one the cast was aimed at), `only_locked` (the one the cast was aimed at),
     `only_active` or `prefers_locked`.

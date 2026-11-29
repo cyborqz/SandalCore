@@ -68,3 +68,4 @@
 #include "combat_arsonist_moves_tests.inc"
 #include "combat_goblin_shamans_tests.inc"
 #include "combat_angle_between_tests.inc"
+#include "combat_caster_moves_tests.inc"

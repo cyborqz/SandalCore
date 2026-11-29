@@ -606,6 +606,22 @@ static void test_service() {
         CHECK(std::hypot(reg.find(1004)->x - hx, reg.find(1004)->y - hy) < 1500.0, "and the NPC did not go anywhere in particular (its wander is about the old place only until it is far: it walks the radius it has)");
         w.set_home(1004, {hx, hy, 1000});
     }
+    // an NPC the AI stands where it is (a fight claims it): its wander ends, no leg starts while it stands, a turn ordered runs, and a release gives its own life back
+    {
+        const double sx = reg.find(1004)->x, sy = reg.find(1004)->y;
+        CHECK(w.stand_here(1004) && !w.stand_here(7777), "a wanderer is stood where it is (an unknown NPC is refused)");
+        double most = 0;
+        t = run(w, t, 20, 1000, -3000, [&](double) { most = std::max(most, std::hypot(reg.find(1004)->x - sx, reg.find(1004)->y - sy)); });
+        CHECK(most < 1.0, "no wander leg starts while it is stood (longer than its longest idle)");
+        const double yaw0 = reg.find(1004)->yaw_degrees;
+        const double want = yaw0 + 90.0;
+        CHECK(w.turn_toward(1004, sx + std::cos(want * 3.14159265358979323846 / 180.0) * 500.0, sy + std::sin(want * 3.14159265358979323846 / 180.0) * 500.0), "a turn is ordered");
+        run(w, t, 0.3, 1000, -3000, [](double) {});
+        CHECK(std::fabs(reg.find(1004)->yaw_degrees - yaw0) > 20.0, "and it turns on the next steps");
+        CHECK(w.release(1004) && !w.release(1004), "released once");
+        t = run(w, t + 0.3, 40, 1000, -3000, [&](double) { most = std::max(most, std::hypot(reg.find(1004)->x - sx, reg.find(1004)->y - sy)); });
+        CHECK(most > 20.0, "and it wanders again");
+    }
     // stop short
     CHECK(w.order_move(1000, {-1000, 3000, 1000}, 400, 300.0), "a walk that stops 300 cm short of its point");
     t = run(w, t, 30, 1000, 1000, [](double) {});
