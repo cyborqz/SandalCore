@@ -10,12 +10,16 @@
 //  the inventory      the grids of the worn bags, what from_items refuses, ONE routing (a resource item to Resource0 at the first free rectangle, everything else to the Backpack,
 //                     the Backpack untouched by a harvest), the top-up of a stack (same record and quality), a full container, a full Backpack that blocks nothing, moves inside
 //                     and between the containers and every refusal, the bags that stay, a partial consume, the login's repair, a round trip through from_items
+//  bigger stacks      the client's rule for how many of an item one stack of a bag's container holds (items/stack_rules.h, Inventory::max_stack_for) on the contentc 24 tables (item.stack_stats,
+//                     bag_stack_mod) of a fixture and of the real file: the reader, every grant, move, swap and warehouse transfer asking the container the stack lands in, a bag worn, replaced
+//                     and taken off, and what is saved loading whole
 //  the real file      with AOC_CONTENT_DB (else dist/content/content.db of the working tree; "[skip]" without it): every one of the 10,568 items routed to exactly one kind (1,824
 //                     resource), the 64 worn bags with a grid, none of the items larger than the Sanctus bag, ContentDb::resource_bag on the three bags of the retail capture
 // ============================================================================
 #include "content_db_fixture.h"
 #include "items/inventory.h"
 #include "items/resource_grid.h"
+#include "market/give_back.h"
 #include "warehouse/warehouse.h"
 
 #include <sqlite3.h>
@@ -1333,10 +1337,693 @@ static void test_real() {
     CHECK(inv && inv->grid(R1).cells() == 40 && inv->grid(R2).cells() == 30 && inv->count(R1) == 4 && inv->count(R2) == 3, "the retail capture's Resource1 and Resource2 lists load on the real grids");
 }
 
+// ---- bigger stacks in the gathering bags -------------------------------------------------------------------------------------------
+// (items/stack_rules.h, Inventory::max_stack_for; contentc version 24's item.stack_stats and bag_stack_mod)
+
+namespace stk {
+inline constexpr int64_t kSandals = 6064630016173473793ll;   // Bag_Resource_SandalsOfHolding: Artisanship.Gathering +999 and Artisanship.Processing +999, 8 x 30
+inline constexpr int64_t kGranite = 6064629252229759007ll;   // Resource_Raw_Stone_Granite: stack_stats, Artisanship.Gathering.Mining
+inline constexpr int64_t kBadAction = 7000000000000000001ll, kBadTag = 7000000000000000002ll;   // bag_stack_mod rows contentc does not write
+}  // namespace stk
+
+static std::unique_ptr<content::ContentDb> g_stack_db;
+static std::unique_ptr<items::ContentItemCatalog> g_stack_catalog;
+
+/// The fixture of the tests above with what contentc version 24 adds, as the real file has it: item.stack_stats on coal, oak, daffodil and the iron ingot (not on the Glint), their gameplay
+/// tags (oak's lower case, as 51 records of the data have it), and bag_stack_mod rows for the Mining and Lumberjacking T2 bags (the real rows) and the Sandals of Holding (two rows),
+/// and two rows that no contentc writes.
+static bool open_stack_fixture(const fs::path& dir) {
+    const fs::path path = dir / "stacks.db";
+    if (!cf::make_db(path)) return false;
+    sqlite3* raw = nullptr;
+    if (sqlite3_open_v2(path.string().c_str(), &raw, SQLITE_OPEN_READWRITE, nullptr) != SQLITE_OK) {
+        std::printf("  [FAIL] test setup: cannot open %s\n", path.string().c_str());
+        if (raw) sqlite3_close(raw);
+        return false;
+    }
+    bool ok = cf::exec(raw, "ALTER TABLE item ADD COLUMN stack_stats INTEGER NOT NULL DEFAULT 0");
+    ok = cf::exec(raw, "UPDATE item SET stack_stats = 1 WHERE guid IN (109162169652923, 109162169652924, 6064629184431849472, 109162192590529)") && ok;
+    ok = cf::exec(raw, "INSERT OR REPLACE INTO item_tag (item_guid, ord, tag) VALUES (109162169652923, 0, 'Item.Resource.Raw.Stone'), (109162169652923, 1, 'Artisanship.Gathering.Mining'), "
+                       "(109162169652924, 0, 'Item.Fuel'), (109162169652924, 1, 'Item.Resource.Raw.Wood'), (109162169652924, 2, 'artisanship.gathering.lumberjacking'), "
+                       "(6064629184431849472, 0, 'Item.Fuel'), (6064629184431849472, 1, 'Item.Resource.Raw.Plant'), (6064629184431849472, 2, 'Artisanship.Gathering.Herbalism'), "
+                       "(109162192590529, 0, 'Artisanship.Processing'), (109162192590529, 1, 'Item.Resource.Processed.Ingot'), (6064628753953390592, 0, 'item.resource.cert')") && ok;
+    ok = cf::exec(raw, "CREATE TABLE bag_stack_mod (item_guid INTEGER NOT NULL, stat_guid INTEGER NOT NULL, stat_name TEXT NOT NULL, tag TEXT NOT NULL, action INTEGER NOT NULL, "
+                       "common_min REAL NOT NULL, common_max REAL NOT NULL, uncommon_min REAL NOT NULL, uncommon_max REAL NOT NULL, rare_min REAL NOT NULL, rare_max REAL NOT NULL, "
+                       "heroic_min REAL NOT NULL, heroic_max REAL NOT NULL, epic_min REAL NOT NULL, epic_max REAL NOT NULL, legendary_min REAL NOT NULL, legendary_max REAL NOT NULL, "
+                       "artifact_min REAL NOT NULL, artifact_max REAL NOT NULL, PRIMARY KEY (item_guid, stat_guid)) WITHOUT ROWID") && ok;
+    ok = cf::exec(raw, "INSERT INTO bag_stack_mod VALUES "
+                       "(6064632218973765644, 6064630214901039563, 'Artisan_Gathering_Mining_Add_MaxStack', 'Artisanship.Gathering.Mining', 0, 45, 45, 46, 46, 49, 49, 53, 53, 59, 59, 64, 64, 0, 0), "
+                       "(6064632219108704288, 6064629658729185281, 'Artisan_Gathering_Lumberjacking_Add_MaxStack', 'Artisanship.Gathering.Lumberjacking', 0, 42, 42, 43, 43, 44, 44, 45, 45, 48, 48, 50, 50, 0, 0), "
+                       "(6064630016173473793, 6064629658719223808, 'Artisan_Gathering_Add_MaxStack', 'Artisanship.Gathering', 0, 999, 999, 999, 999, 999, 999, 999, 999, 999, 999, 999, 999, 999, 999), "
+                       "(6064630016173473793, 6064632140374081536, 'Artisan_Processing_Add_MaxStack', 'Artisanship.Processing', 0, 999, 999, 999, 999, 999, 999, 999, 999, 999, 999, 999, 999, 999, 999), "
+                       "(7000000000000000001, 1, 'Bad_Action', 'Artisanship.Gathering.Mining', 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1), "
+                       "(7000000000000000002, 2, 'Bad_Tag', '', 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1)") && ok;
+    // the Sandals as a worn item with a grid (8 x 30, not custom)
+    ok = cf::exec(raw, "INSERT INTO item (guid, name, level, can_equip, occupies_all_equip_slots, max_stack_size, inv_w, inv_h, resource) VALUES "
+                       "(6064630016173473793, 'Bag_Resource_SandalsOfHolding', 1, 1, 0, 1, 1, 1, 0)") && ok;
+    ok = cf::exec(raw, "INSERT INTO item_equip_slot VALUES (6064630016173473793, 0, 23), (6064630016173473793, 1, 24), (6064630016173473793, 2, 25)") && ok;
+    ok = cf::exec(raw, "INSERT INTO resource_bag VALUES (6064630016173473793, 6064630016200000000, 'Bag_Resource_SandalsOfHolding', 8, 30, 0)") && ok;
+    sqlite3_close(raw);
+    if (!ok) return false;
+    std::string error;
+    auto db = content::ContentDb::open(path.string(), error);
+    if (!db) {
+        std::printf("  [FAIL] test setup: %s\n", error.c_str());
+        return false;
+    }
+    g_stack_db = std::make_unique<content::ContentDb>(std::move(*db));
+    g_stack_catalog = std::make_unique<items::ContentItemCatalog>(*g_stack_db);
+    return true;
+}
+
+static std::optional<Inv> build_stack(std::vector<svc::InventoryItem> v, const items::ItemCatalog* catalog = nullptr) {
+    std::string error;
+    auto inv = Inv::from_items(v, error, catalog ? catalog : g_stack_catalog.get());
+    if (!inv) std::printf("  [FAIL] test setup: %s\n", error.c_str());
+    return inv;
+}
+
+/// The Apprentice Mining Bag in slot 23 (Resource0: 8 x 5, Mining +45 at Common), the Sanctus bag in 24 (Resource1: 6 x 4, no stack-size stat) and the Lumberjacking T2 bag in 25
+/// (Resource2: 6 x 5, Lumberjacking +42), and what a test adds.
+static std::vector<svc::InventoryItem> stack_kit(std::initializer_list<svc::InventoryItem> more = {}) {
+    return with({make_item(Worn, 23, fr::kBagMining, 900), make_item(Worn, 24, fi::kBag, 901), make_item(Worn, 25, fr::kBagLumber, 902)}, more);
+}
+
+static void test_stack_rules() {
+    std::printf("bigger stacks: the client's rule (items/stack_rules.h)\n");
+    namespace sr = items::stack_rules;
+    using items::StackMod;
+    const std::vector<std::string> ore = {"Item.Resource.Raw.Stone", "Artisanship.Gathering.Mining"};
+    const std::vector<std::string> wood = {"Item.Fuel", "Item.Resource.Raw.Wood", "artisanship.gathering.lumberjacking"};   // the data's lower-case tag
+    const std::vector<std::string> ingot = {"Artisanship.Processing", "Item.Resource.Processed.Ingot"};
+    const std::vector<std::string> certificate = {"item.resource.cert"};
+    const std::vector<StackMod> mining = {{"Artisanship.Gathering.Mining", 0, 45.0f}};
+    CHECK(sr::max_stack_with(20, mining, ore) == 65 && sr::max_stack_with(20, mining, wood) == 20 && sr::max_stack_with(20, mining, ingot) == 20 && sr::max_stack_with(20, {}, ore) == 20,
+          "a Mining +45 bag holds 65 of a 20-stack ore, and no more of wood, ingots or anything when it has no modifier");
+    CHECK(sr::max_stack_with(20, {{"Artisanship.Gathering.Lumberjacking", 0, 42.0f}}, wood) == 62 && sr::max_stack_with(20, {{"artisanship.GATHERING.lumberjacking", 0, 42.0f}}, wood) == 62,
+          "a tag matches whatever its case: the bag's Artisanship.Gathering.Lumberjacking holds 62 of an item the data tags in lower case");
+    const std::vector<StackMod> sandals = {{"Artisanship.Gathering", 0, 999.0f}, {"Artisanship.Processing", 0, 999.0f}};
+    CHECK(sr::max_stack_with(20, sandals, ore) == 1019 && sr::max_stack_with(20, sandals, wood) == 1019 && sr::max_stack_with(20, sandals, ingot) == 1019 &&
+              sr::max_stack_with(20, sandals, {"Artisanship.Gathering"}) == 1019 && sr::max_stack_with(20, sandals, certificate) == 20,
+          "the Sandals' Artisanship.Gathering and Artisanship.Processing raise the items under those tags (a parent tag is held by an item with a child) and not a certificate");
+    CHECK(sr::max_stack_with(20, {{"Artisanship.Gather", 0, 5.0f}}, ore) == 20 && sr::max_stack_with(20, {{"Artisanship.Gathering.Mining.Deep", 0, 5.0f}}, ore) == 20 &&
+              sr::max_stack_with(20, {{"", 0, 5.0f}}, ore) == 20,
+          "a parent is a whole name up to a dot: a prefix of a word, a child of the item's tag and an empty tag hold nothing");
+    CHECK(sr::max_stack_with(20, {{"Artisanship.Gathering.Mining", 0, 45.0f}, {"Artisanship.Gathering", 0, 10.0f}}, ore) == 75, "two modifiers the item holds both add");
+    CHECK(sr::max_stack_with(20, {{"Artisanship.Gathering.Mining", 1, 2.0f}}, ore) == 40 && sr::max_stack_with(20, {{"Artisanship.Gathering.Mining", 1, 1.5f}, {"Artisanship.Gathering.Mining", 0, 3.0f}}, ore) == 33,
+          "action 1 adds value * base - base (x2 on 20 is 40), and the sum is kept as an int after each step (+10, then +3)");
+    CHECK(sr::max_stack_with(20, {{"Artisanship.Gathering.Mining", 0, 1.9f}, {"Artisanship.Gathering.Mining", 0, 1.9f}}, ore) == 22, "the sum is an int after each add: 1.9 and 1.9 are 1 and 2, not 3");
+    CHECK(sr::max_stack_with(0, mining, ore) == 46 && sr::max_stack_with(20, {{"Artisanship.Gathering.Mining", 0, -500.0f}}, ore) == 1 && sr::max_stack_with(20, {{"Artisanship.Gathering.Mining", 0, 2.0e9f}}, ore) == 1000000,
+          "never below 1 or above the character service's 1,000,000");
+}
+
+static void test_stack_catalog() {
+    std::printf("bigger stacks: what the catalog reads of content.db version 24\n");
+    const items::ItemCatalog& c = *g_stack_catalog;
+    const auto coal = c.info(fr::kCoal), oak = c.info(fr::kOak), glint = c.info(fr::kGlint), ingot = c.info(fr::kIngotIron), potion = c.info(fi::kPotion);
+    CHECK(coal && coal->stack_stats && coal->tags == std::vector<std::string>({"Item.Resource.Raw.Stone", "Artisanship.Gathering.Mining"}) && coal->max_stack == 20,
+          "coal: its record's stack grows with the bag, and its gameplay tags are the data's, in the record's order");
+    CHECK(oak && oak->stack_stats && oak->tags.size() == 3 && oak->tags[2] == "artisanship.gathering.lumberjacking" && ingot && ingot->stack_stats && ingot->tags[0] == "Artisanship.Processing",
+          "oak (a lower-case tag) and the iron ingot are the same");
+    CHECK(glint && !glint->stack_stats && glint->tags.empty() && glint->max_stack == 10 && potion && !potion->stack_stats && potion->bag_mods.empty(),
+          "a Glint certificate and a potion do not grow, and their tags are not read");
+    const auto mining = c.info(fr::kBagMining), sanctus = c.info(fi::kBag), sandals = c.info(stk::kSandals);
+    CHECK(mining && mining->bag && mining->bag_mods.size() == 1 && mining->bag_mods[0].tag == "Artisanship.Gathering.Mining" && mining->bag_mods[0].action == 0 &&
+              mining->bag_mods[0].values.min[0] == 45 && mining->bag_mods[0].values.max[0] == 45 && mining->bag_mods[0].values.min[5] == 64 && mining->bag_mods[0].values.min[6] == 0,
+          "the Apprentice Mining Bag: one Add of Artisanship.Gathering.Mining, 45 at Common ... 64 at Legendary, 0 at Artifact");
+    CHECK(sanctus && sanctus->bag && sanctus->bag_mods.empty() && sandals && sandals->bag && sandals->bag_mods.size() == 2 && sandals->bag_mods[0].tag == "Artisanship.Gathering" &&
+              sandals->bag_mods[1].tag == "Artisanship.Processing" && sandals->bag_mods[1].values.max[3] == 999,
+          "the Sanctus bag has no stack-size stat; the Sandals of Holding have two, +999 on each of two tags");
+    std::string error;
+    const auto rows = g_stack_db->bag_stack_mods(fr::kBagLumber, error);
+    CHECK(rows.size() == 1 && error.empty() && rows[0].tag == "Artisanship.Gathering.Lumberjacking" && rows[0].values.min[1] == 43, "ContentDb::bag_stack_mods: the Lumberjacking T2 bag's one row");
+    CHECK(g_stack_db->bag_stack_mods(fi::kPotion, error).empty() && error.empty(), "an item with no such stat has an empty list and no error");
+    CHECK(g_stack_db->bag_stack_mods(stk::kBadAction, error).empty() && !error.empty() && error.find("action") != std::string::npos, "a row with an action that is neither Add nor Mult is an error (and no list)");
+    CHECK(g_stack_db->bag_stack_mods(stk::kBadTag, error).empty() && error.find("no tag") != std::string::npos, "a row with no tag is an error");
+    // the older file (contentc 15 here: no stack_stats column, no bag_stack_mod table): nothing grows, nothing fails
+    const auto old_mining = g_catalog->info(fr::kBagMining);
+    const auto old_coal = g_catalog->info(fr::kCoal);
+    CHECK(old_mining && old_mining->bag && old_mining->bag_mods.empty() && old_coal && !old_coal->stack_stats && old_coal->tags.empty(), "a file older than contentc 24 raises no stack and is no error");
+    error.clear();
+    CHECK(g_db->bag_stack_mods(fr::kBagMining, error).empty() && error.empty(), "...ContentDb::bag_stack_mods on it: empty, no error");
+}
+
+static void test_stack_max() {
+    std::printf("bigger stacks: the most a container holds\n");
+    const items::ItemCatalog& c = *g_stack_catalog;
+    auto inv = build_stack(stack_kit());
+    if (!inv) return;
+    const auto coal = *c.info(fr::kCoal), oak = *c.info(fr::kOak), glint = *c.info(fr::kGlint), ingot = *c.info(fr::kIngotIron), daffodil = *c.info(fr::kDaffodil);
+    const ItemContainer Q = ItemContainer::Quest;
+    CHECK(inv->max_stack_for(R0, coal) == 65 && inv->max_stack_for(R1, coal) == 20 && inv->max_stack_for(R2, coal) == 20 && inv->max_stack_for(Bag, coal) == 20 &&
+              inv->max_stack_for(Worn, coal) == 20 && inv->max_stack_for(Q, coal) == 20,
+          "coal: 65 in the Mining bag's container, the record's 20 in the Sanctus and Lumberjacking containers, the Backpack, the Equipment and the Quest storage");
+    CHECK(inv->max_stack_for(R2, oak) == 62 && inv->max_stack_for(R0, oak) == 20 && inv->max_stack_for(R2, daffodil) == 20 && inv->max_stack_for(R0, ingot) == 20,
+          "oak (a lower-case tag): 62 in the Lumberjacking bag's container and 20 in the Mining one; a daffodil and an ingot grow in neither");
+    CHECK(inv->max_stack_for(R0, glint) == 10 && inv->max_stack_for(R2, glint) == 10, "a Glint certificate (no stack_stats) keeps 10 in every container");
+    CHECK(inv->stack_mods(R0).size() == 1 && inv->stack_mods(R0)[0].tag == "Artisanship.Gathering.Mining" && inv->stack_mods(R0)[0].action == 0 && inv->stack_mods(R0)[0].value == 45.0f &&
+              inv->stack_mods(R1).empty() && inv->stack_mods(R2).size() == 1 && inv->stack_mods(R2)[0].value == 42.0f && inv->stack_mods(Bag).empty() && inv->stack_mods(Worn).empty(),
+          "the modifiers of each worn bag, at its quality: Mining +45 and Lumberjacking +42, none for the Sanctus bag, the Backpack and the Equipment");
+    // the bag's quality picks the band: the common curve (Common 1-5 ... Legendary 71-100, Artifact 101-200) on every record
+    const CurveCatalog curve(*g_stack_catalog);
+    const std::pair<int32_t, int32_t> bands[] = {{1, 65}, {5, 65}, {6, 66}, {16, 69}, {31, 73}, {51, 79}, {71, 84}, {100, 84}, {101, 20}};
+    size_t ok = 0;
+    for (const auto& [quality, want] : bands) {
+        auto worn = build_stack({make_item(Worn, 23, fr::kBagMining, 900, 1, quality)}, &curve);
+        ok += worn && worn->max_stack_for(R0, coal) == want ? 1 : 0;
+    }
+    CHECK(ok == std::size(bands), "the Mining bag's +45, +46, +49, +53, +59, +64 by the bag's quality (Common to Legendary), +0 at Artifact: 65, 66, 69, 73, 79, 84 and 20");
+    // the Sandals: +999 on both tags
+    auto big = build_stack({make_item(Worn, 23, stk::kSandals, 903)});
+    CHECK(big && big->grid(R0).cells() == 240 && big->max_stack_for(R0, coal) == 1019 && big->max_stack_for(R0, oak) == 1019 && big->max_stack_for(R0, ingot) == 1019 &&
+              big->max_stack_for(R0, daffodil) == 1019 && big->max_stack_for(R0, glint) == 10 && big->stack_mods(R0).size() == 2,
+          "the Sandals of Holding: 1,019 of an ore, a wood, a plant and an ingot; a Glint certificate still 10");
+}
+
+static void test_stack_grant() {
+    std::printf("bigger stacks: grants top up and start stacks by the container\n");
+    const items::ItemCatalog& c = *g_stack_catalog;
+    // 45 coal on a stack of 20 in the Mining container: one stack of 65, then a new stack for the 66th
+    auto inv = build_stack(stack_kit({make_item(R0, 0, fr::kCoal, 1, 20)}));
+    if (!inv) return;
+    auto o = inv->grant({make_item(Bag, 0, fr::kCoal, 2, 45)}, c);
+    CHECK(o.ok && o.events.size() == 1 && o.events[0].container == R0 && o.events[0].slot == 0 && o.events[0].item.quantity == 45 && o.events[0].item.instance_guid == guid_n(1),
+          "45 coal on a stack of 20: ONE Add of the 45 that joined (the stack keeps its guid)");
+    CHECK(inv->at(R0, 0) && inv->at(R0, 0)->quantity == 65 && inv->count(R0) == 1 && inv->count_of(fr::kCoal) == 65, "...a stack of 65 and nothing else");
+    o = inv->grant({make_item(Bag, 0, fr::kCoal, 3, 1)}, c);
+    CHECK(o.ok && o.events.size() == 1 && o.events[0].slot == 1 && o.events[0].item.quantity == 1 && inv->at(R0, 0)->quantity == 65 && inv->at(R0, 1) && inv->at(R0, 1)->quantity == 1 &&
+              inv->count_of(fr::kCoal) == 66,
+          "the 66th is a new stack in the next free cell: 65 and 1");
+    // the harvest's shape: the old stack leaves and the whole new one arrives
+    auto harvest = build_stack(stack_kit({make_item(R0, 0, fr::kCoal, 1, 20)}));
+    const auto h = harvest->grant_what_fits({make_item(Bag, 0, fr::kCoal, 2, 45)}, c, /*harvest=*/true);
+    CHECK(h.outcome.ok && h.rest.empty() && h.outcome.events.size() == 2 && h.outcome.events[0].type == repl::StorageEventType::Remove && h.outcome.events[0].item.quantity == 20 &&
+              h.outcome.events[1].type == repl::StorageEventType::Add && h.outcome.events[1].item.quantity == 65 && harvest->at(R0, 0)->quantity == 65,
+          "a harvest of 45 on 20: the Remove of the stack of 20 and the Add of the stack of 65");
+    // an empty container: 100 coal are 65 and 35, each with a guid of its own
+    auto empty = build_stack(stack_kit());
+    const auto r = empty->grant_what_fits({make_item(Bag, 0, fr::kCoal, 1, 100)}, c);
+    CHECK(r.outcome.ok && r.rest.empty() && r.outcome.events.size() == 2 && r.outcome.events[0].item.quantity == 65 && r.outcome.events[1].item.quantity == 35 &&
+              r.outcome.events[0].item.instance_guid != r.outcome.events[1].item.instance_guid && empty->count_of(fr::kCoal) == 100,
+          "100 coal into an empty Mining container: a stack of 65 and a stack of 35");
+    // an item the bag does not raise, and a Glint certificate, keep their own most in that container
+    const auto daffodil = empty->grant_what_fits({make_item(Bag, 0, fr::kDaffodil, 2, 45)}, c);
+    CHECK(daffodil.outcome.ok && daffodil.outcome.events.size() == 3 && daffodil.outcome.events[0].item.quantity == 20 && daffodil.outcome.events[1].item.quantity == 20 &&
+              daffodil.outcome.events[2].item.quantity == 5 && daffodil.outcome.events[0].container == R0,
+          "45 daffodils in the Mining container: 20, 20 and 5, as before (the Mining bag does not raise herbs)");
+    auto glint = build_stack(stack_kit());
+    const auto g = glint->grant_what_fits({make_item(Bag, 0, fr::kGlint, 3, 25)}, c);
+    CHECK(g.outcome.ok && g.outcome.events.size() == 3 && g.outcome.events[0].item.quantity == 10 && g.outcome.events[1].item.quantity == 10 && g.outcome.events[2].item.quantity == 5,
+          "25 Glint certificates in the Mining container: 10, 10 and 5 (a record with no stack_stats never grows)");
+    // only the Lumberjacking bag is worn: its container holds 62 oak, and a grant of 70 is 62 and 8
+    auto lumber = build_stack({make_item(Worn, 25, fr::kBagLumber, 902)});
+    const auto l = lumber->grant_what_fits({make_item(Bag, 0, fr::kOak, 4, 70)}, c);
+    CHECK(l.outcome.ok && l.rest.empty() && l.outcome.events.size() == 2 && l.outcome.events[0].container == R2 && l.outcome.events[0].item.quantity == 62 && l.outcome.events[1].item.quantity == 8 &&
+              lumber->count_of(fr::kOak) == 70,
+          "70 oak with only the Lumberjacking bag worn: a stack of 62 and a stack of 8 in Resource2");
+    // a grant that tops up two containers, each to its own most: Resource0 holds 65 and Resource1 holds 20
+    auto two = build_stack(stack_kit({make_item(R1, 0, fr::kCoal, 5, 19), make_item(R0, 0, fr::kCoal, 6, 60)}));
+    const auto t = two->grant_what_fits({make_item(Bag, 0, fr::kCoal, 7, 10)}, c);
+    CHECK(t.outcome.ok && t.rest.empty() && t.outcome.events.size() == 3 && two->at(R0, 0)->quantity == 65 && two->at(R1, 0)->quantity == 20 && two->count_of(fr::kCoal) == 89,
+          "10 coal onto 60 (Resource0, holds 65) and 19 (Resource1, holds 20): 5 and 1 join, the other 4 start a stack; 89 held in all");
+}
+
+static void test_stack_moves() {
+    std::printf("bigger stacks: a move lowers itself to the destination's most\n");
+    const items::ItemCatalog& c = *g_stack_catalog;
+    auto inv = build_stack(stack_kit({make_item(R0, 0, fr::kCoal, 10, 65)}));
+    if (!inv) return;
+    CHECK(inv->count_of(fr::kCoal) == 65 && inv->at(R0, 0) && inv->at(R0, 0)->quantity == 65, "before any move: one stack of 65 coal in Resource0, and 65 held in all");
+    const auto unchanged = [&](const items::Outcome& o, const Inv& was, const char* what) {
+        const bool ok = !o.ok && o.events.empty() && !o.refusal.empty() && *inv == was;
+        if (!ok) std::printf("    (%s: ok %d, refusal '%s')\n", what, o.ok ? 1 : 0, o.refusal.c_str());
+        return ok;
+    };
+    // 65 dragged into the Sanctus container (holds 20): 20 move and 45 stay
+    auto o = inv->move(R0, 0, 65, guid_n(10), R1, 3, &c);
+    CHECK(o.ok && o.events.size() == 2 && o.events[0].type == repl::StorageEventType::Remove && o.events[0].container == R0 && o.events[0].slot == 0 && o.events[0].count == 20 &&
+              o.events[0].item.quantity == 65 && o.events[1].type == repl::StorageEventType::Add && o.events[1].container == R1 && o.events[1].slot == 3 && o.events[1].item.quantity == 20 &&
+              o.events[1].item.instance_guid != guid_n(10),
+          "65 coal dragged to a container that holds 20: a Remove of 20 (the stack as it was, 65) and an Add of a new stack of 20");
+    const std::string in_r1_3 = inv->at(R1, 3) ? inv->at(R1, 3)->instance_guid : "";
+    CHECK(inv->at(R0, 0) && inv->at(R0, 0)->quantity == 45 && inv->at(R0, 0)->instance_guid == guid_n(10) && inv->at(R1, 3) && inv->at(R1, 3)->quantity == 20 && inv->count_of(fr::kCoal) == 65,
+          "...45 stay in the source under its guid, the 20 are in the new place, and the character holds the same 65");
+    // the stack now in Resource1 is full: 45 more onto it are refused (a move onto a stack joins only what it has room for), and nothing changes
+    Inv was = *inv;
+    CHECK(unchanged(inv->move(R0, 0, 45, guid_n(10), R1, 3, &c), was, "onto the full stack"), "45 onto the stack of 20 in Resource1: refused, as a move onto a full stack is today");
+    // 45 to an empty cell of Resource1: 20 move again, 25 stay
+    o = inv->move(R0, 0, 45, guid_n(10), R1, 4, &c);
+    CHECK(o.ok && o.events[0].count == 20 && o.events[0].item.quantity == 45 && o.events[1].item.quantity == 20 && inv->at(R0, 0)->quantity == 25 && inv->at(R1, 4) &&
+              inv->at(R1, 4)->quantity == 20 && inv->count_of(fr::kCoal) == 65,
+          "45 to an empty cell of Resource1: 20 move and 25 stay; 65 held in all");
+    const std::string in_r1_4 = inv->at(R1, 4)->instance_guid;
+    // a part that fits is a plain split
+    o = inv->move(R0, 0, 5, guid_n(10), R1, 6, &c);
+    CHECK(o.ok && o.events[0].count == 5 && inv->at(R0, 0)->quantity == 20 && inv->at(R1, 6) && inv->at(R1, 6)->quantity == 5 && inv->count_of(fr::kCoal) == 65, "5 of the stack to an empty cell: a split of 5, as before");
+    const std::string in_r1_6 = inv->at(R1, 6)->instance_guid;
+    // back to the Mining container: the stacks of Resource1 join the stack there (it holds 65), 20 and 20 and 5
+    o = inv->move(R1, 3, 20, in_r1_3, R0, 0, &c);
+    CHECK(o.ok && o.events.size() == 2 && o.events[0].count == 20 && inv->at(R0, 0)->quantity == 40 && !inv->at(R1, 3) && inv->count_of(fr::kCoal) == 65,
+          "a stack of 20 from Resource1 joins the stack of 20 in Resource0: 40 there, the source cell is empty");
+    o = inv->move(R1, 4, 20, in_r1_4, R0, 0, &c);
+    CHECK(o.ok && inv->at(R0, 0)->quantity == 60 && inv->count_of(fr::kCoal) == 65, "...and the next 20: 60 (Resource0 has room up to 65)");
+    was = *inv;
+    CHECK(unchanged(inv->move(R1, 6, 5, in_r1_6, R0, 0, &c), was, "joins exactly") == false && inv->at(R0, 0)->quantity == 65 && inv->count(R1) == 0 && inv->count_of(fr::kCoal) == 65,
+          "...and the last 5 fit exactly: one stack of 65 in Resource0, nothing left in Resource1");
+    // a whole stack inside its own container moves whole
+    o = inv->move(R0, 0, 65, guid_n(10), R0, 1, &c);
+    CHECK(o.ok && o.events[0].count == 0 && inv->at(R0, 1) && inv->at(R0, 1)->quantity == 65 && inv->at(R0, 1)->instance_guid == guid_n(10) && !inv->at(R0, 0),
+          "65 inside Resource0 to another cell: the whole stack, under its guid");
+    // the Backpack never takes a resource stack, whatever its count
+    was = *inv;
+    CHECK(unchanged(inv->move(R0, 1, 65, guid_n(10), Bag, 5, &c), was, "to the Backpack"), "a stack of 65 dragged to the Backpack: refused, as any resource stack is");
+    CHECK(unchanged(inv->move(R0, 1, 20, guid_n(10), Bag, 5, &c), was, "20 to the Backpack"), "...20 of it too");
+    // a swap names whole stacks: a stack bigger than its new container holds is refused
+    auto sw = build_stack(stack_kit({make_item(R0, 0, fr::kCoal, 20, 45), make_item(R1, 3, fr::kCoal, 21, 20)}));
+    was = *sw;
+    o = sw->swap(R0, 0, 45, guid_n(20), R1, 3, guid_n(21), 20, &c);
+    CHECK(!o.ok && o.events.empty() && *sw == was && o.refusal.find("does not fit") != std::string::npos, "a swap that would put 45 into a container that holds 20 is refused, nothing changes");
+    sw = build_stack(stack_kit({make_item(R0, 0, fr::kCoal, 20, 20), make_item(R1, 3, fr::kCoal, 21, 20)}));
+    o = sw->swap(R0, 0, 20, guid_n(20), R1, 3, guid_n(21), 20, &c);
+    CHECK(o.ok && o.events.size() == 4 && sw->at(R1, 3)->instance_guid == guid_n(20) && sw->at(R0, 0)->instance_guid == guid_n(21), "...two stacks that both fit are swapped as before");
+    // add_at is the place a stack comes back to: it never puts a stack above its container's most
+    auto back = build_stack(stack_kit());
+    const svc::InventoryItem returning = make_item(Bag, 0, fr::kCoal, 30, 65);
+    const items::Outcome in_small = back->add_at(R1, 3, returning, c);
+    CHECK(!in_small.ok && back->count(R1) == 0 && in_small.refusal.find("does not fit") != std::string::npos, "add_at of a stack of 65 into the container that holds 20: refused");
+    const items::Outcome in_big = back->add_at(R0, 0, returning, c);
+    CHECK(in_big.ok && back->at(R0, 0) && back->at(R0, 0)->quantity == 65, "...into the container that holds 65: placed");
+}
+
+static void test_stack_bags() {
+    std::printf("bigger stacks: a bag is worn, replaced and taken off\n");
+    const items::ItemCatalog& c = *g_stack_catalog;
+    // a stack above the item's own most keeps its bag: the take-off and the replacement are refused while the container holds it
+    auto inv = build_stack(stack_kit({make_item(R0, 0, fr::kCoal, 10, 65), make_item(Bag, 0, fi::kBag, 910)}));
+    if (!inv) return;
+    const Inv was = *inv;
+    items::Outcome o = inv->use(Worn, 23, guid_n(900), 0xFFFFFFFFu, c);
+    CHECK(!o.ok && o.holds_items && *inv == was, "the Mining bag holding 65 coal is not taken off");
+    o = inv->use(Bag, 0, guid_n(910), 23, c);
+    CHECK(!o.ok && o.holds_items && *inv == was, "...and the Sanctus bag does not replace it (the container holds items)");
+    // an empty container: the bag is replaced and the list follows it; taken off, the list is gone
+    auto swap = build_stack(stack_kit({make_item(Bag, 0, fr::kBagLumber, 911)}));
+    const items::ItemInfo oak = *c.info(fr::kOak);
+    CHECK(swap->stack_mods(R1).empty() && swap->max_stack_for(R1, oak) == 20, "Resource1 holds the Sanctus bag: no list, oak holds 20");
+    o = swap->use(Bag, 0, guid_n(911), 24, c);
+    CHECK(o.ok && o.bags.size() == 1 && o.bags[0].index == 1 && o.bags[0].open && swap->stack_mods(R1).size() == 1 && swap->stack_mods(R1)[0].tag == "Artisanship.Gathering.Lumberjacking" &&
+              swap->max_stack_for(R1, oak) == 62,
+          "the Lumberjacking bag replaces the empty Sanctus bag in slot 24: Resource1's list is Lumberjacking +42 and oak holds 62 there");
+    o = swap->use(Worn, 24, guid_n(911), 0xFFFFFFFFu, c);
+    CHECK(o.ok && o.bags.size() == 1 && !o.bags[0].open && swap->stack_mods(R1).empty() && swap->grid(R1).empty() && swap->max_stack_for(R1, oak) == 20, "taken off, the container has no list and no grid");
+    // a bag worn into an empty slot
+    auto fresh = build_stack({make_item(Worn, 24, fi::kBag, 901), make_item(Bag, 0, fr::kBagMining, 912)});
+    o = fresh->use(Bag, 0, guid_n(912), 23, c);
+    CHECK(o.ok && o.bags.size() == 1 && o.bags[0].index == 0 && fresh->stack_mods(R0).size() == 1 && fresh->max_stack_for(R0, *c.info(fr::kCoal)) == 65,
+          "the Mining bag worn into the empty slot 23: Resource0 holds 65 coal at once");
+}
+
+static void test_stack_relog() {
+    std::printf("bigger stacks: what is saved loads whole\n");
+    const items::ItemCatalog& c = *g_stack_catalog;
+    const std::vector<svc::InventoryItem> saved = stack_kit({make_item(R0, 0, fr::kCoal, 10, 65), make_item(R0, 1, fr::kCoal, 11, 3), make_item(R2, 1, fr::kOak, 12, 62)});
+    auto inv = build_stack(saved);
+    CHECK(inv && inv->at(R0, 0) && inv->at(R0, 0)->quantity == 65 && inv->at(R2, 1) && inv->at(R2, 1)->quantity == 62 && inv->count_of(fr::kCoal) == 68,
+          "a saved 65 coal in the Mining container and 62 oak in the Lumberjacking one load whole");
+    if (!inv) return;
+    auto again = build_stack(inv->items());
+    CHECK(again && *again == *inv && again->items() == inv->items() && again->max_stack_for(R0, *c.info(fr::kCoal)) == 65,
+          "the items of that inventory load into an equal one, with the same most (no split, no loss, no clamp)");
+    // the login's repair moves resource items out of the Backpack and leaves the stacks in the containers alone
+    const items::ResourceRepair repair = again->repair_resources(c);
+    CHECK(repair.moved.empty() && repair.stayed.empty() && again->at(R0, 0)->quantity == 65, "the login's repair leaves the stack of 65 as it is");
+    // data that says less than the stack (a stack above its container's most, as a data change could leave): it loads whole too, and nothing is taken from it
+    auto over = build_stack({make_item(Worn, 24, fi::kBag, 901), make_item(R1, 0, fr::kCoal, 13, 65)});
+    CHECK(over && over->at(R1, 0) && over->at(R1, 0)->quantity == 65, "a stack above its container's most loads whole: the load never clamps or splits");
+    if (!over) return;
+    const auto more = over->grant_what_fits({make_item(Bag, 0, fr::kCoal, 14, 5)}, c);
+    CHECK(more.outcome.ok && more.outcome.events.size() == 1 && more.outcome.events[0].slot == 1 && over->at(R1, 0)->quantity == 65 && over->at(R1, 1)->quantity == 5,
+          "...a later grant starts a stack beside it and takes nothing from it");
+}
+
+static void test_stack_takes() {
+    std::printf("bigger stacks: a craft, a listing or a trade takes the count it asks for from a stack of 65\n");
+    const items::ItemCatalog& c = *g_stack_catalog;
+    const items::ItemRarityFacts& facts = items::default_rarity_facts();
+    auto inv = build_stack(stack_kit({make_item(R0, 0, fr::kCoal, 10, 65), make_item(R0, 1, fr::kCoal, 11, 7)}));
+    if (!inv) return;
+    CHECK(inv->count_of(fr::kCoal) == 72 && inv->count_materials(fr::kCoal, facts, 0, 6) == 72, "the character holds 72 coal in two stacks, 65 and 7");
+    // a craft takes 70: the whole stack of 65 and 5 of the 7
+    const items::Outcome craft = inv->take_materials(fr::kCoal, facts, 0, 6, 70);
+    CHECK(craft.ok && craft.events.size() == 2 && craft.events[0].count == 0 && craft.events[0].item.quantity == 65 && craft.events[1].count == 5 && craft.events[1].item.quantity == 7 &&
+              !inv->at(R0, 0) && inv->at(R0, 1) && inv->at(R0, 1)->quantity == 2 && inv->count_of(fr::kCoal) == 2,
+          "a craft taking 70: the stack of 65 leaves whole and 5 leave the stack of 7; 2 are left, 70 are gone");
+    // a listing or a trade takes part of a stack of 65, and the units that come back join it again up to 65
+    auto listing = build_stack(stack_kit({make_item(R0, 0, fr::kCoal, 10, 65)}));
+    const items::Outcome taken = listing->consume(R0, 0, guid_n(10), 40);
+    CHECK(taken.ok && taken.events.size() == 1 && taken.events[0].count == 40 && taken.events[0].item.quantity == 65 && listing->at(R0, 0)->quantity == 25, "a listing of 40 of the 65: a Remove of 40 and 25 stay");
+    const items::Outcome back = listing->grant({make_item(Bag, 0, fr::kCoal, 12, 40)}, c);
+    CHECK(back.ok && back.events.size() == 1 && back.events[0].item.quantity == 40 && listing->at(R0, 0)->quantity == 65 && listing->count_of(fr::kCoal) == 65,
+          "the 40 that come back join the 25 again: a stack of 65 (the routing asks the container's most)");
+    CHECK(!listing->take(fr::kCoal, 66).ok && listing->take(fr::kCoal, 65).ok && listing->count_of(fr::kCoal) == 0, "66 cannot be taken from 65, and 65 can");
+}
+
+/// A listing's step as the session keeps it: the stack before the units left it (`taken`), how many left, the fee, and the guid the listed units carry.
+static market::PendingListing listing_job(const svc::InventoryItem& taken, int32_t units, int64_t fee, const std::string& listed_guid) {
+    market::PendingListing job;
+    job.taken = taken;
+    job.quantity = units;
+    job.fee = fee;
+    job.listing.item = taken;
+    job.listing.item.quantity = units;
+    job.listing.item.instance_guid = listed_guid;
+    return job;
+}
+
+/// A character with the one bag `bag_record` worn in `bag_slot`, its container `where` packed: a stack of 20 coal at slot 0 and every other cell taken by a Glint certificate of 10 (a
+/// record no coal joins), so that nothing is placed there but what tops the stack of coal up.
+static std::optional<Inv> packed_but_for_one_stack(int bag_slot, int64_t bag_record, ItemContainer where) {
+    const items::ItemCatalog& c = *g_stack_catalog;
+    auto inv = build_stack({make_item(Worn, bag_slot, bag_record, 930)});
+    if (!inv) return std::nullopt;
+    if (!inv->add_at(where, 0, make_item(Bag, 0, fr::kCoal, 931, 20), c).ok) return std::nullopt;
+    uint32_t n = 3000;   // (guids clear of the ones the tests grant)
+    for (int slot = inv->place(where, 1, 1, c); slot >= 0; slot = inv->place(where, 1, 1, c)) {
+        if (!inv->add_at(where, slot, make_item(Bag, 0, fr::kGlint, n++, 10), c).ok) return std::nullopt;
+    }
+    return inv;
+}
+
+static void test_stack_market_trade_craft() {
+    std::printf("bigger stacks: a Marketplace refund, a trade and a craft with a stack of 65\n");
+    const items::ItemCatalog& c = *g_stack_catalog;
+    // the Marketplace: 40 of the 65 are listed and the save is refused.  The 25 that stayed keep the stack's guid, the 40 come back to them: one stack of 65 in the Mining container, as before
+    // the listing (the units join up to what the container they join in holds), the fee back, and the character holds the 65 it had
+    {
+        auto inv = build_stack(stack_kit({make_item(R0, 0, fr::kCoal, 10, 65)}));
+        if (!inv) return;
+        const svc::InventoryItem whole = *inv->at(R0, 0);
+        CHECK(inv->consume(R0, 0, whole.instance_guid, 40).ok && inv->at(R0, 0) && inv->at(R0, 0)->quantity == 25 && inv->count_of(fr::kCoal) == 25, "a listing of 40 of the 65 takes 40: 25 stay in the stack");
+        items::Wallet purse;
+        const bool back = market::give_back(*inv, purse, c, listing_job(whole, 40, 12, guid_n(11)));
+        CHECK(back && inv->at(R0, 0) && inv->at(R0, 0)->quantity == 65 && inv->at(R0, 0)->instance_guid == guid_n(10) && inv->count(R0) == 1 && inv->count_of(fr::kCoal) == 65 && purse.copper() == 12,
+              "the refused save gives the 40 back: they join the 25 to one stack of 65 under its guid, the fee is back, and 65 coal are held in all");
+    }
+    // a stack listed whole, its container empty, its bag replaced by the Sanctus bag (which holds 20) before the refusal comes: the 65 come back as the stacks that container holds, none lost
+    {
+        auto inv = build_stack(stack_kit({make_item(R0, 0, fr::kCoal, 10, 65), make_item(Bag, 0, fi::kBag, 910)}));
+        if (!inv) return;
+        const svc::InventoryItem whole = *inv->at(R0, 0);
+        CHECK(inv->consume(R0, 0, whole.instance_guid, 65).ok && inv->count(R0) == 0 && inv->count_of(fr::kCoal) == 0, "the whole stack of 65 is listed: the container is empty");
+        const items::Outcome swapped = inv->use(Bag, 0, guid_n(910), 23, c);
+        CHECK(swapped.ok && inv->max_stack_for(R0, *c.info(fr::kCoal)) == 20, "...the Sanctus bag replaces the Mining bag (nothing is in the container), and Resource0 holds 20 of coal now");
+        items::Wallet purse;
+        const bool back = market::give_back(*inv, purse, c, listing_job(whole, 65, 0, whole.instance_guid));
+        std::vector<int32_t> stacks;
+        for (const svc::InventoryItem& it : inv->items()) {
+            if (it.container == R0 && it.item_record_id == fr::kCoal) stacks.push_back(it.quantity);
+        }
+        std::sort(stacks.begin(), stacks.end());
+        CHECK(back && stacks == std::vector<int32_t>({5, 20, 20, 20}) && inv->count_of(fr::kCoal) == 65,
+              "the 65 come back as stacks of 20, 20, 20 and 5 in Resource0: no stack above its container's most, and none lost");
+    }
+    // a trade offers the whole stack of 65.  The plan is made on copies: the offerer's copy gives the stack up, the other's copy takes it by what its own containers hold
+    {
+        auto offerer = build_stack(stack_kit({make_item(R0, 0, fr::kCoal, 10, 65)}));
+        if (!offerer) return;
+        Inv after = *offerer;
+        const std::vector<svc::InventoryItem> incoming = {*offerer->at(R0, 0)};   // what the other side's plan grants: the instance as it lay in the bags of the offerer
+        const items::Outcome gave = after.consume(R0, 0, guid_n(10), 65);
+        CHECK(gave.ok && gave.events.size() == 1 && gave.events[0].item.quantity == 65 && after.count_of(fr::kCoal) == 0, "the offerer's copy gives up the whole stack of 65: one Remove of the whole stack");
+        auto mining = build_stack({make_item(Worn, 23, fr::kBagMining, 920)});
+        auto sanctus = build_stack({make_item(Worn, 24, fi::kBag, 921)});
+        auto none = build_stack(std::vector<svc::InventoryItem>{});
+        if (!mining || !sanctus || !none) return;
+        const items::Outcome to_mining = mining->grant(incoming, c);
+        CHECK(to_mining.ok && mining->count(R0) == 1 && mining->at(R0, 0) && mining->at(R0, 0)->quantity == 65 && mining->count_of(fr::kCoal) == 65,
+              "a receiver wearing the Mining bag takes it as one stack of 65 (its own container holds 65)");
+        const items::Outcome to_sanctus = sanctus->grant(incoming, c);
+        std::vector<int32_t> stacks;
+        for (const svc::InventoryItem& it : sanctus->items()) {
+            if (it.container == ItemContainer::Resource1 && it.item_record_id == fr::kCoal) stacks.push_back(it.quantity);
+        }
+        std::sort(stacks.begin(), stacks.end());
+        CHECK(to_sanctus.ok && stacks == std::vector<int32_t>({5, 20, 20, 20}) && sanctus->count_of(fr::kCoal) == 65, "a receiver wearing the Sanctus bag takes it as 20, 20, 20 and 5 (65 held in all)");
+        const Inv none_before = *none;
+        const items::Outcome to_none = none->grant(incoming, c);
+        CHECK(!to_none.ok && *none == none_before, "a receiver with no resource bag takes nothing (the trade's plan is refused for room, and no copy is kept)");
+        CHECK(offerer->count_of(fr::kCoal) == 65, "...and the offerer's own bags, which the plan did not touch, still hold the 65");
+    }
+    // a craft makes 45 coal (pieces of the record's own most: 20, 20 and 5) into a bag whose every cell is taken but for a stack of 20: they fit when the container holds 65 and not when it holds 20
+    {
+        auto mining = packed_but_for_one_stack(23, fr::kBagMining, R0);
+        auto sanctus = packed_but_for_one_stack(24, fi::kBag, ItemContainer::Resource1);
+        if (!mining || !sanctus) {
+            CHECK(false, "the packed bags are made");
+            return;
+        }
+        const std::vector<svc::InventoryItem> made = {make_item(Bag, 0, fr::kCoal, 950, 20), make_item(Bag, 0, fr::kCoal, 951, 20), make_item(Bag, 0, fr::kCoal, 952, 5)};
+        CHECK(mining->place(R0, 1, 1, c) < 0 && sanctus->place(ItemContainer::Resource1, 1, 1, c) < 0, "the two bags have no free cell");
+        CHECK(mining->can_grant(made, c) && !sanctus->can_grant(made, c), "the 45 coal of the craft fit the Mining container by topping its stack of 20 up to 65, and do not fit the Sanctus container (its stack of 20 is full)");
+        const items::Outcome in = mining->grant(made, c);
+        CHECK(in.ok && mining->at(R0, 0) && mining->at(R0, 0)->quantity == 65 && mining->count_of(fr::kCoal) == 65, "...and the grant makes it one stack of 65");
+    }
+}
+static void test_stack_warehouse() {
+    std::printf("bigger stacks: the warehouse holds the item's own most\n");
+    const CurveCatalog catalog(*g_stack_catalog);
+    const int64_t kTab = 7000000000000000100ll;
+    warehouse::Spec tab;
+    tab.key = warehouse::Key{warehouse::Area::Materials, 0, kTab};
+    tab.columns = 8;
+    tab.rows = 5;
+    tab.slots = 40;
+    warehouse::OpenWindow open;
+    open.specs.push_back(tab);
+    const auto bags_with = [&](std::initializer_list<svc::InventoryItem> more) { return build_stack(stack_kit(more), &catalog); };
+    const auto into_tab = [&](int bag_slot, int tab_slot, int32_t count, const std::string& guid) {
+        warehouse::Request r;
+        r.type = repl::StorageEventType::Move;
+        r.from.bag = R0;
+        r.from.slot = bag_slot;
+        r.to.in_warehouse = true;
+        r.to.key = tab.key;
+        r.to.slot = tab_slot;
+        r.count = count;
+        r.guid = guid;
+        return r;
+    };
+    const auto out_of_tab = [&](int tab_slot, ItemContainer bag, int bag_slot, int32_t count, const std::string& guid, const std::string& to_guid, int32_t to_count) {
+        warehouse::Request r;
+        r.type = repl::StorageEventType::Move;
+        r.from.in_warehouse = true;
+        r.from.key = tab.key;
+        r.from.slot = tab_slot;
+        r.to.bag = bag;
+        r.to.slot = bag_slot;
+        r.count = count;
+        r.guid = guid;
+        r.to_guid = to_guid;
+        r.to_count = to_count;
+        return r;
+    };
+    // 65 coal dragged into the tab (holds 20): 20 move and 45 stay, whatever count the request names
+    for (const int32_t named : {65, 20}) {
+        auto bags = bags_with({make_item(R0, 0, fr::kCoal, 10, 65)});
+        warehouse::Storage wh;
+        const int64_t total_before = bags->count_of(fr::kCoal);
+        const warehouse::Result res = warehouse::transfer(*bags, wh, catalog, open, into_tab(0, 5, named, guid_n(10)));
+        const svc::InventoryItem* there = wh.at(tab.key, 5);
+        CHECK(res.ok && res.steps.size() == 2 && res.steps[0].type == repl::StorageEventType::Remove && !res.steps[0].in_warehouse && res.steps[0].count == 20 && res.steps[0].item.quantity == 65 &&
+                  res.steps[1].type == repl::StorageEventType::Add && res.steps[1].in_warehouse && res.steps[1].slot == 5 && res.steps[1].item.quantity == 20,
+              named == 65 ? "a Move of 65 into a tab that holds 20: a Remove of 20 and an Add of 20" : "a Move of 20 (the count the client lowers it to) is the same two steps");
+        CHECK(there && there->quantity == 20 && there->instance_guid != guid_n(10) && bags->at(R0, 0) && bags->at(R0, 0)->quantity == 45 && bags->at(R0, 0)->instance_guid == guid_n(10) &&
+                  total_before == 65 && bags->count_of(fr::kCoal) + there->quantity == total_before,
+              "...the tab has a stack of 20, the bag keeps 45 under its guid, and no coal is made or lost");
+    }
+    // the tab's stack comes back: 20 onto the 45 in the Mining container (holds 65) join; 20 more would not
+    {
+        auto bags = bags_with({make_item(R0, 0, fr::kCoal, 10, 45)});
+        warehouse::Storage wh;
+        wh.put(tab.key, 5, make_item(Bag, 0, fr::kCoal, 11, 20));
+        const warehouse::Result res = warehouse::transfer(*bags, wh, catalog, open, out_of_tab(5, R0, 0, 20, guid_n(11), guid_n(10), 45));
+        CHECK(res.ok && bags->at(R0, 0)->quantity == 65 && !wh.at(tab.key, 5), "the tab's 20 onto the 45 in the Mining container: 65 there (the container holds 65), the tab's slot is empty");
+        wh.put(tab.key, 6, make_item(Bag, 0, fr::kCoal, 12, 20));
+        const warehouse::Result full = warehouse::transfer(*bags, wh, catalog, open, out_of_tab(6, R0, 0, 20, guid_n(12), guid_n(10), 65));
+        CHECK(!full.ok && bags->at(R0, 0)->quantity == 65 && wh.at(tab.key, 6) && wh.at(tab.key, 6)->quantity == 20, "...and 20 more onto the 65: refused, nothing changes");
+    }
+    // 20 onto a stack of 10 in the Sanctus container (holds 20) is refused: the room is the container's
+    {
+        auto bags = bags_with({make_item(R1, 0, fr::kCoal, 10, 10)});
+        warehouse::Storage wh;
+        wh.put(tab.key, 5, make_item(Bag, 0, fr::kCoal, 11, 20));
+        const warehouse::Result res = warehouse::transfer(*bags, wh, catalog, open, out_of_tab(5, R1, 0, 20, guid_n(11), guid_n(10), 10));
+        CHECK(!res.ok && bags->at(R1, 0)->quantity == 10 && wh.at(tab.key, 5)->quantity == 20, "20 onto a stack of 10 in a container that holds 20: refused, only 10 fit");
+    }
+    // a swap of the 65 for the tab's 20 would put 65 in the tab: refused
+    {
+        auto bags = bags_with({make_item(R0, 0, fr::kCoal, 10, 65)});
+        warehouse::Storage wh;
+        wh.put(tab.key, 5, make_item(Bag, 0, fr::kCoal, 11, 20));
+        warehouse::Request r = into_tab(0, 5, 65, guid_n(10));
+        r.type = repl::StorageEventType::Swap;
+        r.to_guid = guid_n(11);
+        r.to_count = 20;
+        const warehouse::Result res = warehouse::transfer(*bags, wh, catalog, open, r);
+        CHECK(!res.ok && res.refusal.find("more than") != std::string::npos && bags->at(R0, 0)->quantity == 65 && wh.at(tab.key, 5)->quantity == 20,
+              "a Swap of the 65 for the tab's 20 would put 65 in the tab: refused");
+    }
+    // a Fill that names slots for a stack of 65: each slot takes at most 20
+    {
+        auto bags = bags_with({make_item(R0, 0, fr::kCoal, 10, 65)});
+        warehouse::Storage wh;
+        warehouse::Request r = into_tab(0, 5, 65, guid_n(10));
+        r.type = repl::StorageEventType::Fill;
+        const auto target = [&](int slot, int32_t count) {
+            warehouse::Target t;
+            t.to = r.to;
+            t.to.slot = slot;
+            t.count = count;
+            return t;
+        };
+        r.targets = {target(5, 20), target(6, 20), target(7, 25)};
+        CHECK(!warehouse::transfer(*bags, wh, catalog, open, r).ok && bags->at(R0, 0)->quantity == 65 && !wh.at(tab.key, 5), "a Fill that names 25 for one slot of a tab that holds 20: refused, nothing changes");
+        r.targets = {target(5, 20), target(6, 20), target(7, 20), target(8, 5)};
+        const warehouse::Result res = warehouse::transfer(*bags, wh, catalog, open, r);
+        CHECK(res.ok && !bags->at(R0, 0) && wh.at(tab.key, 5)->quantity == 20 && wh.at(tab.key, 6)->quantity == 20 && wh.at(tab.key, 7)->quantity == 20 && wh.at(tab.key, 8)->quantity == 5 &&
+                  res.steps.size() == 5,
+              "...20, 20, 20 and 5 for the four slots: the whole 65 leave the bag and are in four stacks of the tab");
+    }
+}
+
+static void test_stack_real() {
+    std::printf("bigger stacks: the real content.db\n");
+    const char* path = real_db_path();
+    if (!path) {
+        std::printf("  [skip] no content.db (AOC_CONTENT_DB, or dist/content/content.db of the working tree)\n");
+        return;
+    }
+    std::string error;
+    auto db = content::ContentDb::open(path, error);
+    if (!db) {
+        std::printf("  [FAIL] %s\n", error.c_str());
+        g_fail++;
+        return;
+    }
+    items::ContentItemCatalog catalog(*db);
+    sqlite3* raw = nullptr;
+    sqlite3_open_v2(path, &raw, SQLITE_OPEN_READONLY, nullptr);
+    const auto scalar = [&](const char* sql) -> int64_t {
+        sqlite3_stmt* q = nullptr;
+        int64_t v = -1;
+        if (sqlite3_prepare_v2(raw, sql, -1, &q, nullptr) == SQLITE_OK && sqlite3_step(q) == SQLITE_ROW) v = sqlite3_column_int64(q, 0);
+        sqlite3_finalize(q);
+        return v;
+    };
+    const auto column = [&](const char* sql) {
+        std::vector<int64_t> out;
+        sqlite3_stmt* q = nullptr;
+        if (sqlite3_prepare_v2(raw, sql, -1, &q, nullptr) == SQLITE_OK) {
+            while (sqlite3_step(q) == SQLITE_ROW) out.push_back(sqlite3_column_int64(q, 0));
+        }
+        sqlite3_finalize(q);
+        return out;
+    };
+    // the rows: 65 on 64 bags, every one an Add, every band's min equal to its max
+    const std::vector<int64_t> bag_guids = column("SELECT DISTINCT item_guid FROM bag_stack_mod ORDER BY item_guid");
+    size_t listed = 0, flat = 0, add = 0;
+    for (const int64_t bag : bag_guids) {
+        for (const content::BagStackMod& m : db->bag_stack_mods(bag, error)) {
+            ++listed;
+            add += m.action == 0 ? 1 : 0;
+            bool same = true;
+            for (int r = 0; r < items::kRarityCount; ++r) same = same && m.values.min[static_cast<size_t>(r)] == m.values.max[static_cast<size_t>(r)];
+            flat += same ? 1 : 0;
+        }
+    }
+    CHECK(scalar("SELECT count(*) FROM bag_stack_mod") == 65 && bag_guids.size() == 64 && listed == 65 && add == 65 && flat == 65 && error.empty(),
+          "bag_stack_mod: 65 rows on 64 bags, ContentDb::bag_stack_mods reads all 65, every one an Add, every band's min equal to its max");
+    // the Apprentice Mining Bag: +45 at Common
+    const auto mining = db->bag_stack_mods(fr::kBagMining, error);
+    const double want[] = {45, 46, 49, 53, 59, 64, 0};
+    bool bands = mining.size() == 1;
+    for (int r = 0; bands && r < items::kRarityCount; ++r) bands = mining[0].values.min[static_cast<size_t>(r)] == want[r] && mining[0].values.max[static_cast<size_t>(r)] == want[r];
+    CHECK(bands && mining[0].tag == "Artisanship.Gathering.Mining" && mining[0].action == 0, "the Apprentice Mining Bag: one Add of Artisanship.Gathering.Mining, +45 at Common, 46, 49, 53, 59, 64 and 0 at Artifact");
+    // the Sandals of Holding: +999 on both tags at every rarity
+    const auto sandals = db->bag_stack_mods(stk::kSandals, error);
+    bool all_999 = sandals.size() == 2;
+    for (size_t i = 0; all_999 && i < sandals.size(); ++i) {
+        for (int r = 0; r < items::kRarityCount; ++r) all_999 = all_999 && sandals[i].values.min[static_cast<size_t>(r)] == 999 && sandals[i].values.max[static_cast<size_t>(r)] == 999;
+    }
+    CHECK(all_999 && sandals[0].tag == "Artisanship.Gathering" && sandals[1].tag == "Artisanship.Processing" && sandals[0].action == 0 && sandals[1].action == 0,
+          "the Sandals of Holding: two Adds, Artisanship.Gathering +999 and Artisanship.Processing +999, at every rarity");
+    // item_tag holds the record's own GameplayTags (the first of the client's two lists); the parents (the second) come from them
+    CHECK(scalar("SELECT count(DISTINCT item_guid) FROM item_tag WHERE tag = 'artisanship.gathering.lumberjacking'") == 51 && scalar("SELECT count(DISTINCT item_guid) FROM item_tag WHERE tag = 'Artisanship.Gathering'") == 23,
+          "item_tag: 51 records hold the lower-case lumberjacking tag and 23 hold Artisanship.Gathering itself (a parent tag is held through a child, not stored)");
+    // the Apprentice Mining Bag worn at Common holds 65 of a 20-stack ore
+    const auto granite = catalog.info(stk::kGranite);
+    auto mining_inv = Inv::from_items({make_item(Worn, 23, fr::kBagMining, 1)}, error, &catalog);
+    CHECK(granite && granite->stack_stats && granite->max_stack == 20 && mining_inv && mining_inv->max_stack_for(R0, *granite) == 65 && mining_inv->max_stack_for(Bag, *granite) == 20 &&
+              mining_inv->stack_mods(R0).size() == 1 && mining_inv->stack_mods(R0)[0].value == 45.0f,
+          "the Apprentice Mining Bag at Common: a 20-stack Granite holds 65 in its container and 20 in the Backpack");
+    // 45 granite on a stack of 20 is one stack of 65, then a new stack for the 66th
+    auto gather = Inv::from_items({make_item(Worn, 23, fr::kBagMining, 1), make_item(R0, 0, stk::kGranite, 2, 20)}, error, &catalog);
+    const auto got = gather ? gather->grant({make_item(Bag, 0, stk::kGranite, 3, 45)}, catalog) : items::Outcome{};
+    const auto next = gather ? gather->grant({make_item(Bag, 0, stk::kGranite, 4, 1)}, catalog) : items::Outcome{};
+    CHECK(got.ok && got.events.size() == 1 && gather->at(R0, 0)->quantity == 65 && next.ok && next.events.size() == 1 && next.events[0].slot != 0 && gather->count(R0) == 2 && gather->count_of(stk::kGranite) == 66,
+          "45 Granite on a stack of 20 in the real container: one stack of 65, and the 66th is a new stack");
+    // the lower-case tag: the Lumberjacking T2 bag raises Oak (tagged in lower case) by 42, and every stack_stats record with that tag
+    auto lumber_inv = Inv::from_items({make_item(Worn, 25, fr::kBagLumber, 1)}, error, &catalog);
+    const auto oak = catalog.info(fr::kOak);
+    CHECK(oak && lumber_inv && lumber_inv->max_stack_for(R2, *oak) == 62, "the Lumberjacking T2 bag: Oak, whose record holds the tag in lower case, holds 62 in the container");
+    size_t lumber_raised = 0, lumber_total = 0, lumber_wrong = 0, mining_raised = 0, mining_total = 0;
+    auto mining_all = Inv::from_items({make_item(Worn, 23, fr::kBagMining, 2)}, error, &catalog);
+    for (const int64_t g : column("SELECT guid FROM item WHERE stack_stats = 1")) {
+        const auto info = catalog.info(g);
+        if (!info || !lumber_inv || !mining_all) continue;
+        const int32_t l = lumber_inv->max_stack_for(R2, *info), m = mining_all->max_stack_for(R0, *info);
+        lumber_raised += l == info->max_stack + 42 ? 1 : 0;
+        mining_raised += m == info->max_stack + 45 ? 1 : 0;
+        lumber_wrong += l != info->max_stack && l != info->max_stack + 42 ? 1 : 0;
+        ++lumber_total;
+        ++mining_total;
+    }
+    CHECK(lumber_total == 1804 && mining_total == 1804 && lumber_wrong == 0 && lumber_raised == static_cast<size_t>(scalar("SELECT count(DISTINCT i.guid) FROM item i JOIN item_tag t ON t.item_guid = i.guid "
+                                                                                                                               "WHERE i.stack_stats = 1 AND lower(t.tag) = 'artisanship.gathering.lumberjacking'")) && lumber_raised == 33,
+          "of the 1,804 records that grow, the Lumberjacking T2 bag raises exactly the 33 that hold the lumberjacking tag (whatever its case), by 42");
+    CHECK(mining_raised == 67, "...and the Mining bag the 67 that hold the mining tag, by 45");
+    // the Sandals: every record under Artisanship.Gathering or Artisanship.Processing that grows (the two tags and their children), and no other
+    auto sandals_inv = Inv::from_items({make_item(Worn, 23, stk::kSandals, 1)}, error, &catalog);
+    size_t sandals_raised = 0, others_raised = 0, certificates = 0;
+    for (const int64_t g : column("SELECT guid FROM item")) {
+        const auto info = catalog.info(g);
+        if (!info || !sandals_inv) continue;
+        const int32_t s = sandals_inv->max_stack_for(R0, *info);
+        if (s == info->max_stack + 999) ++sandals_raised;
+        else if (s != info->max_stack) ++others_raised;
+        certificates += info->resource && !info->stack_stats && s == info->max_stack ? 1 : 0;
+    }
+    const int64_t want_sandals = scalar("SELECT count(DISTINCT i.guid) FROM item i JOIN item_tag t ON t.item_guid = i.guid WHERE i.stack_stats = 1 AND (lower(t.tag) IN ('artisanship.gathering', 'artisanship.processing') "
+                                        "OR lower(t.tag) LIKE 'artisanship.gathering.%' OR lower(t.tag) LIKE 'artisanship.processing.%')");
+    CHECK(sandals_raised == static_cast<size_t>(want_sandals) && want_sandals == 914 && others_raised == 0,
+          "the Sandals of Holding raise the 914 records that grow and hold Artisanship.Gathering or Artisanship.Processing, directly or through a child tag, by 999 (612 hold one of the two directly); no other record changes");
+    CHECK(certificates == 608, "...and the 608 resource records that do not grow (the six Glint certificates among them) keep their own most in every container");
+    // every record that grows stays at its own most in the Backpack, the Equipment and the Quest storage
+    size_t base_only = 0;
+    for (const int64_t g : column("SELECT guid FROM item WHERE stack_stats = 1")) {
+        const auto info = catalog.info(g);
+        if (info && sandals_inv && sandals_inv->max_stack_for(Bag, *info) == info->max_stack && sandals_inv->max_stack_for(Worn, *info) == info->max_stack &&
+            sandals_inv->max_stack_for(ItemContainer::Quest, *info) == info->max_stack) ++base_only;
+    }
+    CHECK(base_only == 1804, "...and all 1,804 records that grow keep their own most in the Backpack, the Equipment and the Quest storage even with the Sandals worn");
+    sqlite3_close(raw);
+}
+
 int main() {
     const fs::path dir = cf::make_temp_dir("worldd-resource-");
     std::printf("test_worldd_resource\n");
     test_grid();
+    test_stack_rules();
     if (open_fixture(dir)) {
         test_catalog();
         test_from_items();
@@ -1352,10 +2039,26 @@ int main() {
         test_consume();
         test_repair();
         test_round_trip();
+        if (open_stack_fixture(dir)) {
+            test_stack_catalog();
+            test_stack_max();
+            test_stack_grant();
+            test_stack_moves();
+            test_stack_bags();
+            test_stack_relog();
+            test_stack_takes();
+            test_stack_market_trade_craft();
+            test_stack_warehouse();
+        } else {
+            g_fail++;
+        }
     } else {
         g_fail++;
     }
     test_real();
+    test_stack_real();
+    g_stack_catalog.reset();
+    g_stack_db.reset();
     g_catalog.reset();
     g_db.reset();
     std::error_code ec;

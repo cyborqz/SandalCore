@@ -468,6 +468,10 @@ inline Result transfer(items::Inventory& bags, Storage& wh, const items::ItemCat
     const auto info = catalog.info(moving.item_record_id);
     Storage trial_wh = wh;
     items::Inventory trial_bags = bags;
+    // the most one stack of an item holds where a move lands: a warehouse container keeps the record's own (its component sends no stack-size list), a bag its own (the worn resource
+    // bag raises it for the items that grow with it: Inventory::max_stack_for).  The client lowers a move to this before it asks the container to take it
+    // (UInventoryContainer::CanMoveItemToContainer), so a stack of 65 dragged to a warehouse tab that holds 20 moves 20 and leaves 45.
+    const auto most_in = [&](const End& e, const items::ItemInfo& of) -> int32_t { return e.in_warehouse ? std::max(1, of.max_stack) : bags.max_stack_for(e.bag, of); };
     // takes `count` off a stack on the copies: a part of it, or the whole stack
     const auto take_from = [&](const End& e, const svc::InventoryItem& item, int32_t count) -> std::string {
         if (e.in_warehouse) {
@@ -508,6 +512,14 @@ inline Result transfer(items::Inventory& bags, Storage& wh, const items::ItemCat
         if (!target_named || target->instance_guid != r.to_guid) return refuse("the item in the target slot is not the instance the client named");
         if (r.count != moving.quantity || r.to_count != target->quantity) return refuse("a swap names whole stacks only");
         if (is_list(r.from) != is_list(r.to)) return refuse("only stacks of the item bag and the item chunks, or of two grids, are swapped");
+        {
+            // a swap moves both stacks whole: one bigger than the container it goes to holds (a bag's 65 for a warehouse tab's 20) would be a stack above its container's most
+            const auto target_info = catalog.info(target->item_record_id);
+            if (info && moving.quantity > most_in(r.to, *info)) return refuse("the stack of " + std::to_string(moving.quantity) + " is more than the target container holds of it (" + std::to_string(most_in(r.to, *info)) + ")");
+            if (target_info && target->quantity > most_in(r.from, *target_info)) {
+                return refuse("the target stack of " + std::to_string(target->quantity) + " is more than the source container holds of it (" + std::to_string(most_in(r.from, *target_info)) + ")");
+            }
+        }
         if (r.from.in_warehouse && r.to.in_warehouse && r.from.key == r.to.key && to_spec->grid()) {
             // the final places are judged together: the moving stack's new place, then the target's against it and every other item (each checked on its own
             // with both ignored would let two rectangles of one grid land on one cell)
@@ -557,7 +569,7 @@ inline Result transfer(items::Inventory& bags, Storage& wh, const items::ItemCat
         // a Fill that names more than one target slot: the existing stacks to top up, then the free slot for the rest (the client's quick-send)
         if (r.type != repl::StorageEventType::Fill) return refuse("a move that names more than one target slot is a Fill");
         if (!info) return refuse("the item's record is not one this server knows");
-        const int32_t max_stack = std::max(1, info->max_stack);
+        const int32_t max_stack = most_in(r.to, *info);
         int64_t total = 0;
         for (const Target& t : r.targets) {
             if (t.count < 1) return refuse("a target slot names no amount");
@@ -647,7 +659,9 @@ inline Result transfer(items::Inventory& bags, Storage& wh, const items::ItemCat
     if (!target) {
         // an empty place: the whole stack moves, or a part of it becomes a new stack there (the client names no item in the place)
         if (target_named) return refuse("the target slot is empty, but the client named an item in it");
-        const bool split = r.count < moving.quantity;
+        // what fits moves and the rest stays in the source (an item the table does not know is moved as it was asked)
+        const int32_t count = info ? std::min(r.count, most_in(r.to, *info)) : r.count;
+        const bool split = count < moving.quantity;
         // a whole stack leaves its cells, so a same-container move may slide over itself; a split leaves the source in place
         if (r.to.in_warehouse) {
             const std::string* ignore = r.from.in_warehouse && !split ? &moving.instance_guid : nullptr;
@@ -657,17 +671,17 @@ inline Result transfer(items::Inventory& bags, Storage& wh, const items::ItemCat
         svc::InventoryItem arriving = moving;
         if (split) {
             if (!info) return refuse("the item's record is not one this server knows");
-            arriving.quantity = r.count;
+            arriving.quantity = count;
             do {
                 arriving.instance_guid = bags.fresh_guid();
             } while (!items::guid_of(arriving.instance_guid) || bags.find_guid(arriving.instance_guid) || wh.holds_guid(arriving.instance_guid));
         }
         arriving.slot = r.to.slot;
         if (!r.to.in_warehouse) arriving.container = r.to.bag;
-        if (std::string why = take_from(r.from, moving, r.count); !why.empty()) return refuse(why);
+        if (std::string why = take_from(r.from, moving, count); !why.empty()) return refuse(why);
         if (std::string why = put_at(r.to, arriving); !why.empty()) return refuse(why);
         Step remove, add;
-        fill(remove, repl::StorageEventType::Remove, r.from, moving, split ? r.count : 0);
+        fill(remove, repl::StorageEventType::Remove, r.from, moving, split ? count : 0);
         fill(add, repl::StorageEventType::Add, r.to, arriving, 0);
         bags = std::move(trial_bags);
         wh = std::move(trial_wh);
@@ -681,7 +695,7 @@ inline Result transfer(items::Inventory& bags, Storage& wh, const items::ItemCat
     if (!target_named || target->instance_guid != r.to_guid) return refuse("the target slot holds an item, and the client did not name it (a Move or a Fill to a free slot names no item)");
     if (!info) return refuse("the item's record is not one this server knows");
     if (!items::stacks_with(moving, *target, info->rarity)) return refuse("the target holds another stack (a move onto an item is a swap)");
-    const int32_t max_stack = std::max(1, info->max_stack);
+    const int32_t max_stack = most_in(r.to, *info);
     const int32_t room = max_stack > target->quantity ? max_stack - target->quantity : 0;
     if (r.count > room) return refuse("the move names " + std::to_string(r.count) + " of a stack of " + std::to_string(moving.quantity) + "; only " + std::to_string(room) + " fit onto the target");
     if (std::string why = take_from(r.from, moving, r.count); !why.empty()) return refuse(why);

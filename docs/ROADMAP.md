@@ -87,6 +87,7 @@ Phases 1-5 (the network protocol, login, entering the world, stats and mounts) a
 - Social: player trading (requests, live offers of bag items, materials and copper, locking, the countdown, confirming, and the swap of both players' items and copper in one save that a log-out does not lose).
 - Server code: each new replicated struct type is added in a file of its own under libs/aocnet/protocol/repl/codecs/ and registers itself, so adding one no longer edits the shared value and codec files.
 - Database tests: each SQL migration test stops at its own migration version and compares the schema through a shared snapshot helper, so adding a new migration no longer requires updating older migration tests.
+- Stacks: the gathering bags hold bigger stacks. A resource container holds the item's own stack size plus the stack-size stat of its worn bag (an Apprentice Mining Bag at Common holds 65 of a 20-stack ore), for the items the bag is made for; the client is sent each bag's list, a stack dragged to a container that holds less moves what fits, and a saved stack loads whole.
 
 ### In progress
 - Node stages: building sites below Village, and the Wilderness camp.
@@ -103,7 +104,7 @@ Phases 1-5 (the network protocol, login, entering the world, stats and mounts) a
 - Reactions: the Bard's Cheerful, Pensive and Epic melodies at a finisher, the debuffs of its damage melodies, checking the other classes' finisher effects against the game, and the reactions that wait for you being hit or for other events.
 - Consumables: buffs that stay through a logout.
 - Crafting ratings from guild perks (there are no guilds yet).
-- Stacks: the gathering bags' bigger stacks; paying with change.
+- Stacks: paying with change.
 - Storage: buying more room, tab jobs, crates and guild storage.
 - Embersprings: the map markers, the respawn effect, and the siege, war and corruption respawns.
 - NPCs: face variety for the people whose records randomize their face (they take one of a small set of recorded faces), names for rare mobs, and the other hostile humanoids (the bandit archers and healers, and the cultists).

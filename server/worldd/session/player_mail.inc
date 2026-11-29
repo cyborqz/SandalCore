@@ -279,6 +279,8 @@ bool PlayerSession::mail_place(const svc::InventoryItem& item, items::Outcome& a
             why = "no resource bag has room";
             return false;
         }
+        // a stack bigger than its record's own MaxStackSize came from a bigger bag than the one that took it: the routing splits it by what each container holds
+        if (!added.ok && item.quantity > info->max_stack) added = inventory_.grant({item}, item_catalog());
     } else {
         const int slot = inventory_.first_free(svc::ItemContainer::Backpack);
         if (slot < 0) {

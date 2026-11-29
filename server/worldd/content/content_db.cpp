@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <functional>
@@ -81,6 +82,13 @@ constexpr const char* kResourceBagSql = "SELECT def_guid, def_name, columns, row
 constexpr const char* kResourceBagCellSql = "SELECT col, row, value FROM resource_bag_cell WHERE def_guid = ?1 ORDER BY col, row";
 // Gathering stage 3, "the pick-up popup" (contentc version 16): schema.go's item.display_name.  Not among the statements every file must answer: a file of version 15 has no such column
 constexpr const char* kItemNameSql = "SELECT display_name FROM item WHERE guid = ?1";
+// Bigger stacks in the gathering bags (contentc version 24): schema.go's item.stack_stats and bag_stack_mod (internal/content/currency.go).  Not among the statements every file must
+// answer: a file of an older version has neither, and no stack grows then.
+constexpr const char* kItemStackStatsSql = "SELECT stack_stats FROM item WHERE guid = ?1";
+constexpr const char* kBagStackModSql =
+    "SELECT tag, action, common_min, common_max, uncommon_min, uncommon_max, rare_min, rare_max, heroic_min, heroic_max, epic_min, epic_max, legendary_min, legendary_max, "
+    "artifact_min, artifact_max FROM bag_stack_mod WHERE item_guid = ?1 ORDER BY stat_guid";
+constexpr const char* kBagStackModTableSql = "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'bag_stack_mod'";
 constexpr const char* kItemSlotsSql = "SELECT slot FROM item_equip_slot WHERE item_guid = ?1 ORDER BY ord";
 constexpr const char* kItemRecordDataSql = "SELECT data FROM record WHERE guid = ?1 AND schema = 'ItemRecordBase' LIMIT 1";
 // Item rarities, step 0: RarityMin and RarityMax (contentc version 19's item_vendor; not among the statements every file must answer: an older file holds no bound), an item's MaxDurability
@@ -251,6 +259,31 @@ void read_item_rarity(sqlite3* db, int64_t guid, ItemRecord& rec) {
         row.max[static_cast<size_t>(r)] = sqlite3_column_double(q.get(), 2 * r + 1);
     }
     rec.durability_stat = row;
+}
+
+/// Bigger stacks in the gathering bags: whether the record's stack grows with the bag that holds it (item.stack_stats), and, for such an item, its gameplay tags (item_tag).  A file
+/// without the column or the table reads no item as one.
+void read_item_stack_stats(sqlite3* db, int64_t guid, ItemRecord& rec) {
+    {
+        Stmt q(db, kItemStackStatsSql);
+        if (!q.ok()) return;
+        sqlite3_bind_int64(q.get(), 1, guid);
+        if (sqlite3_step(q.get()) != SQLITE_ROW || !column_is_int(q.get(), 0)) return;
+        rec.stack_stats = sqlite3_column_int64(q.get(), 0) == 1;
+    }
+    if (!rec.stack_stats) return;
+    Stmt q(db, kItemTagSql);
+    if (!q.ok()) {
+        rec.stack_stats = false;
+        return;
+    }
+    sqlite3_bind_int64(q.get(), 1, guid);
+    int step;
+    while ((step = sqlite3_step(q.get())) == SQLITE_ROW) rec.tags.push_back(column_text(q.get(), 0));
+    if (step != SQLITE_DONE) {
+        rec.stack_stats = false;   // tags that cannot be read to the end match no bag's modifier: the stack keeps its own max
+        rec.tags.clear();
+    }
 }
 
 /// Reads ItemRecordBase.Tradeable from content.db's `record` table (gzip-inflated JSON, capped at 1 MB).
@@ -688,6 +721,7 @@ std::optional<ItemRecord> ContentDb::item(int64_t guid, std::string& error) cons
         }
     }
     read_item_tradeable(db_, guid, rec.tradeable);
+    read_item_stack_stats(db_, guid, rec);   // bigger stacks in the gathering bags: stack_stats and, for such an item, its gameplay tags
     read_item_rarity(db_, guid, rec);   // item rarities, step 0: its quality curve, RarityMin..RarityMax and MaxDurability row
     Stmt q(db_, kItemSlotsSql);
     if (!q.ok()) {
@@ -713,6 +747,48 @@ std::optional<ItemRecord> ContentDb::item(int64_t guid, std::string& error) cons
 // (C | O | A ~ C.Y.B)
 
 // ---- Gathering stage 3: the resource bags ------------------------------------------------------------------------------------
+
+std::vector<BagStackMod> ContentDb::bag_stack_mods(int64_t item_guid, std::string& error) const {
+    error.clear();
+    std::vector<BagStackMod> out;
+    Stmt q(db_, kBagStackModSql);
+    if (!q.ok()) {
+        const std::string why = db_message(db_);
+        Stmt t(db_, kBagStackModTableSql);
+        if (t.ok() && sqlite3_step(t.get()) == SQLITE_ROW) error = "content.db bag stack-size query failed: " + why;   // the table is there: the query is what failed
+        return out;                                                                                                 // else a file older than contentc version 24: no bag raises a stack
+    }
+    sqlite3_bind_int64(q.get(), 1, item_guid);
+    const auto bad = [&](const std::string& what) {
+        error = "content.db's bag " + std::to_string(item_guid) + " has a stack-size stat " + what;
+        out.clear();
+        return out;
+    };
+    int step;
+    while ((step = sqlite3_step(q.get())) == SQLITE_ROW) {
+        sqlite3_stmt* s = q.get();
+        if (!column_is_text(s, 0) || !column_is_int(s, 1)) return bad("whose tag is not text or whose action is not an integer");
+        BagStackMod m;
+        m.tag = column_text(s, 0);
+        const int64_t action = sqlite3_column_int64(s, 1);
+        if (m.tag.empty()) return bad("with no tag");
+        if (action != 0 && action != 1) return bad("with the action " + std::to_string(action) + " (0 adds and 1 multiplies)");
+        m.action = static_cast<uint8_t>(action);
+        for (int r = 0; r < items::kRarityCount; ++r) {
+            if (!column_is_real(s, 2 + 2 * r) || !column_is_real(s, 3 + 2 * r)) return bad("with a value that is not a number");
+            const double lo = sqlite3_column_double(s, 2 + 2 * r), hi = sqlite3_column_double(s, 3 + 2 * r);
+            if (!std::isfinite(lo) || !std::isfinite(hi)) return bad("with a value that is not a number");
+            m.values.min[static_cast<size_t>(r)] = lo;
+            m.values.max[static_cast<size_t>(r)] = hi;
+        }
+        out.push_back(std::move(m));
+    }
+    if (step != SQLITE_DONE) {
+        error = "content.db bag stack-size query failed: " + db_message(db_);
+        out.clear();
+    }
+    return out;
+}
 
 std::optional<ResourceBagRecord> ContentDb::resource_bag(int64_t item_guid, std::string& error) const {
     error.clear();

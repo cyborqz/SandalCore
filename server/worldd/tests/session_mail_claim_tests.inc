@@ -1129,6 +1129,32 @@ static void test_mail_a_logout_before_the_worker_took_the_claim_cancels_it() {
     CHECK(!store.saved_bags.empty() && !saved_with_item, "the bags the end of the session saved hold no item of it");
 }
 
+// bigger stacks in the gathering bags: a stack mailed from a bigger bag than the recipient wears is placed as the stacks the recipient's containers hold, not refused and not made too big
+static void test_mail_claim_of_a_stack_above_its_own_most_is_placed_as_stacks_the_bag_holds() {
+    std::printf("a claim of 65 coal (a stack of a bigger bag: the record stacks to 20) is placed as the stacks the Sanctus bag holds\n");
+    std::fflush(stdout);
+    using content_fixture::resource::kCoal;
+    TestMailStore store;
+    const std::string id = test_mail_hex(63), coal = test_mail_hex(7420);
+    store.mails.push_back(test_mail_mail(id, "Sender", "Subject", "Body", 0, {test_mail_attachment(coal, kCoal, 65)}));
+    const std::vector<svc::InventoryItem> bags = {test_mail_item(test_mail_hex(7421), content_fixture::item::kBag, svc::ItemContainer::Equipment, 23)};
+    PartyWorld w;
+    if (!test_claim_join(w, 0, store, "mailer", 0x4d42, &bags)) {
+        CHECK(false, "the character joins");
+        return;
+    }
+    CHECK(test_mail_fetch(w, 0), "ServerFetchMail is sent");
+    w.settle();
+    CHECK(test_mail_claim(w, 0, id, 0, true), "the claim is sent");
+    w.settle();
+    const items::Inventory& inv = w[0].s->inventory();
+    CHECK(inv.count_of(kCoal) == 65 && inv.count(svc::ItemContainer::Resource0) == 4 && inv.at(svc::ItemContainer::Resource0, 0) && inv.at(svc::ItemContainer::Resource0, 0)->quantity == 20 &&
+              test_claim_rows_with(*w[0].s, coal) == 1,
+          "the 65 coal are in the bag as four stacks of 20, 20, 20 and 5 (the first keeps the item's guid): none above what the container holds, none lost");
+    CHECK(store.by_id(id) && store.by_id(id)->items[0].claimed, "the mail's attachment is claimed");
+}
+
+AOC_REGISTER_TEST(test_mail_claim_of_a_stack_above_its_own_most_is_placed_as_stacks_the_bag_holds);
 AOC_REGISTER_TEST(test_mail_refused_claim_gives_the_item_back_and_resyncs_the_client);
 AOC_REGISTER_TEST(test_mail_rollback_keeps_a_bag_change_made_while_the_claim_was_in_flight);
 AOC_REGISTER_TEST(test_mail_claim_in_flight_holds_the_periodic_save);

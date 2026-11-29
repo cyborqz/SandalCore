@@ -197,6 +197,8 @@ std::optional<ItemInfo> ContentItemCatalog::info(int64_t record) const {
     i.inv_w = rec->inv_w;
     i.inv_h = rec->inv_h;
     i.max_stack = std::max(1, rec->max_stack_size);
+    i.stack_stats = rec->stack_stats;
+    i.tags = rec->tags;
     i.rarity = *rec;
     // a resource bag gives its container a grid (only an item worn in a bag slot can be one)
     if (std::any_of(i.equip_slots.begin(), i.equip_slots.end(), [](uint8_t s) { return bag_container_of(s) >= 0; })) {
@@ -212,6 +214,19 @@ std::optional<ItemInfo> ContentItemCatalog::info(int64_t record) const {
                 spdlog::error("[items] {}: a resource bag is read as having no grid from now on (further failures are not logged)", bag_error);
             }
             return i;   // not kept
+        }
+        if (i.bag) {
+            // bigger stacks in the gathering bags: the bag's stack-size stats (bag_stack_mod); the quality of the worn bag picks each one's value
+            std::string mods_error;
+            i.bag_mods = db_.bag_stack_mods(record, mods_error);
+            if (!mods_error.empty()) {
+                std::lock_guard<std::mutex> lock(mutex_);
+                if (!failure_logged_) {
+                    failure_logged_ = true;
+                    spdlog::error("[items] {}: a resource bag is read as raising no stack from now on (further failures are not logged)", mods_error);
+                }
+                return i;   // not kept
+            }
         }
     }
     std::lock_guard<std::mutex> lock(mutex_);
@@ -250,7 +265,10 @@ std::optional<Inventory> Inventory::from_items(const std::vector<svc::InventoryI
             const svc::InventoryItem* bag = inv.find(svc::ItemContainer::Equipment, bag_slot_of(i));
             if (!bag) continue;
             const auto info = catalog->info(bag->item_record_id);
-            if (info && info->bag) inv.grids_[static_cast<size_t>(i)] = *info->bag;
+            if (info && info->bag) {
+                inv.grids_[static_cast<size_t>(i)] = *info->bag;
+                inv.mods_[static_cast<size_t>(i)] = resolve_mods(*bag, *info);
+            }
         }
         // and what they hold must lie on their grids, each item on cells of its own
         std::array<std::vector<bool>, kResourceContainers> covered;
@@ -280,6 +298,27 @@ std::optional<Inventory> Inventory::from_items(const std::vector<svc::InventoryI
 const ResourceGrid& Inventory::grid(svc::ItemContainer container) const {
     static const ResourceGrid kNone;
     return is_resource(container) ? grids_[static_cast<size_t>(resource_index(container))] : kNone;
+}
+
+const std::vector<StackMod>& Inventory::stack_mods(svc::ItemContainer container) const {
+    static const std::vector<StackMod> kNone;
+    return is_resource(container) && valid_container(container) ? mods_[static_cast<size_t>(resource_index(container))] : kNone;
+}
+
+int32_t Inventory::max_stack_for(svc::ItemContainer container, const ItemInfo& info) const {
+    const int32_t base = std::max(1, info.max_stack);
+    if (!info.stack_stats || !is_resource(container) || !valid_container(container)) return base;
+    return stack_rules::max_stack_with(base, mods_[static_cast<size_t>(resource_index(container))], info.tags);
+}
+
+std::vector<StackMod> Inventory::resolve_mods(const svc::InventoryItem& bag, const ItemInfo& info) {
+    std::vector<StackMod> out;
+    out.reserve(info.bag_mods.size());
+    for (const content::BagStackMod& m : info.bag_mods) {
+        // the bag's stat at its quality: the value of the rarity the bag shows (every row of the data has the same min and max, so there is no roll to place)
+        out.push_back(StackMod{m.tag, m.action, static_cast<float>(info.rarity.stat_at(m.values, static_cast<double>(bag.quality), /*round_half_up=*/false))});
+    }
+    return out;
 }
 
 std::vector<bool> Inventory::covered_cells(svc::ItemContainer container, const ItemCatalog& catalog, const std::string* ignore, const std::string* ignore2) const {
@@ -477,11 +516,15 @@ Outcome Inventory::equip(int bag_slot, const ItemCatalog& catalog, uint32_t requ
     add(svc::ItemContainer::Equipment, target, item);
     // the resource containers follow the bags: a bag worn in Equipment slot 23 to 25 gives that container its grid (a displaced, empty bag's grid goes with it)
     for (const int d : displaced) {
-        if (const int bag = bag_container_of(d); bag >= 0) grids_[static_cast<size_t>(bag)] = ResourceGrid{};
+        if (const int bag = bag_container_of(d); bag >= 0) {
+            grids_[static_cast<size_t>(bag)] = ResourceGrid{};
+            mods_[static_cast<size_t>(bag)].clear();
+        }
     }
     if (const int bag = bag_container_of(target); bag >= 0) {
         const bool opens = info->bag.has_value();
         grids_[static_cast<size_t>(bag)] = opens ? *info->bag : ResourceGrid{};
+        mods_[static_cast<size_t>(bag)] = opens ? resolve_mods(item, *info) : std::vector<StackMod>{};
         out.bags.push_back({bag, opens});
     }
     for (const int d : displaced) {
@@ -527,6 +570,7 @@ Outcome Inventory::unequip(int equip_slot) {
     out.events = {std::move(add), std::move(remove)};
     if (worn_bag >= 0) {
         grids_[static_cast<size_t>(worn_bag)] = ResourceGrid{};   // the empty bag leaves: its container closes
+        mods_[static_cast<size_t>(worn_bag)].clear();
         out.bags.push_back({worn_bag, false});
     }
     out.ok = true;
@@ -749,12 +793,12 @@ Outcome Inventory::tier_up(svc::ItemContainer storage, int slot, const std::stri
     trial.slots_.erase({static_cast<uint8_t>(storage), slot});
     out.events.push_back(std::move(remove));
 
-    // the first stack of the product's colour with room, bag by bag and slot by slot
-    const int32_t max_stack = std::max(1, info->max_stack);
+    // the first stack of the product's colour with room, bag by bag and slot by slot (a stack holds the most its own container allows)
     bool placed = false;
     for (int i = 0; i < kResourceContainers && !placed; ++i) {
         const svc::ItemContainer c = resource_container(i);
         if (trial.grid(c).empty()) continue;
+        const int32_t max_stack = trial.max_stack_for(c, *info);
         for (auto it = trial.slots_.lower_bound({static_cast<uint8_t>(c), 0}); it != trial.slots_.end() && it->first.first == static_cast<uint8_t>(c); ++it) {
             svc::InventoryItem& held = it->second;
             if (!stacks_with(held, product, facts) || held.quantity + product.quantity > max_stack) continue;
@@ -907,7 +951,7 @@ GrantResult Inventory::grant_what_fits(std::vector<svc::InventoryItem> items, co
 }
 
 void Inventory::grant_item(svc::InventoryItem item, const ItemInfo& info, GrantResult& out, svc::ItemContainer container) {
-    const int32_t max_stack = std::max(1, info.max_stack);
+    const int32_t max_stack = max_stack_for(container, info);
     bool used_granted_guid = false;
     // first the stacks the item joins, lowest slot first, one Add of what each takes
     for (auto it = slots_.lower_bound({static_cast<uint8_t>(container), 0}); it != slots_.end() && it->first.first == static_cast<uint8_t>(container) && item.quantity > 0; ++it) {
@@ -953,12 +997,12 @@ void Inventory::grant_item(svc::InventoryItem item, const ItemInfo& info, GrantR
 }
 
 void Inventory::grant_resource(svc::InventoryItem item, const ItemInfo& info, const ItemCatalog& catalog, GrantResult& out, bool harvest) {
-    const int32_t max_stack = std::max(1, info.max_stack);
     bool used_granted_guid = false;
-    // first the stacks the item joins, container by container and slot by slot
+    // first the stacks the item joins, container by container and slot by slot, each up to the most its own container holds (a bigger bag holds more of the same item)
     for (int i = 0; i < kResourceContainers && item.quantity > 0; ++i) {
         const svc::ItemContainer c = resource_container(i);
         if (grid(c).empty()) continue;
+        const int32_t max_stack = max_stack_for(c, info);
         for (auto it = slots_.lower_bound({static_cast<uint8_t>(c), 0}); it != slots_.end() && it->first.first == static_cast<uint8_t>(c) && item.quantity > 0; ++it) {
             svc::InventoryItem& held = it->second;
             if (!stacks_with(held, item, info.rarity) || held.quantity >= max_stack) continue;
@@ -998,12 +1042,12 @@ void Inventory::grant_resource(svc::InventoryItem item, const ItemInfo& info, co
     if (item.quantity <= 0) return;
     // then new stacks at the first free rectangle of the first container that has one
     while (item.quantity > 0) {
-        const int32_t piece = std::min(item.quantity, max_stack);
         bool placed = false;
         for (int i = 0; i < kResourceContainers && !placed; ++i) {
             const svc::ItemContainer c = resource_container(i);
             const int slot = place(c, info.inv_w, info.inv_h, catalog);
             if (slot < 0) continue;
+            const int32_t piece = std::min(item.quantity, max_stack_for(c, info));
             svc::InventoryItem made = item;
             made.container = c;
             made.slot = slot;
@@ -1100,12 +1144,12 @@ Outcome Inventory::move_resource(svc::ItemContainer from, int from_slot, int32_t
     const int w = info->inv_w, h = info->inv_h;
     const svc::InventoryItem before = *item;
     const std::string moved_guid = before.instance_guid;
+    const int32_t max_stack = max_stack_for(to, *info);   // what a stack of this item holds in the container it lands in (a bigger bag holds more)
     const svc::InventoryItem* target = find(to, to_slot);
     if (target) {
         if (!stacks_with(before, *target, info->rarity)) {
             return refuse(std::string(container_name(to)) + " slot " + std::to_string(to_slot) + " holds another item (a move onto an item is a swap)");
         }
-        const int32_t max_stack = std::max(1, info->max_stack);
         const int32_t room = max_stack > target->quantity ? max_stack - target->quantity : 0;
         if (count > room) {
             return refuse("the move names " + std::to_string(count) + " of a stack of " + std::to_string(before.quantity) + "; only " + std::to_string(room) + " fit onto the target");
@@ -1130,8 +1174,11 @@ Outcome Inventory::move_resource(svc::ItemContainer from, int from_slot, int32_t
         out.ok = true;
         return out;
     }
+    // what fits moves, and the rest stays in the source: the client's UInventoryContainer::CanMoveItemToContainer lowers a move to the destination's most before it asks the
+    // destination to take it, so a stack of 65 dragged into a container that holds 20 moves 20 and leaves 45
+    const int32_t moved_count = std::min(count, max_stack);
     // a whole stack's own cells are free for the move (it may slide over itself); a split leaves the source in place, so its cells still count
-    const bool split = count < before.quantity;
+    const bool split = moved_count < before.quantity;
     if (!g.fits(to_slot, w, h, covered_cells(to, catalog, split ? nullptr : &moved_guid))) {
         return refuse(std::string("a ") + std::to_string(w) + " x " + std::to_string(h) + " item does not fit " + container_name(to) + " slot " + std::to_string(to_slot) +
                       " (outside the grid, on a blocked cell or on another item: a move onto an item is a swap)");
@@ -1142,10 +1189,10 @@ Outcome Inventory::move_resource(svc::ItemContainer from, int from_slot, int32_t
     remove.container = from;
     remove.slot = from_slot;
     remove.item = before;
-    remove.count = split ? count : 0;
+    remove.count = split ? moved_count : 0;
     if (split) {
         moved.instance_guid = fresh_guid();
-        moved.quantity = count;
+        moved.quantity = moved_count;
     }
     moved.container = to;
     moved.slot = to_slot;
@@ -1154,7 +1201,7 @@ Outcome Inventory::move_resource(svc::ItemContainer from, int from_slot, int32_t
     add.container = to;
     add.slot = to_slot;
     add.item = moved;
-    if (split) slots_[{static_cast<uint8_t>(from), from_slot}].quantity = before.quantity - count;
+    if (split) slots_[{static_cast<uint8_t>(from), from_slot}].quantity = before.quantity - moved_count;
     else slots_.erase({static_cast<uint8_t>(from), from_slot});
     slots_[{static_cast<uint8_t>(to), to_slot}] = moved;
     out.events = {std::move(remove), std::move(add)};
@@ -1189,7 +1236,7 @@ Outcome Inventory::move(svc::ItemContainer from, int from_slot, int32_t count, c
         if (!stacks_with(before, *target, info->rarity)) {
             return refuse("Backpack slot " + std::to_string(to_slot) + " holds another item (a move onto an item is a swap)");
         }
-        const int32_t max_stack = std::max(1, info->max_stack);
+        const int32_t max_stack = max_stack_for(to, *info);
         const int32_t room = max_stack > target->quantity ? max_stack - target->quantity : 0;
         if (count > room) {
             return refuse("the move names " + std::to_string(count) + " of a stack of " + std::to_string(before.quantity) + "; only " + std::to_string(room) + " fit onto the target");
@@ -1257,6 +1304,9 @@ Outcome Inventory::add_at(svc::ItemContainer container, int slot, svc::Inventory
     if (!info) return refuse("the item's record is not one this server knows");
     if (info->resource != is_resource(container)) {
         return refuse(info->resource ? "a material is not put in the item bag (materials go to a material bag)" : "only a material is put in a material bag");
+    }
+    if (item.quantity > max_stack_for(container, *info)) {
+        return refuse("a stack of " + std::to_string(item.quantity) + " does not fit " + container_name(container) + ", where a stack of this item holds " + std::to_string(max_stack_for(container, *info)));
     }
     if (!is_resource(container)) {
         if (slot < 0 || slot >= kBackpackSlots) return refuse("Backpack slot " + std::to_string(slot) + " does not exist");
@@ -1374,6 +1424,14 @@ Outcome Inventory::swap(svc::ItemContainer from, int from_slot, int32_t count, c
         const auto info_a = catalog->info(a->item_record_id);
         const auto info_b = catalog->info(b->item_record_id);
         if (!info_a || !info_b) return refuse("the item's record is not one this server knows");
+        // a swap moves whole stacks: one that is bigger than its new container holds (a bigger bag's stack going to a smaller one) would not fit there, so it is refused, as the move
+        // of such a stack is, in part, by the client's own rule
+        if (a->quantity > max_stack_for(to, *info_a)) {
+            return refuse("the stack of " + std::to_string(a->quantity) + " does not fit " + container_name(to) + ", where a stack of it holds " + std::to_string(max_stack_for(to, *info_a)));
+        }
+        if (b->quantity > max_stack_for(from, *info_b)) {
+            return refuse("the other stack of " + std::to_string(b->quantity) + " does not fit " + container_name(from) + ", where a stack of it holds " + std::to_string(max_stack_for(from, *info_b)));
+        }
         // the final places are judged together: the first stack's new place, then the second's against it and every other item (each stack checked on its own
         // with both ignored would let two rectangles of one grid land on one cell)
         if (from == to) {

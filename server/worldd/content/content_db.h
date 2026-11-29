@@ -233,6 +233,10 @@ struct ItemRecord : items::ItemRarityFacts {
     bool                 quest = false;
     /// ItemRecordBase.Tradeable from the content.db record table (defaults true when the table or row is absent).
     bool                 tradeable = true;
+    /// Bigger stacks in the gathering bags (contentc version 24): the record's bMaxStackSizeAffectedByStats (item.stack_stats), and, for such an item only, its GameplayTags as the file
+    /// holds them (item_tag: any case, the client compares gameplay tags as FNames, which have none).  A file without the column reads no item as one.
+    bool                 stack_stats = false;
+    std::vector<std::string> tags;
     /// Gathering stage 3, "the pick-up popup" (contentc version 16): the record's ItemName as the player reads it ("Coconut Wood"; item.display_name).  Empty where the record has
     /// no name and in a file older than version 16 (it opens all the same; the popup's text then uses the record's `name`).
     std::string          display_name;
@@ -254,6 +258,14 @@ struct ResourceBagRecord {
     bool                          custom = false; // bCustomDimension: the matrix applies
     /// The def's BagMatrixOverride by column (matrix[x][y]): -1 usable, -2 blocked; empty when the def has none.  It is stored even when `custom` is false (the Sanctus def's).
     std::vector<std::vector<int32_t>> matrix;
+};
+
+/// Bigger stacks in the gathering bags (contentc version 24): one stack-size stat of a bag item's stat block (bag_stack_mod), the FStorageMaxStackSizeModifier of the bag's container before
+/// the bag's quality picks its value.  `values` is the stat at each rarity (Common ... Artifact).
+struct BagStackMod {
+    std::string        tag;             // the gameplay tag of the items it applies to, as the file holds it ("Artisanship.Gathering.Mining")
+    uint8_t            action = 0;      // EMaxStackSizeAction: 0 Add, 1 Mult
+    items::RarityRange values;
 };
 
 // ---- plan D1: using an item, the level curves and the ranks a level grants (contentc version 5) ---------------------------------------
@@ -1578,6 +1590,11 @@ public:
     /// Gathering stage 3 (contentc version 14): the grid of a resource bag item.  nullopt with `error` empty for an item that is no resource bag; with `error` set when a query
     /// failed or the rows are not what contentc writes (a dimension below 1 or above the 255 cells a container holds, a cell outside the grid).
     std::optional<ResourceBagRecord> resource_bag(int64_t item_guid, std::string& error) const;
+
+    /// Bigger stacks in the gathering bags (contentc version 24): the stack-size stats of a bag item (bag_stack_mod rows, in the order of their stat), empty for an item that has none
+    /// and for a file without the table (older than version 24: no bag raises a stack then).  `error` is set, and the list empty, when a query failed or a row is not what contentc
+    /// writes (an action other than 0 or 1, a tag that is empty, a value that is no number).
+    std::vector<BagStackMod> bag_stack_mods(int64_t item_guid, std::string& error) const;
 
     /// Plan B3: the stat program. nullopt, with `error`, when the table has no row or the query failed.
     std::optional<StatProgramRow> stat_program(std::string& error) const;

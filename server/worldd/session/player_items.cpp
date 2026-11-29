@@ -350,6 +350,7 @@ void PlayerSession::update_resource_container(Connection& conn, const items::Bag
         bag.columns = grid.columns();
         bag.rows = grid.rows();
         bag.override_matrix = grid.override_matrix();
+        bag.stack_mods = inventory_.stack_mods(items::resource_container(change.index));   // the new bag's stack-size list goes with the new component
         if (world_) guid = world_->mint_guid();   // a container that opens is a new component with a guid of its own
     }
     spdlog::info("[session] {}: the resource bag in Equipment slot {} {}: container Resource{} {}", name(), items::equip::ResourceBag0 + change.index,

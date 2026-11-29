@@ -62,7 +62,8 @@ inline bool give_back(items::Inventory& inventory, items::Wallet& wallet, const 
         // a part of the stack was listed: the rest kept the stack's guid
         if (const svc::InventoryItem* rest = inventory.find_guid(job.taken.instance_guid)) {
             const std::optional<items::ItemInfo> info = catalog.info(rest->item_record_id);
-            if (info && rest->quantity + job.quantity <= std::max(1, info->max_stack)) {
+            // (the stack joins in the container it lies in: a resource container's bigger bag holds more of it than the record's own MaxStackSize)
+            if (info && rest->quantity + job.quantity <= inventory.max_stack_for(rest->container, *info)) {
                 svc::InventoryItem joined = *rest;
                 joined.quantity += job.quantity;
                 items::Inventory trial = inventory;   // the rest comes out and goes back with the units added, at its own slot: all or nothing

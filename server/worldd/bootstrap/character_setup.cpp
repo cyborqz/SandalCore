@@ -920,6 +920,7 @@ CharacterSetupResult build_player_setup(const svc::Character& ch, const content:
             bag.columns = grid.columns();
             bag.rows = grid.rows();
             bag.override_matrix = grid.override_matrix();
+            bag.stack_mods = inventory->stack_mods(items::resource_container(i));   // bigger stacks in the gathering bags: the client's list, in the first state of the component
         } else if (i != 0) {
             bag = ResourceBagSetup{};
         } else if (inventory->size() > 0) {

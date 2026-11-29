@@ -125,14 +125,31 @@ repl::Subobject make_component(const FIntrepidNetworkGUID& guid, const char* nam
     return s;
 }
 
+/// UResourceStorageComponent.StorageMaxStackSizeModifiers: one element for each modifier, in the schema's element commands: 1 Tag (an FGameplayTag, the tag's FName as the codec writes it),
+/// 2 Action (EMaxStackSizeAction) and 3 Value (a float).
+Value stack_mods_value(const std::vector<items::StackMod>& mods) {
+    repl::ArrayValue list;
+    list.elements.reserve(mods.size());
+    for (const items::StackMod& m : mods) {
+        repl::ElementState e;
+        e.values[1] = Value(repl::GameplayTag{repl::NameValue::plain(m.tag)});
+        e.values[2] = Value::u64(m.action);
+        e.values[3] = Value::f32(m.value);
+        list.elements.push_back(std::move(e));
+    }
+    return Value(std::move(list));
+}
+
 /// One dynamic UResourceStorageComponent of the pawn, for the resource container `index` (EItemLocation Resource0 to Resource2 = 11 to 13); the client spawns it from its class.
-/// False when the class has no schema.
-bool make_resource_component(const FIntrepidNetworkGUID& guid, size_t index, repl::Subobject& out) {
+/// Bigger stacks in the gathering bags: with the worn bag's stack-size modifiers (`mods`) in the component's first state, so the client has them before it lays the container out and
+/// before the payload that fills it.  False when the class has no schema or a value is refused.
+bool make_resource_component(const FIntrepidNetworkGUID& guid, size_t index, const std::vector<items::StackMod>& mods, repl::Subobject& out) {
     out = repl::Subobject{};
     out.guid = guid;
     out.dynamic_class = resource_storage_class_export();
     out.obj.schema = gen::find_class_schema("UResourceStorageComponent");
-    return out.obj.schema && out.obj.state.set(*out.obj.schema, "ItemLocationType", Value::u64(11 + index));
+    if (!out.obj.schema || !out.obj.state.set(*out.obj.schema, "ItemLocationType", Value::u64(11 + index))) return false;
+    return mods.empty() || out.obj.state.set(*out.obj.schema, "StorageMaxStackSizeModifiers", stack_mods_value(mods));
 }
 
 }  // namespace
@@ -481,7 +498,7 @@ void PlayerBootstrap::add_second_state_components() {
     for (size_t i = 0; i < s.resource_bags.size(); ++i) {
         if (!s.resource_bags[i].present) continue;
         repl::Subobject resource;   // not stably named: the client spawns it from its class
-        if (!make_resource_component(g.resource_storage[i], i, resource)) fail("no schema for UResourceStorageComponent");
+        if (!make_resource_component(g.resource_storage[i], i, s.resource_bags[i].stack_mods, resource)) fail("no schema for UResourceStorageComponent, or a stack-size modifier of it is refused");
         resources.push_back(std::move(resource));
     }
 
@@ -2023,9 +2040,12 @@ bool PlayerBootstrap::set_resource_container(int index, const ResourceBagSetup& 
         }
         if (!component(guid)) {
             repl::Subobject resource;
-            if (!make_resource_component(guid, i, resource)) return fail("no schema for UResourceStorageComponent");
+            if (!make_resource_component(guid, i, bag.stack_mods, resource)) return fail("no schema for UResourceStorageComponent, or a stack-size modifier of it is refused");
             pawn_.subobjects.push_back(std::move(resource));
         }
+    } else if (repl::Subobject* gone = component(setup_.guids.resource_storage[i]); gone && gone->obj.schema && gone->obj.state.get(*gone->obj.schema, "StorageMaxStackSizeModifiers")) {
+        // the bag is off: its container has no stack-size list any more (the component stays with the client, unlisted and empty)
+        if (!gone->obj.state.set(*gone->obj.schema, "StorageMaxStackSizeModifiers", Value(repl::ArrayValue{}))) return fail("StorageMaxStackSizeModifiers refused an empty list");
     }
     setup_.resource_bags[i] = bag.present ? bag : ResourceBagSetup{};
     repl::Subobject* owner = component(setup_.guids.owner_info);   // (after the push_back above: it may move the subobjects)

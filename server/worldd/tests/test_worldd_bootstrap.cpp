@@ -1749,6 +1749,96 @@ static void test_mail_twice() {
     CHECK(theirs.has_value() && mail_unread_in_update(other, *theirs, &count) && count == 7, "the second bootstrap sends its own count 7");
 }
 
+// ---- bigger stacks in the gathering bags: the worn bag's stack-size list on its container's component -----------------------------------
+
+/// The StorageMaxStackSizeModifiers a chain's block of `object` carries: nullopt when the chain has no block of it or the block holds no such list.
+static std::optional<ArrayValue> stack_list_in(const PlayerBootstrap& pb, const Send& send, const FIntrepidNetworkGUID& object, bool& seen) {
+    static const schema::ClassSchema* cls = gen::find_class_schema("UResourceStorageComponent");
+    const Decoded d = decode(pb, send);
+    std::optional<ArrayValue> out;
+    for (const Block& b : d.blocks) {
+        if (!(b.object == object)) continue;
+        seen = true;
+        if (const Value* v = cls ? value_of(b, *cls, "StorageMaxStackSizeModifiers") : nullptr) {
+            if (const ArrayValue* a = v->get_if<ArrayValue>()) out = *a;
+        }
+    }
+    return out;
+}
+
+static void test_bag_stack_modifiers() {
+    std::printf("bigger stacks: the worn bag's list is the first state of its container's component\n");
+    bs::PlayerSetup s = captured_setup();
+    s.resource_bags[0].stack_mods = {{"Artisanship.Gathering.Mining", 0, 45.0f}};
+    s.resource_bags[1] = bs::ResourceBagSetup{true, 6, 4, {}, {{"Artisanship.Gathering", 0, 999.0f}, {"Artisanship.Processing", 1, 2.5f}}};
+    PlayerBootstrap pb(s, bs::GameStateMode::Tier2);
+    CHECK(pb.ok(), "a setup whose bags have stack-size lists builds");
+    const auto seq = sequence_of(pb);
+    if (!seq) return;
+    const bs::SessionGuids& g = pb.setup().guids;
+    bool all = true;
+    std::optional<ArrayValue> list[3];
+    std::vector<size_t> chains[3];   // the chains that carry a block of each container's component, by index in the join sequence
+    size_t last_payload = 0, pawn_open = 0;
+    for (size_t i = 0; i < seq->size(); ++i) {
+        all = all && all_read(decode(pb, (*seq)[i]));
+        if (std::string((*seq)[i].what) == "ClientReceiveStoragePayload") last_payload = i;
+        if ((*seq)[i].role == Role::Pawn && (*seq)[i].opens_channel) pawn_open = i;
+        for (int c = 0; c < 3; ++c) {
+            bool seen = false;
+            if (auto got = stack_list_in(pb, (*seq)[i], g.resource_storage[c], seen)) list[c] = std::move(got);
+            if (seen) chains[c].push_back(i);
+        }
+    }
+    CHECK(all, "every block of every chain, the resource components' included, reads to its last bit");
+    const auto element = [&](const std::optional<ArrayValue>& l, size_t i) -> const ElementState* { return l && i < l->elements.size() ? &l->elements[i] : nullptr; };
+    const ElementState* mining = element(list[0], 0);
+    const auto tag_of = [](const ElementState* e) -> const GameplayTag* {
+        const auto it = e ? e->values.find(1) : std::map<uint16_t, Value>::const_iterator{};
+        return e && it != e->values.end() ? it->second.get_if<GameplayTag>() : nullptr;
+    };
+    const auto at = [](const ElementState* e, uint16_t handle) -> const Value* {
+        const auto it = e ? e->values.find(handle) : std::map<uint16_t, Value>::const_iterator{};
+        return e && it != e->values.end() ? &it->second : nullptr;
+    };
+    CHECK(list[0] && list[0]->elements.size() == 1 && tag_of(mining) && !tag_of(mining)->name.hardcoded && tag_of(mining)->name.text == "Artisanship.Gathering.Mining" &&
+              at(mining, 2) && *at(mining, 2) == Value::u64(0) && at(mining, 3) && *at(mining, 3) == Value::f32(45.0f),
+          "Resource0's component carries one modifier as decoded from the chain: the tag Artisanship.Gathering.Mining (an FGameplayTag's FName), action Add, value 45");
+    const ElementState* gathering = element(list[1], 0);
+    const ElementState* processing = element(list[1], 1);
+    CHECK(list[1] && list[1]->elements.size() == 2 && tag_of(gathering) && tag_of(gathering)->name.text == "Artisanship.Gathering" && at(gathering, 3) && *at(gathering, 3) == Value::f32(999.0f) &&
+              tag_of(processing) && tag_of(processing)->name.text == "Artisanship.Processing" && at(processing, 2) && *at(processing, 2) == Value::u64(1) && at(processing, 3) && *at(processing, 3) == Value::f32(2.5f),
+          "Resource1's component carries its two, in order, with their actions and values (a Mult 2.5 too)");
+    CHECK(chains[2].empty() && !list[2], "Resource2 has no bag: no component, no list");
+    CHECK(chains[0].size() == 1 && chains[0] == chains[1] && chains[0][0] > pawn_open && chains[0][0] > last_payload,
+          "each component, with its list, is in one chain of the join: the pawn's second state, in the retail login's order (after the pawn's open and the storage payloads, which carry no list)");
+    // a bag with no stack-size stat sends nothing: the captured setup's bits are what they were
+    PlayerBootstrap plain(captured_setup(), bs::GameStateMode::Tier2);
+    bool none = true;
+    const auto plain_seq = sequence_of(plain);
+    for (size_t i = 0; plain_seq && i < plain_seq->size(); ++i) {
+        bool seen = false;
+        none = none && !stack_list_in(plain, (*plain_seq)[i], plain.setup().guids.resource_storage[0], seen);
+    }
+    CHECK(plain_seq && none, "a bag with no such stat: the component carries no list (an empty list is the default and is not sent)");
+
+    // a bag worn during the session opens a component with its own list; a bag taken off leaves its component with an empty one
+    bs::ResourceBagSetup worn{true, 8, 5, {}, {{"Artisanship.Gathering.Lumberjacking", 0, 42.0f}}};
+    const FIntrepidNetworkGUID fresh = guid(10341700, g.player_state.ServerId, g.player_state.Randomizer);
+    CHECK(pb.set_resource_container(2, worn, fresh), "a bag worn into slot 25 after the join");
+    const auto opened = pb.resource_containers_update();
+    bool seen = false;
+    const auto opened_list = opened ? stack_list_in(pb, *opened, fresh, seen) : std::nullopt;
+    CHECK(opened && seen && opened_list && opened_list->elements.size() == 1 && tag_of(&opened_list->elements[0]) && tag_of(&opened_list->elements[0])->name.text == "Artisanship.Gathering.Lumberjacking" &&
+              at(&opened_list->elements[0], 3) && *at(&opened_list->elements[0], 3) == Value::f32(42.0f),
+          "the new component is sent in full with its list: Artisanship.Gathering.Lumberjacking +42");
+    CHECK(pb.set_resource_container(2, bs::ResourceBagSetup{}, FIntrepidNetworkGUID{}), "the bag taken off again");
+    const auto closed = pb.resource_containers_update();
+    seen = false;
+    const auto closed_list = closed ? stack_list_in(pb, *closed, fresh, seen) : std::nullopt;
+    CHECK(closed && seen && closed_list && closed_list->elements.empty(), "the component it leaves behind is sent an empty list: a container with no bag has none");
+}
+
 int main() {
     test_lingering_actor();
     test_player_controller();
@@ -1761,6 +1851,7 @@ int main() {
     test_sequence(bs::GameStateMode::Tier2, "Tier 2");
     test_sequence(bs::GameStateMode::Captured, "Captured");
     test_native_character();
+    test_bag_stack_modifiers();
     test_guids_and_parts();
     test_world_clock_measured();
     test_world_clock_cycle();

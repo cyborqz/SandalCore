@@ -45,7 +45,8 @@
 //  refuse a resource item as the resource containers refuse anything else [exe: UItemStorageComponent's item check, UItemMovementSubsystem::ValidateTargetContainers].  A
 //  container is a grid (resource_grid.h, from the bag's ResourceBagDef): an item takes inv_w x inv_h cells, its slot is the index of the top-left cell, a new stack goes to the
 //  first free rectangle (rows, then columns).  grant() is THE routing: a caller never picks a container.  A grant tops up the stacks of the same record and quality (up to the
-//  record's MaxStackSize, the bag's stat modifiers are not replicated) before it starts a new one, in the first container with room, in index order [R: the retail capture's
+//  most the container holds: the record's MaxStackSize, and in a resource container the worn bag's stack-size stat for an item that grows with it, max_stack_for) before it starts a
+//  new one, in the first container with room, in index order [R: the retail capture's
 //  Resource containers hold one stack of 15 Weeping Willow and one of 10 Halcyonite that harvests of 5 grew; the retail event of a top-up is not captured, the Remove and Add of
 //  the same instance that consume() sends is modelled].  The grids follow the bags worn: a bag worn during the session opens its container at once (Outcome::bags says which), a bag
 //  whose container holds nothing may be taken off (the container closes) or replaced (the container takes the new bag's grid), and a bag whose container holds items may be neither
@@ -56,6 +57,7 @@
 #include "content/content_db.h"
 #include "items/rarity.h"
 #include "items/resource_grid.h"
+#include "items/stack_rules.h"
 #include "protocol/repl/storage_rpc.h"
 #include "protocol/repl/value.h"
 #include "svc/services.h"
@@ -147,6 +149,12 @@ struct ItemInfo {
     int                  inv_w = 1;
     int                  inv_h = 1;
     int                  max_stack = 1;
+    /// Bigger stacks in the gathering bags: the record's bMaxStackSizeAffectedByStats (the stack of a resource container grows with its bag) and, for such an item, its gameplay
+    /// tags as the data holds them (rules in items/stack_rules.h).
+    bool                     stack_stats = false;
+    std::vector<std::string> tags;
+    /// The stack-size stats of an item that is a resource bag (bag_stack_mod), by rarity: Inventory resolves them at the quality of the bag it is worn as.
+    std::vector<content::BagStackMod> bag_mods;
     /// The record's quality curve and its RarityMin..RarityMax (items/rarity.h): two stacks of the record are one colour when their qualities are the same rarity.
     ItemRarityFacts      rarity;
     /// The grid a resource bag gives its container, set for the items that are resource bags.
@@ -239,6 +247,13 @@ public:
     /// The grid of a resource container (Resource0 to Resource2; an empty grid for any other storage and for a container whose bag is not worn; a bag worn or taken off during the session
     /// changes it at once).
     const ResourceGrid& grid(svc::ItemContainer container) const;
+    /// Bigger stacks in the gathering bags: the most one stack of `info`'s item holds in `container`.  The record's MaxStackSize in every container but the three resource ones; in a
+    /// resource container, for an item that grows with its bag (info.stack_stats), the record's plus the stack-size stats of the bag worn for it, at that bag's quality, by the
+    /// client's own rule (items/stack_rules.h).  A stack above the most is never made here: every top-up, new stack, move, merge and fill asks the container it lands in.
+    int32_t max_stack_for(svc::ItemContainer container, const ItemInfo& info) const;
+    /// The stack-size modifiers of the bag worn for a resource container, at the bag's quality: what the client is sent (one entry for each bag_stack_mod row of the bag).  Empty for any
+    /// other storage, for a container with no bag and for a bag with no such stat.
+    const std::vector<StackMod>& stack_mods(svc::ItemContainer container) const;
     /// The slot of the first free `w` x `h` rectangle of a resource container, -1 when there is none (or the storage is no resource container).
     int place(svc::ItemContainer container, int w, int h, const ItemCatalog& catalog) const;
 
@@ -262,8 +277,10 @@ public:
 
     /// ServerRequestStorageEvent, Move: `count` items of the instance `guid` from `from_slot` to `to_slot`, both in the Backpack; or, with a `catalog`, both in resource containers
     /// (the same one or two), where `to_slot` is the top-left cell of the destination's rectangle.  The whole stack moves to an empty place, or `count` below it splits off a new stack
-    /// there (a new instance guid, the source's quality); a stack lands on a stack it joins (the same record, colour, durability, lock and persisted state) and the target keeps its
-    /// own guid and quality, the rest staying in the source; a Move onto any other stack is refused (the client's Swap is the swap).  A split names an empty slot.  The Backpack and a
+    /// there (a new instance guid, the source's quality); to a container whose most for the item is smaller than `count` only what fits moves and the rest stays in the source (a stack of 65 from a
+    /// bigger bag into a container that holds 20 moves 20 and leaves 45: the client's own CanMoveItemToContainer rule); a stack lands on a stack it joins (the same record, colour, durability, lock and persisted state) and the target keeps its
+    /// own guid and quality, the rest staying in the source (no more than the target's container holds: a move that names more than fits is refused); a Move onto any other stack is
+    /// refused (the client's Swap is the swap).  A split names an empty slot.  The Backpack and a
     /// resource container never exchange items.
     Outcome move(svc::ItemContainer from, int from_slot, int32_t count, const std::string& guid, svc::ItemContainer to, int to_slot, const ItemCatalog* catalog = nullptr);
     /// Storage clerks, step 0: puts `item` (an instance that left the warehouse) in `container` slot `slot`: the item bag takes an item that is not a material into an empty slot, a material bag
@@ -279,7 +296,7 @@ public:
     /// item already, an instance the inventory holds already or an unknown record.
     Outcome grant_equipment(svc::InventoryItem item, int slot, const ItemCatalog& catalog);
     /// ServerRequestStorageEvent, Swap: the two whole stacks change places; `to_guid` and `to_count` are what the client says is in the target slot.  Inside the Backpack, or inside
-    /// the resource containers (with a `catalog`: each stack must fit the other's rectangle); a material and an item of the Backpack never swap.
+    /// the resource containers (with a `catalog`: each stack must fit the other's rectangle, and be no bigger than the most its new container holds); a material and an item of the Backpack never swap.
     Outcome swap(svc::ItemContainer from, int from_slot, int32_t count, const std::string& guid, svc::ItemContainer to, int to_slot,
                  const std::string& to_guid, int32_t to_count, const ItemCatalog* catalog = nullptr);
 
@@ -360,11 +377,14 @@ private:
     Outcome move_resource(svc::ItemContainer from, int from_slot, int32_t count, const std::string& guid, svc::ItemContainer to, int to_slot, const ItemCatalog& catalog);
     Outcome equip(int bag_slot, const ItemCatalog& catalog, uint32_t requested);
     Outcome unequip(int equip_slot);
+    /// The stack-size modifiers a bag item worn at its quality gives its container (the rows of `info.bag_mods`, each at the bag's rarity).
+    static std::vector<StackMod> resolve_mods(const svc::InventoryItem& bag, const ItemInfo& info);
     /// Whether a worn item covers `slot` (it is in it, or a two-hander of the Equipment lists it).
     bool covered(int slot, const ItemCatalog& catalog) const;
 
     std::map<Key, svc::InventoryItem> slots_;   // (container, slot) -> the item
     std::array<ResourceGrid, kResourceContainers> grids_;   // the grids of the resource bags worn (built with the inventory, changed by wearing and taking off a bag)
+    std::array<std::vector<StackMod>, kResourceContainers> mods_;   // the stack-size modifiers of the same bags, at the quality each bag was worn with (they change with the grids)
 };
 
 // ---- the visible gear ----------------------------------------------------------------------------------------------------

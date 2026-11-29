@@ -294,6 +294,16 @@ struct Mirror {
     std::vector<repl::GuidValue> reward_window_items;     // ... and the ActivatedItemGuid of each
     std::vector<emit::FIntrepidNetworkGUID> payload_targets;   // the container each ClientReceiveStoragePayload names, in order
     std::vector<repl::StoragePayload> payload_data;            // each ClientReceiveStoragePayload as it was sent, in order
+    // bigger stacks in the gathering bags: the chain (the index in Harness::got) each of those payloads came in, and each block of a resource container's component the pawn's chains carried:
+    // its chain, its container (0 to 2) and the StorageMaxStackSizeModifiers it held (none: the block did not carry the list)
+    std::vector<size_t> payload_chains;
+    struct ResourceBlock {
+        size_t                         chain = 0;
+        int                            index = 0;
+        std::optional<repl::ArrayValue> list;
+    };
+    std::vector<ResourceBlock> resource_blocks;
+    size_t current_chain = 0;
     size_t payloads = 0, stat_blocks = 0, unreadable = 0;
     // plan B3: the client's StatsComponent arrays, by field name and ReplicationID, and each update that changed them
     const schema::ClassSchema* stats_class = nullptr;
@@ -342,6 +352,7 @@ struct Mirror {
 
     void absorb(const fake::Delivered& d, uint32_t pc_ch, uint32_t pawn_ch, uint32_t channel) {
         const size_t chain = absorbed++;
+        current_chain = chain;
         if (d.open || d.close) return;   // an open chain is SerializeNewActor and the first state: no storages, no gear
         if (d.content.bit_pos() == 8) return;   // a test's one-byte filler bunch (clog_channel): nothing of the server's is that short
         const auto views = repl::read_content_blocks(d.content.data(), d.content.bit_pos(), 0);
@@ -463,8 +474,30 @@ struct Mirror {
                     if (held_updates.size() > before) held_chains.push_back(chain);
                 }
                 if (v.header.object == guids.appearance && appearance_class) appearance_block(d, v);
+                for (int i = 0; i < 3; ++i) {
+                    if (v.header.has_rep_layout && v.header.object == guids.resource_storage[static_cast<size_t>(i)]) resource_block(d, v, i, chain);
+                }
             }
         }
+    }
+
+    /// One block of a resource container's component (UResourceStorageComponent): the list of stack-size modifiers it carried, if it carried it.
+    void resource_block(const fake::Delivered& d, const repl::BlockView& v, int index, size_t chain) {
+        const schema::ClassSchema& cls = class_named("UResourceStorageComponent");
+        size_t p = v.payload_pos;
+        const size_t end = v.payload_pos + v.payload_bits;
+        const auto rep = repl::read_rep_block(cls, d.content.data(), end, p);
+        if (!rep) {
+            ++unreadable;
+            return;
+        }
+        ResourceBlock b;
+        b.chain = chain;
+        b.index = index;
+        if (const repl::Value* list = rep->get(cls, "StorageMaxStackSizeModifiers")) {
+            if (const auto* array = list->get_if<repl::ArrayValue>()) b.list = *array;
+        }
+        resource_blocks.push_back(std::move(b));
     }
 
     void absorb_payload(const std::optional<repl::StoragePayload>& payload) {
@@ -475,6 +508,7 @@ struct Mirror {
         ++payloads;
         payload_targets.push_back(payload->target);
         payload_data.push_back(*payload);
+        payload_chains.push_back(current_chain);
         const int s = storage_of(guids, payload->target);
         if (s < 0) return;   // a resource storage
         for (auto it = storage.begin(); it != storage.end();) it = it->first.first == s ? storage.erase(it) : std::next(it);
@@ -4715,6 +4749,168 @@ static void test_resource_no_room_at_login() {
     CHECK(inv.size() == bard_items().size() + 7, "every item is still there");
 }
 
+// ---- bigger stacks in the gathering bags: a session over the real content.db -----------------------------------------------------------
+
+namespace bag_stacks {
+inline constexpr int64_t kCoal = 109162169652923ll;   // Resource_Raw_Stone_Coal: stacks to 20 and holds Artisanship.Gathering.Mining
+}
+
+/// The Bard's kit with the real Apprentice Mining Bag in slot 23 (Resource0: Mining +45 at Common) and the Sanctus bag in slot 24 (Resource1), and what a test adds.
+static std::vector<svc::InventoryItem> mining_bag_kit(std::initializer_list<svc::InventoryItem> more) {
+    std::vector<svc::InventoryItem> out;
+    for (const svc::InventoryItem& it : bard_items()) out.push_back(it.container == Worn && it.slot == 23 ? make_item(Worn, 23, fr::kBagMining, 123) : it);
+    out.push_back(make_item(Worn, 24, fi::kBag, 124));
+    for (const svc::InventoryItem& m : more) out.push_back(m);
+    return out;
+}
+
+static void test_bag_stacks_session() {
+    std::printf("bigger stacks: a session over the real content.db\n");
+    const char* path = professions_db_path();
+    if (!path) {
+        std::printf("  [skip] no content.db (AOC_CONTENT_DB, or dist/content/content.db of the working tree)\n");
+        return;
+    }
+    using bag_stacks::kCoal;
+    // a stack of coal as the game makes it: a resource has no durability (a grant tops up only a stack whose durability is the same)
+    const auto coal_in = [](int slot, uint32_t n, int32_t quantity) {
+        svc::InventoryItem it = make_item(R0, slot, kCoal, n, quantity);
+        it.durability = 0;
+        return it;
+    };
+    // the login: a saved stack of 65 coal under the Apprentice Mining Bag loads whole, and the client has the container's list with its component
+    Harness h(record_with(mining_bag_kit({coal_in(0, 300, 65)})), true, true, path);
+    const bs::SessionGuids& g = h.s->bootstrap().setup().guids;
+    const items::ContentItemCatalog catalog(*h.fx.content);
+    const auto coal = catalog.info(kCoal);
+    CHECK(h.s->inventory().at(R0, 0) && h.s->inventory().at(R0, 0)->quantity == 65 && coal && coal->max_stack == 20 && h.s->inventory().max_stack_for(R0, *coal) == 65 &&
+              h.s->inventory().max_stack_for(ItemContainer::Resource1, *coal) == 20,
+          "a saved 65 coal loads whole into Resource0 under the Apprentice Mining Bag: the container holds 65, the Sanctus bag's 20");
+    const auto client_has = h.mirror.storage.find({3, 0});
+    CHECK(h.mirror.unreadable == 0 && mirror_matches(h) && client_has != h.mirror.storage.end() && client_has->second.quantity == 65, "the client was told the stack of 65 and agrees with every stack of every container");
+    const repl::Subobject* comp = h.s->bootstrap().pawn().find(g.resource_storage[0]);
+    const repl::Value* list = comp && comp->obj.schema ? comp->obj.state.get(*comp->obj.schema, "StorageMaxStackSizeModifiers") : nullptr;
+    const auto* array = list ? list->get_if<repl::ArrayValue>() : nullptr;
+    const auto tag = array && array->elements.size() == 1 && array->elements[0].values.count(1) ? array->elements[0].values.at(1).get_if<repl::GameplayTag>() : nullptr;
+    CHECK(tag && tag->name.text == "Artisanship.Gathering.Mining" && array->elements[0].values.at(2) == repl::Value::u64(0) && array->elements[0].values.at(3) == repl::Value::f32(45.0f),
+          "Resource0's component has the list the client reads: Artisanship.Gathering.Mining, Add, 45");
+    const repl::Subobject* sanctus_comp = h.s->bootstrap().pawn().find(g.resource_storage[1]);
+    CHECK(sanctus_comp && sanctus_comp->obj.schema && !sanctus_comp->obj.state.get(*sanctus_comp->obj.schema, "StorageMaxStackSizeModifiers"), "Resource1 (the Sanctus bag) has no list");
+
+    // the first snapshot as the client reads it: in the join, the one chain that carries Resource0's component carries its list, as the component's first state (the list is not sent later); the
+    // Sanctus bag's component carries none.  The container's payload, which names the component by its guid, comes in the join before the component's chain, in the retail login's order: the client
+    // has the component, with its list in it, from the moment it has the component at all
+    size_t r0_blocks = 0, r0_listed = 0, r1_blocks = 0, r1_listed = 0, r0_chain = 0, r0_payload_chain = 0;
+    const repl::ArrayValue* r0_wire_list = nullptr;
+    for (const Mirror::ResourceBlock& b : h.mirror.resource_blocks) {
+        if (b.index == 0) {
+            ++r0_blocks;
+            r0_chain = b.chain;
+            if (b.list && !b.list->elements.empty()) {
+                ++r0_listed;
+                r0_wire_list = &*b.list;
+            }
+        }
+        if (b.index == 1) {
+            ++r1_blocks;
+            r1_listed += b.list && !b.list->elements.empty() ? 1 : 0;
+        }
+    }
+    bool r0_payload_seen = false;
+    for (size_t i = 0; i < h.mirror.payload_targets.size() && i < h.mirror.payload_chains.size(); ++i) {
+        if (h.mirror.payload_targets[i] == g.resource_storage[0]) {
+            r0_payload_seen = true;
+            r0_payload_chain = h.mirror.payload_chains[i];
+        }
+    }
+    const auto wire_tag = r0_wire_list && r0_wire_list->elements.size() == 1 && r0_wire_list->elements[0].values.count(1) ? r0_wire_list->elements[0].values.at(1).get_if<repl::GameplayTag>() : nullptr;
+    CHECK(h.mirror.unreadable == 0 && r0_blocks == 1 && r0_listed == 1 && wire_tag && wire_tag->name.text == "Artisanship.Gathering.Mining" && r0_wire_list->elements[0].values.at(2) == repl::Value::u64(0) &&
+              r0_wire_list->elements[0].values.at(3) == repl::Value::f32(45.0f),
+          "the client's Resource0 component, read from the join's own chains, carries the list in its first state, in the one chain that has it: Artisanship.Gathering.Mining, Add, 45");
+    CHECK(r1_blocks == 1 && r1_listed == 0, "...and the Sanctus bag's component, in a chain of its own, carries none");
+    CHECK(r0_payload_seen && r0_payload_chain < r0_chain, "...in the join's order: the container's payload, then the component with its list (the payload names the component by its guid)");
+
+    // the bag cannot leave while its container holds the stack of 65 (a stack above the item's own most): the take-off and the replacement are refused, nothing changes, the client agrees
+    {
+        std::vector<svc::InventoryItem> kit = mining_bag_kit({coal_in(0, 300, 65), make_item(Worn, 25, fr::kBagLumber, 125), make_item(Bag, 50, fi::kBag, 130)});
+        Harness hold(record_with(kit), true, true, path);
+        const bs::SessionGuids& hg = hold.s->bootstrap().setup().guids;
+        const items::Inventory before = hold.s->inventory();
+        CHECK(before.at(R0, 0) && before.at(R0, 0)->quantity == 65 && before.stack_mods(R0).size() == 1 && mirror_matches(hold), "a character with 65 coal in the Mining container, three bags worn and a bag in the Backpack");
+        const auto asked_and_refused = [&](const BunchWriter& bunch, uint32_t channel, const char* what) {
+            hold.step(milliseconds(150));
+            const size_t refused = hold.s->item_requests_refused(), applied = hold.s->item_requests_applied(), events = hold.mirror.events.size();
+            hold.request(bunch, channel);
+            const bool ok = bunch.bit_pos() > 0 && hold.s->item_requests_refused() == refused + 1 && hold.s->item_requests_applied() == applied && hold.mirror.events.size() == events &&
+                            hold.s->inventory() == before && hold.s->inventory().at(R0, 0) && hold.s->inventory().at(R0, 0)->quantity == 65 && mirror_matches(hold);
+            if (!ok) std::printf("    not refused cleanly: %s\n", what);
+            return ok;
+        };
+        CHECK(asked_and_refused(item_used(4, 23, guid_n(123)), hold.pawn_ch, "the take-off"), "the Mining bag taken off while its container holds 65 coal: refused, nothing changes");
+        CHECK(asked_and_refused(item_used(3, 50, guid_n(130)), hold.pawn_ch, "the replacement"), "the Sanctus bag worn over it (all three bag slots are taken, the first is the one it would replace): refused, nothing changes");
+        // and a resource stack never goes to the Backpack, whatever its count
+        MoveSpec to_bag;
+        to_bag.from_object = hg.resource_storage[0];
+        to_bag.to_object = hg.backpack;
+        to_bag.from_slot = 0;
+        to_bag.from_count = 65;
+        to_bag.to_slot = 30;
+        to_bag.source_guid = to_bag.event_guid = guid_n(300);
+        CHECK(asked_and_refused(storage_move(to_bag), hold.pc_ch, "to the Backpack"), "a drag of the 65 to the Backpack is refused, nothing changes");
+        to_bag.from_count = 20;
+        CHECK(asked_and_refused(storage_move(to_bag), hold.pc_ch, "20 to the Backpack"), "...and a drag of 20 of them too");
+    }
+    // a gather grant of 45 coal on a stack of 20: one stack of 65, then a new stack for the 66th
+    Harness gift(record_with(mining_bag_kit({coal_in(0, 300, 20)})), true, true, path);
+    const PlayerSession::GmItemResult got = gift.s->gm_give_item(gift.conn, kCoal, 45, gift.t, "the test");
+    advance(gift, 200);
+    CHECK(got.ok && gift.s->inventory().at(R0, 0) && gift.s->inventory().at(R0, 0)->quantity == 65 && gift.s->inventory().count(R0) == 1 && gift.s->inventory().count_of(kCoal) == 65 && mirror_matches(gift),
+          "45 coal on a stack of 20: one stack of 65 in Resource0, and the client agrees");
+    const PlayerSession::GmItemResult next = gift.s->gm_give_item(gift.conn, kCoal, 1, gift.t, "the test");
+    advance(gift, 200);
+    CHECK(next.ok && gift.s->inventory().at(R0, 0)->quantity == 65 && gift.s->inventory().at(R0, 1) && gift.s->inventory().at(R0, 1)->quantity == 1 && gift.s->inventory().count_of(kCoal) == 66 && mirror_matches(gift),
+          "the 66th is a new stack of 1 beside it; 66 held in all, and the client agrees");
+
+    // a move of the 65 to the Sanctus container: 20 move and 45 stay
+    Harness drag(record_with(mining_bag_kit({coal_in(0, 300, 65)})), true, true, path);
+    MoveSpec m;
+    m.from_object = drag.s->bootstrap().setup().guids.resource_storage[0];
+    m.to_object = drag.s->bootstrap().setup().guids.resource_storage[1];
+    m.from_slot = 0;
+    m.from_count = 65;
+    m.to_slot = 3;
+    m.source_guid = m.event_guid = guid_n(300);
+    const size_t events = drag.mirror.events.size(), refused = drag.s->item_requests_refused();
+    const int64_t total_before = drag.s->inventory().count_of(kCoal);
+    drag.request(storage_move(m), drag.pc_ch);
+    CHECK(drag.s->item_requests_refused() == refused && drag.s->inventory().at(R0, 0) && drag.s->inventory().at(R0, 0)->quantity == 45 && drag.s->inventory().at(ItemContainer::Resource1, 3) &&
+              drag.s->inventory().at(ItemContainer::Resource1, 3)->quantity == 20 && total_before == 65 && drag.s->inventory().count_of(kCoal) == total_before && drag.mirror.events.size() == events + 2 && mirror_matches(drag),
+          "65 dragged to Resource1 (holds 20): 20 move and 45 stay, two events, nothing refused, 65 held in all, and the client agrees");
+
+    // the relog: the end of each session hands the inventory over, and a new session from it plays the same stacks and sends the same list
+    gift.s->finish("end");
+    drag.s->finish("end");
+    if (gift.sink.inventories.empty() || drag.sink.inventories.empty()) {
+        CHECK(false, "the sessions handed their inventories over");
+        return;
+    }
+    svc::Character after_grant = cyb_record();
+    after_grant.items = gift.sink.inventories.back().items;
+    Harness relog_grant(after_grant, true, true, path);
+    CHECK(relog_grant.s->inventory().at(R0, 0) && relog_grant.s->inventory().at(R0, 0)->quantity == 65 && relog_grant.s->inventory().at(R0, 1) && relog_grant.s->inventory().at(R0, 1)->quantity == 1 &&
+              relog_grant.s->inventory().count_of(kCoal) == 66 && mirror_matches(relog_grant),
+          "a relog after the grants: the stack of 65 and the stack of 1 load whole, and the client is told them");
+    svc::Character after_move = cyb_record();
+    after_move.items = drag.sink.inventories.back().items;
+    Harness relog_move(after_move, true, true, path);
+    CHECK(relog_move.s->inventory().at(R0, 0) && relog_move.s->inventory().at(R0, 0)->quantity == 45 && relog_move.s->inventory().at(ItemContainer::Resource1, 3) &&
+              relog_move.s->inventory().at(ItemContainer::Resource1, 3)->quantity == 20 && relog_move.s->inventory().count_of(kCoal) == 65 && mirror_matches(relog_move),
+          "a relog after the move: 45 in Resource0 and 20 in Resource1, whole");
+    const repl::Subobject* again_comp = relog_grant.s->bootstrap().pawn().find(relog_grant.s->bootstrap().setup().guids.resource_storage[0]);
+    const repl::Value* again_list = again_comp && again_comp->obj.schema ? again_comp->obj.state.get(*again_comp->obj.schema, "StorageMaxStackSizeModifiers") : nullptr;
+    CHECK(again_list && *again_list == *list, "...and the new session's Resource0 component has the same list");
+}
+
 // ============================================================================================================================
 //  Consumables: a scroll and an elixir are used through their ability (the real content.db)
 // ============================================================================================================================
@@ -5031,6 +5227,7 @@ int main() {
     test_resource_requests();
     test_resource_repair();
     test_resource_no_room_at_login();
+    test_bag_stacks_session();
     test_real_content_db();
     test_ws_session_novice();
     test_ws_session_tool_slot();

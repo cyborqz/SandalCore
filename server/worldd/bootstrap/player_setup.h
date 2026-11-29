@@ -20,6 +20,7 @@
 // ============================================================================
 #pragma once
 
+#include "items/stack_rules.h"
 #include "protocol/emit/intrepid_netguid.h"
 #include "protocol/repl/node_rpc.h"
 #include "protocol/repl/value.h"
@@ -122,6 +123,9 @@ struct ResourceBagSetup {
     int                           columns = 0;
     int                           rows = 0;
     std::vector<std::vector<int>> override_matrix;   // by column; -1 usable, -2 blocked; empty: none
+    /// Bigger stacks in the gathering bags: the component's StorageMaxStackSizeModifiers, one entry for each bag_stack_mod row of the worn bag at its quality (what the client's
+    /// GetMaxStackSize adds to an item's own most).  Empty for a bag with no such stat and for a container with no bag: nothing is sent then.
+    std::vector<items::StackMod>  stack_mods;
 };
 
 /// One item of a storage: the instance as the wire carries it, and its slot.

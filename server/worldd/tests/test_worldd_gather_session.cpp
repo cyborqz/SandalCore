@@ -1412,6 +1412,90 @@ static void test_stealth_breaks_on_gather_start() {
     CHECK(p.s->harvests_started() == 1 && !p.s->bootstrap().stealthed(), "accepted gather start breaks stealth");
 }
 
+// ---- bigger stacks in the gathering bags: a harvest into a stack above the item's own most --------------------------------------------------
+
+/// The client's Resource0 after the events it was sent since chain `from`, the stacks it held before given: an Add of the instance a slot holds is a top-up, any other Add replaces the slot,
+/// and a Remove that names fewer than the stack takes that many (anything else empties the slot).  By slot: the instance and the quantity.
+static std::map<int, std::pair<std::string, int32_t>> client_resource0(const Player& p, size_t from, std::map<int, std::pair<std::string, int32_t>> held) {
+    for (const repl::RpcCall& c : pc_calls_since(p, from)) {
+        if (!c.rpc || std::string(c.rpc->name) != "ClientReceiveStorageEvent") continue;
+        const auto ev = repl::parse_storage_event(c);
+        if (!ev || ev->targets.size() != 1 || ev->targets[0].slots.size() != 1 || !(ev->targets[0].object == p.s->bootstrap().setup().guids.resource_storage[0])) continue;
+        const int slot = ev->targets[0].slots[0].slot;
+        const int32_t count = ev->targets[0].slots[0].count;
+        if (ev->type == static_cast<uint8_t>(repl::StorageEventType::Add)) {
+            const auto it = held.find(slot);
+            if (it != held.end() && it->second.first == items::guid_hex(ev->item.guid)) it->second.second += static_cast<int32_t>(ev->item.quantity);
+            else held[slot] = {items::guid_hex(ev->item.guid), static_cast<int32_t>(ev->item.quantity)};
+        } else {
+            const auto it = held.find(slot);
+            if (it != held.end() && count > 0 && count < it->second.second) it->second.second -= count;
+            else held.erase(slot);
+        }
+    }
+    return held;
+}
+
+static void test_a_harvest_into_a_stack_above_its_own_most() {
+    std::printf("bigger stacks: a harvest onto a stack above the item's own most, in the Herbalism bag that holds it, and a relog\n");
+    constexpr int64_t kBagHerbalismT2 = 6064632219209105414ll;   // Bag_Resource_T2_Herbalism_0: +43 on Artisanship.Gathering.Herbalism at Common
+    Rig rig;
+    if (!rig.open(g_path)) return;
+    const items::ContentItemCatalog catalog(*rig.db);
+    std::string error;
+    auto probe = items::Inventory::from_items({make_item(Worn, 23, kBagHerbalismT2, 1)}, error, &catalog);
+    const auto daffodil = catalog.info(id::kDaffodilItem);
+    CHECK(probe && daffodil && daffodil->max_stack == 20 && daffodil->stack_stats && probe->max_stack_for(R0, *daffodil) == 63, "the T2 Herbalism bag at Common holds 63 of a 20-stack daffodil in its container (20 + 43)");
+    const int slot = probe ? probe->place(R0, 1, 2, catalog) : -1;
+    if (!probe || !daffodil || slot < 0) return;
+    const uint64_t node = rig.add_node(id::kDaffodil, 200, 0, 1);
+    svc::Character rec = record_of("bbec5c86eb101fe5f38c87f0fa22e7d0", "cyb");
+    for (svc::InventoryItem& it : rec.items) {
+        if (it.container == Worn && it.slot == 23) it.item_record_id = kBagHerbalismT2;
+    }
+    rec.items.push_back(make_item(R0, slot, id::kDaffodilItem, 400, 62, 0.0f));
+    Player& p = rig.add_player(std::move(rec));
+    play(p);
+    CHECK(p.s->inventory().at(R0, slot) && p.s->inventory().at(R0, slot)->quantity == 62 && p.s->inventory().count_of(id::kDaffodilItem) == 62, "the character loads with a stack of 62 daffodils in Resource0 (above the 20 of the record)");
+    const std::map<int, std::pair<std::string, int32_t>> at_login = {{slot, {guid_n(400), 62}}};
+    const size_t from = p.got.size();
+    p.send_now(interact(rig.component_of(node)), p.pawn_ch);
+    run_until(rig, [&] { return p.s->harvests_completed() == 1; }, seconds(20));
+    rig.run(milliseconds(400));
+    const items::Inventory& inv = p.s->inventory();
+    int32_t second = 0;
+    int second_slot = -1;
+    for (const svc::InventoryItem& it : inv.items()) {
+        if (it.container == R0 && it.item_record_id == id::kDaffodilItem && it.slot != slot) {
+            second = it.quantity;
+            second_slot = it.slot;
+        }
+    }
+    CHECK(p.s->harvests_completed() == 1 && inv.at(R0, slot) && inv.at(R0, slot)->quantity == 63 && inv.at(R0, slot)->instance_guid == guid_n(400) && inv.count(R0) == 2 && second == 2 &&
+              inv.count_of(id::kDaffodilItem) == 65 && inv.count(Bag) == 0,
+          "the harvest of 3 on the 62: the stack tops up to 63 (what its container holds) and the other 2 are a stack of their own; 65 held in all, the Backpack untouched");
+    const auto client = client_resource0(p, from, at_login);
+    CHECK(client.size() == 2 && client.count(slot) && client.at(slot).second == 63 && client.at(slot).first == guid_n(400) && client.count(second_slot) && client.at(second_slot).second == 2,
+          "the client, applying the harvest's storage events by its own rule, holds the same: 63 in the old slot and 2 in the new one");
+    CHECK(!rig.sink.inventories.empty(), "the harvest handed the inventory to the saver");
+    if (rig.sink.inventories.empty()) return;
+    svc::Character again = record_of("bbec5c86eb101fe5f38c87f0fa22e7d1", "cyb2");
+    again.items = rig.sink.inventories.back().second;
+    Player& q = rig.add_player(std::move(again));
+    play(q);
+    const items::Inventory& back = q.s->inventory();
+    CHECK(back.at(R0, slot) && back.at(R0, slot)->quantity == 63 && back.at(R0, second_slot) && back.at(R0, second_slot)->quantity == 2 && back.count_of(id::kDaffodilItem) == 65,
+          "a relog: the stack of 63 and the stack of 2 load whole (no split, no clamp, nothing lost)");
+    std::map<int, std::pair<std::string, int32_t>> joined;
+    for (const repl::RpcCall& c : pc_calls_since(q, 0)) {
+        if (!c.rpc || std::string(c.rpc->name) != "ClientReceiveStorageEvent") continue;
+        const auto ev = repl::parse_storage_event(c);
+        if (ev && ev->targets.size() == 1 && ev->targets[0].object == q.s->bootstrap().setup().guids.resource_storage[0] && ev->type == static_cast<uint8_t>(repl::StorageEventType::Add)) {
+            joined[ev->targets[0].slots[0].slot] = {items::guid_hex(ev->item.guid), static_cast<int32_t>(ev->item.quantity)};
+        }
+    }
+    CHECK(joined.size() == 2 && joined.count(slot) && joined.at(slot).second == 63 && joined.count(second_slot) && joined.at(second_slot).second == 2, "...and the join told the client both stacks whole (63 and 2)");
+}
 #include "gather_session_registered.inc"
 
 int main() {
@@ -1443,6 +1527,7 @@ int main() {
     test_pile_on_the_real_ground();
     test_backpack_full_blocks_nothing();
     test_relog_keeps_the_resource_bag();
+    test_a_harvest_into_a_stack_above_its_own_most();
     test_levels();
     test_stealth_breaks_on_gather_start();
     g_fail += aoc_tests::run();
