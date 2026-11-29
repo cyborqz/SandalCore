@@ -467,7 +467,7 @@ int64_t PlayerSession::contribute_carried(Connection& conn, int64_t node, int64_
             plan->set_reputation = true;
             plan->reputation = svc::NodeReputation{node, rep.reputation, rep.last_decay_ms};
         }
-        give_wallet_currency(items::kNodeCurrency, node_currency);
+        node_currency = give_wallet_currency(items::kNodeCurrency, node_currency);   // (what fits below the cap: the callout shows that)
         plan->xp = xp;   // (the level and the total go in the same call; the session takes them when the store has them)
     }
     const auto result = std::make_shared<nb::CostList>();
@@ -514,19 +514,29 @@ int64_t PlayerSession::contribute_carried(Connection& conn, int64_t node, int64_
     return job == NodeJob::Blocked ? 1 : units;
 }
 
-void PlayerSession::give_wallet_currency(int64_t currency, int64_t amount) {
+int64_t PlayerSession::give_wallet_currency(int64_t currency, int64_t amount) {
+    // the node currency never passes its tier's largest quantity: the character service takes no purse above it and refuses every later save of the bags of one.  What does not fit is
+    // not added (the rest of the action is done as it was: a crate is still given, its reputation and experience still paid)
+    int64_t added = amount;
+    if (currency == items::kNodeCurrency) added = std::min(amount, wallet_.node_currency_room());
+    if (added < amount) {
+        spdlog::info("[nodes] {}: {} of {} node currency is not added: the purse holds {} and takes at most {}", name(), amount - added, amount, wallet_.balance(currency),
+                     items::kNodeCurrencyCap);
+    }
+    if (added <= 0) return 0;
     std::vector<svc::WalletEntry> entries = wallet_.entries();
     bool found = false;
     for (svc::WalletEntry& e : entries) {
         if (e.currency_guid == currency) {
-            e.amount += amount;
+            e.amount += added;
             found = true;
         }
     }
-    if (!found) entries.push_back({currency, amount});
+    if (!found) entries.push_back({currency, added});
     wallet_ = items::Wallet(entries);
     inventory_dirty_ = true;
     inventory_changed_ = true;
+    return added;
 }
 
 void PlayerSession::grant_adventuring_xp(Connection& conn, int64_t amount, Clock::time_point now, const char* why) {

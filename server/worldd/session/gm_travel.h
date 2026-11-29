@@ -231,6 +231,8 @@ public:
     GmSpeedResult    set_speed(const std::string& character, double multiplier, const std::string& by);
     /// Adds copper to a player's purse (the cap is 10,000,000 copper) and shows it; the amount is 1 or more.
     GmMoneyGrant     give_money(const std::string& character, int64_t copper, const std::string& by);
+    /// Adds node currency to a player's purse (the cap is the tier's largest quantity, 10,000,000,000,000) and shows it; the amount is 1 or more.  The numbers of the answer are node currency.
+    GmMoneyGrant     give_node_currency(const std::string& character, int64_t amount, const std::string& by);
     /// Gives a player `count` of an item named by its record name or its Guid (digits), routed by the bag rule.
     /// `rarity` (a name) or `quality` (1 to 200) says which quality the item is given at; both empty: its default quality (PlayerSession::gm_give_item).
     GmItemGrant      give_item(const std::string& character, const std::string& item, int32_t count, const std::string& by, const std::string& rarity = std::string(), int32_t quality = 0);

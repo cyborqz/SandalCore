@@ -325,11 +325,36 @@ void PlayerSession::buy_from_town_shop(Connection& conn, const repl::VendorPurch
         if (unreadable) spdlog::warn("[session] {}: a shop predicate does not evaluate: the listing is not sold", name());
         return refuse(quote.refusal);
     }
-    // a price in Glint is paid with the Glint items of the bags, of any kind (the material bags hold them), and the change comes back as Glint items (items/glint_payment.h); a price in money,
-    // from the purse
+    // a price in Glint is paid with the Glint items of the bags, of any kind (the material bags hold them), and the change comes back as Glint items (items/glint_payment.h); a price in node
+    // currency from the purse's node currency, a price in money from the purse's copper.  A cart has ONE currency (a cart that mixes them is refused whole), so a purchase in node currency
+    // takes and gives no Glint.  Node currency is paid like Glint: the buyer pays the node's tax with it and no treasury is credited (the treasury is one number of copper), so it is NOT a
+    // call of the node's store: the purse and the goods are in the bags and save with them (hand_over_inventory, which waits for a call of the store that is out: coupled_hold_bag_save).
     const bool in_glint = quote.currency == items::kGlintTier;
-    if (!in_glint && !wallet_.can_pay(quote.total)) {
+    const bool in_node = quote.currency == items::kNodeCurrencyTier;
+    const bool in_money = !in_glint && !in_node;
+    // a player trade's commit writes this character's bags and purse in a call of its own, from the worker's thread: a purchase made now would be written under it or over it, as the node
+    // actions that write the bags are refused for it (PlayerSession::node_job).  on_vendor_purchase already refuses every purchase while a commit this session is part of is out; the
+    // commit the world still saves for the character (a session that ended left it) is not seen there, so a purchase that writes the purse waits for both
+    const bool node_holds_bags = node_bags_in_flight();
+    const bool trade_holds_bags = trade_commit_pending() || world_->trade_saving(character_id_);
+    if (in_node && (node_holds_bags || trade_holds_bags)) {
+        // a call of the node's store is out with these bags (a join, the dues, a crate, a taxed purchase): were it refused, its undo would take this purchase back too (the Marketplace and
+        // the mail wait for it the same way).  Nothing is taken; the player is told why (the node's line for a call of the node's store, node_job's line for a trade, as node_job tells
+        // them, the node's first), and the vendor window shows its own refusal message as for any other refusal.
+        say(conn, node_holds_bags ? "Your last change to the node is still being saved. Try again in a moment." : "Your bags are being saved for something else. Try again in a moment.", now);
+        return refuse(node_holds_bags ? "a node action is writing this character's bags: the purchase waits (try again in a moment)"
+                                      : "a player trade is saving this character's bags: the purchase waits (try again in a moment)");
+    }
+    if (in_money && !wallet_.can_pay(quote.total)) {
         return refuse("the purse holds " + std::to_string(wallet_.copper()) + " copper and the cart costs " + std::to_string(quote.total) + " (not enough money)",
+                      vendor::PurchaseRefusal::InsufficientFunds);
+    }
+    if (in_node && quote.total < 0) {   // (the data has no price below 0; a cart that would pay node currency out is refused whole, as can_pay refuses it for copper)
+        return refuse("the cart costs " + std::to_string(quote.total) + " node currency (a price below 0)");
+    }
+    if (in_node && wallet_.balance(items::kNodeCurrency) < quote.total) {
+        return refuse("the purse holds " + std::to_string(wallet_.balance(items::kNodeCurrency)) + " node currency and the cart costs " + std::to_string(quote.total) +
+                          " (not enough node currency)",
                       vendor::PurchaseRefusal::InsufficientFunds);
     }
     items::GlintPayment glint_plan;
@@ -385,12 +410,18 @@ void PlayerSession::buy_from_town_shop(Connection& conn, const repl::VendorPurch
         return refuse("the payment, the Glint change and the goods are more events than one answer holds");
     }
     const int64_t before = wallet_.copper();
-    if (!in_glint) wallet_.pay(quote.total);   // checked above: it cannot be short
+    if (in_money) wallet_.pay(quote.total);   // checked above: it cannot be short
+    const int64_t node_before = wallet_.balance(items::kNodeCurrency);
+    if (in_node && !wallet_.pay_currency(items::kNodeCurrency, quote.total)) {   // (checked above: it cannot be short; were it so, the goods leave the bags again and nothing is taken)
+        inventory_ = kept;
+        return refuse("the purse could not pay the cart's " + std::to_string(quote.total) + " node currency");
+    }
     // Node citizenship: contributed by MrJambix in #19.
     int64_t tax = 0;
-    if (!in_glint && governed && shop_node != 0) {
-        // the tax of a purchase in money goes to the node's treasury: what the cart costs less what it costs untaxed.  A purchase in Glint adds none: nothing in the shops' data or the
-        // client ties a tax to a currency, and nothing shows retail crediting a treasury from one, so the Glint tax only leaves the buyer's bags
+    if (in_money && governed && shop_node != 0) {
+        // the tax of a purchase in money goes to the node's treasury: what the cart costs less what it costs untaxed.  A purchase in Glint or in node currency adds none: nothing in the
+        // shops' data or the client ties a tax to a currency, and nothing shows retail crediting a treasury from one (the treasury is one number of copper and no data turns node
+        // currency into copper), so their tax only leaves the buyer's bags or purse
         const vendor::TownShops::Quote untaxed = shops->quote(vendor_def_, cart, vendor::TaxRate{}, holds);
         if (untaxed.ok && quote.total > untaxed.total) tax = quote.total - untaxed.total;
     }
@@ -417,24 +448,31 @@ void PlayerSession::buy_from_town_shop(Connection& conn, const repl::VendorPurch
         quest_made(cc, "Purchase", bought_stacks, std::max(now, last_now_));
         return;
     }
-    // the answer: the callout first, then the Add events (in one chain), then the new balance in the pawn's Currencies; each Add carries the "Acquired" toast of the item feed
+    // the answer: the callout first, then the Add events (in one chain), then the new balance in the pawn's Currencies; each Add carries the "Acquired" toast of the item feed.  The
+    // callout names the tier the cart was paid in (money, or node currency)
     std::vector<bootstrap::ItemEvent> events = item_events_for(outcome);
     add_item_toasts(events, /*removals=*/false);
     const int64_t delta = -quote.total;
+    const int64_t paid_tier = in_node ? items::kNodeCurrencyTier : items::kMoneyTier;
     for (size_t at_event = 0; at_event < events.size(); at_event += bootstrap::kMaxEventsPerChain) {
         const std::vector<bootstrap::ItemEvent> part(events.begin() + static_cast<std::ptrdiff_t>(at_event),
                                                      events.begin() + static_cast<std::ptrdiff_t>(std::min(events.size(), at_event + bootstrap::kMaxEventsPerChain)));
         if (at_event == 0) {
-            queue("purchase answer", [part, delta](bootstrap::PlayerBootstrap& pb) { return pb.purchase_answer(items::kMoneyTier, delta, part); }, cc, /*must_build=*/true);
+            queue("purchase answer", [part, delta, paid_tier](bootstrap::PlayerBootstrap& pb) { return pb.purchase_answer(paid_tier, delta, part); }, cc, /*must_build=*/true);
         } else {
             queue("ClientReceiveStorageEvent", [part](bootstrap::PlayerBootstrap& pb) { return pb.item_events(part); }, cc, /*must_build=*/true);
         }
     }
-    pb_.set_currency(items::kCopperCurrency, wallet_.copper());
+    pb_.set_currency(in_node ? items::kNodeCurrency : items::kCopperCurrency, in_node ? wallet_.balance(items::kNodeCurrency) : wallet_.copper());
     queue("Currencies", [](bootstrap::PlayerBootstrap& pb) { return pb.currencies_update(); }, cc, /*must_build=*/true);
-    spdlog::log(level_for(vendor_logged_), "[session] {}: bought {} line(s) at the shop for {} copper ({} -> {}): {} storage event(s)", name(), quote.lines.size(), quote.total, before,
-                wallet_.copper(), outcome.events.size());
-    quest_made(cc, "Purchase", bought_stacks, std::max(now, last_now_));
+    if (in_node) {
+        spdlog::log(level_for(vendor_logged_), "[session] {}: bought {} line(s) at the shop for {} node currency ({} -> {}): {} storage event(s)", name(), quote.lines.size(), quote.total,
+                    node_before, wallet_.balance(items::kNodeCurrency), outcome.events.size());
+    } else {
+        spdlog::log(level_for(vendor_logged_), "[session] {}: bought {} line(s) at the shop for {} copper ({} -> {}): {} storage event(s)", name(), quote.lines.size(), quote.total, before,
+                    wallet_.copper(), outcome.events.size());
+    }
+    quest_made(cc, "Purchase", bought_stacks, std::max(now, last_now_));   // (a purchase counts for the Destiny task that asks for bought items, whatever it was paid in)
     };
     if (tax > 0 && world_->has_node_writer()) {
         plan->treasury_node = shop_node;
@@ -715,6 +753,50 @@ PlayerSession::GmMoneyResult PlayerSession::gm_give_money(Connection& conn, int6
     queue("ClientShowCurrencyCallout", [shown](bootstrap::PlayerBootstrap& pb) { return pb.currency_callout(items::kMoneyTier, shown); }, conn, /*must_build=*/true);
     queue("Currencies", [](bootstrap::PlayerBootstrap& pb) { return pb.currencies_update(); }, conn, /*must_build=*/true);
     spdlog::info("[gm] {}: {} copper added by {} ({} -> {}{})", name(), r.added, by, r.previous, r.balance, r.added < copper ? "; the purse is full, the rest is not added" : "");
+    return r;
+}
+
+PlayerSession::GmMoneyResult PlayerSession::gm_give_node_currency(Connection& conn, int64_t amount, Clock::time_point now, const std::string& by) {
+    (void)now;
+    GmMoneyResult r;
+    r.previous = wallet_.balance(items::kNodeCurrency);
+    r.balance = r.previous;
+    if (trade_commit_pending()) {   // (as the grant of copper: a trade commit writes the same bags and purse in a call of its own)
+        r.refusal = "a player trade commit is in progress";
+        return r;
+    }
+    if (world_ && world_->trade_saving(character_id_)) {   // (a commit the world still saves for this character, as a session that ended left it)
+        r.refusal = name() + "'s bags are being saved for a player trade: try again in a moment";
+        return r;
+    }
+    if (amount < 1) {
+        r.refusal = "the amount must be at least 1 node currency";
+        return r;
+    }
+    if (wallet_.node_currency_room() == 0) {
+        r.refusal = name() + "'s node currency is full (" + std::to_string(items::kNodeCurrencyCap) + ")";
+        return r;
+    }
+    if (node_bags_in_flight()) {
+        // a call of the node's store is out with the bags: were it refused, its undo would take this grant back (a purchase in node currency waits the same way)
+        r.refusal = name() + "'s bags are being saved for a node action: try again in a moment";
+        return r;
+    }
+    if (!room_for(3)) {
+        r.refusal = name() + "'s connection is busy: try again in a moment";
+        return r;
+    }
+    r.added = wallet_.give_node_currency(amount);
+    r.balance = wallet_.balance(items::kNodeCurrency);
+    r.ok = true;
+    inventory_dirty_ = true;
+    inventory_changed_ = true;
+    pb_.set_currency(items::kNodeCurrency, r.balance);
+    const int64_t shown = r.added;
+    queue("ClientShowCurrencyCallout", [shown](bootstrap::PlayerBootstrap& pb) { return pb.currency_callout(items::kNodeCurrencyTier, shown); }, conn, /*must_build=*/true);
+    queue("Currencies", [](bootstrap::PlayerBootstrap& pb) { return pb.currencies_update(); }, conn, /*must_build=*/true);
+    hand_over_inventory("a game master's grant of node currency", /*periodic=*/false);   // (a test grant that is not lost to a restart before the next periodic save)
+    spdlog::info("[gm] {}: {} node currency added by {} ({} -> {}{})", name(), r.added, by, r.previous, r.balance, r.added < amount ? "; the purse is full, the rest is not added" : "");
     return r;
 }
 

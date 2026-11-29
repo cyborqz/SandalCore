@@ -21,3 +21,4 @@
 #include "items_session_node_taxes_tests.inc"
 #include "items_session_node_path_tests.inc"
 #include "items_session_node_xp_tests.inc"
+#include "items_session_citizen_vendor_tests.inc"

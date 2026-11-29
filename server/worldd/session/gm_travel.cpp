@@ -198,6 +198,31 @@ GmMoneyGrant GmTravel::give_money(const std::string& character, int64_t copper, 
     return out;
 }
 
+GmMoneyGrant GmTravel::give_node_currency(const std::string& character, int64_t amount, const std::string& by) {
+    GmMoneyGrant out;
+    if (amount < 1) {
+        out.status = GmStatus::InvalidArgument;
+        out.message = "the amount must be at least 1 node currency";
+        return out;
+    }
+    const PlayerHandle handle = find_player(character);
+    if (!handle) {
+        out.status = GmStatus::NotFound;
+        out.message = "the character \"" + character + "\" is not in the world (worldctl players lists them)";
+        return out;
+    }
+    const PlayerSession::GmMoneyResult r = handle.player->gm_give_node_currency(*handle.connection, amount, now_(), by);
+    out.character = handle.player->name();
+    out.previous = r.previous;
+    out.balance = r.balance;
+    out.added = r.added;
+    if (!r.ok) {
+        out.status = GmStatus::FailedPrecondition;
+        out.message = r.refusal;
+    }
+    return out;
+}
+
 namespace {
 
 GmStatus gm_status_of(PlayerWorld::StationStatus s) {
@@ -994,6 +1019,11 @@ GmRunResult GmTravel::run_command(const std::string& command, const std::map<std
         if (r.status != GmStatus::Ok) return failed(r.status, r.message);
         out.message = r.character + ": +" + std::to_string(r.added) + " copper, the purse holds " + std::to_string(r.balance) + " (was " + std::to_string(r.previous) + ")" +
                       (r.added < whole("copper") ? "; the purse is full" : "");
+    } else if (def->name == "give-node-currency") {
+        const GmMoneyGrant r = give_node_currency(text("character"), whole("amount"), by);
+        if (r.status != GmStatus::Ok) return failed(r.status, r.message);
+        out.message = r.character + ": +" + std::to_string(r.added) + " node currency, the purse holds " + std::to_string(r.balance) + " (was " + std::to_string(r.previous) + ")" +
+                      (r.added < whole("amount") ? "; the purse is full" : "");
     } else if (def->name == "give-item") {
         const GmItemGrant r = give_item(text("character"), text("item"), static_cast<int32_t>(whole("count", 1)), by, text("rarity"), static_cast<int32_t>(whole("quality")));
         if (r.status != GmStatus::Ok) return failed(r.status, r.message);

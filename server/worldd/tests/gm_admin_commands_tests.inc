@@ -193,7 +193,7 @@ static void test_gm_admin_command_list_is_complete() {
     }
     // and the game-master test commands of this change
     for (const char* name : {"heal", "set-health", "set-mana", "revive", "kill", "give-experience", "start-quest", "complete-quest", "complete-objective", "reset-quests",
-                             "clear-cooldowns", "give-mount", "set-time", "node-xp", "set-mayor"}) {
+                             "clear-cooldowns", "give-mount", "set-time", "node-xp", "set-mayor", "give-node-currency"}) {
         CHECK(admin_command_named(commands, name) != nullptr, (std::string("the test command ") + name + " is in the list").c_str());
     }
     bool descriptions = true, groups = true, labels = true, rules = true, character_fields = true;
@@ -392,6 +392,62 @@ static void test_gm_admin_give_experience() {
     CHECK(run("give-experience", {{"character", "nobody"}, {"amount", "1"}}).status == GmStatus::NotFound, "an unknown character is NotFound");
 }
 AOC_REGISTER_TEST(test_gm_admin_give_experience);
+
+/// The last ClientShowCurrencyCallout the client got in `got[from..]`: its currency tier and its delta.
+static std::optional<std::pair<int64_t, int64_t>> last_currency_callout(const Harness& h, size_t from) {
+    std::optional<std::pair<int64_t, int64_t>> out;
+    for (size_t i = from; i < h.got.size(); ++i) {
+        for (const repl::RpcCall& c : calls_of(h.got[i], "AoCPlayerControllerBP_C")) {
+            if (!c.rpc || std::string(c.rpc->name) != "ClientShowCurrencyCallout") continue;
+            const auto tier = repl::rpcf::int_or(repl::rpcf::value_of(*c.rpc, c.params, "CurrencyTierDefGuid"), 0);
+            const auto delta = repl::rpcf::int_or(repl::rpcf::value_of(*c.rpc, c.params, "Delta"), 0);
+            if (tier && delta) out = std::make_pair(*tier, *delta);
+        }
+    }
+    return out;
+}
+
+static void test_gm_admin_give_node_currency() {
+    std::printf("give-node-currency: the node currency in the purse, the client's callout, the cap and the refusals\n");
+    Harness h(cyb_on_the_ground(), on_the_ground);
+    h.play();
+    GmTravel travel = make_travel(h);
+    const auto run = [&](const char* command, std::map<std::string, std::string> fields) { return travel.run_command(command, fields, "the test"); };
+    const int64_t node = items::kNodeCurrency;
+    const int64_t copper = h.s->wallet().copper();
+    const gma::AdminCommand* def = gma::find_command("give-node-currency");
+    CHECK(def != nullptr && def->acts_on_character && def->group == "items" && def->fields.size() == 2 && def->fields[0].name == "character" && def->fields[1].name == "amount" &&
+              def->fields[1].required && def->fields[1].has_minimum && def->fields[1].minimum == 1 && def->fields[1].has_maximum && def->fields[1].maximum == 1e13,
+          "the command is in the list beside give-money: a character and an amount from 1 to 10,000,000,000,000");
+    CHECK(h.s->wallet().balance(node) == 0, "(the character holds no node currency)");
+    const size_t from = h.got.size();
+    const GmRunResult r = run("give-node-currency", {{"character", "cyb"}, {"amount", "5000"}});
+    h.run(milliseconds(100));
+    CHECK(r.status == GmStatus::Ok && h.s->wallet().balance(node) == 5000 && h.s->wallet().copper() == copper, "5,000 node currency is added to the purse and the copper is as it was");
+    CHECK(r.message.find("+5000 node currency") != std::string::npos && r.message.find("holds 5000") != std::string::npos && r.message.find("was 0") != std::string::npos && one_line(r.message),
+          "the answer is one line: what was added, what the purse holds and what it held");
+    const auto callout = last_currency_callout(h, from);
+    CHECK(calls_named(h, h.pc_ch, from, "AoCPlayerControllerBP_C", "ClientShowCurrencyCallout") == 1 && callout && callout->first == items::kNodeCurrencyTier && callout->second == 5000,
+          "the client is shown one callout in the node currency tier, for +5000");
+    CHECK(run("give-node-currency", {{"character", "cyb"}, {"amount", "250"}}).status == GmStatus::Ok && h.s->wallet().balance(node) == 5250, "a second grant adds to the first");
+    // what the command refuses changes nothing
+    CHECK(run("give-node-currency", {{"character", "cyb"}, {"amount", "0"}}).status == GmStatus::InvalidArgument, "an amount of 0 is outside the list's range");
+    CHECK(run("give-node-currency", {{"character", "cyb"}, {"amount", "-5"}}).status == GmStatus::InvalidArgument, "a negative amount is outside the list's range");
+    CHECK(run("give-node-currency", {{"character", "cyb"}, {"amount", "lots"}}).status == GmStatus::InvalidArgument, "an amount that is no number is refused");
+    CHECK(run("give-node-currency", {{"character", "cyb"}, {"amount", "10000000000001"}}).status == GmStatus::InvalidArgument, "an amount over 10,000,000,000,000 is outside the list's range");
+    CHECK(run("give-node-currency", {{"character", "cyb"}}).message.find("required") != std::string::npos, "a missing amount is refused, and the answer says so");
+    CHECK(run("give-node-currency", {{"character", "nobody"}, {"amount", "10"}}).status == GmStatus::NotFound, "a character that is not in the world is NotFound");
+    CHECK(h.s->wallet().balance(node) == 5250 && h.s->wallet().copper() == copper, "(the refusals changed nothing)");
+    // the cap is the tier's largest quantity: a grant past it adds what fits, a full purse refuses
+    const int64_t cap = items::kNodeCurrencyCap;
+    CHECK(run("give-node-currency", {{"character", "cyb"}, {"amount", std::to_string(cap - 5250 - 5)}}).status == GmStatus::Ok && h.s->wallet().balance(node) == cap - 5, "a grant up to 5 below the cap is given whole");
+    const GmRunResult past = run("give-node-currency", {{"character", "cyb"}, {"amount", "100"}});
+    CHECK(past.status == GmStatus::Ok && h.s->wallet().balance(node) == cap && past.message.find("+5 node currency") != std::string::npos && past.message.find("full") != std::string::npos,
+          "a grant past the cap adds only the 5 that fit, and the answer says the purse is full");
+    const GmRunResult full = run("give-node-currency", {{"character", "cyb"}, {"amount", "1"}});
+    CHECK(full.status == GmStatus::FailedPrecondition && full.message.find("full") != std::string::npos && h.s->wallet().balance(node) == cap, "at the cap a grant is refused: the purse is full");
+}
+AOC_REGISTER_TEST(test_gm_admin_give_node_currency);
 
 static void test_gm_admin_clear_cooldowns() {
     std::printf("clear-cooldowns: a running cooldown ends and the pawn's Cooldowns follow\n");

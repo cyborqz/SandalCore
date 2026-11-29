@@ -37,8 +37,8 @@ private:
     void send_building_progress(Connection& conn, int64_t node, int64_t plot);
     /// The character gives the plot what it needs of what it carries: the crate on its back (and with `bag`, its bags).  The units it gave.
     int64_t contribute_carried(Connection& conn, int64_t node, int64_t plot, bool bag, Clock::time_point now);
-    /// Adds `amount` of a currency to the purse (the node currency, which Wallet::give does not take).
-    void give_wallet_currency(int64_t currency, int64_t amount);
+    /// Adds `amount` of a currency to the purse (the node currency, which Wallet::give does not take); the node currency stops at its tier's largest quantity.  Returns what was added.
+    int64_t give_wallet_currency(int64_t currency, int64_t amount);
     /// Adventuring experience from an action (the level-up, the tracker and the progress save as a kill's).
     void grant_adventuring_xp(Connection& conn, int64_t amount, Clock::time_point now, const char* why);
     /// The plot of `node` the Foreman's window shows: the construction (or expansion) needing players' gifts whose time runs out first, a crate the character

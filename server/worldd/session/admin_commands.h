@@ -167,6 +167,8 @@ inline const std::vector<AdminCommand>& admin_commands() {
          {character_field(), number_field("multiplier", "Multiplier", true, "0.5 to 10; 1 resets", true, 0.5, true, 10)}},
         {"give-money", "Adds copper to a character's purse, up to the purse's cap.", "items", true,
          {character_field(), whole_field("copper", "Copper", true, "1 to 10,000,000 (100 copper = 1 silver, 100 silver = 1 gold)", true, 1, true, 10000000)}},
+        {"give-node-currency", "Adds node currency to a character's purse, up to the purse's cap.", "items", true,
+         {character_field(), whole_field("amount", "Amount", true, "1 to 10,000,000,000,000; a citizen spends it at the Town Hall's citizen vendor", true, 1, true, 1e13)}},
         {"give-item", "Gives a character an item by its record name or Guid, in stacks of its own stack size and into the bag its kind belongs to.", "items", true,
          {character_field(), with_options(item_field("item", "Item", true, "the item's record name or its Guid"), {}, true),
           whole_field("count", "Count", false, "1 to 100,000; empty means 1", true, 1, true, 100000),

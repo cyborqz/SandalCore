@@ -44,5 +44,6 @@
 #include "area_session_node_state_tests.inc"
 #include "area_session_node_actions_tests.inc"
 #include "area_session_node_coupled_tests.inc"
+#include "area_session_node_currency_cap_tests.inc"
 #include "area_session_node_ended_tests.inc"
 #include "area_session_node_guards_tests.inc"

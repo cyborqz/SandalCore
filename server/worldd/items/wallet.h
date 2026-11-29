@@ -8,7 +8,8 @@
 //  by its base def's Guid (Copper, Node currency); a price and a callout name the TIER (Money, the tier of Copper, Silver and Gold).  Pure logic: no sockets, no storage; the
 //  session saves it with the inventory (CharacterApi::save_inventory) and shows it through OwnerInfo.Currencies.
 //
-//    cap      money cannot pass 1,000 gold (10,000,000 copper, the Money tier's largest quantity): what a grant would add past it is not added
+//    cap      money cannot pass 1,000 gold (10,000,000 copper, the Money tier's largest quantity): what a grant would add past it is not added; node currency cannot pass its
+//             tier's largest quantity (10^13) through give_node_currency (the game master's grant), which adds up to it the same way
 //    spend    refused, changing nothing, when the purse holds less than the price
 //    order    entries() lists Copper, then Node currency (0 when the character holds none: the client's own list has both), then any other currency in Guid order
 // ============================================================================
@@ -29,6 +30,8 @@ inline constexpr int64_t kMoneyTier = 6064629127873626112ll;
 inline constexpr int64_t kNodeCurrency = 6064629879350493185ll;
 /// ... and the tier a price and a callout in it name.
 inline constexpr int64_t kNodeCurrencyTier = 6064629879355080706ll;
+/// The most node currency a character can hold: the tier's largest quantity (10^13), which the character service's wallet takes as its most too.
+inline constexpr int64_t kNodeCurrencyCap = 10'000'000'000'000ll;
 /// The most copper a character can hold (1,000 gold).
 inline constexpr int64_t kMoneyCap = 10'000'000;
 /// Glint is held as items, not in the purse: the tier a price and a callout name, the item that is one unit of it (Glint T1), and the most a price may come to.
@@ -73,6 +76,15 @@ public:
         if (copper_amount <= 0) return 0;
         const int64_t added = std::min(copper_amount, room());
         if (added > 0) amounts_[kCopperCurrency] = copper() + added;
+        return added;
+    }
+    /// How much node currency fits below the tier's largest quantity.
+    int64_t node_currency_room() const { return std::max<int64_t>(0, kNodeCurrencyCap - balance(kNodeCurrency)); }
+    /// Adds up to `amount` node currency (never past the tier's largest quantity); returns what was added.
+    int64_t give_node_currency(int64_t amount) {
+        if (amount <= 0) return 0;
+        const int64_t added = std::min(amount, node_currency_room());
+        if (added > 0) amounts_[kNodeCurrency] = balance(kNodeCurrency) + added;
         return added;
     }
 

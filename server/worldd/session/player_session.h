@@ -828,6 +828,9 @@ public:
     /// Adds `copper` to the purse (never past the cap), shows the +amount and the new balance, and saves with the next inventory hand-over.  Refused for an amount below 1, a full purse, or
     /// a reply queue that has no room.
     GmMoneyResult gm_give_money(Connection& conn, int64_t copper, Clock::time_point now, const std::string& by);
+    /// The same for node currency (the recipe shops milestone, step 2): adds `amount` to the node currency in the purse, never past the tier's largest quantity; the numbers of the result are
+    /// node currency.  Saves with the bags at once.  Refused for an amount below 1, a purse at the cap, a node action that is writing the bags, or a reply queue that has no room.
+    GmMoneyResult gm_give_node_currency(Connection& conn, int64_t amount, Clock::time_point now, const std::string& by);
 
     // ---- weapon XP (the test command of the admin API; session/gm_travel.h) --------------------------------------------------------------------
     /// What a GM set of a weapon line's XP did.

@@ -221,19 +221,45 @@ struct RecordingSink : PositionSink {
     struct Saved {
         std::string id;
         std::vector<svc::InventoryItem> items;
+        std::vector<svc::WalletEntry>   wallet;    // the purse the same save held (empty for a save that carried none)
+        std::vector<int64_t>            recipes;   // and the recipes the character was taught
     };
     std::vector<svc::Position> positions;
     std::vector<Saved> inventories;
     std::vector<std::pair<std::string, svc::Progress>> progress;   // plan D1
     std::vector<std::vector<svc::SavedEffect>> effects_saved;      // buffs that stay through a logout: the kept effects each hand-over carried, in order (one for each entry of `inventories` that came with them)
+    std::vector<svc::WalletEntry> held_wallet;
+    std::vector<int64_t>          held_recipes;
     void save(const std::string&, const svc::Position& p) override { positions.push_back(p); }
-    void save_inventory(const std::string& id, std::vector<svc::InventoryItem> items) override { inventories.push_back({id, std::move(items)}); }
-    void save_inventory(const std::string& id, std::vector<svc::InventoryItem> items, std::vector<svc::WalletEntry>, std::vector<svc::ProcessingJob>, std::vector<int64_t>,
+    void save_inventory(const std::string& id, std::vector<svc::InventoryItem> items) override {
+        inventories.push_back({id, std::move(items), std::move(held_wallet), std::move(held_recipes)});
+        held_wallet.clear();
+        held_recipes.clear();
+    }
+    void save_inventory(const std::string& id, std::vector<svc::InventoryItem> items, std::vector<svc::WalletEntry> wallet) override {
+        held_wallet = std::move(wallet);
+        save_inventory(id, std::move(items));
+    }
+    void save_inventory(const std::string& id, std::vector<svc::InventoryItem> items, std::vector<svc::WalletEntry> wallet, std::vector<svc::ProcessingJob> jobs,
+                        std::vector<int64_t> recipes) override {
+        held_recipes = recipes;
+        PositionSink::save_inventory(id, std::move(items), std::move(wallet), std::move(jobs), std::move(recipes));
+    }
+    // (the hand-over a session makes: the purse and the recipes go into the entry with the bags, and the kept effects are listed beside it)
+    void save_inventory(const std::string& id, std::vector<svc::InventoryItem> items, std::vector<svc::WalletEntry> wallet, std::vector<svc::ProcessingJob>, std::vector<int64_t> recipes,
                         std::vector<svc::WarehouseItem>, std::vector<svc::SavedEffect> effects) override {
         effects_saved.push_back(std::move(effects));
+        held_wallet = std::move(wallet);
+        held_recipes = std::move(recipes);
         save_inventory(id, std::move(items));
     }
     void save_progress(const std::string& id, svc::Progress p) override { progress.emplace_back(id, std::move(p)); }
+    // Player trading: the commit the world's trade worker makes through the sink, on its own thread.  A test holds it (or answers it) with `on_commit`; with none the sink cannot commit, as the
+    // base sink says.
+    std::function<svc::CommitTradeResult(const svc::CommitTradeRequest&)> on_commit;
+    svc::CommitTradeResult commit_player_trade_now(const svc::CommitTradeRequest& request) override {
+        return on_commit ? on_commit(request) : PositionSink::commit_player_trade_now(request);
+    }
     // Node citizenship: the bags and the citizenship in one call.  A test makes the service say no with `citizenship_status`.
     struct CitizenshipSave {
         std::vector<svc::InventoryItem> items;

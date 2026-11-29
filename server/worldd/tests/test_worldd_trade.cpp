@@ -3424,6 +3424,76 @@ static void a_citizenship_step_that_writes_the_bags_waits_for_a_trade_commit() {
 }
 AOC_REGISTER_TEST(a_citizenship_step_that_writes_the_bags_waits_for_a_trade_commit);
 
+static void a_game_masters_node_currency_grant_waits_for_a_trade_commit() {
+    std::printf("17f. a game master's grant of node currency writes the bags: it is refused while a trade commit is out, changes and saves nothing, and works once the trade is settled\n");
+    TradeWorldFixture fx;
+    TradeClient a(*fx.world, make_trader(kAliceId, "Alice", 0, 0, 0, 5000, default_trader_items(100)), fx.t, fx.now_sec(), 0);
+    TradeClient b(*fx.world, make_trader(kBobId, "Bob", 200, 0, 0, 5000, default_trader_items(200)), fx.t, fx.now_sec(), 1);
+    fx.settle_join_and_phase_in({&a, &b});
+    const auto tg = nodetrade::lock_trade(fx, a, b);
+    CHECK(tg.has_value(), "(the trade opened and both locked)");
+    if (!tg) return;
+    std::mutex gate_mu;
+    std::condition_variable gate_cv;
+    bool commit_entered = false, commit_release = false;
+    struct GateOpen {
+        std::mutex& mu;
+        std::condition_variable& cv;
+        bool& release;
+        ~GateOpen() {
+            {
+                std::lock_guard<std::mutex> lk(mu);
+                release = true;
+            }
+            cv.notify_all();
+        }
+    } gate_open{gate_mu, gate_cv, commit_release};
+    fx.sink.on_commit = [&](const svc::CommitTradeRequest&) {
+        std::unique_lock<std::mutex> lk(gate_mu);
+        commit_entered = true;
+        gate_cv.notify_all();
+        gate_cv.wait(lk, [&] { return commit_release; });
+        return svc::CommitTradeResult{svc::CallStatus::Ok, false, {}};
+    };
+    a.send_transaction(b.guid(), *tg, static_cast<uint8_t>(repl::TradeTransactionRequest::FinalizeTrade), fx.t);
+    b.send_transaction(a.guid(), *tg, static_cast<uint8_t>(repl::TradeTransactionRequest::FinalizeTrade), fx.t);
+    fx.settle({&a, &b}, 4);
+    {
+        std::unique_lock<std::mutex> lk(gate_mu);
+        gate_cv.wait_for(lk, seconds(2), [&] { return commit_entered; });
+    }
+    CHECK(commit_entered && a.s->trade_commit_pending(), "the trade is Committing, its call held at the sink");
+
+    // the grant comes now: refused with the trade as the reason, nothing is added, saved or shown
+    const size_t saves = fx.sink.inv_count();
+    const PlayerSession::GmMoneyResult refused = a.s->gm_give_node_currency(a.conn, 100, fx.t, "test");
+    CHECK(!refused.ok && refused.added == 0 && refused.balance == 0 && refused.refusal == "a player trade commit is in progress", "the grant is refused while the trade commit is out");
+    CHECK(a.s->wallet().balance(items::kNodeCurrency) == 0 && a.s->wallet().copper() == 5000 && fx.sink.inv_count() == saves, "her node currency and her purse are as they were and nothing was saved");
+
+    // the trade settles
+    {
+        std::lock_guard<std::mutex> lk(gate_mu);
+        commit_release = true;
+    }
+    gate_cv.notify_all();
+    const bool done = fx.wait_until([&] { return !a.mirror.closes.empty() && !b.mirror.closes.empty() && !fx.world->trade_saving(kAliceId); }, {&a, &b});
+    CHECK(done && fx.sink.commit_count() == 1 && a.s->wallet().copper() == 4500 && b.s->wallet().copper() == 5500, "the trade is committed once: 4,500 and 5,500");
+
+    // and the grant works now: added once, and saved at once with the purse the trade left
+    const PlayerSession::GmMoneyResult granted = a.s->gm_give_node_currency(a.conn, 100, fx.t, "test");
+    CHECK(granted.ok && granted.added == 100 && granted.balance == 100 && a.s->wallet().balance(items::kNodeCurrency) == 100 && a.s->wallet().copper() == 4500, "the same grant is made after the trade");
+    std::lock_guard<std::mutex> lk(fx.sink.mu);
+    int64_t saved_node_currency = -1, saved_copper = -1;
+    if (!fx.sink.inventories.empty() && fx.sink.inventories.back().id == kAliceId) {
+        for (const svc::WalletEntry& e : fx.sink.inventories.back().wallet) {
+            if (e.currency_guid == items::kNodeCurrency) saved_node_currency = e.amount;
+            if (e.currency_guid == items::kCopperCurrency) saved_copper = e.amount;
+        }
+    }
+    CHECK(saved_node_currency == 100 && saved_copper == 4500, "it was saved at once with the purse the trade left: 100 node currency and 4,500 copper");
+}
+AOC_REGISTER_TEST(a_game_masters_node_currency_grant_waits_for_a_trade_commit);
+
 int main() {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     auto sink = std::make_shared<spdlog::sinks::ostream_sink_mt>(g_log);

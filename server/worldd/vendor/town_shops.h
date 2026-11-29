@@ -17,9 +17,10 @@
 //  shop taxes at the root's rate; a shop with no tax tag is not taxed.  The arithmetic is in single precision and the tax rounds up, as the client's does.
 //
 //  What a cart must be to be sold (V2): the cart names the open shop; every line names an item, a variation and an offer that one listing of the shop carries (a listing whose
-//  tab or own predicates do not hold for the player is not sold); every price is in money; the whole cart costs no more than a purse can hold.  Anything else is refused whole.
+//  tab or own predicates do not hold for the player is not sold); every price is in one currency (money, Glint or node currency); the whole cart costs no more than a purse can hold.
+//  Anything else is refused whole.
 //
-//  Only the shops in kOpenShops are switched on: the Barracks, the citizen outfitter and the mayor's shop keep answering "nothing to offer yet" until their systems exist.
+//  Only the shops in kOpenShops are switched on: the Barracks and the mayor's shop keep answering "nothing to offer yet" until their systems exist.
 //  A tab or listing that needs a reputation rank shows to a citizen of the shopkeeper's settlement whose rank there is one it names (world/node_reputation.h); one that
 //  needs a citizenship holds for the citizens of the node it names (Node_GetActorCityNode of the player is the node the player is a citizen of).   // #19 (MrJambix)
 //
@@ -55,10 +56,12 @@ namespace aoc::worldd::vendor {
 /// Hideworks sell the Tailoring and Leatherworking recipe items and the reagents of the Weaving, Tanning, Tailoring and Leatherworking chains (their listings are gated by the node's
 /// biome), and the Laboratory and the Stoneworks sell the reagents of the Alchemy, Arcane Engineering, Scribe, Jeweler, Mining and Stonemasonry tabs, the Mining bag, and the Scribe and
 /// Jeweler recipe items (their six tabs have no biome condition: every listing is sold wherever the shopkeeper stands).  The other shops that list these items belong to service
-/// buildings no node has built or to no NPC at all, so without these six those recipes have no source in the live world.
+/// buildings no node has built or to no NPC at all, so without these six those recipes have no source in the live world.  The last is the citizen vendor of the Town Halls (the Town
+/// Hall's type vendor opens it): it sells the 12 Scribe enchanting scroll recipe items, 3 for each node type, the cloaks and the commodity certificates, all for node currency, and its
+/// tabs and listings are held by the citizenship and the node type of the settlement the shopkeeper stands in.
 inline constexpr const char* kOpenShops[] = {"Marketplace_Vendor", "Node_Vendor_BlackMarket", "Caravansary_VendorDef", "ServiceBuilding_TownHallAdmin_Vendor", "ArtisanshipPOI_Smithy_Vendor",
                                              "ArtisanshipPOI_Woodshop_Vendor", "ArtisanshipPOI_TextileMill_Vendor", "ArtisanshipPOI_Hideworks_Vendor", "ArtisanshipPOI_Laboratory_Vendor",
-                                             "ArtisanshipPOI_Stoneworks_Vendor"};
+                                             "ArtisanshipPOI_Stoneworks_Vendor", "Node_Citizen_Vendor"};
 
 /// How far the shopkeeper may be from the player, in cm, in three dimensions, for the shop to open and for a purchase to go through (12 m).
 inline constexpr double kShopRangeCm = 1200.0;
@@ -115,8 +118,8 @@ inline int64_t taxed_unit(int64_t price, const TaxRate& rate) {
 }
 
 /// What a shop's predicates are asked against: the node the player stands in and, for a shop a shopkeeper opens, the node the shopkeeper stands in.  GetPlayer, GetInteractionTarget,
-/// GetCurrentNode, GetNodeBiome (the biome of the shopkeeper's node, or of the player's when no shopkeeper is given), Node_GetActorCityNode, Node_InLevelRangeInclusive and
-/// GetNodeToPlayerReputationRank are the functions the shops' own predicates use (Node_IsPlayerCitizen and Node_IsPlayerCitizenOfNode are answered too); any other function
+/// GetCurrentNode, GetNodeBiome (the biome of the shopkeeper's node, or of the player's when no shopkeeper is given), Node_GetActorCityNode, Node_GetNodeType, Node_InLevelRangeInclusive
+/// and GetNodeToPlayerReputationRank are the functions the shops' own predicates use (Node_IsPlayerCitizen and Node_IsPlayerCitizenOfNode are answered too); any other function
 /// ends the evaluation with no value, and the predicate does not hold.   // #19 (MrJambix)
 class ShopFacts final : public dialogue::ExprHost {
 public:
@@ -149,6 +152,18 @@ public:
         if (name == "Node_IsPlayerCitizenOfNode") {
             if (args.size() != 2) return std::nullopt;
             return ExprValue::of(citizen_node != 0 && citizen_node == args[1].i ? 1 : 0);
+        }
+        if (name == "Node_GetNodeType") {
+            // the type of the node the argument names (a node's guid, as Node_GetActorCityNode answers): its ENodeType number with its name as the enum text the data compares it by
+            // (`== (ENodeType::Scientific)`); a node the world does not know, node 0 and a call with another number of arguments have no value
+            if (args.size() != 1 || !nodes) return std::nullopt;
+            const world::CityNodeInfo* n = nodes->by_guid(args[0].i);
+            if (!n) return std::nullopt;
+            const char* text = spawns::node_type_name(n->type);
+            if (!*text) return std::nullopt;
+            ExprValue v = ExprValue::of(n->type);
+            v.text = std::string("ENodeType::") + text;
+            return v;
         }
         if (name == "GetCurrentNode") {
             if (args.size() != 1 || !nodes) return std::nullopt;
@@ -264,7 +279,7 @@ public:
         bool              ok = false;
         std::string       refusal;
         std::vector<Line> lines;
-        int64_t           total = 0;                    // in `currency`'s units: copper, or Glint T1 for the Glint tier
+        int64_t           total = 0;                    // in `currency`'s units: copper, Glint T1 for the Glint tier, node currency for the node currency tier
         int64_t           currency = items::kMoneyTier; // the tier the whole cart is paid in
     };
     /// Whether a predicate holds for the player now.
@@ -328,11 +343,14 @@ public:
                 currency = r->currency;
                 unit += taxed_unit(r->price, rate);
             }
-            // money comes from the purse, Glint from the Glint T1 items of the bags; every other currency waits for its system
-            if (currency != items::kMoneyTier && currency != items::kGlintTier) return refuse("item " + std::to_string(line.item_record) + " is paid in a currency this shop cannot take yet");
+            // money comes from the purse, Glint from the Glint T1 items of the bags, node currency from the purse's node currency (its tier is the price's currency: the tax is the
+            // buyer's, in the same currency); every other currency waits for its system
+            if (currency != items::kMoneyTier && currency != items::kGlintTier && currency != items::kNodeCurrencyTier) {
+                return refuse("item " + std::to_string(line.item_record) + " is paid in a currency this shop cannot take yet");
+            }
             if (q.lines.empty()) q.currency = currency;
             else if (q.currency != currency) return refuse("a cart is paid in one currency, and this one mixes two");
-            const int64_t cap = currency == items::kGlintTier ? items::kGlintCap : items::kMoneyCap;
+            const int64_t cap = currency == items::kGlintTier ? items::kGlintCap : currency == items::kNodeCurrencyTier ? items::kNodeCurrencyCap : items::kMoneyCap;
             if (unit > cap) return refuse("item " + std::to_string(line.item_record) + " costs more than can be held");
             q.total += unit * line.quantity;
             if (q.total > cap) return refuse("the cart costs more than can be held");

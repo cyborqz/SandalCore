@@ -167,7 +167,7 @@ void test_rso_shops_are_open_and_priced() {
     CHECK(lab && lab->name == "ArtisanshipPOI_Laboratory_Vendor" && stone && stone->name == "ArtisanshipPOI_Stoneworks_Vendor", "the Laboratory vendor and the Stoneworks vendor are in the data");
     if (!lab || !stone) return;
     CHECK(shops.is_open(rso::kLaboratory) && shops.is_open(rso::kStoneworks), "both shops are switched on");
-    CHECK(shops.open_shops().size() == 10, "ten shops are open: the four of the towns and the six of the artisan outposts");
+    CHECK(shops.open_shops().size() == 11, "eleven shops are open: the four of the towns, the six of the artisan outposts and the citizen vendor of the Town Halls");
     CHECK(!lab->blacklisted && !stone->blacklisted && (lab->operations & 1) && (stone->operations & 1), "both sell (neither is blacklisted)");
     CHECK(lab->inventories.size() == 3 && stone->inventories.size() == 3, "each has three tabs (Alchemy, Arcane Engineering and Scribe; Jeweler, Mining and Stonemasonry)");
 
@@ -279,10 +279,11 @@ void test_rso_shops_are_open_and_priced() {
         CHECK(at_most.ok && at_most.total == 70 * rso::kReagentCost && !too_many.ok && too_many.refusal.find("71 lines") != std::string::npos, "a cart of 70 lines quotes and a cart of 71 is refused");
     }
 
-    // what stays closed: the Barracks, the citizen outfitter, the mayor's shop, the artisan buildings' vendors and the PTR vendor defs
+    // what stays closed: the Barracks, the mayor's shop, the artisan buildings' vendors and the PTR vendor defs (the citizen vendor was closed here until the Town Halls' type vendor opened it:
+    // items_session_citizen_vendor_tests.inc)
     size_t named_closed = 0, ptr = 0, ptr_open = 0;
     for (const auto& [guid, def] : shops.data().defs) {
-        if (def.name == "Barracks_Vendor" || def.name == "Node_Citizen_Vendor" || def.name == "Node_Mayor_Vendor" || def.name == "ServiceBuilding_Laboratory_Scribe_Vendor" ||
+        if (def.name == "Barracks_Vendor" || def.name == "Node_Mayor_Vendor" || def.name == "ServiceBuilding_Laboratory_Scribe_Vendor" ||
             def.name == "ServiceBuilding_Stoneworks_Jeweler_Vendor" || def.name == "ServiceBuilding_Laboratory_Alchemy_Vendor" || def.name == "ServiceBuilding_TextileMill_Tailoring_Vendor") {
             named_closed += shops.is_open(guid) ? 0 : 1;
         }
@@ -291,7 +292,7 @@ void test_rso_shops_are_open_and_priced() {
             ptr_open += shops.is_open(guid) ? 1 : 0;
         }
     }
-    CHECK(named_closed == 7, "the Barracks, the citizen outfitter, the mayor's shop and four artisan-building vendors stay closed");
+    CHECK(named_closed == 6, "the Barracks, the mayor's shop and four artisan-building vendors stay closed");
     CHECK(ptr > 0 && ptr_open == 0, "no PTR vendor def is one of the open shops (they are no recipe source)");
 }
 AOC_REGISTER_TEST(test_rso_shops_are_open_and_priced);
@@ -676,7 +677,7 @@ AOC_REGISTER_TEST(test_rso_purse_bag_and_double_submit);
 // ---- what stays closed -------------------------------------------------------------------------------------------------------
 
 void test_rso_other_shops_stay_closed() {
-    std::printf("recipe shops 1: the Barracks, the citizen outfitter, the mayor's shop and the artisan buildings' vendors still say they have nothing to offer\n");
+    std::printf("recipe shops 1: the Barracks, the mayor's shop and the artisan buildings' vendors still say they have nothing to offer\n");
     if (!ws_real_db()) {
         std::printf("  [skip] no real content.db: the recipe shop tests are skipped\n");
         return;
@@ -688,7 +689,6 @@ void test_rso_other_shops_stay_closed() {
         int64_t     asset, instance;
     };
     const Keeper keepers[] = {{"Barracks vendor (instance link)", 0, 6064632786098585602ll},
-                              {"citizen outfitter (asset link)", 6064632384032473093ll, 0},
                               {"mayor's shop (asset link)", 6064632384035356678ll, 0},
                               {"Laboratory building's Scribe vendor (asset link)", 6064632309238464559ll, 0},
                               {"Stoneworks building's Jeweler vendor (asset link)", 6064632309283618868ll, 0}};
@@ -707,6 +707,6 @@ void test_rso_other_shops_stay_closed() {
         h.request(ws_interact(v.component), h.pawn_ch);
         CHECK(h.s->vendor_opens() == 0 && g_log.str().find("has nothing to offer yet", mark) != std::string::npos, (std::string("the ") + k->name + " opens no window and the log says it has nothing to offer yet").c_str());
     }
-    CHECK(h.s->vendor_opens() == 0 && h.s->interactions_ignored() == placed.size(), "none of the five opened a window");
+    CHECK(h.s->vendor_opens() == 0 && h.s->interactions_ignored() == placed.size(), "none of the four opened a window");
 }
 AOC_REGISTER_TEST(test_rso_other_shops_stay_closed);
