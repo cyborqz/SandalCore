@@ -21,6 +21,12 @@ import (
 
 var ratingColumns = []string{"rating_xp", "rating_quantity", "rating_rarity"}
 
+var ratingConstraints = []string{
+	"character_processing_jobs_rating_xp",
+	"character_processing_jobs_rating_quantity",
+	"character_processing_jobs_rating_rarity",
+}
+
 // before19 is the schema as it is after 0018 (the play database as it stands), with the real-shaped characters and two jobs of cyb's.
 func before19(t *testing.T) *pgxpool.Pool {
 	t.Helper()
@@ -69,35 +75,6 @@ func jobSnapshot(t *testing.T, pool *pgxpool.Pool) []string {
 	return out
 }
 
-// schemaWithoutRatings lists every column, constraint and table but the three columns and the three checks 0019 adds and the tables of the later migrations 0021, 0024 and 0025: what 0019
-// must not change.
-func schemaWithoutRatings(t *testing.T, pool *pgxpool.Pool) []string {
-	t.Helper()
-	var out []string
-	const later = `'character_ignored_names', 'character_pvp', 'character_friends', 'character_friend_requests', 'guilds', 'guild_ranks', 'guild_members', 'character_guild_cooldowns', 'character_mails', 'character_mail_items', 'character_market_listings', 'character_mail_money', 'node_market_taxes', 'market_purchases', 'character_trades', 'market_storefronts', 'node_market_headers', 'character_effects'`   // #23 (MrJambix)
-	for _, q := range []string{
-		`SELECT table_name || '.' || column_name || ' ' || data_type || ' ' || is_nullable || ' ' || coalesce(column_default, '-') FROM information_schema.columns
-			WHERE table_schema = current_schema() AND table_name NOT IN (` + later + `) AND NOT (table_name = 'character_processing_jobs' AND column_name IN ('rating_xp', 'rating_quantity', 'rating_rarity')) ORDER BY 1`,
-		`SELECT conrelid::regclass::text || ' ' || conname || ' ' || pg_get_constraintdef(oid) FROM pg_constraint
-			WHERE connamespace = current_schema()::regnamespace AND conrelid::regclass::text NOT IN (` + later + `) AND conname NOT IN ('character_processing_jobs_rating_xp', 'character_processing_jobs_rating_quantity', 'character_processing_jobs_rating_rarity') ORDER BY 1`,
-		`SELECT 'table ' || table_name FROM information_schema.tables WHERE table_schema = current_schema() AND table_name NOT IN (` + later + `) ORDER BY 1`,
-	} {
-		r, err := pool.Query(context.Background(), q)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for r.Next() {
-			var s string
-			if err := r.Scan(&s); err != nil {
-				t.Fatal(err)
-			}
-			out = append(out, s)
-		}
-		r.Close()
-	}
-	return out
-}
-
 func TestMigration0019AddsRatingColumnsAndTouchesNothingElse(t *testing.T) {
 	ctx := context.Background()
 	pool := before19(t)
@@ -111,10 +88,8 @@ func TestMigration0019AddsRatingColumnsAndTouchesNothingElse(t *testing.T) {
 			t.Fatalf("%s exists before 0019", col)
 		}
 	}
-	schemaBefore := schemaWithoutRatings(t, pool)
-	if err := Migrate(ctx, pool); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	schemaBefore := schemaSnapshot(t, pool)
+	migrateThrough(t, pool, 19)
 	// every job reads as it did, with no ratings: 0, 0, 0
 	if got := jobSnapshot(t, pool); strings.Join(got, "\n") != strings.Join(jobs, "\n") {
 		t.Errorf("the jobs changed by 0019:\n%v\nwas\n%v", got, jobs)
@@ -123,9 +98,10 @@ func TestMigration0019AddsRatingColumnsAndTouchesNothingElse(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM character_processing_jobs WHERE rating_xp = 0 AND rating_quantity = 0 AND rating_rarity = 0`).Scan(&none); err != nil || none != 2 {
 		t.Errorf("%d of the 2 jobs keep no ratings after the migration (%v), want both", none, err)
 	}
-	if after := schemaWithoutRatings(t, pool); strings.Join(after, "\n") != strings.Join(schemaBefore, "\n") {
-		t.Errorf("0019 changed more than its three columns:\nbefore %d entries, after %d", len(schemaBefore), len(after))
-	}
+	assertSchemaEqual(t, schemaBefore, schemaSnapshot(t, pool,
+		skipTableColumns("character_processing_jobs", ratingColumns...),
+		skipConstraints(ratingConstraints...),
+	), "0019 changed more than its three columns")
 	after := rows(t, pool, true)
 	if len(after) != len(chars) {
 		t.Fatalf("%d characters after, %d before", len(after), len(chars))
@@ -152,9 +128,7 @@ func TestMigration0019AddsRatingColumnsAndTouchesNothingElse(t *testing.T) {
 			t.Errorf("%s is %s, nullable %s, default %q; want double precision, NO, 0", col, typ, nullable, d)
 		}
 	}
-	if err := Migrate(ctx, pool); err != nil {
-		t.Errorf("second migrate: %v", err)
-	}
+	migrateThrough(t, pool, 19)
 	if got := jobSnapshot(t, pool); strings.Join(got, "\n") != strings.Join(jobs, "\n") {
 		t.Error("the second migrate changed the jobs")
 	}
@@ -163,9 +137,7 @@ func TestMigration0019AddsRatingColumnsAndTouchesNothingElse(t *testing.T) {
 func TestJobRatingConstraints(t *testing.T) {
 	ctx := context.Background()
 	pool := before19(t)
-	if err := Migrate(ctx, pool); err != nil {
-		t.Fatal(err)
-	}
+	migrateThrough(t, pool, 19)
 	n := 100
 	put := func(xp, quantity, rarity float64) error {
 		n++
@@ -221,10 +193,8 @@ func TestMigration0019RollbackFromTheREADME(t *testing.T) {
 
 	pool := before19(t)
 	jobs := jobSnapshot(t, pool)
-	schemaBefore := schemaWithoutRatings(t, pool)
-	if err := Migrate(ctx, pool); err != nil {
-		t.Fatal(err)
-	}
+	schemaBefore := schemaSnapshot(t, pool)
+	migrateThrough(t, pool, 19)
 	if _, err := pool.Exec(ctx, `UPDATE character_processing_jobs SET rating_xp = 285.25, rating_quantity = 337, rating_rarity = 349.5 WHERE ordinal = 1`); err != nil {
 		t.Fatal(err)
 	}
@@ -243,14 +213,13 @@ func TestMigration0019RollbackFromTheREADME(t *testing.T) {
 	if got := jobSnapshot(t, pool); strings.Join(got, "\n") != strings.Join(jobs, "\n") {
 		t.Errorf("the jobs after the rollback:\n%v\nwant\n%v", got, jobs)
 	}
-	if after := schemaWithoutRatings(t, pool); strings.Join(after, "\n") != strings.Join(schemaBefore, "\n") {
-		t.Error("the rollback left the schema other than it was before 0019")
-	}
-	if err := Migrate(ctx, pool); err != nil {
-		t.Fatalf("migrate again after the rollback: %v", err)
-	}
+	assertSchemaEqual(t, schemaBefore, schemaSnapshot(t, pool), "the rollback left the schema other than it was before 0019")
+	migrateThrough(t, pool, 19)
 	var none int
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM character_processing_jobs WHERE rating_xp = 0 AND rating_quantity = 0 AND rating_rarity = 0`).Scan(&none); err != nil || none != 2 {
 		t.Errorf("after migrating again %d of 2 jobs keep no ratings (%v)", none, err)
+	}
+	if err := Migrate(ctx, pool); err != nil {
+		t.Fatalf("full migrate after rollback and reapply: %v", err)
 	}
 }

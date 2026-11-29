@@ -17,9 +17,11 @@ import (
 func TestMigration0025RollbackFromTheREADME(t *testing.T) {
 	ctx := context.Background()
 	pool := dbtest.Pool(t)
-	if err := Migrate(ctx, pool); err != nil {
-		t.Fatal(err)
+	if err := migrate(ctx, pool, upTo(t, 25)); err != nil {
+		t.Fatalf("migrate to before 0025: %v", err)
 	}
+	schemaBefore := schemaSnapshot(t, pool)
+	migrateThrough(t, pool, 25)
 	has := func() bool {
 		var yes bool
 		if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = 'character_pvp')`).Scan(&yes); err != nil {
@@ -30,6 +32,7 @@ func TestMigration0025RollbackFromTheREADME(t *testing.T) {
 	if !has() {
 		t.Fatal("the table does not exist after the migration")
 	}
+	assertSchemaEqual(t, schemaBefore, schemaSnapshot(t, pool, skipTables("character_pvp")), "0025 changed more than character_pvp")
 	readme, err := os.ReadFile("../../README.md")
 	if err != nil {
 		t.Fatal(err)
@@ -44,10 +47,16 @@ func TestMigration0025RollbackFromTheREADME(t *testing.T) {
 	if has() {
 		t.Fatal("the rollback left the table")
 	}
-	if err := Migrate(ctx, pool); err != nil {
-		t.Fatalf("migrating again after the rollback: %v", err)
+	var recorded int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM schema_migrations WHERE version = 25`).Scan(&recorded); err != nil || recorded != 0 {
+		t.Errorf("version 25 is still recorded after the rollback (%d, %v)", recorded, err)
 	}
+	assertSchemaEqual(t, schemaBefore, schemaSnapshot(t, pool), "the rollback left the schema other than it was before 0025")
+	migrateThrough(t, pool, 25)
 	if !has() {
 		t.Fatal("the table did not come back")
+	}
+	if err := Migrate(ctx, pool); err != nil {
+		t.Fatalf("full migrate after rollback and reapply: %v", err)
 	}
 }

@@ -46,35 +46,6 @@ func before34(t *testing.T) *pgxpool.Pool {
 	return pool
 }
 
-// schemaWithoutStorefronts lists every column, constraint, index and table but the ones of 0034: what 0034 must not change.
-func schemaWithoutStorefronts(t *testing.T, pool *pgxpool.Pool) []string {
-	t.Helper()
-	const skip = `('market_storefronts', 'node_market_headers', 'character_effects')`
-	var out []string
-	for _, q := range []string{
-		`SELECT table_name || '.' || column_name || ' ' || data_type || ' ' || is_nullable || ' ' || coalesce(column_default, '-') FROM information_schema.columns
-			WHERE table_schema = current_schema() AND table_name NOT IN ` + skip + ` ORDER BY 1`,
-		`SELECT conrelid::regclass::text || ' ' || conname || ' ' || pg_get_constraintdef(oid) FROM pg_constraint
-			WHERE connamespace = current_schema()::regnamespace AND conrelid::regclass::text NOT IN ` + skip + ` ORDER BY 1`,
-		`SELECT 'index ' || tablename || ' ' || indexdef FROM pg_indexes WHERE schemaname = current_schema() AND tablename NOT IN ` + skip + ` ORDER BY 1`,
-		`SELECT 'table ' || table_name FROM information_schema.tables WHERE table_schema = current_schema() AND table_name NOT IN ` + skip + ` ORDER BY 1`,
-	} {
-		r, err := pool.Query(context.Background(), q)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for r.Next() {
-			var s string
-			if err := r.Scan(&s); err != nil {
-				t.Fatal(err)
-			}
-			out = append(out, s)
-		}
-		r.Close()
-	}
-	return out
-}
-
 func TestMigration0034AddsTwoTablesAndTouchesNothingElse(t *testing.T) {
 	ctx := context.Background()
 	pool := before34(t)
@@ -87,10 +58,8 @@ func TestMigration0034AddsTwoTablesAndTouchesNothingElse(t *testing.T) {
 			t.Fatalf("%s exists before 0034", table)
 		}
 	}
-	schemaBefore := schemaWithoutStorefronts(t, pool)
-	if err := Migrate(ctx, pool); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	schemaBefore := schemaSnapshot(t, pool)
+	migrateThrough(t, pool, 34)
 	for _, table := range storefrontTables {
 		if !tableExists(t, pool, table) {
 			t.Fatalf("0034 did not make %s", table)
@@ -100,9 +69,7 @@ func TestMigration0034AddsTwoTablesAndTouchesNothingElse(t *testing.T) {
 			t.Errorf("%s has %d rows after the migration (%v), want none: nothing is backfilled", table, n, err)
 		}
 	}
-	if after := schemaWithoutStorefronts(t, pool); strings.Join(after, "\n") != strings.Join(schemaBefore, "\n") {
-		t.Errorf("0034 changed more than its tables:\nbefore %d entries, after %d", len(schemaBefore), len(after))
-	}
+	assertSchemaEqual(t, schemaBefore, schemaSnapshot(t, pool, skipTables(storefrontTables...)), "0034 changed more than its tables")
 	after := rows(t, pool, true)
 	if len(after) != len(chars) {
 		t.Fatalf("%d characters after, %d before", len(after), len(chars))
@@ -118,9 +85,7 @@ func TestMigration0034AddsTwoTablesAndTouchesNothingElse(t *testing.T) {
 	if !slices.Contains(versions, 34) {
 		t.Errorf("applied versions = %v, want 34 in it", versions)
 	}
-	if err := Migrate(ctx, pool); err != nil {
-		t.Errorf("second migrate: %v", err)
-	}
+	migrateThrough(t, pool, 34)
 	if again := appliedVersions(t, pool); !slices.Equal(again, versions) {
 		t.Errorf("the second migrate changed the applied versions: %v then %v", versions, again)
 	}
@@ -130,9 +95,7 @@ func TestMigration0034AddsTwoTablesAndTouchesNothingElse(t *testing.T) {
 func TestMigration0034FromAnEmptyDatabase(t *testing.T) {
 	ctx := context.Background()
 	pool := dbtest.Pool(t)
-	if err := Migrate(ctx, pool); err != nil {
-		t.Fatal(err)
-	}
+	migrateThrough(t, pool, 34)
 	for _, table := range storefrontTables {
 		if !tableExists(t, pool, table) {
 			t.Fatalf("a fresh database has no %s after Migrate", table)
@@ -156,9 +119,7 @@ func TestMigration0034FromAnEmptyDatabase(t *testing.T) {
 func TestTheStorefrontTablesHaveExactlyTheirColumns(t *testing.T) {
 	ctx := context.Background()
 	pool := dbtest.Pool(t)
-	if err := Migrate(ctx, pool); err != nil {
-		t.Fatal(err)
-	}
+	migrateThrough(t, pool, 34)
 	for table, want := range storefrontColumns {
 		r, err := pool.Query(ctx, `SELECT column_name, data_type, is_nullable FROM information_schema.columns
 			WHERE table_schema = current_schema() AND table_name = $1 ORDER BY ordinal_position`, table)
@@ -187,9 +148,7 @@ func TestTheStorefrontTablesHaveExactlyTheirColumns(t *testing.T) {
 func TestStorefrontTablesConstraints(t *testing.T) {
 	ctx := context.Background()
 	pool := before34(t)
-	if err := Migrate(ctx, pool); err != nil {
-		t.Fatal(err)
-	}
+	migrateThrough(t, pool, 34)
 	front := func(node int64, character, text string, updated int64) error {
 		_, err := pool.Exec(ctx, `INSERT INTO market_storefronts (node, character_id, description, updated_ms) VALUES ($1, $2, $3, $4)`, node, character, text, updated)
 		return err
@@ -246,9 +205,7 @@ func TestStorefrontTablesConstraints(t *testing.T) {
 func TestStorefrontRowsAreRemovedWithTheirSeller(t *testing.T) {
 	ctx := context.Background()
 	pool := before34(t)
-	if err := Migrate(ctx, pool); err != nil {
-		t.Fatal(err)
-	}
+	migrateThrough(t, pool, 34)
 	if _, err := pool.Exec(ctx, `INSERT INTO market_storefronts (node, character_id, description, updated_ms) VALUES (1, $1, 'mine', 1), (2, $1, 'mine too', 1)`, cybID); err != nil {
 		t.Fatal(err)
 	}
@@ -289,10 +246,8 @@ func TestMigration0034RollbackFromTheREADME(t *testing.T) {
 	rollback := block[:strings.Index(block, "\n```")]
 
 	pool := before34(t)
-	schemaBefore := schemaWithoutStorefronts(t, pool)
-	if err := Migrate(ctx, pool); err != nil {
-		t.Fatal(err)
-	}
+	schemaBefore := schemaSnapshot(t, pool)
+	migrateThrough(t, pool, 34)
 	if _, err := pool.Exec(ctx, `INSERT INTO market_storefronts (node, character_id, description, updated_ms) VALUES (1, $1, 'a storefront', 1)`, cybID); err != nil {
 		t.Fatal(err)
 	}
@@ -311,19 +266,18 @@ func TestMigration0034RollbackFromTheREADME(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM schema_migrations WHERE version = 34`).Scan(&recorded); err != nil || recorded != 0 {
 		t.Errorf("version 34 is still recorded after the rollback (%d, %v)", recorded, err)
 	}
-	if after := schemaWithoutStorefronts(t, pool); strings.Join(after, "\n") != strings.Join(schemaBefore, "\n") {
-		t.Error("the rollback left the schema other than it was before 0034")
-	}
+	assertSchemaEqual(t, schemaBefore, schemaSnapshot(t, pool), "the rollback left the schema other than it was before 0034")
 	var chars int
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM characters WHERE id = $1`, cybID).Scan(&chars); err != nil || chars != 1 {
 		t.Errorf("the rollback removed the character (%d, %v)", chars, err)
 	}
-	if err := Migrate(ctx, pool); err != nil {
-		t.Fatalf("migrate again after the rollback: %v", err)
-	}
+	migrateThrough(t, pool, 34)
 	for _, table := range storefrontTables {
 		if !tableExists(t, pool, table) {
 			t.Errorf("%s was not made again", table)
 		}
+	}
+	if err := Migrate(ctx, pool); err != nil {
+		t.Fatalf("full migrate after rollback and reapply: %v", err)
 	}
 }

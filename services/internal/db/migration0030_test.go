@@ -53,35 +53,6 @@ func before30(t *testing.T) *pgxpool.Pool {
 	return pool
 }
 
-// schemaWithoutMarketListings lists every column, constraint, index and table but the one of 0030: what 0030 must not change.
-func schemaWithoutMarketListings(t *testing.T, pool *pgxpool.Pool) []string {
-	t.Helper()
-	const skip = `('character_market_listings', 'character_mail_money', 'node_market_taxes', 'market_purchases', 'character_trades', 'market_storefronts', 'node_market_headers', 'character_effects')`
-	var out []string
-	for _, q := range []string{
-		`SELECT table_name || '.' || column_name || ' ' || data_type || ' ' || is_nullable || ' ' || coalesce(column_default, '-') FROM information_schema.columns
-			WHERE table_schema = current_schema() AND table_name NOT IN ` + skip + ` ORDER BY 1`,
-		`SELECT conrelid::regclass::text || ' ' || conname || ' ' || pg_get_constraintdef(oid) FROM pg_constraint
-			WHERE connamespace = current_schema()::regnamespace AND conrelid::regclass::text NOT IN ` + skip + ` ORDER BY 1`,
-		`SELECT 'index ' || tablename || ' ' || indexdef FROM pg_indexes WHERE schemaname = current_schema() AND tablename NOT IN ` + skip + ` ORDER BY 1`,
-		`SELECT 'table ' || table_name FROM information_schema.tables WHERE table_schema = current_schema() AND table_name NOT IN ` + skip + ` ORDER BY 1`,
-	} {
-		r, err := pool.Query(context.Background(), q)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for r.Next() {
-			var s string
-			if err := r.Scan(&s); err != nil {
-				t.Fatal(err)
-			}
-			out = append(out, s)
-		}
-		r.Close()
-	}
-	return out
-}
-
 func TestMigration0030AddsTheMarketListingTableAndTouchesNothingElse(t *testing.T) {
 	ctx := context.Background()
 	pool := before30(t)
@@ -92,10 +63,8 @@ func TestMigration0030AddsTheMarketListingTableAndTouchesNothingElse(t *testing.
 	if tableExists(t, pool, marketListingsTable) {
 		t.Fatalf("%s exists before 0030", marketListingsTable)
 	}
-	schemaBefore := schemaWithoutMarketListings(t, pool)
-	if err := Migrate(ctx, pool); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	schemaBefore := schemaSnapshot(t, pool)
+	migrateThrough(t, pool, 30)
 	if !tableExists(t, pool, marketListingsTable) {
 		t.Fatalf("0030 did not make %s", marketListingsTable)
 	}
@@ -103,9 +72,7 @@ func TestMigration0030AddsTheMarketListingTableAndTouchesNothingElse(t *testing.
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM `+marketListingsTable).Scan(&n); err != nil || n != 0 {
 		t.Errorf("%s has %d rows after the migration (%v), want none: nothing is backfilled", marketListingsTable, n, err)
 	}
-	if after := schemaWithoutMarketListings(t, pool); strings.Join(after, "\n") != strings.Join(schemaBefore, "\n") {
-		t.Errorf("0030 changed more than its table:\nbefore %d entries, after %d", len(schemaBefore), len(after))
-	}
+	assertSchemaEqual(t, schemaBefore, schemaSnapshot(t, pool, skipTables(marketListingsTable)), "0030 changed more than its table")
 	after := rows(t, pool, true)
 	if len(after) != len(chars) {
 		t.Fatalf("%d characters after, %d before", len(after), len(chars))
@@ -121,9 +88,7 @@ func TestMigration0030AddsTheMarketListingTableAndTouchesNothingElse(t *testing.
 	if !slices.Contains(versions, 30) {
 		t.Errorf("applied versions = %v, want 30 in it", versions)
 	}
-	if err := Migrate(ctx, pool); err != nil {
-		t.Errorf("second migrate: %v", err)
-	}
+	migrateThrough(t, pool, 30)
 	if again := appliedVersions(t, pool); !slices.Equal(again, versions) {
 		t.Errorf("the second migrate changed the applied versions: %v then %v", versions, again)
 	}
@@ -133,9 +98,7 @@ func TestMigration0030AddsTheMarketListingTableAndTouchesNothingElse(t *testing.
 func TestMigration0030FromAnEmptyDatabase(t *testing.T) {
 	ctx := context.Background()
 	pool := dbtest.Pool(t)
-	if err := Migrate(ctx, pool); err != nil {
-		t.Fatal(err)
-	}
+	migrateThrough(t, pool, 30)
 	if !tableExists(t, pool, marketListingsTable) {
 		t.Fatalf("a fresh database has no %s after Migrate", marketListingsTable)
 	}
@@ -157,9 +120,7 @@ func TestMigration0030FromAnEmptyDatabase(t *testing.T) {
 func TestTheMarketListingTableHasExactlyItsColumns(t *testing.T) {
 	ctx := context.Background()
 	pool := dbtest.Pool(t)
-	if err := Migrate(ctx, pool); err != nil {
-		t.Fatal(err)
-	}
+	migrateThrough(t, pool, 30)
 	r, err := pool.Query(ctx, `SELECT column_name, data_type, is_nullable FROM information_schema.columns
 		WHERE table_schema = current_schema() AND table_name = $1 ORDER BY ordinal_position`, marketListingsTable)
 	if err != nil {
@@ -186,9 +147,7 @@ func TestTheMarketListingTableHasExactlyItsColumns(t *testing.T) {
 func TestMarketListingTableConstraints(t *testing.T) {
 	ctx := context.Background()
 	pool := before30(t)
-	if err := Migrate(ctx, pool); err != nil {
-		t.Fatal(err)
-	}
+	migrateThrough(t, pool, 30)
 	hex := func(n int) string { return fmt.Sprintf("%032x", n) }
 	put := func(id, character, itemGUID string, node, record int64, quantity, quality int, durability float64, price int64, status int, issued, expires int64) error {
 		_, err := pool.Exec(ctx, `INSERT INTO character_market_listings (id, character_id, market_node, item_record_id, instance_guid, quantity, quality,
@@ -241,9 +200,7 @@ func TestMarketListingTableConstraints(t *testing.T) {
 func TestMarketListingRowsAreRemovedWithTheirCharacter(t *testing.T) {
 	ctx := context.Background()
 	pool := before30(t)
-	if err := Migrate(ctx, pool); err != nil {
-		t.Fatal(err)
-	}
+	migrateThrough(t, pool, 30)
 	const other = "00000000000000000000000000000001"
 	for n, id := range []string{cybID, other} {
 		listingID := fmt.Sprintf("%032x", 0x5000+n)
@@ -283,16 +240,13 @@ func TestMigration0030RollbackFromTheREADME(t *testing.T) {
 	rollback := block[:strings.Index(block, "\n```")]
 
 	pool := before30(t)
-	schemaBefore := schemaWithoutMarketListings(t, pool)
-	if err := Migrate(ctx, pool); err != nil {
-		t.Fatal(err)
-	}
+	schemaBefore := schemaSnapshot(t, pool)
+	migrateThrough(t, pool, 30)
 	if _, err := pool.Exec(ctx, `INSERT INTO character_market_listings (id, character_id, market_node, item_record_id, instance_guid, quantity, quality,
 		durability, price_per_unit, status, issue_date_ms, expiry_date_ms) VALUES
 		('11112222333344445555666677778888', $1, 1, 7001, '0123456789abcdef0123456789abcdef', 1, 1, 0, 100, 0, 1771000000000, 0)`, cybID); err != nil {
 		t.Fatal(err)
 	}
-	rollBackLaterMigrations(t, pool) // (0031 depends on this migration's tables: it goes first, as the README says)
 	if _, err := pool.Exec(ctx, rollback); err != nil {
 		t.Fatalf("the README's rollback: %v", err)
 	}
@@ -303,13 +257,12 @@ func TestMigration0030RollbackFromTheREADME(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM schema_migrations WHERE version = 30`).Scan(&recorded); err != nil || recorded != 0 {
 		t.Errorf("version 30 is still recorded after the rollback (%d, %v)", recorded, err)
 	}
-	if after := schemaWithoutMarketListings(t, pool); strings.Join(after, "\n") != strings.Join(schemaBefore, "\n") {
-		t.Error("the rollback left the schema other than it was before 0030")
-	}
-	if err := Migrate(ctx, pool); err != nil {
-		t.Fatalf("migrate again after the rollback: %v", err)
-	}
+	assertSchemaEqual(t, schemaBefore, schemaSnapshot(t, pool), "the rollback left the schema other than it was before 0030")
+	migrateThrough(t, pool, 30)
 	if !tableExists(t, pool, marketListingsTable) {
 		t.Errorf("%s was not made again", marketListingsTable)
+	}
+	if err := Migrate(ctx, pool); err != nil {
+		t.Fatalf("full migrate after rollback and reapply: %v", err)
 	}
 }

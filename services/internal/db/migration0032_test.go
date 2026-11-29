@@ -56,34 +56,6 @@ func before32(t *testing.T) *pgxpool.Pool {
 	return pool
 }
 
-func schemaWithoutTrades(t *testing.T, pool *pgxpool.Pool) []string {
-	t.Helper()
-	const skip = `('character_trades', 'market_storefronts', 'node_market_headers', 'character_effects')`
-	var out []string
-	for _, q := range []string{
-		`SELECT table_name || '.' || column_name || ' ' || data_type || ' ' || is_nullable || ' ' || coalesce(column_default, '-') FROM information_schema.columns
-			WHERE table_schema = current_schema() AND table_name NOT IN ` + skip + ` ORDER BY 1`,
-		`SELECT conrelid::regclass::text || ' ' || conname || ' ' || pg_get_constraintdef(oid) FROM pg_constraint
-			WHERE connamespace = current_schema()::regnamespace AND conrelid::regclass::text NOT IN ` + skip + ` ORDER BY 1`,
-		`SELECT 'index ' || tablename || ' ' || indexdef FROM pg_indexes WHERE schemaname = current_schema() AND tablename NOT IN ` + skip + ` ORDER BY 1`,
-		`SELECT 'table ' || table_name FROM information_schema.tables WHERE table_schema = current_schema() AND table_name NOT IN ` + skip + ` ORDER BY 1`,
-	} {
-		r, err := pool.Query(context.Background(), q)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for r.Next() {
-			var s string
-			if err := r.Scan(&s); err != nil {
-				t.Fatal(err)
-			}
-			out = append(out, s)
-		}
-		r.Close()
-	}
-	return out
-}
-
 func TestMigration0032AddsCharacterTradesAndTouchesNothingElse(t *testing.T) {
 	ctx := context.Background()
 	pool := before32(t)
@@ -94,10 +66,8 @@ func TestMigration0032AddsCharacterTradesAndTouchesNothingElse(t *testing.T) {
 	if tableExists(t, pool, tradesTable) {
 		t.Fatalf("%s exists before 0032", tradesTable)
 	}
-	schemaBefore := schemaWithoutTrades(t, pool)
-	if err := Migrate(ctx, pool); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	schemaBefore := schemaSnapshot(t, pool)
+	migrateThrough(t, pool, 32)
 	if !tableExists(t, pool, tradesTable) {
 		t.Fatalf("0032 did not make %s", tradesTable)
 	}
@@ -105,16 +75,12 @@ func TestMigration0032AddsCharacterTradesAndTouchesNothingElse(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM character_trades`).Scan(&n); err != nil || n != 0 {
 		t.Errorf("character_trades has %d rows after migration (%v), want 0", n, err)
 	}
-	if after := schemaWithoutTrades(t, pool); strings.Join(after, "\n") != strings.Join(schemaBefore, "\n") {
-		t.Errorf("0032 changed more than its table: before %d entries, after %d", len(schemaBefore), len(after))
-	}
+	assertSchemaEqual(t, schemaBefore, schemaSnapshot(t, pool, skipTables(tradesTable)), "0032 changed more than its table")
 	versions := appliedVersions(t, pool)
 	if !slices.Contains(versions, 32) {
 		t.Errorf("applied versions = %v, want 32 in it", versions)
 	}
-	if err := Migrate(ctx, pool); err != nil {
-		t.Errorf("second migrate: %v", err)
-	}
+	migrateThrough(t, pool, 32)
 	if again := appliedVersions(t, pool); !slices.Equal(again, versions) {
 		t.Errorf("second migrate changed applied versions: %v then %v", versions, again)
 	}
@@ -123,9 +89,7 @@ func TestMigration0032AddsCharacterTradesAndTouchesNothingElse(t *testing.T) {
 func TestMigration0032FromAnEmptyDatabase(t *testing.T) {
 	ctx := context.Background()
 	pool := dbtest.Pool(t)
-	if err := Migrate(ctx, pool); err != nil {
-		t.Fatal(err)
-	}
+	migrateThrough(t, pool, 32)
 	if !tableExists(t, pool, tradesTable) {
 		t.Fatalf("fresh database has no %s after Migrate", tradesTable)
 	}
@@ -166,9 +130,7 @@ func TestMigration0032FromAnEmptyDatabase(t *testing.T) {
 func TestMigration0032ConstraintsAndCascade(t *testing.T) {
 	ctx := context.Background()
 	pool := before32(t)
-	if err := Migrate(ctx, pool); err != nil {
-		t.Fatal(err)
-	}
+	migrateThrough(t, pool, 32)
 	hex := func(v int) string { return fmt.Sprintf("%032x", v) }
 	// Pick a second distinct character from the seeded legacy DB.
 	var otherID string
@@ -233,10 +195,8 @@ DELETE FROM schema_migrations WHERE version = 32;
 COMMIT;
 `
 	pool := before32(t)
-	schemaBefore := schemaWithoutTrades(t, pool)
-	if err := Migrate(ctx, pool); err != nil {
-		t.Fatal(err)
-	}
+	schemaBefore := schemaSnapshot(t, pool)
+	migrateThrough(t, pool, 32)
 	if _, err := pool.Exec(ctx, rollback); err != nil {
 		t.Fatalf("rollback 0032: %v", err)
 	}
@@ -247,13 +207,12 @@ COMMIT;
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM schema_migrations WHERE version = 32`).Scan(&recorded); err != nil || recorded != 0 {
 		t.Errorf("version 32 still recorded after rollback (%d, %v)", recorded, err)
 	}
-	if after := schemaWithoutTrades(t, pool); strings.Join(after, "\n") != strings.Join(schemaBefore, "\n") {
-		t.Error("rollback left schema different from before 0032")
-	}
-	if err := Migrate(ctx, pool); err != nil {
-		t.Fatalf("reapply 0032: %v", err)
-	}
+	assertSchemaEqual(t, schemaBefore, schemaSnapshot(t, pool), "rollback left schema different from before 0032")
+	migrateThrough(t, pool, 32)
 	if !tableExists(t, pool, tradesTable) {
 		t.Errorf("%s not recreated on reapply", tradesTable)
+	}
+	if err := Migrate(ctx, pool); err != nil {
+		t.Fatalf("full migrate after rollback and reapply: %v", err)
 	}
 }

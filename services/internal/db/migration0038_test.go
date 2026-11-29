@@ -50,35 +50,6 @@ func before38(t *testing.T) *pgxpool.Pool {
 	return pool
 }
 
-// schemaWithoutEffects lists every column, constraint, index and table but the ones of 0038: what 0038 must not change.
-func schemaWithoutEffects(t *testing.T, pool *pgxpool.Pool) []string {
-	t.Helper()
-	const skip = `('character_effects')`
-	var out []string
-	for _, q := range []string{
-		`SELECT table_name || '.' || column_name || ' ' || data_type || ' ' || is_nullable || ' ' || coalesce(column_default, '-') FROM information_schema.columns
-			WHERE table_schema = current_schema() AND table_name NOT IN ` + skip + ` ORDER BY 1`,
-		`SELECT conrelid::regclass::text || ' ' || conname || ' ' || pg_get_constraintdef(oid) FROM pg_constraint
-			WHERE connamespace = current_schema()::regnamespace AND conrelid::regclass::text NOT IN ` + skip + ` ORDER BY 1`,
-		`SELECT 'index ' || tablename || ' ' || indexdef FROM pg_indexes WHERE schemaname = current_schema() AND tablename NOT IN ` + skip + ` ORDER BY 1`,
-		`SELECT 'table ' || table_name FROM information_schema.tables WHERE table_schema = current_schema() AND table_name NOT IN ` + skip + ` ORDER BY 1`,
-	} {
-		r, err := pool.Query(context.Background(), q)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for r.Next() {
-			var s string
-			if err := r.Scan(&s); err != nil {
-				t.Fatal(err)
-			}
-			out = append(out, s)
-		}
-		r.Close()
-	}
-	return out
-}
-
 func TestMigration0038AddsOneTableAndTouchesNothingElse(t *testing.T) {
 	ctx := context.Background()
 	pool := before38(t)
@@ -89,10 +60,8 @@ func TestMigration0038AddsOneTableAndTouchesNothingElse(t *testing.T) {
 	if tableExists(t, pool, "character_effects") {
 		t.Fatal("character_effects exists before 0038")
 	}
-	schemaBefore := schemaWithoutEffects(t, pool)
-	if err := Migrate(ctx, pool); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	schemaBefore := schemaSnapshot(t, pool)
+	migrateThrough(t, pool, 38)
 	if !tableExists(t, pool, "character_effects") {
 		t.Fatal("0038 did not make character_effects")
 	}
@@ -100,9 +69,7 @@ func TestMigration0038AddsOneTableAndTouchesNothingElse(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM character_effects`).Scan(&n); err != nil || n != 0 {
 		t.Errorf("character_effects has %d rows after the migration (%v), want none: nothing is backfilled", n, err)
 	}
-	if after := schemaWithoutEffects(t, pool); strings.Join(after, "\n") != strings.Join(schemaBefore, "\n") {
-		t.Errorf("0038 changed more than its table:\nbefore %d entries, after %d", len(schemaBefore), len(after))
-	}
+	assertSchemaEqual(t, schemaBefore, schemaSnapshot(t, pool, skipTables("character_effects")), "0038 changed more than its table")
 	after := rows(t, pool, true)
 	if len(after) != len(chars) {
 		t.Fatalf("%d characters after, %d before", len(after), len(chars))
@@ -118,9 +85,7 @@ func TestMigration0038AddsOneTableAndTouchesNothingElse(t *testing.T) {
 	if !slices.Contains(versions, 38) {
 		t.Errorf("applied versions = %v, want 38 in it", versions)
 	}
-	if err := Migrate(ctx, pool); err != nil {
-		t.Errorf("second migrate: %v", err)
-	}
+	migrateThrough(t, pool, 38)
 	if again := appliedVersions(t, pool); !slices.Equal(again, versions) {
 		t.Errorf("the second migrate changed the applied versions: %v then %v", versions, again)
 	}
@@ -130,9 +95,7 @@ func TestMigration0038AddsOneTableAndTouchesNothingElse(t *testing.T) {
 func TestMigration0038FromAnEmptyDatabase(t *testing.T) {
 	ctx := context.Background()
 	pool := dbtest.Pool(t)
-	if err := Migrate(ctx, pool); err != nil {
-		t.Fatal(err)
-	}
+	migrateThrough(t, pool, 38)
 	if !tableExists(t, pool, "character_effects") {
 		t.Fatal("a fresh database has no character_effects after Migrate")
 	}
@@ -151,9 +114,7 @@ func TestMigration0038FromAnEmptyDatabase(t *testing.T) {
 func TestTheEffectsTableHasExactlyItsColumns(t *testing.T) {
 	ctx := context.Background()
 	pool := dbtest.Pool(t)
-	if err := Migrate(ctx, pool); err != nil {
-		t.Fatal(err)
-	}
+	migrateThrough(t, pool, 38)
 	r, err := pool.Query(ctx, `SELECT column_name, data_type, is_nullable FROM information_schema.columns
 		WHERE table_schema = current_schema() AND table_name = 'character_effects' ORDER BY ordinal_position`)
 	if err != nil {
@@ -180,9 +141,7 @@ func TestTheEffectsTableHasExactlyItsColumns(t *testing.T) {
 func TestEffectsTableConstraints(t *testing.T) {
 	ctx := context.Background()
 	pool := before38(t)
-	if err := Migrate(ctx, pool); err != nil {
-		t.Fatal(err)
-	}
+	migrateThrough(t, pool, 38)
 	// every column's limits: the values at the edge pass
 	insert := func(ordinal int, effect int64, stacks int, duration int64, tick any, mods string, item int64, quality int) error {
 		_, err := pool.Exec(ctx, `INSERT INTO character_effects (character_id, ordinal, effect_guid, stacks, end_at, duration_ms, next_tick_ms, mods, item_record_id, item_quality)
@@ -247,9 +206,7 @@ func TestEffectsTableConstraints(t *testing.T) {
 func TestEffectRowsAreRemovedWithTheirCharacter(t *testing.T) {
 	ctx := context.Background()
 	pool := before38(t)
-	if err := Migrate(ctx, pool); err != nil {
-		t.Fatal(err)
-	}
+	migrateThrough(t, pool, 38)
 	if _, err := pool.Exec(ctx, `INSERT INTO character_effects (character_id, ordinal, effect_guid, end_at, duration_ms) VALUES ($1, 0, 1, now(), 1000), ($1, 1, 2, now(), 1000)`, cybID); err != nil {
 		t.Fatal(err)
 	}
@@ -276,10 +233,8 @@ func TestEffectRowsAreRemovedWithTheirCharacter(t *testing.T) {
 func TestMigration0038Rollback(t *testing.T) {
 	ctx := context.Background()
 	pool := before38(t)
-	schemaBefore := schemaWithoutEffects(t, pool)
-	if err := Migrate(ctx, pool); err != nil {
-		t.Fatal(err)
-	}
+	schemaBefore := schemaSnapshot(t, pool)
+	migrateThrough(t, pool, 38)
 	if _, err := pool.Exec(ctx, `INSERT INTO character_effects (character_id, ordinal, effect_guid, end_at, duration_ms) VALUES ($1, 0, 1, now(), 1000)`, cybID); err != nil {
 		t.Fatal(err)
 	}
@@ -293,17 +248,16 @@ func TestMigration0038Rollback(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM schema_migrations WHERE version = 38`).Scan(&recorded); err != nil || recorded != 0 {
 		t.Errorf("version 38 is still recorded after the rollback (%d, %v)", recorded, err)
 	}
-	if after := schemaWithoutEffects(t, pool); strings.Join(after, "\n") != strings.Join(schemaBefore, "\n") {
-		t.Error("the rollback left the schema other than it was before 0038")
-	}
+	assertSchemaEqual(t, schemaBefore, schemaSnapshot(t, pool), "the rollback left the schema other than it was before 0038")
 	var chars int
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM characters WHERE id = $1`, cybID).Scan(&chars); err != nil || chars != 1 {
 		t.Errorf("the rollback removed the character (%d, %v)", chars, err)
 	}
-	if err := Migrate(ctx, pool); err != nil {
-		t.Fatalf("migrate again after the rollback: %v", err)
-	}
+	migrateThrough(t, pool, 38)
 	if !tableExists(t, pool, "character_effects") {
 		t.Error("character_effects was not made again")
+	}
+	if err := Migrate(ctx, pool); err != nil {
+		t.Fatalf("full migrate after rollback and reapply: %v", err)
 	}
 }

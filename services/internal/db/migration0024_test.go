@@ -35,35 +35,6 @@ func before24(t *testing.T) *pgxpool.Pool {
 	return pool
 }
 
-// schemaWithoutFriends lists every column, constraint, index and table but the two of 0024 and the table of the later migration 0025 (PvP): what 0024 must not change.
-func schemaWithoutFriends(t *testing.T, pool *pgxpool.Pool) []string {
-	t.Helper()
-	const skip = `('character_pvp', 'character_friends', 'character_friend_requests', 'guilds', 'guild_ranks', 'guild_members', 'character_guild_cooldowns', 'character_mails', 'character_mail_items', 'character_market_listings', 'character_mail_money', 'node_market_taxes', 'market_purchases', 'character_trades', 'market_storefronts', 'node_market_headers', 'character_effects')`   // #23 (MrJambix)
-	var out []string
-	for _, q := range []string{
-		`SELECT table_name || '.' || column_name || ' ' || data_type || ' ' || is_nullable || ' ' || coalesce(column_default, '-') FROM information_schema.columns
-			WHERE table_schema = current_schema() AND table_name NOT IN ` + skip + ` ORDER BY 1`,
-		`SELECT conrelid::regclass::text || ' ' || conname || ' ' || pg_get_constraintdef(oid) FROM pg_constraint
-			WHERE connamespace = current_schema()::regnamespace AND conrelid::regclass::text NOT IN ` + skip + ` ORDER BY 1`,
-		`SELECT 'index ' || tablename || ' ' || indexdef FROM pg_indexes WHERE schemaname = current_schema() AND tablename NOT IN ` + skip + ` ORDER BY 1`,
-		`SELECT 'table ' || table_name FROM information_schema.tables WHERE table_schema = current_schema() AND table_name NOT IN ` + skip + ` ORDER BY 1`,
-	} {
-		r, err := pool.Query(context.Background(), q)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for r.Next() {
-			var s string
-			if err := r.Scan(&s); err != nil {
-				t.Fatal(err)
-			}
-			out = append(out, s)
-		}
-		r.Close()
-	}
-	return out
-}
-
 func TestMigration0024AddsTheFriendTablesAndTouchesNothingElse(t *testing.T) {
 	ctx := context.Background()
 	pool := before24(t)
@@ -76,10 +47,8 @@ func TestMigration0024AddsTheFriendTablesAndTouchesNothingElse(t *testing.T) {
 			t.Fatalf("%s exists before 0024", tb)
 		}
 	}
-	schemaBefore := schemaWithoutFriends(t, pool)
-	if err := Migrate(ctx, pool); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	schemaBefore := schemaSnapshot(t, pool)
+	migrateThrough(t, pool, 24)
 	for _, tb := range friendTables {
 		if !tableExists(t, pool, tb) {
 			t.Fatalf("0024 did not make %s", tb)
@@ -89,9 +58,7 @@ func TestMigration0024AddsTheFriendTablesAndTouchesNothingElse(t *testing.T) {
 			t.Errorf("%s has %d rows after the migration (%v), want none: nothing is backfilled", tb, n, err)
 		}
 	}
-	if after := schemaWithoutFriends(t, pool); strings.Join(after, "\n") != strings.Join(schemaBefore, "\n") {
-		t.Errorf("0024 changed more than its two tables:\nbefore %d entries, after %d", len(schemaBefore), len(after))
-	}
+	assertSchemaEqual(t, schemaBefore, schemaSnapshot(t, pool, skipTables(friendTables...)), "0024 changed more than its two tables")
 	after := rows(t, pool, true)
 	if len(after) != len(chars) {
 		t.Fatalf("%d characters after, %d before", len(after), len(chars))
@@ -108,9 +75,7 @@ func TestMigration0024AddsTheFriendTablesAndTouchesNothingElse(t *testing.T) {
 	if !slices.Contains(versions, 24) || slices.Contains(versions, 20) {
 		t.Errorf("applied versions = %v, want 24 in it and 20 not", versions)
 	}
-	if err := Migrate(ctx, pool); err != nil {
-		t.Errorf("second migrate: %v", err)
-	}
+	migrateThrough(t, pool, 24)
 	if again := appliedVersions(t, pool); !slices.Equal(again, versions) {
 		t.Errorf("the second migrate changed the applied versions: %v then %v", versions, again)
 	}
@@ -120,9 +85,7 @@ func TestMigration0024AddsTheFriendTablesAndTouchesNothingElse(t *testing.T) {
 func TestMigration0024FromAnEmptyDatabase(t *testing.T) {
 	ctx := context.Background()
 	pool := dbtest.Pool(t)
-	if err := Migrate(ctx, pool); err != nil {
-		t.Fatal(err)
-	}
+	migrateThrough(t, pool, 24)
 	for _, tb := range friendTables {
 		if !tableExists(t, pool, tb) {
 			t.Fatalf("a fresh database has no %s after Migrate", tb)
@@ -140,9 +103,7 @@ func TestMigration0024FromAnEmptyDatabase(t *testing.T) {
 func TestFriendTablesConstraints(t *testing.T) {
 	ctx := context.Background()
 	pool := before24(t)
-	if err := Migrate(ctx, pool); err != nil {
-		t.Fatal(err)
-	}
+	migrateThrough(t, pool, 24)
 	hex := func(n int) string { return fmt.Sprintf("%032x", n) }
 	friend := func(character, guid, name string, level, class, sub int, guild string, still bool, position int) error {
 		_, err := pool.Exec(ctx, `INSERT INTO character_friends (character_id, friend_guid, friend_name, level, class_id, sub_archetype, guild_name, still_friend, position)
@@ -221,9 +182,7 @@ func TestFriendTablesConstraints(t *testing.T) {
 func TestFriendRowsAreRemovedWithTheirCharacter(t *testing.T) {
 	ctx := context.Background()
 	pool := before24(t)
-	if err := Migrate(ctx, pool); err != nil {
-		t.Fatal(err)
-	}
+	migrateThrough(t, pool, 24)
 	const other = "00000000000000000000000000000001"
 	guid := "0123456789abcdef0123456789abcdef"
 	for _, id := range []string{cybID, other} {
@@ -267,10 +226,8 @@ func TestMigration0024RollbackFromTheREADME(t *testing.T) {
 	rollback := block[:strings.Index(block, "\n```")]
 
 	pool := before24(t)
-	schemaBefore := schemaWithoutFriends(t, pool)
-	if err := Migrate(ctx, pool); err != nil {
-		t.Fatal(err)
-	}
+	schemaBefore := schemaSnapshot(t, pool)
+	migrateThrough(t, pool, 24)
 	if _, err := pool.Exec(ctx, `INSERT INTO character_friends (character_id, friend_guid, friend_name, level, class_id, sub_archetype, guild_name, still_friend, position)
 		VALUES ($1, '0123456789abcdef0123456789abcdef', 'Brannoc', 5, 2, 0, '', true, 0)`, cybID); err != nil {
 		t.Fatal(err)
@@ -287,16 +244,15 @@ func TestMigration0024RollbackFromTheREADME(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM schema_migrations WHERE version = 24`).Scan(&recorded); err != nil || recorded != 0 {
 		t.Errorf("version 24 is still recorded after the rollback (%d, %v)", recorded, err)
 	}
-	if after := schemaWithoutFriends(t, pool); strings.Join(after, "\n") != strings.Join(schemaBefore, "\n") {
-		t.Error("the rollback left the schema other than it was before 0024")
-	}
-	if err := Migrate(ctx, pool); err != nil {
-		t.Fatalf("migrate again after the rollback: %v", err)
-	}
+	assertSchemaEqual(t, schemaBefore, schemaSnapshot(t, pool), "the rollback left the schema other than it was before 0024")
+	migrateThrough(t, pool, 24)
 	for _, tb := range friendTables {
 		if !tableExists(t, pool, tb) {
 			t.Errorf("%s was not made again", tb)
 		}
+	}
+	if err := Migrate(ctx, pool); err != nil {
+		t.Fatalf("full migrate after rollback and reapply: %v", err)
 	}
 }
 
@@ -319,9 +275,7 @@ func TestFriendTablesAreMadeOnADatabaseThatAlreadyRecordsVersions22And23(t *test
 			t.Fatalf("%s exists before the migrations ran", tb)
 		}
 	}
-	if err := Migrate(ctx, pool); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	migrateThrough(t, pool, 24)
 	for _, tb := range friendTables {
 		if !tableExists(t, pool, tb) {
 			t.Errorf("%s was not made on a database that records versions 22 and 23", tb)

@@ -19,9 +19,11 @@ const guildMemberId = "0123456789abcdef0123456789abcdef"
 func TestMigration0026RollbackFromTheREADME(t *testing.T) {
 	ctx := context.Background()
 	pool := dbtest.Pool(t)
-	if err := Migrate(ctx, pool); err != nil {
-		t.Fatal(err)
+	if err := migrate(ctx, pool, upTo(t, 26)); err != nil {
+		t.Fatalf("migrate to before 0026: %v", err)
 	}
+	schemaBefore := schemaSnapshot(t, pool)
+	migrateThrough(t, pool, 26)
 	tables := []string{"guilds", "guild_ranks", "guild_members", "character_guild_cooldowns"}
 	has := func(name string) bool {
 		var yes bool
@@ -35,6 +37,7 @@ func TestMigration0026RollbackFromTheREADME(t *testing.T) {
 			t.Fatalf("%s does not exist after the migration", name)
 		}
 	}
+	assertSchemaEqual(t, schemaBefore, schemaSnapshot(t, pool, skipTables(tables...)), "0026 changed more than its four tables")
 
 	// A guild needs a name, and no two guilds may hold the same name in another case.
 	if _, err := pool.Exec(ctx, `INSERT INTO guilds (id, name) VALUES ($1, 'Sandal Makers')`, guildIdA); err != nil {
@@ -97,12 +100,18 @@ func TestMigration0026RollbackFromTheREADME(t *testing.T) {
 			t.Fatalf("the rollback left %s", name)
 		}
 	}
-	if err := Migrate(ctx, pool); err != nil {
-		t.Fatalf("migrating again after the rollback: %v", err)
+	var recorded int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM schema_migrations WHERE version = 26`).Scan(&recorded); err != nil || recorded != 0 {
+		t.Errorf("version 26 is still recorded after the rollback (%d, %v)", recorded, err)
 	}
+	assertSchemaEqual(t, schemaBefore, schemaSnapshot(t, pool), "the rollback left the schema other than it was before 0026")
+	migrateThrough(t, pool, 26)
 	for _, name := range tables {
 		if !has(name) {
 			t.Fatalf("%s did not come back", name)
 		}
+	}
+	if err := Migrate(ctx, pool); err != nil {
+		t.Fatalf("full migrate after rollback and reapply: %v", err)
 	}
 }

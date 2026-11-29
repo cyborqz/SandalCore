@@ -3,7 +3,7 @@
 > [!NOTE]
 > This roadmap reflects the ongoing development progress of SandalCore. SandalCore is a work in progress, not a final product. Features and milestones evolve continuously as the protocol is worked out and the server emulation advances.
 
-**Last updated:** 28 November 2026
+**Last updated:** 29 November 2026
 
 ---
 
@@ -86,6 +86,7 @@ Phases 1-5 (the network protocol, login, entering the world, stats and mounts) a
 - Quest speech bubbles: some of the people your active quest objectives point you to show a speech bubble over their heads, where the game's data gives the objective one (Bronsen's "Over here!" in Welcome to Verra among them).
 - Social: player trading (requests, live offers of bag items, materials and copper, locking, the countdown, confirming, and the swap of both players' items and copper in one save that a log-out does not lose).
 - Server code: each new replicated struct type is added in a file of its own under libs/aocnet/protocol/repl/codecs/ and registers itself, so adding one no longer edits the shared value and codec files.
+- Database tests: each SQL migration test stops at its own migration version and compares the schema through a shared snapshot helper, so adding a new migration no longer requires updating older migration tests.
 
 ### In progress
 - Node stages: building sites below Village, and the Wilderness camp.

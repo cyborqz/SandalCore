@@ -36,53 +36,6 @@ func before10(t *testing.T) *pgxpool.Pool {
 
 // (CoA : C.Y.B)
 
-// schemaOf lists every column of every table but character_professions (and the table migration 0011 adds, which Migrate applies after it), with its type, nullability and default, and the constraints: what 0010 must not change.
-func schemaOf(t *testing.T, pool *pgxpool.Pool) []string {
-	t.Helper()
-	ctx := context.Background()
-	var out []string
-	// #23 (MrJambix): the three skip lists below name character_pvp, the table of migration 0025 (PvP).
-	cols, err := pool.Query(ctx, `SELECT table_name || '.' || column_name || ' ' || data_type || ' ' || is_nullable || ' ' || coalesce(column_default, '-') FROM information_schema.columns
-		WHERE table_schema = current_schema() AND table_name NOT IN ('character_professions', 'character_resource_items', 'character_wallet', 'character_processing_jobs', 'character_known_recipes', 'character_completed_ftues', 'character_quests', 'character_quests_completed', 'character_quest_variables', 'character_quest_commands', 'character_warehouse_items', 'character_attunements', 'character_home_attunement', 'character_ignored_names', 'character_pvp', 'character_friends', 'character_friend_requests', 'guilds', 'guild_ranks', 'guild_members', 'character_guild_cooldowns', 'character_mails', 'character_mail_items', 'character_market_listings', 'character_mail_money', 'node_market_taxes', 'market_purchases', 'character_trades', 'market_storefronts', 'node_market_headers', 'character_effects') ORDER BY 1`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for cols.Next() {
-		var s string
-		if err := cols.Scan(&s); err != nil {
-			t.Fatal(err)
-		}
-		out = append(out, s)
-	}
-	cols.Close()
-	cons, err := pool.Query(ctx, `SELECT conrelid::regclass::text || ' ' || conname || ' ' || pg_get_constraintdef(oid) FROM pg_constraint
-		WHERE connamespace = current_schema()::regnamespace AND conrelid::regclass::text NOT IN ('character_professions', 'character_resource_items', 'character_wallet', 'character_processing_jobs', 'character_known_recipes', 'character_completed_ftues', 'character_quests', 'character_quests_completed', 'character_quest_variables', 'character_quest_commands', 'character_warehouse_items', 'character_attunements', 'character_home_attunement', 'character_ignored_names', 'character_pvp', 'character_friends', 'character_friend_requests', 'guilds', 'guild_ranks', 'guild_members', 'character_guild_cooldowns', 'character_mails', 'character_mail_items', 'character_market_listings', 'character_mail_money', 'node_market_taxes', 'market_purchases', 'character_trades', 'market_storefronts', 'node_market_headers', 'character_effects') ORDER BY 1`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for cons.Next() {
-		var s string
-		if err := cons.Scan(&s); err != nil {
-			t.Fatal(err)
-		}
-		out = append(out, s)
-	}
-	cons.Close()
-	tables, err := pool.Query(ctx, `SELECT 'table ' || table_name FROM information_schema.tables WHERE table_schema = current_schema() AND table_name NOT IN ('character_professions', 'character_resource_items', 'character_wallet', 'character_processing_jobs', 'character_known_recipes', 'character_completed_ftues', 'character_quests', 'character_quests_completed', 'character_quest_variables', 'character_quest_commands', 'character_warehouse_items', 'character_attunements', 'character_home_attunement', 'character_ignored_names', 'character_pvp', 'character_friends', 'character_friend_requests', 'guilds', 'guild_ranks', 'guild_members', 'character_guild_cooldowns', 'character_mails', 'character_mail_items', 'character_market_listings', 'character_mail_money', 'node_market_taxes', 'market_purchases', 'character_trades', 'market_storefronts', 'node_market_headers', 'character_effects') ORDER BY 1`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for tables.Next() {
-		var s string
-		if err := tables.Scan(&s); err != nil {
-			t.Fatal(err)
-		}
-		out = append(out, s)
-	}
-	tables.Close()
-	return out
-}
-
 func professionGuidsInSQL(t *testing.T, pool *pgxpool.Pool) []int64 {
 	t.Helper()
 	r, err := pool.Query(context.Background(), `SELECT DISTINCT profession_guid FROM character_professions ORDER BY 1`)
@@ -112,14 +65,10 @@ func TestMigration0010AddsOneTableAndTouchesNothingElse(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = 'character_professions')`).Scan(&has); err != nil || has {
 		t.Fatalf("character_professions exists before 0010 (%v, %v)", has, err)
 	}
-	schemaBefore := schemaOf(t, pool)
-	if err := Migrate(ctx, pool); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
-	// nothing else changed: the same tables, columns, defaults and constraints, and every character as it was
-	if after := schemaOf(t, pool); strings.Join(after, "\n") != strings.Join(schemaBefore, "\n") {
-		t.Errorf("0010 changed more than character_professions:\nbefore %d entries, after %d", len(schemaBefore), len(after))
-	}
+	schemaBefore := schemaSnapshot(t, pool)
+	migrateThrough(t, pool, 10)
+	// nothing else changed: the same tables, columns, defaults, constraints and indexes, and every character as it was
+	assertSchemaEqual(t, schemaBefore, schemaSnapshot(t, pool, skipTables("character_professions")), "0010 changed more than character_professions")
 	after := rows(t, pool, true)
 	if len(after) != len(chars) {
 		t.Fatalf("%d characters after, %d before", len(after), len(chars))
@@ -177,9 +126,7 @@ func TestMigration0010AddsOneTableAndTouchesNothingElse(t *testing.T) {
 	}
 
 	// a second run changes nothing (the Miner keeps its level)
-	if err := Migrate(ctx, pool); err != nil {
-		t.Errorf("second migrate: %v", err)
-	}
+	migrateThrough(t, pool, 10)
 	if err := pool.QueryRow(ctx, `SELECT certification_tier, level, xp FROM character_professions WHERE character_id = $1 AND profession_guid = 108752769996425`, cybID).Scan(&tier, &level, &xp); err != nil ||
 		tier != 2 || level != 25 || xp != 250000 {
 		t.Errorf("after the second migrate the Miner reads %d %d %d (%v)", tier, level, xp, err)
@@ -223,9 +170,7 @@ func TestMigration0010ProfessionGuidsAreContentDBs(t *testing.T) {
 	sort.Slice(want, func(i, j int) bool { return want[i] < want[j] })
 
 	pool := before10(t)
-	if err := Migrate(context.Background(), pool); err != nil {
-		t.Fatal(err)
-	}
+	migrateThrough(t, pool, 10)
 	got := professionGuidsInSQL(t, pool)
 	if fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Errorf("the migration's professions are %v, content.db's are %v", got, want)
@@ -251,10 +196,8 @@ func TestMigration0010RollbackFromTheREADME(t *testing.T) {
 
 	pool := before10(t)
 	chars := rows(t, pool, true)
-	schemaBefore := schemaOf(t, pool)
-	if err := Migrate(ctx, pool); err != nil {
-		t.Fatal(err)
-	}
+	schemaBefore := schemaSnapshot(t, pool)
+	migrateThrough(t, pool, 10)
 	if _, err := pool.Exec(ctx, `UPDATE character_professions SET level = 12 WHERE character_id = $1 AND profession_guid = 108752769996425`, cybID); err != nil {
 		t.Fatal(err)
 	}
@@ -269,9 +212,7 @@ func TestMigration0010RollbackFromTheREADME(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM schema_migrations WHERE version = 10`).Scan(&recorded); err != nil || recorded != 0 {
 		t.Errorf("version 10 is still recorded after the rollback (%d, %v)", recorded, err)
 	}
-	if after := schemaOf(t, pool); strings.Join(after, "\n") != strings.Join(schemaBefore, "\n") {
-		t.Error("the rollback left the schema other than it was before 0010")
-	}
+	assertSchemaEqual(t, schemaBefore, schemaSnapshot(t, pool), "the rollback left the schema other than it was before 0010")
 	after := rows(t, pool, true)
 	for id, b := range chars {
 		a := after[id]
@@ -280,11 +221,12 @@ func TestMigration0010RollbackFromTheREADME(t *testing.T) {
 			t.Errorf("%s changed by the migration and its rollback", b.name)
 		}
 	}
-	if err := Migrate(ctx, pool); err != nil {
-		t.Fatalf("migrate again after the rollback: %v", err)
-	}
+	migrateThrough(t, pool, 10)
 	var n int
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM character_professions`).Scan(&n); err != nil || n != 22*len(chars) {
 		t.Errorf("after migrating again %d rows (%v), want %d", n, err, 22*len(chars))
+	}
+	if err := Migrate(ctx, pool); err != nil {
+		t.Fatalf("full migrate after rollback and reapply: %v", err)
 	}
 }

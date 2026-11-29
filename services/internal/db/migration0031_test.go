@@ -51,35 +51,6 @@ func before31(t *testing.T) *pgxpool.Pool {
 	return pool
 }
 
-// schemaWithoutSales lists every column, constraint, index and table but the ones of 0031: what 0031 must not change.
-func schemaWithoutSales(t *testing.T, pool *pgxpool.Pool) []string {
-	t.Helper()
-	const skip = `('character_mail_money', 'node_market_taxes', 'market_purchases', 'character_trades', 'market_storefronts', 'node_market_headers', 'character_effects')`
-	var out []string
-	for _, q := range []string{
-		`SELECT table_name || '.' || column_name || ' ' || data_type || ' ' || is_nullable || ' ' || coalesce(column_default, '-') FROM information_schema.columns
-			WHERE table_schema = current_schema() AND table_name NOT IN ` + skip + ` ORDER BY 1`,
-		`SELECT conrelid::regclass::text || ' ' || conname || ' ' || pg_get_constraintdef(oid) FROM pg_constraint
-			WHERE connamespace = current_schema()::regnamespace AND conrelid::regclass::text NOT IN ` + skip + ` ORDER BY 1`,
-		`SELECT 'index ' || tablename || ' ' || indexdef FROM pg_indexes WHERE schemaname = current_schema() AND tablename NOT IN ` + skip + ` ORDER BY 1`,
-		`SELECT 'table ' || table_name FROM information_schema.tables WHERE table_schema = current_schema() AND table_name NOT IN ` + skip + ` ORDER BY 1`,
-	} {
-		r, err := pool.Query(context.Background(), q)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for r.Next() {
-			var s string
-			if err := r.Scan(&s); err != nil {
-				t.Fatal(err)
-			}
-			out = append(out, s)
-		}
-		r.Close()
-	}
-	return out
-}
-
 func TestMigration0031AddsThreeTablesAndTouchesNothingElse(t *testing.T) {
 	ctx := context.Background()
 	pool := before31(t)
@@ -92,10 +63,8 @@ func TestMigration0031AddsThreeTablesAndTouchesNothingElse(t *testing.T) {
 			t.Fatalf("%s exists before 0031", table)
 		}
 	}
-	schemaBefore := schemaWithoutSales(t, pool)
-	if err := Migrate(ctx, pool); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	schemaBefore := schemaSnapshot(t, pool)
+	migrateThrough(t, pool, 31)
 	for _, table := range salesTables {
 		if !tableExists(t, pool, table) {
 			t.Fatalf("0031 did not make %s", table)
@@ -105,9 +74,7 @@ func TestMigration0031AddsThreeTablesAndTouchesNothingElse(t *testing.T) {
 			t.Errorf("%s has %d rows after the migration (%v), want none: nothing is backfilled", table, n, err)
 		}
 	}
-	if after := schemaWithoutSales(t, pool); strings.Join(after, "\n") != strings.Join(schemaBefore, "\n") {
-		t.Errorf("0031 changed more than its tables:\nbefore %d entries, after %d", len(schemaBefore), len(after))
-	}
+	assertSchemaEqual(t, schemaBefore, schemaSnapshot(t, pool, skipTables(salesTables...)), "0031 changed more than its tables")
 	after := rows(t, pool, true)
 	if len(after) != len(chars) {
 		t.Fatalf("%d characters after, %d before", len(after), len(chars))
@@ -123,9 +90,7 @@ func TestMigration0031AddsThreeTablesAndTouchesNothingElse(t *testing.T) {
 	if !slices.Contains(versions, 31) {
 		t.Errorf("applied versions = %v, want 31 in it", versions)
 	}
-	if err := Migrate(ctx, pool); err != nil {
-		t.Errorf("second migrate: %v", err)
-	}
+	migrateThrough(t, pool, 31)
 	if again := appliedVersions(t, pool); !slices.Equal(again, versions) {
 		t.Errorf("the second migrate changed the applied versions: %v then %v", versions, again)
 	}
@@ -135,9 +100,7 @@ func TestMigration0031AddsThreeTablesAndTouchesNothingElse(t *testing.T) {
 func TestMigration0031FromAnEmptyDatabase(t *testing.T) {
 	ctx := context.Background()
 	pool := dbtest.Pool(t)
-	if err := Migrate(ctx, pool); err != nil {
-		t.Fatal(err)
-	}
+	migrateThrough(t, pool, 31)
 	for _, table := range salesTables {
 		if !tableExists(t, pool, table) {
 			t.Fatalf("a fresh database has no %s after Migrate", table)
@@ -163,9 +126,7 @@ func TestMigration0031FromAnEmptyDatabase(t *testing.T) {
 func TestTheSalesTablesHaveExactlyTheirColumns(t *testing.T) {
 	ctx := context.Background()
 	pool := dbtest.Pool(t)
-	if err := Migrate(ctx, pool); err != nil {
-		t.Fatal(err)
-	}
+	migrateThrough(t, pool, 31)
 	for table, want := range salesColumns {
 		r, err := pool.Query(ctx, `SELECT column_name, data_type, is_nullable FROM information_schema.columns
 			WHERE table_schema = current_schema() AND table_name = $1 ORDER BY ordinal_position`, table)
@@ -210,9 +171,7 @@ func seedSale(t *testing.T, pool *pgxpool.Pool, n int) (listing, mail string) {
 func TestSalesTablesConstraints(t *testing.T) {
 	ctx := context.Background()
 	pool := before31(t)
-	if err := Migrate(ctx, pool); err != nil {
-		t.Fatal(err)
-	}
+	migrateThrough(t, pool, 31)
 	hex := func(n int) string { return fmt.Sprintf("%032x", n) }
 	listing, mail := seedSale(t, pool, 1)
 	_, mail2 := seedSale(t, pool, 2)
@@ -297,9 +256,7 @@ func TestSalesTablesConstraints(t *testing.T) {
 func TestSalesRowsAreRemovedWithTheirOwners(t *testing.T) {
 	ctx := context.Background()
 	pool := before31(t)
-	if err := Migrate(ctx, pool); err != nil {
-		t.Fatal(err)
-	}
+	migrateThrough(t, pool, 31)
 	listing, mail := seedSale(t, pool, 1)
 	if _, err := pool.Exec(ctx, `INSERT INTO character_mail_money (mail_id, copper, listing_id) VALUES ($1, 50, $2)`, mail, listing); err != nil {
 		t.Fatal(err)
@@ -355,10 +312,8 @@ func TestMigration0031RollbackFromTheREADME(t *testing.T) {
 	rollback := block[:strings.Index(block, "\n```")]
 
 	pool := before31(t)
-	schemaBefore := schemaWithoutSales(t, pool)
-	if err := Migrate(ctx, pool); err != nil {
-		t.Fatal(err)
-	}
+	schemaBefore := schemaSnapshot(t, pool)
+	migrateThrough(t, pool, 31)
 	listing, mail := seedSale(t, pool, 1)
 	if _, err := pool.Exec(ctx, `INSERT INTO character_mail_money (mail_id, copper, listing_id) VALUES ($1, 50, $2)`, mail, listing); err != nil {
 		t.Fatal(err)
@@ -378,9 +333,7 @@ func TestMigration0031RollbackFromTheREADME(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM schema_migrations WHERE version = 31`).Scan(&recorded); err != nil || recorded != 0 {
 		t.Errorf("version 31 is still recorded after the rollback (%d, %v)", recorded, err)
 	}
-	if after := schemaWithoutSales(t, pool); strings.Join(after, "\n") != strings.Join(schemaBefore, "\n") {
-		t.Error("the rollback left the schema other than it was before 0031")
-	}
+	assertSchemaEqual(t, schemaBefore, schemaSnapshot(t, pool), "the rollback left the schema other than it was before 0031")
 	// the mail and the listing the rows belonged to stay
 	var mails, listings int
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM character_mails WHERE id = $1`, mail).Scan(&mails); err != nil || mails != 1 {
@@ -389,32 +342,13 @@ func TestMigration0031RollbackFromTheREADME(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM character_market_listings WHERE id = $1`, listing).Scan(&listings); err != nil || listings != 1 {
 		t.Errorf("the rollback removed the listing (%d, %v)", listings, err)
 	}
-	if err := Migrate(ctx, pool); err != nil {
-		t.Fatalf("migrate again after the rollback: %v", err)
-	}
+	migrateThrough(t, pool, 31)
 	for _, table := range salesTables {
 		if !tableExists(t, pool, table) {
 			t.Errorf("%s was not made again", table)
 		}
 	}
-}
-
-// rollBackLaterMigrations runs the README's rollback of 0031 (the only migration after 0030), which the older migrations' rollbacks need: its tables refer to their tables, so
-// it goes first, as the README says.
-func rollBackLaterMigrations(t *testing.T, pool *pgxpool.Pool) {
-	t.Helper()
-	raw, err := os.ReadFile("../../README.md")
-	if err != nil {
-		t.Fatal(err)
-	}
-	readme := strings.ReplaceAll(string(raw), "\r\n", "\n")
-	const open = "```sql\n-- rollback of migration 0031"
-	start := strings.Index(readme, open)
-	if start < 0 {
-		t.Fatalf("services/README.md has no %q block", open)
-	}
-	block := readme[start+len("```sql\n"):]
-	if _, err := pool.Exec(context.Background(), block[:strings.Index(block, "\n```")]); err != nil {
-		t.Fatalf("the README's rollback of 0031: %v", err)
+	if err := Migrate(ctx, pool); err != nil {
+		t.Fatalf("full migrate after rollback and reapply: %v", err)
 	}
 }

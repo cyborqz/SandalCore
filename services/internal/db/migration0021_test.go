@@ -34,36 +34,6 @@ func before21(t *testing.T) *pgxpool.Pool {
 	return pool
 }
 
-// schemaWithoutIgnoredNames lists every column, constraint, index and table but those of character_ignored_names and the later migrations 0024 (the friend tables) and 0025 (PvP): what 0021 must not
-// change.
-func schemaWithoutIgnoredNames(t *testing.T, pool *pgxpool.Pool) []string {
-	t.Helper()
-	const skip = `('character_ignored_names', 'character_pvp', 'character_friends', 'character_friend_requests', 'guilds', 'guild_ranks', 'guild_members', 'character_guild_cooldowns', 'character_mails', 'character_mail_items', 'character_market_listings', 'character_mail_money', 'node_market_taxes', 'market_purchases', 'character_trades', 'market_storefronts', 'node_market_headers', 'character_effects')`   // #23 (MrJambix)
-	var out []string
-	for _, q := range []string{
-		`SELECT table_name || '.' || column_name || ' ' || data_type || ' ' || is_nullable || ' ' || coalesce(column_default, '-') FROM information_schema.columns
-			WHERE table_schema = current_schema() AND table_name NOT IN ` + skip + ` ORDER BY 1`,
-		`SELECT conrelid::regclass::text || ' ' || conname || ' ' || pg_get_constraintdef(oid) FROM pg_constraint
-			WHERE connamespace = current_schema()::regnamespace AND conrelid::regclass::text NOT IN ` + skip + ` ORDER BY 1`,
-		`SELECT 'index ' || tablename || ' ' || indexdef FROM pg_indexes WHERE schemaname = current_schema() AND tablename NOT IN ` + skip + ` ORDER BY 1`,
-		`SELECT 'table ' || table_name FROM information_schema.tables WHERE table_schema = current_schema() AND table_name NOT IN ` + skip + ` ORDER BY 1`,
-	} {
-		r, err := pool.Query(context.Background(), q)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for r.Next() {
-			var s string
-			if err := r.Scan(&s); err != nil {
-				t.Fatal(err)
-			}
-			out = append(out, s)
-		}
-		r.Close()
-	}
-	return out
-}
-
 func TestMigration0021AddsTheIgnoredNamesTableAndTouchesNothingElse(t *testing.T) {
 	ctx := context.Background()
 	pool := before21(t)
@@ -74,10 +44,8 @@ func TestMigration0021AddsTheIgnoredNamesTableAndTouchesNothingElse(t *testing.T
 	if tableExists(t, pool, ignoredNamesTable) {
 		t.Fatalf("%s exists before 0021", ignoredNamesTable)
 	}
-	schemaBefore := schemaWithoutIgnoredNames(t, pool)
-	if err := Migrate(ctx, pool); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	schemaBefore := schemaSnapshot(t, pool)
+	migrateThrough(t, pool, 21)
 	if !tableExists(t, pool, ignoredNamesTable) {
 		t.Fatalf("0021 did not make %s", ignoredNamesTable)
 	}
@@ -85,9 +53,7 @@ func TestMigration0021AddsTheIgnoredNamesTableAndTouchesNothingElse(t *testing.T
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM character_ignored_names`).Scan(&n); err != nil || n != 0 {
 		t.Errorf("%s has %d rows after the migration (%v), want none: nothing is backfilled", ignoredNamesTable, n, err)
 	}
-	if after := schemaWithoutIgnoredNames(t, pool); strings.Join(after, "\n") != strings.Join(schemaBefore, "\n") {
-		t.Errorf("0021 changed more than its one table:\nbefore %d entries, after %d", len(schemaBefore), len(after))
-	}
+	assertSchemaEqual(t, schemaBefore, schemaSnapshot(t, pool, skipTables(ignoredNamesTable)), "0021 changed more than its one table")
 	after := rows(t, pool, true)
 	if len(after) != len(chars) {
 		t.Fatalf("%d characters after, %d before", len(after), len(chars))
@@ -104,9 +70,7 @@ func TestMigration0021AddsTheIgnoredNamesTableAndTouchesNothingElse(t *testing.T
 	if !slices.Contains(versions, 21) || slices.Contains(versions, 20) {
 		t.Errorf("applied versions = %v, want 21 in it and 20 not", versions)
 	}
-	if err := Migrate(ctx, pool); err != nil {
-		t.Errorf("second migrate: %v", err)
-	}
+	migrateThrough(t, pool, 21)
 	if again := appliedVersions(t, pool); !slices.Equal(again, versions) {
 		t.Errorf("the second migrate changed the applied versions: %v then %v", versions, again)
 	}
@@ -115,9 +79,7 @@ func TestMigration0021AddsTheIgnoredNamesTableAndTouchesNothingElse(t *testing.T
 func TestIgnoredNamesConstraints(t *testing.T) {
 	ctx := context.Background()
 	pool := before21(t)
-	if err := Migrate(ctx, pool); err != nil {
-		t.Fatal(err)
-	}
+	migrateThrough(t, pool, 21)
 	put := func(character, kind, name string, position int) error {
 		_, err := pool.Exec(ctx, `INSERT INTO character_ignored_names (character_id, kind, name, position) VALUES ($1, $2, $3, $4)`, character, kind, name, position)
 		return err
@@ -170,9 +132,7 @@ func TestIgnoredNamesConstraints(t *testing.T) {
 func TestIgnoredNamesAreRemovedWithTheirCharacter(t *testing.T) {
 	ctx := context.Background()
 	pool := before21(t)
-	if err := Migrate(ctx, pool); err != nil {
-		t.Fatal(err)
-	}
+	migrateThrough(t, pool, 21)
 	const other = "00000000000000000000000000000001"
 	for _, id := range []string{cybID, other} {
 		if _, err := pool.Exec(ctx, `INSERT INTO character_ignored_names (character_id, kind, name, position) VALUES ($1, 'character', 'Brannoc', 0), ($1, 'guild', 'Sandal Makers', 0)`, id); err != nil {
@@ -208,10 +168,8 @@ func TestMigration0021RollbackFromTheREADME(t *testing.T) {
 	rollback := block[:strings.Index(block, "\n```")]
 
 	pool := before21(t)
-	schemaBefore := schemaWithoutIgnoredNames(t, pool)
-	if err := Migrate(ctx, pool); err != nil {
-		t.Fatal(err)
-	}
+	schemaBefore := schemaSnapshot(t, pool)
+	migrateThrough(t, pool, 21)
 	if _, err := pool.Exec(ctx, `INSERT INTO character_ignored_names (character_id, kind, name, position) VALUES ($1, 'character', 'Brannoc', 0)`, cybID); err != nil {
 		t.Fatal(err)
 	}
@@ -225,15 +183,14 @@ func TestMigration0021RollbackFromTheREADME(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM schema_migrations WHERE version = 21`).Scan(&recorded); err != nil || recorded != 0 {
 		t.Errorf("version 21 is still recorded after the rollback (%d, %v)", recorded, err)
 	}
-	if after := schemaWithoutIgnoredNames(t, pool); strings.Join(after, "\n") != strings.Join(schemaBefore, "\n") {
-		t.Error("the rollback left the schema other than it was before 0021")
-	}
-	if err := Migrate(ctx, pool); err != nil {
-		t.Fatalf("migrate again after the rollback: %v", err)
-	}
+	assertSchemaEqual(t, schemaBefore, schemaSnapshot(t, pool), "the rollback left the schema other than it was before 0021")
+	migrateThrough(t, pool, 21)
 	var n int
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM character_ignored_names`).Scan(&n); err != nil || n != 0 {
 		t.Errorf("after migrating again the table holds %d rows (%v), want none", n, err)
+	}
+	if err := Migrate(ctx, pool); err != nil {
+		t.Fatalf("full migrate after rollback and reapply: %v", err)
 	}
 }
 

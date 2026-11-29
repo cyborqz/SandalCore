@@ -31,35 +31,6 @@ func before11(t *testing.T) *pgxpool.Pool {
 	return pool
 }
 
-// schemaWithout lists every column of every table but `skip`, with its type, nullability and default, and the constraints: what 0011 must not change.
-func schemaWithout(t *testing.T, pool *pgxpool.Pool, skip string) []string {
-	t.Helper()
-	ctx := context.Background()
-	var out []string
-	for _, q := range []string{
-		// #23 (MrJambix): the three skip lists below name character_pvp, the table of migration 0025 (PvP).
-		`SELECT table_name || '.' || column_name || ' ' || data_type || ' ' || is_nullable || ' ' || coalesce(column_default, '-') FROM information_schema.columns
-			WHERE table_schema = current_schema() AND table_name NOT IN ($1, 'character_wallet', 'character_processing_jobs', 'character_known_recipes', 'character_completed_ftues', 'character_quests', 'character_quests_completed', 'character_quest_variables', 'character_quest_commands', 'character_warehouse_items', 'character_attunements', 'character_home_attunement', 'character_ignored_names', 'character_pvp', 'character_friends', 'character_friend_requests', 'guilds', 'guild_ranks', 'guild_members', 'character_guild_cooldowns', 'character_mails', 'character_mail_items', 'character_market_listings', 'character_mail_money', 'node_market_taxes', 'market_purchases', 'character_trades', 'market_storefronts', 'node_market_headers', 'character_effects') ORDER BY 1`,
-		`SELECT conrelid::regclass::text || ' ' || conname || ' ' || pg_get_constraintdef(oid) FROM pg_constraint
-			WHERE connamespace = current_schema()::regnamespace AND conrelid::regclass::text NOT IN ($1, 'character_wallet', 'character_processing_jobs', 'character_known_recipes', 'character_completed_ftues', 'character_quests', 'character_quests_completed', 'character_quest_variables', 'character_quest_commands', 'character_warehouse_items', 'character_attunements', 'character_home_attunement', 'character_ignored_names', 'character_pvp', 'character_friends', 'character_friend_requests', 'guilds', 'guild_ranks', 'guild_members', 'character_guild_cooldowns', 'character_mails', 'character_mail_items', 'character_market_listings', 'character_mail_money', 'node_market_taxes', 'market_purchases', 'character_trades', 'market_storefronts', 'node_market_headers', 'character_effects') ORDER BY 1`,
-		`SELECT 'table ' || table_name FROM information_schema.tables WHERE table_schema = current_schema() AND table_name NOT IN ($1, 'character_wallet', 'character_processing_jobs', 'character_known_recipes', 'character_completed_ftues', 'character_quests', 'character_quests_completed', 'character_quest_variables', 'character_quest_commands', 'character_warehouse_items', 'character_attunements', 'character_home_attunement', 'character_ignored_names', 'character_pvp', 'character_friends', 'character_friend_requests', 'guilds', 'guild_ranks', 'guild_members', 'character_guild_cooldowns', 'character_mails', 'character_mail_items', 'character_market_listings', 'character_mail_money', 'node_market_taxes', 'market_purchases', 'character_trades', 'market_storefronts', 'node_market_headers', 'character_effects') ORDER BY 1`,
-	} {
-		r, err := pool.Query(ctx, q, skip)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for r.Next() {
-			var s string
-			if err := r.Scan(&s); err != nil {
-				t.Fatal(err)
-			}
-			out = append(out, s)
-		}
-		r.Close()
-	}
-	return out
-}
-
 // constraintDefinition is the definition of the named constraint in THIS test's schema. A lookup by name alone reads every schema of the database (each test has one, and each of them has
 // character_items_container): it can read another test's definition, and while another package's test drops its schema it fails with "could not open relation with OID".
 func constraintDefinition(pool *pgxpool.Pool, name string) (string, error) {
@@ -98,21 +69,17 @@ func TestMigration0011AddsOneTableAndTouchesNothingElse(t *testing.T) {
 	if tableExists(t, pool, "character_resource_items") {
 		t.Fatal("character_resource_items exists before 0011")
 	}
-	schemaBefore := schemaWithout(t, pool, "character_resource_items")
+	schemaBefore := schemaSnapshot(t, pool)
 	var itemsBefore int
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM character_items`).Scan(&itemsBefore); err != nil {
 		t.Fatal(err)
 	}
-	if err := Migrate(ctx, pool); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	migrateThrough(t, pool, 11)
 	if !tableExists(t, pool, "character_resource_items") {
 		t.Fatal("0011 did not make character_resource_items")
 	}
-	// nothing else changed: the same tables, columns, defaults and constraints (character_items' container CHECK is the one a wider design would have touched), the same items, every character as it was
-	if after := schemaWithout(t, pool, "character_resource_items"); strings.Join(after, "\n") != strings.Join(schemaBefore, "\n") {
-		t.Errorf("0011 changed more than character_resource_items:\nbefore %d entries, after %d", len(schemaBefore), len(after))
-	}
+	// nothing else changed: the same tables, columns, defaults, constraints and indexes (character_items' container CHECK is the one a wider design would have touched), the same items, every character as it was
+	assertSchemaEqual(t, schemaBefore, schemaSnapshot(t, pool, skipTables("character_resource_items")), "0011 changed more than character_resource_items")
 	var itemsAfter int
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM character_items`).Scan(&itemsAfter); err != nil || itemsAfter != itemsBefore {
 		t.Errorf("character_items has %d rows after 0011 (%v), %d before", itemsAfter, err, itemsBefore)
@@ -191,9 +158,7 @@ func TestMigration0011AddsOneTableAndTouchesNothingElse(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM character_resource_items`).Scan(&rowsNow); err != nil {
 		t.Fatal(err)
 	}
-	if err := Migrate(ctx, pool); err != nil {
-		t.Errorf("second migrate: %v", err)
-	}
+	migrateThrough(t, pool, 11)
 	var rowsAfter int
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM character_resource_items`).Scan(&rowsAfter); err != nil || rowsAfter != rowsNow {
 		t.Errorf("after the second migrate %d rows (%v), %d before", rowsAfter, err, rowsNow)
@@ -228,10 +193,8 @@ func TestMigration0011RollbackFromTheREADME(t *testing.T) {
 
 	pool := before11(t)
 	chars := rows(t, pool, true)
-	schemaBefore := schemaWithout(t, pool, "character_resource_items")
-	if err := Migrate(ctx, pool); err != nil {
-		t.Fatal(err)
-	}
+	schemaBefore := schemaSnapshot(t, pool)
+	migrateThrough(t, pool, 11)
 	if _, err := pool.Exec(ctx, `INSERT INTO character_resource_items (character_id, container, slot, item_record_id, instance_guid, quantity) VALUES ($1, 'Resource0', 0, 7, 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeee01', 3)`, cybID); err != nil {
 		t.Fatal(err)
 	}
@@ -245,9 +208,7 @@ func TestMigration0011RollbackFromTheREADME(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM schema_migrations WHERE version = 11`).Scan(&recorded); err != nil || recorded != 0 {
 		t.Errorf("version 11 is still recorded after the rollback (%d, %v)", recorded, err)
 	}
-	if after := schemaWithout(t, pool, "character_resource_items"); strings.Join(after, "\n") != strings.Join(schemaBefore, "\n") {
-		t.Error("the rollback left the schema other than it was before 0011")
-	}
+	assertSchemaEqual(t, schemaBefore, schemaSnapshot(t, pool), "the rollback left the schema other than it was before 0011")
 	after := rows(t, pool, true)
 	for id, b := range chars {
 		a := after[id]
@@ -256,11 +217,12 @@ func TestMigration0011RollbackFromTheREADME(t *testing.T) {
 			t.Errorf("%s changed by the migration and its rollback", b.name)
 		}
 	}
-	if err := Migrate(ctx, pool); err != nil {
-		t.Fatalf("migrate again after the rollback: %v", err)
-	}
+	migrateThrough(t, pool, 11)
 	var n int
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM character_resource_items`).Scan(&n); err != nil || n != 0 {
 		t.Errorf("after migrating again %d rows (%v), want an empty table", n, err)
+	}
+	if err := Migrate(ctx, pool); err != nil {
+		t.Fatalf("full migrate after rollback and reapply: %v", err)
 	}
 }

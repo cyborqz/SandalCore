@@ -29,35 +29,6 @@ func before16(t *testing.T) *pgxpool.Pool {
 	return pool
 }
 
-// schemaWithoutQuests lists every column, constraint and table but the four of 0016, those of the later migrations 0017, 0018, 0021, 0024 and 0025 and the table 0019 adds columns to (Migrate applies every
-// version that is not recorded): what 0016 must not change.
-func schemaWithoutQuests(t *testing.T, pool *pgxpool.Pool) []string {
-	t.Helper()
-	const skip = `'character_quests', 'character_quests_completed', 'character_quest_variables', 'character_quest_commands', 'character_warehouse_items', 'character_attunements', 'character_home_attunement', 'character_processing_jobs', 'character_ignored_names', 'character_pvp', 'character_friends', 'character_friend_requests', 'guilds', 'guild_ranks', 'guild_members', 'character_guild_cooldowns', 'character_mails', 'character_mail_items', 'character_market_listings', 'character_mail_money', 'node_market_taxes', 'market_purchases', 'character_trades', 'market_storefronts', 'node_market_headers', 'character_effects'`   // #23 (MrJambix)
-	var out []string
-	for _, q := range []string{
-		`SELECT table_name || '.' || column_name || ' ' || data_type || ' ' || is_nullable || ' ' || coalesce(column_default, '-') FROM information_schema.columns
-			WHERE table_schema = current_schema() AND table_name NOT IN (` + skip + `) ORDER BY 1`,
-		`SELECT conrelid::regclass::text || ' ' || conname || ' ' || pg_get_constraintdef(oid) FROM pg_constraint
-			WHERE connamespace = current_schema()::regnamespace AND conrelid::regclass::text NOT IN (` + skip + `) ORDER BY 1`,
-		`SELECT 'table ' || table_name FROM information_schema.tables WHERE table_schema = current_schema() AND table_name NOT IN (` + skip + `) ORDER BY 1`,
-	} {
-		r, err := pool.Query(context.Background(), q)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for r.Next() {
-			var s string
-			if err := r.Scan(&s); err != nil {
-				t.Fatal(err)
-			}
-			out = append(out, s)
-		}
-		r.Close()
-	}
-	return out
-}
-
 func TestMigration0016AddsFourTablesAndTouchesNothingElse(t *testing.T) {
 	ctx := context.Background()
 	pool := before16(t)
@@ -70,10 +41,8 @@ func TestMigration0016AddsFourTablesAndTouchesNothingElse(t *testing.T) {
 			t.Fatalf("%s exists before 0016", tb)
 		}
 	}
-	schemaBefore := schemaWithoutQuests(t, pool)
-	if err := Migrate(ctx, pool); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	schemaBefore := schemaSnapshot(t, pool)
+	migrateThrough(t, pool, 16)
 	for _, tb := range questTables {
 		if !tableExists(t, pool, tb) {
 			t.Fatalf("0016 did not make %s", tb)
@@ -83,9 +52,7 @@ func TestMigration0016AddsFourTablesAndTouchesNothingElse(t *testing.T) {
 			t.Errorf("%s has %d rows after the migration (%v), want none", tb, n, err)
 		}
 	}
-	if after := schemaWithoutQuests(t, pool); strings.Join(after, "\n") != strings.Join(schemaBefore, "\n") {
-		t.Errorf("0016 changed more than its four tables:\nbefore %d entries, after %d", len(schemaBefore), len(after))
-	}
+	assertSchemaEqual(t, schemaBefore, schemaSnapshot(t, pool, skipTables(questTables...)), "0016 changed more than its four tables")
 	after := rows(t, pool, true)
 	if len(after) != len(chars) {
 		t.Fatalf("%d characters after, %d before", len(after), len(chars))
@@ -150,9 +117,7 @@ func TestMigration0016AddsFourTablesAndTouchesNothingElse(t *testing.T) {
 	}
 
 	// a second run changes nothing
-	if err := Migrate(ctx, pool); err != nil {
-		t.Errorf("second migrate: %v", err)
-	}
+	migrateThrough(t, pool, 16)
 	var n int
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM character_quests WHERE character_id = $1`, cybID).Scan(&n); err != nil || n != 1 {
 		t.Errorf("after the second migrate the character has %d quest rows (%v), want 1", n, err)
@@ -188,10 +153,8 @@ func TestMigration0016RollbackFromTheREADME(t *testing.T) {
 
 	pool := before16(t)
 	chars := rows(t, pool, true)
-	schemaBefore := schemaWithoutQuests(t, pool)
-	if err := Migrate(ctx, pool); err != nil {
-		t.Fatal(err)
-	}
+	schemaBefore := schemaSnapshot(t, pool)
+	migrateThrough(t, pool, 16)
 	if _, err := pool.Exec(ctx, `INSERT INTO character_quests (character_id, instance_guid, record_id, position) VALUES ($1, 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeee01', 7, 0)`, cybID); err != nil {
 		t.Fatal(err)
 	}
@@ -207,9 +170,7 @@ func TestMigration0016RollbackFromTheREADME(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM schema_migrations WHERE version = 16`).Scan(&recorded); err != nil || recorded != 0 {
 		t.Errorf("version 16 is still recorded after the rollback (%d, %v)", recorded, err)
 	}
-	if after := schemaWithoutQuests(t, pool); strings.Join(after, "\n") != strings.Join(schemaBefore, "\n") {
-		t.Error("the rollback left the schema other than it was before 0016")
-	}
+	assertSchemaEqual(t, schemaBefore, schemaSnapshot(t, pool), "the rollback left the schema other than it was before 0016")
 	after := rows(t, pool, true)
 	for id, b := range chars {
 		a := after[id]
@@ -218,12 +179,13 @@ func TestMigration0016RollbackFromTheREADME(t *testing.T) {
 			t.Errorf("%s changed by the migration and its rollback", b.name)
 		}
 	}
-	if err := Migrate(ctx, pool); err != nil {
-		t.Fatalf("migrate again after the rollback: %v", err)
-	}
+	migrateThrough(t, pool, 16)
 	for _, tb := range questTables {
 		if !tableExists(t, pool, tb) {
 			t.Errorf("%s was not made again", tb)
 		}
+	}
+	if err := Migrate(ctx, pool); err != nil {
+		t.Fatalf("full migrate after rollback and reapply: %v", err)
 	}
 }
