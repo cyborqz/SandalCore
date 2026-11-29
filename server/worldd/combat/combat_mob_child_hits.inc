@@ -222,11 +222,17 @@ void CombatWorld::open_hit_zones(Npc& n, const abilities::AbilityDef& ability, c
             spdlog::warn("[combat] {} ({}): {} zones of creatures are standing: the zone {} is left out", n.actor_id, n.leaf, kMaxCreatureZones, row->name);
             continue;
         }
+        if (n.dead && zone_ends_with_caster(*row)) {
+            // the data's ExpireIf (IsDead(GetInstigator())) holds already: a zone the dead creature's last projectile would open is over before it begins
+            spdlog::debug("[combat] {} ({}): the zone {} ends with its caster, who is dead: it is not opened", n.actor_id, n.leaf, row->name);
+            continue;
+        }
         CreatureZone zone;
+        zone.id = ++creature_zone_seq_;
         zone.npc = n.actor_id;
         zone.ability = ability.row.guid;
         zone.zone = zone_guid;
-        zone.at = at;
+        zone.at = zone_place(n, *row, at);
         zone.radius = row->volume.radius;
         zone.open_at = now;
         zone.end_at = now + (row->life_time > 0 ? row->life_time : 30.0);
@@ -237,6 +243,7 @@ void CombatWorld::open_hit_zones(Npc& n, const abilities::AbilityDef& ability, c
         }
         creature_zones_.push_back(zone);
         const size_t index = creature_zones_.size() - 1;
+        open_zone_actor(n, ability, *row, creature_zones_[index]);   // (queued: the registry is not changed from inside the tick's loops)
         spdlog::info("[combat] {} ({}) leaves {} at {:.0f}, {:.0f} for {:.1f} s ({} cm): {} player(s) inside", log_name(n.actor_id, n.archetype, n.leaf), n.actor_id, row->name, zone.at.x, zone.at.y,
                      zone.end_at - zone.open_at, zone.radius, creature_zones_[index].inside.size());
         land_zone_role(n, index, "InitialHitsIds", now);
@@ -383,12 +390,24 @@ void CombatWorld::land_creature_effect_hit(Npc& n, PlayerPort& port, const abili
 void CombatWorld::advance_creature_zones(double now) {
     for (size_t i = 0; i < creature_zones_.size();) {
         const uint64_t npc = creature_zones_[i].npc;
+        const uint64_t zone_id = creature_zones_[i].id;
         const Vec3 at = creature_zones_[i].at;
         const double radius = creature_zones_[i].radius;
         Npc* caster = combatant(npc);
         if (!caster) {
+            end_zone_actor(zone_id, now, true);   // (its creature is gone: so is the fire's picture)
             creature_zones_.erase(creature_zones_.begin() + static_cast<std::ptrdiff_t>(i));
             continue;
+        }
+        if (caster->dead) {
+            const content::ZoneRow* standing = catalog_.zone(creature_zones_[i].zone);
+            if (standing && zone_ends_with_caster(*standing)) {
+                // the data's ExpireIf, IsDead(GetInstigator()): the zone ends with the creature that opened it, with no End hit (a dead creature fires nothing); its actor fades out and goes as at the end of its life
+                spdlog::info("[combat] {} ({})'s {} goes out with it at {:.2f} s", log_name(caster->actor_id, caster->archetype, caster->leaf), caster->actor_id, standing->name, now);
+                end_zone_actor(zone_id, now, false);
+                creature_zones_.erase(creature_zones_.begin() + static_cast<std::ptrdiff_t>(i));
+                continue;
+            }
         }
         // who stands in it now: a player or a pet whose body touches the zone's sphere
         std::set<uint64_t> inside;
@@ -425,10 +444,12 @@ void CombatWorld::advance_creature_zones(double now) {
         if (i >= creature_zones_.size()) continue;
         if (now >= creature_zones_[i].end_at) {
             const int64_t zone_guid = creature_zones_[i].zone;
+            const double end_at = creature_zones_[i].end_at;
             land_zone_role(*caster, i, "EndHitsIds", now);
             if (i < creature_zones_.size()) {
                 const content::ZoneRow* row = catalog_.zone(zone_guid);
                 spdlog::info("[combat] {} ({})'s {} goes out at {:.2f} s", log_name(caster->actor_id, caster->archetype, caster->leaf), caster->actor_id, row ? row->name : std::string("zone"), now);
+                end_zone_actor(zone_id, end_at, false);   // (its actor fades out and goes after the player's own delays)
                 creature_zones_.erase(creature_zones_.begin() + static_cast<std::ptrdiff_t>(i));
             }
             continue;

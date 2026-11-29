@@ -355,10 +355,19 @@ struct CombatWorldConfig {
 class CombatWorld {
 public:
     using DeathHook = std::function<void(const DeathEvent&)>;
+    /// The world's own source of the NetGUIDs of the actors it makes (PlayerWorld::mint_guid: the server's allocator, whose ObjectIds are even and never repeat), so that the actors the fights make
+    /// (the lingering zones of creatures) never collide with the ones the rest of the world makes.  Empty: the fights make no actor.
+    using GuidMinter = std::function<protocol::emit::FIntrepidNetworkGUID()>;
 
-    /// Everything outlives the world.  `npcs` and `nav` may be null (no movement: NPCs fight where they stand, and a null nav sees everything).
+    /// How long after the end of a creature's zone its actor starts to fade out and is destroyed: the player's zones' own delays (AbilityPipeline::kZoneFadeDelay, kZoneCloseDelay; the
+    /// retail captures: +61 ms and +702 ms).  A test holds the two pairs equal.
+    static constexpr double kZoneActorFadeDelay = 0.06;
+    static constexpr double kZoneActorCloseDelay = 0.70;
+
+    /// Everything outlives the world.  `npcs` and `nav` may be null (no movement: NPCs fight where they stand, and a null nav sees everything).  `minter`: where the actors the world makes get their
+    /// guids from (see GuidMinter).
     CombatWorld(world::ActorRegistry& registry, npc::NpcWorld* npcs, const nav::AreaNav* nav, const CombatData& data, const abilities::Catalog& catalog,
-                const NpcStatBook& book, const npc::MotionTable& motion, CombatWorldConfig config = {});
+                const NpcStatBook& book, const npc::MotionTable& motion, CombatWorldConfig config = {}, GuidMinter minter = {});
 
     ~CombatWorld();
     CombatWorld(const CombatWorld&) = delete;
@@ -482,6 +491,18 @@ public:
     std::vector<GatheredTarget> enemies_touching(const Fighter& from, const Vec3& centre, double radius_cm, size_t max);
     /// The creatures and the other players whose bodies touch a lingering zone around `centre`, nearest first, each with its side of `from` (combat/combat_zone_area.inc).
     std::vector<ZoneTarget> actors_in_area(const Fighter& from, const Vec3& centre, const ZoneArea& area, size_t max);
+    /// The lingering zones of creatures (combat/combat_zone_actors.cpp).  Each zone a creature's hit opens is also an actor of the registry that every connection within the zone's own net cull sees on
+    /// the ground (ActorKind::Effect, owner 0, never dormant), faded out and destroyed a moment after the zone ends.  `zone_actors` counts the actors the world holds (the ones waiting for the end of the
+    /// tick's loops to enter the registry included), `creature_zones` the zones it runs.
+    size_t zone_actors() const { return zone_actors_.size(); }
+    size_t creature_zones() const { return creature_zones_.size(); }
+    /// The registry ids of those actors.
+    std::vector<uint64_t> zone_actor_ids() const;
+    /// Whether the tick's own loops are running (the registry is never changed while they are): false outside tick().
+    bool tick_loops_live() const { return loops_live_; }
+    /// A test's hand on the zones a creature's hit opens: `hit` of `ability` lands at `at` as the creature's own hit would (the zones it lists open there, with the actors).  False when the creature, the
+    /// ability or the hit is unknown.  Call it from outside tick() only.
+    bool open_zones_at(uint64_t npc_actor, int64_t ability_guid, int64_t hit_guid, const Vec3& at, double now);
     /// The height of the ground under (x, y): the walkable floor nearest to `z_hint`, or the landscape; false where the world knows none (no ground data).
     bool ground_height(double x, double y, double z_hint, double* z) const;
     /// Whether the ground between two places is clear (the walking map's line: off the map the ground says nothing and it is clear).
@@ -830,6 +851,7 @@ private:
     };
     /// One lingering zone a creature's hit opened: where it stands, its life and tick, and the players and pets inside it.
     struct CreatureZone {
+        uint64_t id = 0;          // the world's number of this zone: its actor is found by it
         uint64_t npc = 0;
         int64_t  ability = 0, zone = 0;
         Vec3     at;
@@ -866,6 +888,39 @@ private:
     void  advance_creature_effects(double now);
     std::vector<CreatureZone>   creature_zones_;
     std::vector<CreatureEffect> creature_effects_;
+    /// The actor that shows one creature zone to the players (combat/combat_zone_actors.cpp): built when the zone opens, put into the registry when the tick's loops are over (a hit that opens a zone
+    /// runs inside them), faded out and destroyed after the zone ends.  `fade_at` and `close_at` are -1 while the zone stands.
+    struct ZoneActor {
+        enum class State : uint8_t { Queued, Open, Fading };
+        uint64_t                        actor = 0;       // the registry id (the minted guid's ObjectId)
+        uint64_t                        zone_id = 0;     // CreatureZone::id
+        uint64_t                        npc = 0;
+        int64_t                         zone = 0;        // the zone's record
+        State                           state = State::Queued;
+        double                          fade_at = -1, close_at = -1;
+        bool                            drop = false;    // leave the registry at the next flush, whatever the clock says (the caster is gone)
+        std::optional<world::WorldActor> built;          // until the registry has it
+    };
+    std::vector<ZoneActor> zone_actors_;
+    uint64_t               creature_zone_seq_ = 0;
+    uint64_t               zone_random_ = 0;
+    bool                   loops_live_ = false;
+    size_t                 zone_actors_logged_ = 0;
+    std::set<int64_t>      zone_actor_noted_;   // the zone records the log said something about once (an actor it cannot make)
+    /// Where a creature zone stands: the place the hit landed (the data's HitLocation, Source or Target), or the caster's own place moved by the record's offset in the caster's frame (Instigator, Owner).
+    Vec3  zone_place(const Npc& n, const content::ZoneRow& row, const Vec3& at) const;
+    /// Whether the zone's record says it ends when its instigator is dead (ExpireIf IsDead(GetInstigator()): the arsonist's ring and field, 9 of the data's zones).
+    bool  zone_ends_with_caster(const content::ZoneRow& row) const;
+    /// Builds the actor of the zone that was just opened and queues it (nothing enters the registry here).
+    void  open_zone_actor(const Npc& n, const abilities::AbilityDef& ability, const content::ZoneRow& row, const CreatureZone& zone);
+    /// The zone ended at `end_at`: its actor fades out and is destroyed after the delays.  `at_once`: it leaves the registry at the next flush (the caster is gone).
+    void  end_zone_actor(uint64_t zone_id, double end_at, bool at_once);
+    void  drop_zone_actors_of(uint64_t npc);
+    /// Puts the queued actors into the registry, fades out and destroys the ones whose zone ended.  Called when the tick's loops are over.
+    void  flush_zone_actors(double now);
+    /// Takes every actor of the world's zones out of the registry (the world is going away).
+    void  clear_zone_actors();
+    uint32_t zone_word();
     /// The effects of one of the creature's own hits that reach the creature itself (the hit's mask names Self): it carries them for its tree's checks, with each effect's own
     /// duration.  Its abilities' effects on itself only: nothing of them moves its stats or reaches another creature.
     void  land_self_effects(Npc& n, const abilities::HitDef& hit, double now);
@@ -1044,6 +1099,7 @@ private:
     CombatWorldConfig      cfg_;
     HitResolver            resolver_;
     DeathHook              death_hook_;
+    GuidMinter             mint_;   // where the actors the world makes take their guids from (empty: it makes none)
     std::unordered_map<uint64_t, std::unique_ptr<Npc>> npcs_;
     std::vector<PlayerPort*> players_;
     std::map<uint64_t, double> player_combat_until_;   // actor id -> when its combat flag ends

@@ -2869,6 +2869,10 @@ repl::ExportChain PlayerBootstrap::lingering_mesh_export(const emit::FIntrepidNe
 
 std::optional<repl::Actor> PlayerBootstrap::lingering_actor_of(const LingeringSpec& spec) {
     if (!ok_ || !second_state_added_) return std::nullopt;
+    return lingering_actor_for(spec, spec.instigator.ObjectId != 0 ? spec.instigator : setup_.guids.pawn);
+}
+
+std::optional<repl::Actor> PlayerBootstrap::lingering_actor_for(const LingeringSpec& spec, const emit::FIntrepidNetworkGUID& instigator) {
     const schema::ClassSchema* cls = gen::find_class_schema("AAoCAbilityLingeringEffect");
     const schema::ClassSchema* component = gen::find_class_schema("UActorComponent");
     if (!cls || !component || !std::isfinite(spec.x) || !std::isfinite(spec.y) || !std::isfinite(spec.z) || !std::isfinite(spec.yaw_degrees)) return std::nullopt;
@@ -2884,14 +2888,14 @@ std::optional<repl::Actor> PlayerBootstrap::lingering_actor_of(const LingeringSp
     set(a.obj, "RemoteRole", Value::u64(1));   // SimulatedProxy
     if (spec.attached) {
         // a zone on the pawn (a dance, an aura): the values the retail capture holds
-        set(a.obj, "AttachmentReplication.AttachParent", object(setup_.guids.pawn));
+        set(a.obj, "AttachmentReplication.AttachParent", object(instigator));
         set(a.obj, "AttachmentReplication.LocationOffset", Value(repl::QuantVec{repl::QuantVec::Mode::Scaled, 3, 0, 0}));
         set(a.obj, "AttachmentReplication.RelativeScale3D",
             Value(repl::QuantVec{repl::QuantVec::Mode::Scaled, kRelativeScale100, kRelativeScale100, kRelativeScale100}));
         set(a.obj, "AttachmentReplication.AttachComponent", object(spec.pawn_mesh));
     }
     set(a.obj, "Role", Value::u64(4));   // Authority
-    set(a.obj, "Instigator", object(setup_.guids.pawn));
+    set(a.obj, "Instigator", object(instigator));
     set(a.obj, "LingeringEffectGuid.A", word(spec.effect_guid[0]));
     set(a.obj, "LingeringEffectGuid.B", word(spec.effect_guid[1]));
     set(a.obj, "LingeringEffectGuid.C", word(spec.effect_guid[2]));

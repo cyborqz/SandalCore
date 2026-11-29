@@ -19,6 +19,7 @@ target_sources(worldd_core PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/combat/combat_players.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/combat/combat_pvp.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/combat/combat_world_npc.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/combat/combat_zone_actors.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/combat/pvp.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/combat/pvp.h
     ${CMAKE_CURRENT_SOURCE_DIR}/combat/pvp_corruption.cpp

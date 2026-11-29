@@ -1094,6 +1094,51 @@ static void test_lingering_actor() {
     CHECK(pb.lingering_count() == 0 && !pb.lingering_open(capture_lingering::kOpens[0].actor.object_id).has_value(), "a closed actor is forgotten");
 }
 
+/// A guid-valued member of an actor's block (the Instigator, the AttachParent): present or not, and its NetGUID.
+static FIntrepidNetworkGUID block_guid(const repl::Actor& a, const char* path, bool* present) {
+    const repl::Value* v = a.obj.schema ? a.obj.state.get(*a.obj.schema, path) : nullptr;
+    const FIntrepidNetworkGUID* g = v ? v->get_if<FIntrepidNetworkGUID>() : nullptr;
+    *present = g != nullptr;
+    return g ? *g : FIntrepidNetworkGUID{};
+}
+
+static void test_lingering_actor_of_a_creature() {
+    std::printf("a creature's zone actor: built with no session, the creature as its Instigator; the player's own builder is the same with the pawn\n");
+    const capture_lingering::Open& first = capture_lingering::kOpens[0];
+    bs::PlayerSetup setup = captured_setup();
+    const FIntrepidNetworkGUID pawn = guid(701178, first.actor.server_id, first.actor.randomizer);
+    setup.guids.pawn = pawn;
+    PlayerBootstrap pb(std::move(setup), bs::GameStateMode::Tier2);
+    CHECK(pb.ok() && pb.join_sequence().has_value(), "a bootstrap whose pawn is the capture's, joined");
+    bs::LingeringSpec spec;
+    CHECK(spec_from_capture(first, spec), "the capture's spec reads");
+    const FIntrepidNetworkGUID creature = guid(5000, first.actor.server_id, first.actor.randomizer);
+    bool present = false;
+    // a spec that names nobody: the pawn of the session, as it always was (the capture test above holds the bits)
+    const auto as_player = pb.lingering_actor_of(spec);
+    CHECK(as_player && block_guid(*as_player, "Instigator", &present) == pawn && present && block_guid(*as_player, "AttachmentReplication.AttachParent", &present) == pawn && present,
+          "a zone that names no instigator has the session's pawn as its Instigator and its AttachParent");
+    const auto with_pawn = PlayerBootstrap::lingering_actor_for(spec, pawn);
+    CHECK(with_pawn && as_player && block_guid(*with_pawn, "Instigator", &present) == pawn && present && with_pawn->guid == as_player->guid, "the builder that needs no session, given the pawn, makes the same actor");
+    // a creature's zone: on the ground, no AttachParent, the creature as its Instigator, and no session at all
+    spec.attached = false;
+    spec.instigator = creature;
+    const auto ground = PlayerBootstrap::lingering_actor_for(spec, spec.instigator);
+    CHECK(ground && block_guid(*ground, "Instigator", &present) == creature && present, "a zone on the ground names the creature as its Instigator");
+    CHECK(ground && (block_guid(*ground, "AttachmentReplication.AttachParent", &present), !present), "... and no AttachParent");
+    CHECK(ground && ground->subobjects.size() == 3 && ground->guid == spec.actor, "... with its three subobjects, under the guids the caller minted");
+    // the session's own member honours the field too
+    const auto named = pb.lingering_actor_of(spec);
+    CHECK(named && block_guid(*named, "Instigator", &present) == creature && present, "lingering_actor_of takes the instigator a spec names");
+    // an attached zone of a creature names the creature as the parent it attaches to
+    spec.attached = true;
+    const auto attached = PlayerBootstrap::lingering_actor_for(spec, creature);
+    CHECK(attached && block_guid(*attached, "AttachmentReplication.AttachParent", &present) == creature && present, "an attached zone names the creature as its AttachParent");
+    // nothing that does not fit is built
+    spec.x = std::nan("");
+    CHECK(!PlayerBootstrap::lingering_actor_for(spec, creature).has_value(), "a place that is not a number builds nothing");
+}
+
 // ---- the world clock (world/world_clock.h) --------------------------------------------------------------------------------------
 // The game runs its day at 6 game seconds per real second from hour 6 up to hour 18 and its night at 9.  The server's clock has to run the same rule, or the sky jumps at every push.
 
@@ -1841,6 +1886,7 @@ static void test_bag_stack_modifiers() {
 
 int main() {
     test_lingering_actor();
+    test_lingering_actor_of_a_creature();
     test_player_controller();
     test_game_state();
     test_load_tracker_and_pawn_open();

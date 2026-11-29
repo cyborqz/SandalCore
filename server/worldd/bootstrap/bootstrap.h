@@ -137,6 +137,8 @@ struct LingeringSpec {
     std::optional<repl::QuantVec> velocity;                        // SerializeNewActor's velocity as the wire holds it (the retail actor had one; the session sends none)
     uint32_t                   effect_guid[4] = {0, 0, 0, 0};      // LingeringEffectGuid (an FGuid of its own)
     uint32_t                   instance_guid[4] = {0, 0, 0, 0};    // LingeringZoneInstGuid
+    /// The actor named as the zone's Instigator (and as its AttachParent when it is attached).  Unset (ObjectId 0): the session's own pawn, as it always was.  A creature's zone names the creature.
+    emit::FIntrepidNetworkGUID instigator;
 };
 
 /// One change of a storage the client is told of (plan B2): an Add or a Remove of one item in one slot.
@@ -937,6 +939,9 @@ public:
     /// nullopt when a value does not fit or the pawn's second state is not built. Its AttachComponent names the pawn's CharacterMesh0, a default
     /// component the client finds by name and outer: `lingering_mesh_export` is the export that goes with the actor's open.
     std::optional<repl::Actor> lingering_actor_of(const LingeringSpec& spec);
+    /// The actor a zone is made of, for whoever stands behind it: `instigator` is the actor it names as its Instigator and AttachParent (the pawn of a player's zone, the creature of a creature's).  It needs no
+    /// session: a creature's zone is built by the world.  nullopt when a value does not fit or the schema is missing.  lingering_actor_of is this with the pawn.
+    static std::optional<repl::Actor> lingering_actor_for(const LingeringSpec& spec, const emit::FIntrepidNetworkGUID& instigator);
     repl::ExportChain          lingering_mesh_export(const emit::FIntrepidNetworkGUID& pawn_mesh) const;
     /// The open of the actor's channel (reliable, Send::effect_actor = its ObjectId). nullopt for an actor that is not added or does not build.
     std::optional<Send> lingering_open(uint64_t actor_id);

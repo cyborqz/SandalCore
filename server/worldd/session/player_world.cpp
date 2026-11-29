@@ -1301,7 +1301,8 @@ void PlayerWorld::start_combat() {
         return;
     }
     if (!npc_book_) npc_book_.emplace(*stat_bundle(), *data_->gear_catalog());
-    combat_ = std::make_unique<combat::CombatWorld>(registry_, npcs_.get(), nav_.get(), *combat_data_, *ability_catalog(), *npc_book_, motion_, combat_config_);
+    combat_ = std::make_unique<combat::CombatWorld>(registry_, npcs_.get(), nav_.get(), *combat_data_, *ability_catalog(), *npc_book_, motion_, combat_config_,
+                                                    [this] { return mint_guid(); });   // (the actors the fights make, the creatures' zones, take their guids from the world's own minter)
     combat_->set_ability_data(&npc_abilities_);
     if (!npc_senses_.empty()) combat_->set_senses_data(&npc_senses_);
     if (!npc_abilities_.empty()) spdlog::info("[combat] {}", combat_->gate_census().text());

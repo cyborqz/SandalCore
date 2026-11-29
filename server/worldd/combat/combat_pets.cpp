@@ -537,7 +537,10 @@ void CombatWorld::holder_reacts(uint64_t holder, const HolderEvent& event, doubl
             for (const int64_t hit_guid : row.hits) {
                 const abilities::HitDef* hit = catalog_.hit(hit_guid);
                 if (!hit) continue;
-                Npc* holder_n = holder_it->second.get();
+                // (a hit of the reaction can begin a fight and pull a pack, which inserts into npcs_: the holder is found again by its id for each hit)
+                const auto holder_now = npcs_.find(holder);
+                if (holder_now == npcs_.end()) return;
+                Npc* holder_n = holder_now->second.get();
                 if ((row.targets_mask & (1 | 8)) != 0) {   // the holder, or what the hit was for
                     if (port) land_for_player(caster, holder, *hit, src, now);
                     else land_reaction_on_npc(*by_npc, *holder_n, *hit, guid, event, now);

@@ -24,6 +24,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <fstream>
 #include <limits>
 #include <memory>
@@ -108,9 +109,9 @@ const npc_kits::Kit* kit_of(const std::string& leaf_in) {
 // [CoA ~ C:Y:B]
 
 CombatWorld::CombatWorld(world::ActorRegistry& registry, npc::NpcWorld* npcs, const nav::AreaNav* nav, const CombatData& data, const abilities::Catalog& catalog,
-                         const NpcStatBook& book, const npc::MotionTable& motion, CombatWorldConfig config)
+                         const NpcStatBook& book, const npc::MotionTable& motion, CombatWorldConfig config, GuidMinter minter)
     : registry_(registry), npcs_world_(npcs), nav_(nav), data_(data), catalog_(catalog), book_(book), motion_(motion), cfg_(std::move(config)),
-      resolver_(catalog, data, cfg_.seed ? cfg_.seed : 1) {
+      resolver_(catalog, data, cfg_.seed ? cfg_.seed : 1), mint_(std::move(minter)) {
     rng_.state = cfg_.seed * 0x9E3779B97F4A7C15ull + 7;
     if (!cfg_.display_names_path.empty()) {
         const size_t named = load_display_names(cfg_.display_names_path);
@@ -124,7 +125,7 @@ CombatWorld::CombatWorld(world::ActorRegistry& registry, npc::NpcWorld* npcs, co
     }
 }
 
-CombatWorld::~CombatWorld() = default;
+CombatWorld::~CombatWorld() { clear_zone_actors(); }   // (the actors of the creatures' zones are the registry's, which outlives the world: they go with it)
 
 // ---- players ----------------------------------------------------------------------------------------------------------------------
 
@@ -637,6 +638,7 @@ void CombatWorld::forget(uint64_t actor_id) {
     if (const auto it = npcs_.find(actor_id); it != npcs_.end()) stop_cast(*it->second);
     flights_.erase(std::remove_if(flights_.begin(), flights_.end(), [&](const Flight& f) { return f.npc == actor_id; }), flights_.end());
     creature_zones_.erase(std::remove_if(creature_zones_.begin(), creature_zones_.end(), [&](const CreatureZone& z) { return z.npc == actor_id; }), creature_zones_.end());
+    drop_zone_actors_of(actor_id);   // (a zone's actor never outlives its zone: it leaves the registry with the next flush)
     creature_effects_.erase(std::remove_if(creature_effects_.begin(), creature_effects_.end(), [&](const CreatureEffect& e) { return e.npc == actor_id; }), creature_effects_.end());
     npcs_.erase(actor_id);
     stats_filled_.erase(actor_id);
@@ -1630,7 +1632,12 @@ void CombatWorld::advance_flights(double now) {
             spdlog::info("[combat] {} ({}) projectile of {} reached player {} after {:.2f} s and {:.1f} m", it->second->actor_id, log_name(it->second->actor_id, it->second->archetype, it->second->leaf), l.flight.ability->row.name, l.player, now - l.flight.launched,
                          l.flight.travelled / 100.0);
         }
-        for (const int64_t hit : l.flight.hits) deliver_hit(*it->second, *port, *l.flight.ability, hit, now, l.flight.projectile);
+        for (const int64_t hit : l.flight.hits) {
+            // (a hit can begin a fight and pull a pack, which makes combatants and inserts into npcs_: the creature is found again by its id for each hit, no iterator outlives a call into the world)
+            const auto again = npcs_.find(l.flight.npc);
+            if (again == npcs_.end()) break;
+            deliver_hit(*again->second, *port, *l.flight.ability, hit, now, l.flight.projectile);
+        }
     }
 }
 
@@ -2511,6 +2518,21 @@ void CombatWorld::think(Npc& n, double now) {
 void CombatWorld::tick(double now) {
     now_ = now;
     if (!cfg_.enabled) return;
+    // The hits a tick delivers open the creatures' zones, inside the loops of the tick: the actors of those zones are only queued there, and enter the registry (and fade out and leave it) here, when
+    // every loop is over, on every way out of the tick.
+    struct ZoneActorsFlush {
+        CombatWorld& world;
+        double       now;
+        ~ZoneActorsFlush() {
+            world.loops_live_ = false;
+            try {
+                world.flush_zone_actors(now);
+            } catch (const std::exception& e) {
+                spdlog::error("[combat] the actors of the creatures' zones could not be settled: {}", e.what());
+            }
+        }
+    } flush{*this, now};
+    loops_live_ = true;
     log_crowd_control();
     log_rests();
     resolve_pending(now);
