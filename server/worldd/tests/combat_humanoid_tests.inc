@@ -191,16 +191,18 @@ AOC_REGISTER_TEST(test_bandit_raider_fights_a_standing_player);
 
 void test_arsonist_fires_at_a_standing_player(Fixture& f) {
     std::printf("a bandit arsonist against a player who stands 20 m away: it casts its fire bolt about every 2 s and its combo now and then, each bolt leaves at its montage's notify and lands "
-                "when it arrives, no hit comes without a bolt, and its spray, stream and ring of fire stay off\n");
-    constexpr double kSeconds = 60.0;
+                "when it arrives, no hit comes without a bolt, and its spray, stream and ring of fire are played where its own tree switches them on (the stream; the spray and the ring only when a player is within 7 m and 2.5 m)\n");
+    constexpr double kSeconds = 90.0;   // (the stream's 3.5 s montage and its 10 to 15 s timer take part of the minute the bolts had: the bolts keep their counts over 90 s)
     combat::NpcAbilityData tables;
     if (!load_creature_tables(tables)) return;
     struct Kind {
         const char* leaf;
         bool        combo;   // its tree switches the fire bolt combo on
+        bool        spray;   // ... the Flame Burst on
+        bool        ring;    // ... the Flame Ring on (the Flame Throw is on in every arsonist's tree)
     };
-    for (const Kind kind : {Kind{"/Bandit_Arsonist/Bandit_Arsonist.Default__Bandit_Arsonist_C", false}, Kind{"/Bandit_Arsonist/CSB_Arsonist_StateTree.Default__CSB_Arsonist_StateTree_C", false},
-                            Kind{"/Bandit_Arsonist/Bandit_Arsonist_Blister.Default__Bandit_Arsonist_Blister_C", true}}) {
+    for (const Kind kind : {Kind{"/Bandit_Arsonist/Bandit_Arsonist.Default__Bandit_Arsonist_C", false, false, false}, Kind{"/Bandit_Arsonist/CSB_Arsonist_StateTree.Default__CSB_Arsonist_StateTree_C", false, true, false},
+                            Kind{"/Bandit_Arsonist/Bandit_Arsonist_Blister.Default__Bandit_Arsonist_Blister_C", true, true, true}}) {
         const std::string path = creature_path(f, kind.leaf);
         const auto bp = f.motion.find(path);
         const std::string name = spawns::blueprint_leaf(path);
@@ -224,7 +226,7 @@ void test_arsonist_fires_at_a_standing_player(Fixture& f) {
             }
             CHECKF(a && wanted >= 5 && listed == wanted, "the %s's open lists the %zu abilities of its tree (%zu listed)", name.c_str(), wanted, listed);
         }
-        // the tree: the bolt and the combo are usable, the spray, the stream and the ring of fire are left out
+        // the tree: the bolt and the combo are usable, and so are the spray, the stream and the ring of fire where the tree's own parameters switch them on
         {
             std::map<std::string, std::pair<bool, std::string>> by_name;   // ability -> (usable, why)
             for (const combat::CreatureAbility& t : *tables.abilities_of(path)) {
@@ -234,8 +236,13 @@ void test_arsonist_fires_at_a_standing_player(Fixture& f) {
             CHECKF(by_name["Bandit_Arsonist_Firebolt"].first, "the %s's tree can use the fire bolt", name.c_str());
             CHECKF(by_name["Bandit_Arsonist_FireboltCombo"].first == kind.combo, "the %s's tree %s the fire bolt combo (%s)", name.c_str(), kind.combo ? "switches on" : "switches off",
                    by_name["Bandit_Arsonist_FireboltCombo"].second.c_str());
-            for (const char* waits : {"Bandit_Arsonist_FlameBurst", "Bandit_Arsonist_FlameThrow", "Bandit_Arsonist_FlameRing"}) {
-                CHECKF(by_name.count(waits) && !by_name[waits].first && by_name[waits].second.find("waits for") != std::string::npos, "%s stays off in the %s's tree (%s)", waits, name.c_str(), by_name[waits].second.c_str());
+            struct Move {
+                const char* name;
+                bool        on;
+            };
+            for (const Move move : {Move{"Bandit_Arsonist_FlameBurst", kind.spray}, Move{"Bandit_Arsonist_FlameThrow", true}, Move{"Bandit_Arsonist_FlameRing", kind.ring}}) {
+                CHECKF(by_name.count(move.name) && by_name[move.name].first == move.on && (move.on ? by_name[move.name].second.empty() : by_name[move.name].second == "off"), "%s is %s in the %s's tree (%s)", move.name,
+                       move.on ? "usable" : "switched off", name.c_str(), by_name[move.name].second.c_str());
             }
         }
         std::vector<LungeSample> samples;
@@ -257,11 +264,23 @@ void test_arsonist_fires_at_a_standing_player(Fixture& f) {
         } else {
             CHECKF(count("Bandit_Arsonist_FireboltCombo") == 0, "its tree switches the combo off (%zu)", count("Bandit_Arsonist_FireboltCombo"));
         }
-        CHECKF(count("Bandit_Arsonist_FlameBurst") + count("Bandit_Arsonist_FlameThrow") + count("Bandit_Arsonist_FlameRing") == 0, "it never casts its spray, stream or ring of fire (%zu, %zu, %zu)",
-               count("Bandit_Arsonist_FlameBurst"), count("Bandit_Arsonist_FlameThrow"), count("Bandit_Arsonist_FlameRing"));
-        // a cast is done at its montage's animation end (1.0 s) and the tree's global timer of 1 s runs from there: casts come 2.0 s apart, plus the 0.2 s the creature looks at
+        CHECKF(count("Bandit_Arsonist_FlameBurst") + count("Bandit_Arsonist_FlameRing") == 0, "it casts no spray and no ring of fire for a player 20 m away (7 m and 2.5 m are theirs) (%zu, %zu)", count("Bandit_Arsonist_FlameBurst"),
+               count("Bandit_Arsonist_FlameRing"));
+        CHECKF(count("Bandit_Arsonist_FlameThrow") >= 3, "it throws its stream of fire now and then (%zu)", count("Bandit_Arsonist_FlameThrow"));
+        for (size_t i = 1; i < by_name["Bandit_Arsonist_FlameThrow"].size(); ++i) {
+            CHECKF(by_name["Bandit_Arsonist_FlameThrow"][i] - by_name["Bandit_Arsonist_FlameThrow"][i - 1] >= 10.0, "two throws are at least 10 s apart (%.2f s)", by_name["Bandit_Arsonist_FlameThrow"][i] - by_name["Bandit_Arsonist_FlameThrow"][i - 1]);
+        }
+        // a cast is done at its montage's animation end (1.0 s) and the tree's global timer of 1 s runs from there: casts come 2.0 s apart, plus the 0.2 s the creature looks at (two bolts that follow each other:
+        // a throw between them takes its montage's own time)
+        const auto is_bolt = [](const ShotCast& c) { return c.name == "Bandit_Arsonist_Firebolt" || c.name == "Bandit_Arsonist_FireboltCombo"; };
+        std::vector<ShotCast> bolts;
+        for (const ShotCast& c : casts) {
+            if (is_bolt(c)) bolts.push_back(c);
+        }
         std::vector<double> gaps;
-        for (size_t i = 1; i < casts.size(); ++i) gaps.push_back(casts[i].t - casts[i - 1].t);
+        for (size_t i = 1; i < casts.size(); ++i) {
+            if (is_bolt(casts[i]) && is_bolt(casts[i - 1])) gaps.push_back(casts[i].t - casts[i - 1].t);
+        }
         std::sort(gaps.begin(), gaps.end());
         if (!gaps.empty()) std::printf("  cast to cast: %zu gaps, %.2f s at least, %.2f s in the middle, %.2f s at most\n", gaps.size(), gaps.front(), gaps[gaps.size() / 2], gaps.back());
         CHECKF(gaps.size() >= 12 && gaps.front() >= 2.0 - 1e-6 && gaps.back() <= 2.4, "casts come 2.0 to 2.4 s apart (%.2f to %.2f s)", gaps.empty() ? 0.0 : gaps.front(), gaps.empty() ? 0.0 : gaps.back());
@@ -270,7 +289,13 @@ void test_arsonist_fires_at_a_standing_player(Fixture& f) {
         if (!casts.empty() && !combos.empty()) CHECKF(combos.front() - casts.front().t >= 1.7, "the first combo comes after the 2nd second of the fight (%.2f s after the first cast)", combos.front() - casts.front().t);
         for (size_t i = 1; i < combos.size(); ++i) CHECKF(combos[i] - combos[i - 1] >= 5.99, "two combos are at least 6 s apart (the cast's 1 s and the timer's 5 s: %.2f s)", combos[i] - combos[i - 1]);
         // every bolt leaves at its notify and lands when it arrives; nothing lands that was not launched
-        const ShotReport report = shot_report(f, tables, casts, hits, kSeconds, 1.5);
+        std::vector<combat::IncomingHit> bolt_hits;   // (the stream's own hits name the Flame Throw's projectile record, and the Scorching Field it leaves names its zone: the bolts' are read here)
+        for (const combat::IncomingHit& h : hits) {
+            const bool stream = h.source_type == content::kSourceTypeProjectile && h.source_guid == 6064629326048593436ll;
+            const bool field = h.source_type == content::kSourceTypeZone && h.source_guid == 6064632756840432047ll;
+            if (!stream && !field) bolt_hits.push_back(h);
+        }
+        const ShotReport report = shot_report(f, tables, bolts, bolt_hits, kSeconds, 1.5);
         double single_min = 1e9, single_max = 0;
         for (const ShotCast& c : casts) {
             if (c.name != "Bandit_Arsonist_Firebolt") continue;

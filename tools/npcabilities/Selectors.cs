@@ -42,6 +42,17 @@ static class Selectors
         return "pick(" + string.Join(",", args) + ")";
     }
 
+    /// <summary>
+    /// The atom of "at least one character of the set passes the filter" (`GetArraySize(SET # {FILTER}) > 0`): a selector with that candidate set and filter, no considerations (every candidate that passes
+    /// scores 1) and no blackboard variable, so it only gates the state.  Null, with `why`, when the filter is of a form the reader does not know.
+    /// </summary>
+    public static string? Exists(string function, string filter, out string why)
+    {
+        var rule = new Rule { Set = function == "GetHatedCharacters" ? "hated" : "perceived" };
+        rule.Filter = Expression(filter.Trim(), out why);
+        return why.Length > 0 ? null : Atom(rule);
+    }
+
     /// <summary>Reads a `STC_UtilityScoreTargetSelector_C` instance; null when its settings cannot be read at all.</summary>
     public static Rule? Read(UObject obj, FStructFallback? str)
     {

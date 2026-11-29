@@ -12,7 +12,10 @@
 //        validity on   the hit lands only while the target is inside the record's cone: its body no farther than the valid distance from the point `distance_center` ahead of the creature
 //                      (along the facing turned by `angle_center`), no nearer than the minimum, and within half the valid angle either side of that axis (all round when the angle is 0 or
 //                      360); a line of sight to it when the record asks.  The cone and the line of sight are separate switches of the record.
-//    the volumes       every enemy whose body overlaps one of the record's shapes lands the hit, placed ahead of (x) and to the right of (y) the creature and above its feet (z).
+//    the volumes       every enemy whose body overlaps one of the record's shapes lands the hit, placed ahead of (x) and to the right of (y) the creature and above its feet (z).  A cone is placed
+//                      by its apex the same way (x is negative for an apex behind the creature: the arsonist's Flame Burst starts 2 m behind it, so its cone begins at the creature itself): the
+//                      bodies it holds are no nearer and no farther than its heights from the apex, within half its angle either side of its axis, and seen when the volume asks.  Its heights are
+//                      lengths along the axis (a cone's height is its length: the Raining Death's 3,000 cm gather cone is the same record form); how far it reaches up or down is not read.
 //
 //  A volume or origin this file cannot place makes the record `readable = false`: the world does not animate the ability then (the creature keeps its single swing).
 //  Header only; the loader is in combat/npc_ability_data.h.
@@ -29,14 +32,16 @@
 
 namespace aoc::worldd::combat {
 
-/// One volume of a targeting record that the sweep can place: a sphere or a box, in the creature's frame.
+/// One volume of a targeting record that the sweep can place: a sphere, a box or a cone, in the creature's frame.
 struct HitVolume {
-    enum class Shape : uint8_t { Sphere, Box };
+    enum class Shape : uint8_t { Sphere, Box, Cone };
     Shape  shape = Shape::Sphere;
-    double ox = 0, oy = 0, oz = 0;   // cm: ahead of the creature, to its right, above its feet
+    double ox = 0, oy = 0, oz = 0;   // cm: ahead of the creature, to its right, above its feet (a cone: where its apex is)
     double radius = 0;               // a sphere
     double hx = 0, hy = 0, hz = 0;   // a box: half its size along the creature's facing, across it and in height
-    double yaw = 0;                  // degrees: how far a box is turned from the creature's facing
+    double yaw = 0;                  // degrees: how far a box, or a cone's axis, is turned from the creature's facing
+    double angle = 0;                // a cone: how wide it is in all, degrees (0 or 360: all round)
+    double near_cm = 0, far_cm = 0;  // a cone: no nearer and no farther than this from its apex (the record's min and max heights)
     bool   los = true;               // the target has to be seen from the creature
 };
 
@@ -82,25 +87,31 @@ inline double wrap(double a) {
 }
 }  // namespace bite_area_detail
 
-/// Whether the body is inside the cone of a record whose validity is on and whose cone switch is on.
-inline bool validity_holds(const BiteArea& a, const HitSubject& s) {
+/// Whether the body is inside a cone: its apex (ax, ay), the way its axis points (degrees), how wide it is in all (0 or 360: all round) and how near (`min_distance`) and how far (`distance`) from
+/// the apex it holds a body, measured to the body's surface.  The one cone of the creatures' hits: a record's cone check (`validity_holds`) and a cone volume (`volume_holds`) are both this.
+inline bool cone_holds(double ax, double ay, double axis, double angle, double distance, double min_distance, const HitSubject& s) {
     using namespace bite_area_detail;
-    if (a.distance <= 0) return false;   // a cone with no reach holds nothing
-    const double axis = s.yaw + a.angle_center;
-    const double rad = axis * kPi / 180.0;
-    const double ax = s.cx + std::cos(rad) * a.distance_center, ay = s.cy + std::sin(rad) * a.distance_center;   // where the cone starts
+    if (distance <= 0) return false;   // a cone with no reach holds nothing
     const double dx = s.tx - ax, dy = s.ty - ay;
     const double d = std::hypot(dx, dy);
     const double surface = std::max(0.0, d - s.tradius);   // to the body's surface
-    if (surface > a.distance) return false;
-    const double half = a.angle > 0 ? a.angle * 0.5 : 180.0;
+    if (surface > distance) return false;
+    const double half = angle > 0 ? angle * 0.5 : 180.0;
     if (half < 180.0 && d > 1e-9) {
         const double off = std::fabs(wrap(std::atan2(dy, dx) * 180.0 / kPi - axis));
         const double width = std::asin(std::min(1.0, s.tradius / d)) * 180.0 / kPi;   // the body's own width seen from the start of the cone
         if (off - width > half) return false;
     }
-    if (a.min_distance > 0 && surface < a.min_distance) return false;
+    if (min_distance > 0 && surface < min_distance) return false;
     return true;
+}
+
+/// Whether the body is inside the cone of a record whose validity is on and whose cone switch is on.
+inline bool validity_holds(const BiteArea& a, const HitSubject& s) {
+    using namespace bite_area_detail;
+    const double axis = s.yaw + a.angle_center;
+    const double rad = axis * kPi / 180.0;
+    return cone_holds(s.cx + std::cos(rad) * a.distance_center, s.cy + std::sin(rad) * a.distance_center, axis, a.angle, a.distance, a.min_distance, s);   // (the cone starts `distance_center` along its axis)
 }
 
 /// Whether the body overlaps the volume.
@@ -111,6 +122,7 @@ inline bool volume_holds(const HitVolume& v, const HitSubject& s) {
     const double vx = s.cx + v.ox * c - v.oy * n, vy = s.cy + v.ox * n + v.oy * c;
     const double dx = s.tx - vx, dy = s.ty - vy;
     if (v.shape == HitVolume::Shape::Sphere) return std::hypot(dx, dy) <= v.radius + s.tradius;
+    if (v.shape == HitVolume::Shape::Cone) return cone_holds(vx, vy, s.yaw + v.yaw, v.angle, v.far_cm, v.near_cm, s);
     const double r = (s.yaw + v.yaw) * kPi / 180.0;
     const double lx = dx * std::cos(r) + dy * std::sin(r), ly = -dx * std::sin(r) + dy * std::cos(r);   // into the box's own frame
     return std::hypot(std::max(0.0, std::fabs(lx) - v.hx), std::max(0.0, std::fabs(ly) - v.hy)) <= s.tradius;

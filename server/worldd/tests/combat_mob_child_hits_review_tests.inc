@@ -214,9 +214,10 @@ void test_an_overlap_hit_reaches_the_player_who_entered_or_left(Fixture& f) {
 AOC_REGISTER_TEST(test_an_overlap_hit_reaches_the_player_who_entered_or_left);
 
 // R1 (zones: where): a hit that reaches no enemy (the Bog Brute's bash spawns its mud pool with a hit on itself) opens its zone where that hit lands, which is the caster's place and
-// not the place of a player the move reached: it opens no zone at the player's feet.  (The zone has its record's 300 cm, as the data holds it.)
+// not the place of a player the move reached: it opens no zone at the player's feet.  (The zone has its record's 300 cm, as the data holds it.)  The player 2 m from the brute stands inside
+// that pool, so it snares him: the pool is where the brute stands, and what stands in it is its.
 void test_a_self_hits_zone_does_not_open_at_the_players_feet(Fixture& f) {
-    std::printf("the Bog Brute's bash spawns its mud pool with a hit on itself: the pool does not open at the player's feet and does not snare him\n");
+    std::printf("the Bog Brute's bash spawns its mud pool with a hit on itself: the pool opens where the brute stands, not at the player's feet, and snares the player who stands inside its 3 m\n");
     combat::NpcAbilityData tables;
     if (!load_creature_tables(tables)) return;
     const std::string path = creature_path(f, "/Humanoid/BogBrute/BogBrute.Default__BogBrute_C");
@@ -238,17 +239,83 @@ void test_a_self_hits_zone_does_not_open_at_the_players_feet(Fixture& f) {
     rally_group::LogCapture log;
     const double dt = 1.0 / 15.0;
     int snare = 0;
+    std::vector<std::pair<double, double>> brute_places;   // (every place the brute stood in)
     for (double now = dt; now <= 60.0 + 1e-9; now += dt) {
         field.tick(now);
         snare = std::max(snare, field.stacks(mob_children::kMudPoolSnare));
+        if (const world::WorldActor* brute = field.w.registry.find(field.caster)) brute_places.emplace_back(brute->x, brute->y);
     }
     field.player.rig().take();
     MOB_CHILD(field.casts1.count(mob_children::kBogBash) >= 1, "the Bog Brute plays its bash (%zu casts)", field.casts1.count(mob_children::kBogBash));
-    MOB_CHILD(rally_group::lines_with(log.text(), {"BogBrute_BogBash_MudPool"}) == 0, "no mud pool was opened for it (%zu log lines)", rally_group::lines_with(log.text(), {"BogBrute_BogBash_MudPool"}));
-    MOB_CHILD(snare == 0, "the player never held the mud pool's snare (at most %d stack(s))", snare);
+    const std::string text = log.text();
+    const std::string opens = "leaves BogBrute_BogBash_MudPool at ";
+    const size_t opened_at = text.find(opens);
+    double zone_x = 1e9, zone_y = 1e9;
+    if (opened_at != std::string::npos) std::sscanf(text.c_str() + opened_at + opens.size(), "%lf, %lf", &zone_x, &zone_y);
+    MOB_CHILD(opened_at != std::string::npos, "the mud pool is opened (%zu log lines)", rally_group::lines_with(text, {"BogBrute_BogBash_MudPool"}));
+    double nearest = 1e9;
+    for (const auto& [bx, by] : brute_places) nearest = std::min(nearest, std::hypot(zone_x - bx, zone_y - by));
+    // the record puts the pool at its owner, moved by its own offset (the pool of the data stands ahead of the brute): from the place the brute stood in, by that offset
+    const content::ZoneRow* pool = f.catalog->zone(mob_children::kMudPoolZone);
+    const double offset = pool && pool->has_spawn ? std::hypot(pool->spawn.rel_x, pool->spawn.rel_y) : 0.0;
+    MOB_CHILD(opened_at != std::string::npos && std::fabs(nearest - offset) < 40.0, "it is where the brute's place and the record's offset of %.0f cm put it (%.0f cm from the nearest place the brute stood in: the pool at %.0f, %.0f)", offset, nearest, zone_x,
+              zone_y);
+    MOB_CHILD(opened_at != std::string::npos && std::hypot(zone_x - 0.0, zone_y - 100.0) >= 30.0, "... and not at the player's feet (%.0f cm from them)", std::hypot(zone_x - 0.0, zone_y - 100.0));
+    MOB_CHILD(snare >= 1, "the player 2 m from the brute stands inside its pool and holds its snare (%d stack(s))", snare);
 }
 
 AOC_REGISTER_TEST(test_a_self_hits_zone_does_not_open_at_the_players_feet);
+
+// R1 (zones: which): the zone of a hit on the creature itself is counted in the move's harm only when the world can place it (a sphere).  Three moves have one such hit whose zone is a box (the Graveyard
+// Golem's Grave Dust Cloud, the Crystal Golem's Energy Bulwark, the Cyclops Shaman's Tree Root Fissures): nothing opens and nothing lands, so they are no attack, no show, no heal and no state, and are held.
+// The moves whose zone is a sphere that harms enemies are attacks (the Flame Ring, the Shardmaw's Infernal Arena and four more), and the Bog Brute's pool, a sphere too, is still placed.
+void test_a_self_hits_box_zone_makes_no_attack_and_a_sphere_zone_does(Fixture& f) {
+    std::printf("a move whose one hit on the creature itself opens a box zone is no attack and is held; one whose hit opens a sphere zone that harms enemies is an attack\n");
+    const int64_t health = f.data->ids().health;
+    struct Move {
+        const char* name;
+        bool        attack;
+        bool        sphere;   // (checked: the zone its Self hit opens is a sphere the world places)
+    };
+    const Move moves[] = {
+        {"GraveyardGolem_GraveDustCloud", false, false}, {"CrystalGolem_EnergyBulwark", false, false}, {"CyclopsShamanTree_RootFissures", false, false},
+        {"Bandit_Arsonist_FlameRing", true, true}, {"Shardmaw_InfernalArena", true, true}, {"Ancient_One_RainOfVoid", true, false}, {"BroodTyrant_ScorchingWarp_Forward", true, false},
+        {"BroodTyrant_ScorchingWarp_Backward", true, false}, {"Sklarisha_SubmergeTransition", true, false},
+    };
+    size_t held = 0, attacks = 0;
+    for (const Move& m : moves) {
+        const abilities::AbilityDef* d = f.catalog->ability_named(m.name);
+        CHECKF(d != nullptr, "the data has %s", m.name);
+        if (!d) continue;
+        CHECKF(combat::hurts_enemies(*d, *f.catalog, health) == m.attack, "%s %s an attack", m.name, m.attack ? "is" : "is not");
+        bool self_zone = false, placed = false;   // (a hit on the creature itself, none on enemies, with a zone: and whether one of those zones is a sphere)
+        for (const content::AbilityHitRow& r : d->hits) {
+            const abilities::HitDef* hit = f.catalog->hit(r.hit_guid);
+            if (!hit || (hit->row.applicable_targets & 1) == 0) continue;
+            for (const int64_t zone_guid : hit->zones) {
+                const content::ZoneRow* zone = f.catalog->zone(zone_guid);
+                self_zone = self_zone || zone != nullptr;
+                placed = placed || (zone && zone->placeable());
+            }
+        }
+        if (m.attack) {
+            ++attacks;
+            if (m.sphere) CHECKF(placed, "... its hit on the creature itself opens a zone the world places (a sphere)");
+            continue;
+        }
+        ++held;
+        CHECKF(self_zone && !placed, "... its hit on the creature itself opens a zone the world cannot place (not a sphere)");
+        CHECKF(!combat::is_alert_move(*d, *f.catalog, health) && !combat::is_heal_move(*d, *f.catalog, health) && !combat::is_state_move(*d, *f.catalog, health), "... and it is no show, no heal and no state either: held");
+    }
+    CHECKF(held == 3 && attacks == 6, "three moves are held again and six stay attacks (%zu, %zu)", held, attacks);
+    // the Bog Brute's pool: its bash hurts by its own hit, and its mud pool is a 3 m sphere the world places
+    const abilities::AbilityDef* bash = f.catalog->ability(mob_children::kBogBash);
+    const content::ZoneRow* pool = f.catalog->zone(mob_children::kMudPoolZone);
+    CHECKF(bash && pool && pool->placeable() && pool->volume.radius == 300.0 && combat::hurts_enemies(*bash, *f.catalog, health), "the Bog Brute's bash is an attack and its mud pool is still a 3 m sphere the world places (%.0f cm)",
+           pool ? pool->volume.radius : 0.0);
+}
+
+AOC_REGISTER_TEST(test_a_self_hits_box_zone_makes_no_attack_and_a_sphere_zone_does);
 
 // R1 (zones: what shape): a zone whose record is a box has no sphere radius the world can use (the record keeps a leftover one), so it is not placed as a sphere of it.  The Fire Bomb's
 // fire is given a box record of the same 300 cm: the impact still lands, and the fire opens nothing.

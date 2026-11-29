@@ -28,7 +28,7 @@
 //    npc_targeting.tsv   ability  key  distance  min_distance  angle  angle_center  cone_check  freeze  freeze_distance  freeze_scale  ignore_non_target  discovery  check_validity  los_check  distance_center  volumes  shapes
 //                        where an ability's hit lands (see combat/bite_area.h): how the record finds its target (`discovery`), whether it measures anything at all (`check_validity`, with the
 //                        cone's distance and angle behind `cone_check` and the line of sight behind `los_check`), and the volumes it sweeps (`volumes` of them, `shapes` places the ones that can be
-//                        placed); and what the ability's root motion does when a body comes ahead of the creature (see RootMotionFreeze)
+//                        placed: spheres, boxes and cones); and what the ability's root motion does when a body comes ahead of the creature (see RootMotionFreeze)
 //
 //  A creature whose Blueprint is in the first table plays its attacks with their own animation (combat/npc_ability_replicator.h); one that is not
 //  keeps the single swing it always had.  Header only: both loaders are plain text.
@@ -605,7 +605,7 @@ public:
             area.discovery = found->second;
             area.check_validity = r[12] == "1";
             area.los_check = r[13] == "1";
-            // the volumes the sweep can place ("sphere:ox:oy:oz:radius:los", "box:ox:oy:oz:hx:hy:hz:yaw:los"), and the ones it cannot ("other:why")
+            // the volumes the sweep can place ("sphere:ox:oy:oz:radius:los", "box:ox:oy:oz:hx:hy:hz:yaw:los", "cone:ox:oy:oz:angle:near:far:yaw:los"), and the ones it cannot ("other:why")
             size_t entries = 0;
             for (const std::string& s : split(r[16], ';')) {
                 if (s.empty()) continue;
@@ -619,6 +619,11 @@ public:
                 } else if (f[0] == "box" && f.size() == 9 && number(f[1], v.ox) && number(f[2], v.oy) && number(f[3], v.oz) && number(f[4], v.hx) && number(f[5], v.hy) && number(f[6], v.hz) &&
                            number(f[7], v.yaw) && (f[8] == "0" || f[8] == "1")) {
                     v.shape = HitVolume::Shape::Box;
+                    v.los = f[8] == "1";
+                    area.volumes.push_back(v);
+                } else if (f[0] == "cone" && f.size() == 9 && number(f[1], v.ox) && number(f[2], v.oy) && number(f[3], v.oz) && number(f[4], v.angle) && number(f[5], v.near_cm) && number(f[6], v.far_cm) &&
+                           number(f[7], v.yaw) && (f[8] == "0" || f[8] == "1")) {
+                    v.shape = HitVolume::Shape::Cone;
                     v.los = f[8] == "1";
                     area.volumes.push_back(v);
                 } else if (f[0] == "other" && f.size() == 2) {

@@ -126,7 +126,7 @@ bool is_person(const OpenTemplate& t, bool talks) {
 }
 
 /// The hostile humanoids whose fights are built, by the Blueprint's class name: the bandit raiders (a two-handed sword: strikes, a cleave, a heavy slash, a whirlwind, a leap), the bandit
-/// captains (a sword and shield), the bandit arsonists (fire bolts from afar; their spray, stream and ring of fire are left out until the world can play them), the bandit archers (arrows from
+/// captains (a sword and shield), the bandit arsonists (fire bolts from afar, and the spray, stream and ring of fire their own trees switch on), the bandit archers (arrows from
 /// afar: their longbow shot; Kill Shot, Lightning Shot and Airstrike Close wait on a Celerity Potion the world does not play yet) and the bandit healers (Relief, which heals the hurt creature of their side, and the Radiant Shot).  They are the ones a served
 /// region places in its camps (the Withered, the event scaled and the test Blueprints, the Dunir's and the Pirates', which no served region places, stay out); the cultists of the camps are not
 /// built yet: those stay out of the world.

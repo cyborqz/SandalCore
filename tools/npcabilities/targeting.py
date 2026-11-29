@@ -20,7 +20,10 @@ One line per (ability, key), sorted:
   volumes (how many shapes the record has) and shapes (one entry per volume, ';' between them):
     sphere:ox:oy:oz:radius:los                 centred ox ahead of the creature, oy to its right and oz above its feet (cm)
     box:ox:oy:oz:hx:hy:hz:yaw:los              the same, with the half sizes along, across and up, turned yaw degrees from the creature's facing
-    other:why                                  a volume that cannot be placed (cone, capsule, point, octree, hollow, moving, origin, tilted ...): the ability keeps the creature's single swing
+    cone:ox:oy:oz:angle:min:max:yaw:los        the apex ox ahead of the creature, oy to its right and oz above its feet (cm: ox is negative for an apex behind it), `angle` degrees wide in all (half of it
+                                               either side of the axis), the axis turned `yaw` degrees from the creature's facing; it holds a body no nearer than `min` and no farther than `max` cm from the apex
+                                               (the record's MinHeight and MaxHeight: a cone's height is its length, as the player's cones of the Raining Death and the Scatter Shot are read)
+    other:why                                  a volume that cannot be placed (capsule, point, octree, hollow, moving, origin, tilted, a cone with a start radius ...): the ability keeps the creature's single swing
     (los: 1 when the target has to be seen from the creature.)
 
 Then npc_abilities.tsv gets a last column, `branches`: ';'-joined "obstructed:montage" entries for the montages an ability enters when the montage it plays is held by a body in its freeze
@@ -66,7 +69,7 @@ def shape(v):
     rot = v.get('Rotation') or {}
     loc = v.get('Location') or {}
     why = None
-    if kind not in ('SHAPE_Sphere', 'SHAPE_Box'):
+    if kind not in ('SHAPE_Sphere', 'SHAPE_Box', 'SHAPE_Cone'):
         why = kind.replace('SHAPE_', '').lower() or 'shape'
     elif v.get('bShapeIsHollow'):
         why = 'hollow'
@@ -74,12 +77,16 @@ def shape(v):
         why = 'moving'
     elif not (origin == 'OFFSET_Mesh' or (origin == 'OFFSET_Bone' and bone in ('Root', 'None'))) or not str(v.get('OriginMesh') or '').endswith('ORIGIN_Character'):
         why = 'origin'
-    elif kind == 'SHAPE_Box' and (rot.get('Pitch') or rot.get('Roll')):
+    elif kind in ('SHAPE_Box', 'SHAPE_Cone') and (rot.get('Pitch') or rot.get('Roll')):
         why = 'tilted'
+    elif kind == 'SHAPE_Cone' and number(v.get('SphereRadius')) != '24':
+        why = 'cone with a start radius'   # (24 is the record's default; a cone that names another radius says something this does not read)
     if why:
         return 'other:' + why
     los = '1' if v.get('bEnableLOSCheck') else '0'
     at = [number(loc.get('X')), number(loc.get('Y')), number(loc.get('Z'))]
+    if kind == 'SHAPE_Cone':
+        return ':'.join(['cone'] + at + [number(v.get('Angle')), number(v.get('MinHeight')), number(v.get('MaxHeight')), number(rot.get('Yaw')), los])
     if kind == 'SHAPE_Sphere':
         return ':'.join(['sphere'] + at + [number(v.get('SphereRadius')), los])
     box = v.get('BoxExtent') or {}
@@ -343,6 +350,14 @@ def selftest(root=None):
         problems.append('a record that names an unknown target discovery is not refused: %r, said %r' % (refused, said.getvalue()))
     if read_records(db, [910, 911, 5]) != {910: db.execute('SELECT data FROM record WHERE guid = 910').fetchone()[0], 911: db.execute('SELECT data FROM record WHERE guid = 911').fetchone()[0]}:
         problems.append('read_records does not give the records of the guids that have one, and only those')
+    # a cone: placed with its apex, width, nearest and farthest reach, turn and line of sight; one that is tilted, or names a start radius, or is hollow is not placed
+    cone = {'id': 'EHitboxShape::SHAPE_Cone', 'Origin': 'EShapeOriginOffset::OFFSET_Mesh', 'OriginMesh': 'EShapeOriginMesh::ORIGIN_Character', 'BoneName': 'None', 'Location': {'X': -200, 'Y': 0, 'Z': 100},
+            'Rotation': {'Pitch': 0, 'Roll': 0, 'Yaw': 0}, 'Angle': 30, 'MinHeight': 200, 'MaxHeight': 1100, 'SphereRadius': 24, 'bEnableLOSCheck': True}
+    for given, said in ((cone, 'cone:-200:0:100:30:200:1100:0:1'), (dict(cone, Rotation={'Pitch': 0, 'Roll': 0, 'Yaw': 90}, bEnableLOSCheck=False), 'cone:-200:0:100:30:200:1100:90:0'),
+                        (dict(cone, Rotation={'Pitch': 27, 'Roll': 0, 'Yaw': 0}), 'other:tilted'), (dict(cone, SphereRadius=500), 'other:cone with a start radius'), (dict(cone, bShapeIsHollow=True), 'other:hollow'),
+                        (dict(cone, id='EHitboxShape::SHAPE_Capsule'), 'other:capsule')):
+        if shape(given) != said:
+            problems.append('a cone volume is said as %r, expected %r' % (shape(given), said))
     many = list(range(1000, 1000 + 1203))   # (more guids than one batch of 500 holds)
     for guid in many:
         add(guid, 'Many%d' % guid, 'AoCAbilityRecordBase', {})
@@ -353,7 +368,7 @@ def selftest(root=None):
     for p in problems:
         print('targeting selftest: FAIL:', p)
     if not problems:
-        print('targeting selftest: ok: the Launch (obstruction branch) and the window move are played now, the wrong window key, the walking branch, the branch into a section and the second reason stay held, the branches column is last, the targeting rows read in one pass are the ones a lookup of each record gives')
+        print('targeting selftest: ok: a cone volume is placed, the Launch (obstruction branch) and the window move are played now, the wrong window key, the walking branch, the branch into a section and the second reason stay held, the branches column is last, the targeting rows read in one pass are the ones a lookup of each record gives')
     return 0 if not problems else 1
 
 

@@ -32,11 +32,14 @@ inline bool hit_hurts_enemies(const abilities::HitDef& hit, const abilities::Cat
     if (depth > 4) return false;
     const bool reaches = hit.row.applicable_targets == 0 || (hit.row.applicable_targets & 2) != 0;
     if (reaches && hit_moves_enemies_health(hit, catalog, health_stat)) return true;
-    // a zone the hit opens is its harm when the hit itself reached enemies; a self or ally hit's zone (an arsonist's ring under the caster) is not read as an attack here
-    if (reaches) {
+    // a zone the hit opens is its harm when the hit itself reached enemies, or names Self: the world opens the zones of a hit for the creature alone where the creature stands (an arsonist's ring under
+    // its feet), but only a sphere (ZoneRow::placeable): a Self hit whose zone is a box opens nothing, so its zone is no harm, and a move whose one hit is that is held, not cast to do nothing.  The zones of an
+    // ally hit are not read as an attack here: nothing opens them
+    if (reaches || (hit.row.applicable_targets & 1) != 0) {
         for (const int64_t zone_guid : hit.zones) {
             const content::ZoneRow* zone = catalog.zone(zone_guid);
             if (!zone) continue;
+            if (!reaches && !zone->placeable()) continue;
             for (const auto& role : zone->hits) {
                 for (const int64_t guid : role.second) {
                     const abilities::HitDef* zh = catalog.hit(guid);

@@ -265,7 +265,11 @@ void CombatWorld::land_zone_role(Npc& n, size_t index, const char* role, double 
     for (const int64_t guid : list->second) {
         const abilities::HitDef* hit = catalog_.hit(guid);
         if (!hit) continue;
-        if (hit->row.applicable_targets != 0 && (hit->row.applicable_targets & 2) == 0) continue;
+        if (hit->row.applicable_targets != 0 && (hit->row.applicable_targets & 2) == 0) {
+            // (a hit for the zone's own side lands on no player: its caster carries its effects while it stands inside, once for each tick or begin of the zone, never for a player's coming in or out)
+            if ((hit->row.applicable_targets & 1) != 0 && only == 0) land_zone_self_hit(index, *hit, now);
+            continue;
+        }
         for (const uint64_t player_id : inside) {
             PlayerPort* p = player(player_id);
             if (!p || !p->fighter().alive()) continue;
@@ -274,6 +278,15 @@ void CombatWorld::land_zone_role(Npc& n, size_t index, const char* role, double 
             land_zone_hit(*caster, *p, ability, guid, zone_guid, now);
         }
     }
+}
+
+void CombatWorld::land_zone_self_hit(size_t index, const abilities::HitDef& hit, double now) {
+    if (index >= creature_zones_.size()) return;
+    Npc* caster = combatant(creature_zones_[index].npc);
+    if (!caster || caster->dead) return;
+    const CreatureZone& zone = creature_zones_[index];
+    if (!body_in_sphere(*caster, zone.at, zone.radius)) return;   // (it carries the effect while its body touches the zone, as a player's does; once it is out the effect runs out with its own time)
+    land_self_effects(*caster, hit, now);
 }
 
 void CombatWorld::land_zone_hit(Npc& n, PlayerPort& port, int64_t ability, int64_t hit_guid, int64_t zone_guid, double now) {

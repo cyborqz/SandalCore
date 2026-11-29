@@ -879,6 +879,9 @@ private:
     /// `only`: the one player a begin-overlap or end-overlap hit lands on (0: every player inside, as an initial, lingering or end hit does).
     void  land_zone_role(Npc& n, size_t zone, const char* role, double now, uint64_t only = 0);
     void  land_zone_hit(Npc& n, PlayerPort& port, int64_t ability, int64_t hit_guid, int64_t zone_guid, double now);
+    /// A hit of a zone that reaches no player but its caster (a self or an ally hit: the arsonist's mark "inside its own ring"): the creature that opened the zone carries what the hit puts on
+    /// its own side while its body touches the zone, as a player's body does.  No other creature of its side carries it (nothing in the world reads one).
+    void  land_zone_self_hit(size_t zone, const abilities::HitDef& hit, double now);
     /// Puts an effect the world worked out on the player's effect state and schedules its hits from the creature.
     void  schedule_creature_effect(Npc& n, const effects::Applied& applied, uint64_t player, double now);
     /// The effect's hits of one phase (Apply, Tick, Expire, End), landed on its holder from the creature.
@@ -924,6 +927,9 @@ private:
     /// The effects of one of the creature's own hits that reach the creature itself (the hit's mask names Self): it carries them for its tree's checks, with each effect's own
     /// duration.  Its abilities' effects on itself only: nothing of them moves its stats or reaches another creature.
     void  land_self_effects(Npc& n, const abilities::HitDef& hit, double now);
+    /// A hit of the creature's own that names Self lands where its notify falls due: its effects on the creature (land_self_effects), and, when it reaches nobody else, the zones it opens
+    /// where the creature stands (the arsonist's Flame Ring: a hit for its caster alone, with the ring it opens).  A hit that reaches enemies too opens its zones where it lands on them.
+    void  land_self_hit(Npc& n, const abilities::AbilityDef& ability, const abilities::HitDef& hit, double now);
     /// The effects an ability itself lists for the state move it plays (a Skeleton's Block): they go on the creature through the world's effect code, with the shield a TempHealth mod
     /// gives, and end with their own time or with the creature's death or reset.
     void  land_ability_effects(Npc& n, const abilities::AbilityDef& ability, double now);

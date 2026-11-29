@@ -111,19 +111,25 @@ void test_grem_growls_before_it_bites(Fixture& f) {
 
 AOC_REGISTER_TEST(test_grem_growls_before_it_bites);
 
-// An alert whose hit only puts an effect on the creature's own side (the Tidebreaker's Yawp) is played; a move whose hit the tables do not hold (the Arsonist's ring of fire: a zone) is not.  The
-// Tidebreaker's tree is cut to the move under test and its Claw.
+// An alert whose hit only puts an effect on the creature's own side (the Tidebreaker's Yawp) is played; a move whose hit opens a zone that harms nobody (the Rogue's smoke bomb) is not, and one whose
+// zone harms enemies (the Arsonist's ring of fire: a hit on the creature itself, the ring at its feet) is an attack and is played.  A move whose one hit is on the creature itself and opens a zone the
+// world cannot place (a box: the Grave Dust Cloud, the Energy Bulwark, the Tree Root Fissures) is no attack either, and is held.  The Tidebreaker's tree is cut to the move under test and its Claw.
 void test_alerts_with_an_effect_for_allies_play_and_zones_do_not(Fixture& f) {
-    std::printf("an alert whose hit only puts an effect on the creature's own side is played with no target; a move with an empty hit (a zone) is not an alert and is never played\n");
+    std::printf("an alert whose hit only puts an effect on the creature's own side is played with no target; a move whose zone harms nobody is not an alert and is never played; a ring of fire that harms is an attack\n");
     namespace fs = std::filesystem;
     combat::NpcAbilityData real;
     if (!load_creature_tables(real)) return;
     const std::string path = creature_path(f, "/Beast/Tidebreaker/Tidebreaker.Default__Tidebreaker_C");
     const abilities::AbilityDef* yawp = f.catalog->ability_named("Tidebreaker_Yawp");
     const abilities::AbilityDef* ring = f.catalog->ability_named("Bandit_Arsonist_FlameRing");
+    const abilities::AbilityDef* smoke = f.catalog->ability_named("Bandit_Rogue_SmokeBomb");
     const abilities::AbilityDef* claw = f.catalog->ability_named("Tidebreaker_Claw");
-    CHECK(!path.empty() && f.motion.find(path) && real.abilities_of(path) && yawp && ring && claw, "the Blueprint table has the Tidebreaker and the ability data has its Yawp and Claw and the Arsonist's Flame Ring");
-    if (path.empty() || !f.motion.find(path) || !real.abilities_of(path) || !yawp || !ring || !claw) return;
+    const abilities::AbilityDef* const boxed[3] = {f.catalog->ability_named("GraveyardGolem_GraveDustCloud"), f.catalog->ability_named("CrystalGolem_EnergyBulwark"),
+                                                    f.catalog->ability_named("CyclopsShamanTree_RootFissures")};
+    CHECK(boxed[0] && boxed[1] && boxed[2], "the data has the Grave Dust Cloud, the Energy Bulwark and the Tree Root Fissures: each is one hit on the creature itself that opens a box zone");
+    if (!boxed[0] || !boxed[1] || !boxed[2]) return;
+    CHECK(!path.empty() && f.motion.find(path) && real.abilities_of(path) && yawp && ring && smoke && claw, "the Blueprint table has the Tidebreaker and the ability data has its Yawp and Claw, the Arsonist's Flame Ring and the Rogue's Smoke Bomb");
+    if (path.empty() || !f.motion.find(path) || !real.abilities_of(path) || !yawp || !ring || !smoke || !claw) return;
     std::string dir = NPC_MOTION_PATH;
     dir.erase(dir.find_last_of("/\\") + 1);
     std::error_code ec;
@@ -160,14 +166,17 @@ void test_alerts_with_an_effect_for_allies_play_and_zones_do_not(Fixture& f) {
         const LungeStep step = real_yawp ? LungeStep(low_health) : LungeStep();
         out.ran = run_lunge_fight(f, tables, path, 25.0, 0, 800, nullptr, out.samples, &out.hits, false, -1, nullptr, 40000.0, made.open, 0, 0, step);
     };
-    alert_moves::AlertFight with_yawp, with_ring;
+    alert_moves::AlertFight with_yawp, with_ring, with_smoke;
     fight(yawp, with_yawp, true);
     fight(ring, with_ring, false);
+    fight(smoke, with_smoke, false);
+    alert_moves::AlertFight with_boxed[3];
+    for (size_t i = 0; i < 3; ++i) fight(boxed[i], with_boxed[i], false);
     fs::remove_all(tmp, ec);
-    CHECK(with_yawp.ran && with_ring.ran, "the two fights run");
-    if (!with_yawp.ran || !with_ring.ran) return;
-    const std::vector<alert_moves::CastAt> a = alert_moves::casts_of(with_yawp.samples, 1.0 / 15.0), b = alert_moves::casts_of(with_ring.samples, 1.0 / 15.0);
-    size_t yawps = 0, rings = 0, claws_a = 0, claws_b = 0;
+    CHECK(with_yawp.ran && with_ring.ran && with_smoke.ran && with_boxed[0].ran && with_boxed[1].ran && with_boxed[2].ran, "the six fights run");
+    if (!with_yawp.ran || !with_ring.ran || !with_smoke.ran || !with_boxed[0].ran || !with_boxed[1].ran || !with_boxed[2].ran) return;
+    const std::vector<alert_moves::CastAt> a = alert_moves::casts_of(with_yawp.samples, 1.0 / 15.0), b = alert_moves::casts_of(with_ring.samples, 1.0 / 15.0), smoke_casts = alert_moves::casts_of(with_smoke.samples, 1.0 / 15.0);
+    size_t yawps = 0, rings = 0, claws_a = 0, claws_b = 0, smokes = 0, claws_c = 0;
     bool yawp_without_target = true;
     for (const alert_moves::CastAt& c : a) {
         if (c.ability == yawp->row.guid) {
@@ -176,14 +185,27 @@ void test_alerts_with_an_effect_for_allies_play_and_zones_do_not(Fixture& f) {
         }
         claws_a += c.ability == claw->row.guid ? 1 : 0;
     }
-    for (const alert_moves::CastAt& c : b) {
-        rings += c.ability == ring->row.guid ? 1 : 0;
-        claws_b += c.ability == claw->row.guid ? 1 : 0;
+    for (const alert_moves::CastAt& x : b) {
+        rings += x.ability == ring->row.guid ? 1 : 0;
+        claws_b += x.ability == claw->row.guid ? 1 : 0;
     }
-    std::printf("  with the Yawp: %zu Yawps (first at %.2f s), %zu Claws;  with the Flame Ring: %zu rings, %zu Claws\n", yawps, a.empty() ? -1.0 : a.front().t, claws_a, rings, claws_b);
+    for (const alert_moves::CastAt& x : smoke_casts) {
+        smokes += x.ability == smoke->row.guid ? 1 : 0;
+        claws_c += x.ability == claw->row.guid ? 1 : 0;
+    }
+    std::printf("  with the Yawp: %zu Yawps (first at %.2f s), %zu Claws;  with the Flame Ring: %zu rings, %zu Claws;  with the Smoke Bomb: %zu bombs, %zu Claws\n", yawps, a.empty() ? -1.0 : a.front().t, claws_a, rings, claws_b, smokes, claws_c);
     CHECKF(yawps == 1 && yawp_without_target && claws_a >= 3, "the Tidebreaker plays its Yawp once (its cooldown is 300 s), with no target in the cast, and goes on clawing (%zu Yawps, %zu Claws)", yawps, claws_a);
     CHECKF(!a.empty() && yawps >= 1, "the Yawp is played in the 25 s fight");
-    CHECKF(rings == 0 && claws_b >= 3, "the ring of fire, whose hit the tables do not hold, is never played and the Tidebreaker claws (%zu rings, %zu Claws)", rings, claws_b);
+    CHECKF(smokes == 0 && claws_c >= 3, "the smoke bomb, whose zone harms nobody, is never played and the Tidebreaker claws (%zu bombs, %zu Claws)", smokes, claws_c);
+    CHECKF(rings >= 3, "the ring of fire, a hit on the creature itself whose zone harms enemies, is an attack and is played (%zu rings: with no condition of its own it comes before the Claw every time)", rings);
+    for (size_t i = 0; i < 3; ++i) {
+        size_t casts = 0, claws = 0;
+        for (const alert_moves::CastAt& x : alert_moves::casts_of(with_boxed[i].samples, 1.0 / 15.0)) {
+            casts += x.ability == boxed[i]->row.guid ? 1 : 0;
+            claws += x.ability == claw->row.guid ? 1 : 0;
+        }
+        CHECKF(casts == 0 && claws >= 3, "%s, whose one hit on the creature itself opens a box zone, is never played and the Tidebreaker claws (%zu casts, %zu Claws)", boxed[i]->row.name.c_str(), casts, claws);
+    }
 }
 
 AOC_REGISTER_TEST(test_alerts_with_an_effect_for_allies_play_and_zones_do_not);

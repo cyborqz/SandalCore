@@ -741,21 +741,11 @@ void test_attack_with_rotate_to_turns_at_the_creatures_rate(Fixture& f) {
 
 AOC_REGISTER_TEST(test_attack_with_rotate_to_turns_at_the_creatures_rate);
 
-// The Minotaur Berserker's axe swing is an attack that does not stop the creature (stop_movement=0) and has no Rotate To, and its montage carries the creature for most of its 2.5 s.  This swing (the
-// one such attack the recordings show turning, kAttacksThatKeepTurning) keeps the creature turning towards its target at its own rate for the whole montage, also while the montage carries it: a player who runs round it is faced at the end of every swing, and the
-// facing never turns faster than the creature's rate.
-void test_carried_attack_keeps_turning_to_a_circling_player(Fixture& f) {
-    std::printf("a Minotaur Berserker whose player runs round it at 90 deg/s turns to him through every axe swing its montage carries, at its own rate, and ends each swing facing him\n");
+// A fight of 40 s against a Minotaur Berserker whose player, from the creature's first cast on, runs round the place it cast from at 90 deg/s and at the distance he had (4.5 m): the tick-by-tick
+// samples of what the creature does with its facing.  Its axe strike and its Earth Split both play in it.
+static bool run_circling_minotaur_fight(Fixture& f, const combat::NpcAbilityData& real, const std::string& mino, const spawns::OpenTemplate* open, std::vector<LungeSample>& samples) {
     constexpr double kPi = 3.14159265358979323846;
     const double dt = 1.0 / 15.0;
-    combat::NpcAbilityData real;
-    if (!load_creature_tables(real)) return;
-    const std::string mino = creature_path(f, "/Minotaur/Berserker/Minotaur_Berserker.Default__Minotaur_Berserker_C");
-    const auto bp = f.motion.find(mino);
-    BanditOpen made;
-    const bool have = !mino.empty() && bp && real.abilities_of(mino) && make_bandit_open(f, real, mino, made) && made.open;
-    CHECK(have, "the Blueprint table has the Minotaur Berserker, the creature tables list its abilities, and the world makes an open for it");
-    if (!have) return;
     bool started = false;
     double angle = 0, radius = 0, cx = 0, cy = 0;
     const LungeSteer steer = [&](double, const LungeSample* prev, double& px, double& py, const world::WorldActor& c) {
@@ -772,18 +762,41 @@ void test_carried_attack_keeps_turning_to_a_circling_player(Fixture& f) {
         py = cy + radius * std::sin(angle);
         return true;
     };
+    return run_lunge_fight(f, real, mino, 40.0, 0, 450, steer, samples, nullptr, false, 0.2, nullptr, 40000.0, open);
+}
+
+// The Minotaur Berserker's axe swing is an attack that does not stop the creature (stop_movement=0) and has no Rotate To, and its montage carries the creature for most of its 2.5 s.  This swing (the
+// one such attack the recordings show turning, kAttacksThatKeepTurning) keeps the creature turning towards its target at its own rate for the whole montage, also while the montage carries it: a player who runs round it is faced at the end of every swing, and the
+// facing never turns faster than the creature's rate.  Only the axe strike's swings are counted: the Berserker's other swings turn by their own rows (the Earth Split turns for half a second and then
+// holds its facing, see test_earth_split_turns_for_half_a_second_and_then_holds_its_facing), and the facing the wire holds and the biggest turn in a tick are still read over every tick of the fight.
+void test_carried_attack_keeps_turning_to_a_circling_player(Fixture& f) {
+    std::printf("a Minotaur Berserker whose player runs round it at 90 deg/s turns to him through every axe swing its montage carries, at its own rate, and ends each swing facing him\n");
+    constexpr double kPi = 3.14159265358979323846;
+    combat::NpcAbilityData real;
+    if (!load_creature_tables(real)) return;
+    const std::string mino = creature_path(f, "/Minotaur/Berserker/Minotaur_Berserker.Default__Minotaur_Berserker_C");
+    const auto bp = f.motion.find(mino);
+    const abilities::AbilityDef* axe = f.catalog->ability_named("Minotaur_Berserker_AxeStrike");
+    BanditOpen made;
+    const bool have = !mino.empty() && bp && axe && real.abilities_of(mino) && make_bandit_open(f, real, mino, made) && made.open;
+    CHECK(have, "the Blueprint table has the Minotaur Berserker and the data its axe strike, the creature tables list its abilities, and the world makes an open for it");
+    if (!have) return;
     std::vector<LungeSample> samples;
-    const bool ran = run_lunge_fight(f, real, mino, 40.0, 0, 450, steer, samples, nullptr, false, 0.2, nullptr, 40000.0, made.open);
+    const bool ran = run_circling_minotaur_fight(f, real, mino, made.open, samples);
     CHECK(ran, "a fight of 40 s against a player who runs round the Minotaur Berserker runs");
     if (!ran) return;
     const double allowed = bp->rotation_rate_yaw * combat::kHumanoidTurnGain / 15.0 + 1.0;   // (its rate in a tick, with the turn gain of the creatures that run at their stat speed)
     double worst_step = 0;
     for (size_t i = 1; i < samples.size(); ++i) worst_step = std::max(worst_step, std::fabs(wrap180(samples[i].yaw - samples[i - 1].yaw)));
-    size_t swings = 0, unturned = 0, off = 0;
+    size_t swings = 0, unturned = 0, off = 0, other_swings = 0;
     double least_turn = 1e9, worst_end = 0;
     std::vector<double> ends;
     for (size_t i = 0; i < samples.size(); ++i) {
         if (!samples[i].cast_began) continue;
+        if (samples[i].ability != axe->row.guid) {   // (a swing of another ability turns by its own row, not by the axe strike's rule)
+            ++other_swings;
+            continue;
+        }
         size_t last = i;
         while (last + 1 < samples.size() && samples[last + 1].montage != 0 && !samples[last + 1].cast_began) ++last;
         size_t carried = 0;
@@ -809,7 +822,7 @@ void test_carried_attack_keeps_turning_to_a_circling_player(Fixture& f) {
     const double median = ends.empty() ? 0.0 : ends[ends.size() / 2];
     std::printf("  %zu carried swings at the runner: the least turn while carried %.1f deg; at their end %.1f deg off him at the median, %.1f at the worst; the biggest turn in a tick %.1f deg (%.1f allowed)\n",
                 swings, swings ? least_turn : 0.0, median, worst_end, worst_step, allowed);
-    CHECKF(swings >= 3, "the Minotaur Berserker swings its axe again and again at a player who runs round it (%zu carried swings)", swings);
+    CHECKF(swings >= 3, "the Minotaur Berserker swings its axe again and again at a player who runs round it (%zu carried axe swings; %zu swings of its other abilities are not counted here)", swings, other_swings);
     CHECKF(unturned == 0, "it turns towards him while every swing carries it (%zu of %zu swings turned less than 20 deg while carried, the least %.1f deg)", unturned, swings, swings ? least_turn : 0.0);
     CHECKF(off == 0 && median <= 5.0, "... and ends every swing facing him (%zu of %zu ended more than 15 deg off; %.1f deg at the median, 5 allowed)", off, swings, median);
     CHECKF(worst_step <= allowed, "... and its facing never turns faster than its own rate (%.1f deg in a tick, %.1f allowed)", worst_step, allowed);
@@ -835,6 +848,74 @@ void test_carried_attack_keeps_turning_to_a_circling_player(Fixture& f) {
 }
 
 AOC_REGISTER_TEST(test_carried_attack_keeps_turning_to_a_circling_player);
+
+// The Minotaur Berserker's Earth Split plays as a cone swing (its targeting record is placed), and its tree row says what it does with its facing: a Rotate To at 90 deg/s for 0.5 s (rotate=90:0.5), and
+// nothing after.  The creature turns after its target for that half second and keeps the facing it has for the rest of the 4 s montage, so a player who runs round it at 90 deg/s is off its facing
+// by the end, which is what the data says.  (The axe strike's test above counts the axe strike's swings only, for that reason.)  A tick is 1/15 s: 0.5 s is 7.5 ticks, so the turn is read over the 8
+// ticks after the cast's first, and the hold from the tick after.
+void test_earth_split_turns_for_half_a_second_and_then_holds_its_facing(Fixture& f) {
+    std::printf("a Minotaur Berserker's Earth Split, at a player who runs round it at 90 deg/s, turns after him at 90 deg/s for 0.5 s (its Rotate To) and then holds the facing it has\n");
+    constexpr double kPi = 3.14159265358979323846;
+    constexpr double kDt = 1.0 / 15.0;
+    constexpr size_t kTurnTicks = 8;
+    combat::NpcAbilityData real;
+    if (!load_creature_tables(real)) return;
+    const std::string mino = creature_path(f, "/Minotaur/Berserker/Minotaur_Berserker.Default__Minotaur_Berserker_C");
+    const abilities::AbilityDef* split = f.catalog->ability_named("Minotaur_Berserker_EarthSplit");
+    const std::vector<combat::CreatureAbility>* tasks = mino.empty() ? nullptr : real.abilities_of(mino);
+    const combat::CreatureAbility* row = nullptr;
+    if (tasks && split) {
+        for (const combat::CreatureAbility& t : *tasks) {
+            if (t.ability == split->row.guid) row = &t;
+        }
+    }
+    BanditOpen made;
+    const bool have = row && make_bandit_open(f, real, mino, made) && made.open;
+    CHECK(have, "the creature tables list the Minotaur Berserker's Earth Split, and the world makes an open for it");
+    if (!have) return;
+    CHECKF(row->rotates && row->rotate_speed == 90.0 && row->rotate_seconds == 0.5, "its row in the tree is a Rotate To at 90 deg/s for 0.5 s (%s, %.0f deg/s, %.2f s)", row->rotates ? "rotates" : "does not rotate", row->rotate_speed,
+           row->rotate_seconds);
+    std::vector<LungeSample> samples;
+    const bool ran = run_circling_minotaur_fight(f, real, mino, made.open, samples);
+    CHECK(ran, "a fight of 40 s against a player who runs round the Minotaur Berserker runs");
+    if (!ran) return;
+    size_t splits = 0, turns_right = 0, holds = 0, long_holds = 0, runs_away = 0;
+    double least_turn = 1e9, most_turn = 0, worst_drift = 0, shortest_hold = 1e9, least_away = 1e9;
+    for (size_t i = 0; i < samples.size(); ++i) {
+        if (!samples[i].cast_began || samples[i].ability != split->row.guid) continue;
+        size_t last = i;
+        while (last + 1 < samples.size() && samples[last + 1].montage != 0 && !samples[last + 1].cast_began) ++last;
+        const size_t hold_from = i + kTurnTicks + 1;
+        if (last < hold_from) continue;   // (a swing that ends inside its half second has no hold to read)
+        ++splits;
+        double turn = 0, drift = 0, away = 0;
+        for (size_t k = i + 1; k <= i + kTurnTicks; ++k) turn += std::fabs(wrap180(samples[k].yaw - samples[k - 1].yaw));
+        for (size_t k = hold_from; k <= last; ++k) {
+            drift = std::max(drift, std::fabs(wrap180(samples[k].yaw - samples[hold_from].yaw)));
+            const double bearing = std::atan2(samples[k].py - samples[k].wy, samples[k].px - samples[k].wx) * 180.0 / kPi;
+            away = std::max(away, std::fabs(wrap180(bearing - samples[k].yaw)));
+        }
+        const double hold = static_cast<double>(last - hold_from + 1) * kDt;
+        least_turn = std::min(least_turn, turn);
+        most_turn = std::max(most_turn, turn);
+        worst_drift = std::max(worst_drift, drift);
+        shortest_hold = std::min(shortest_hold, hold);
+        least_away = std::min(least_away, away);
+        if (turn >= 30.0 && turn <= 90.0 * (0.5 + kDt)) ++turns_right;
+        if (drift <= 1.0) ++holds;
+        if (hold >= 1.0) ++long_holds;
+        if (away >= 120.0) ++runs_away;
+    }
+    std::printf("  %zu Earth Splits: the turn in the first half second %.1f to %.1f deg; the facing then drifts at most %.2f deg over a hold of at least %.2f s; the runner gets at least %.0f deg off its facing\n", splits, splits ? least_turn : 0.0, most_turn,
+                worst_drift, splits ? shortest_hold : 0.0, splits ? least_away : 0.0);
+    CHECKF(splits >= 2, "the Minotaur Berserker plays its Earth Split again at a player who runs round it (%zu swings)", splits);
+    CHECKF(turns_right == splits, "it turns after him in the first half second, at 90 deg/s and no faster (%zu of %zu turned %.1f to %.1f deg; 30 to 51 allowed)", turns_right, splits, least_turn, most_turn);
+    CHECKF(holds == splits, "... and then keeps the facing it has (%zu of %zu drifted at most 1 deg after it; the worst %.2f deg)", holds, splits, worst_drift);
+    CHECKF(long_holds == splits, "... for the rest of its montage (%zu of %zu held for a second or more; the shortest %.2f s)", long_holds, splits, shortest_hold);
+    CHECKF(runs_away == splits, "so the player who keeps running round it ends up behind its back (%zu of %zu got 120 deg or more off its facing; the least %.0f deg)", runs_away, splits, least_away);
+}
+
+AOC_REGISTER_TEST(test_earth_split_turns_for_half_a_second_and_then_holds_its_facing);
 
 // Only the Minotaur's axe strike turns the creature through a montage that carries it (the recordings show its facing following the player through the whole swing).  Every other attack
 // that does not stop the creature and has no Rotate To keeps the facing it began with while the montage carries it.  The Ashen Haunt's Rebuke cannot show this: the world keeps its single

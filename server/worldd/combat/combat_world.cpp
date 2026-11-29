@@ -895,7 +895,12 @@ CombatWorld::Attack CombatWorld::choose_animated(Npc& n, const Fighter* target, 
         if (!ready) continue;
         if (target) {
             if (t.max_distance >= 0 && distance > t.max_distance) {
-                if (why) {
+                // A creature that shoots does not walk up for a special its tree opens by the clock it rolled when the fight began (the arsonists' Flame Burst, 7 m, which the tree casts when the target is
+                // already in reach): between two shots, while the bolt waits for the 1 s timer after its cast, the special is ready and out of reach, and the creature keeps its stand-off.
+                const bool opened_by_rolled_clock = n.stand_off_cm > 0 && std::any_of(t.groups.begin(), t.groups.end(), [](const CondGroup& g) {
+                    return std::any_of(g.begin(), g.end(), [](const CondToken& token) { return token.atom.kind == CondAtom::Kind::FightRoll; });
+                });
+                if (why && !opened_by_rolled_clock) {
                     why->too_far = true;
                     if (t.min_distance <= 0 && (why->reach_cm < 0 || t.max_distance < why->reach_cm)) why->reach_cm = t.max_distance;
                 }
@@ -1371,6 +1376,12 @@ void CombatWorld::land_self_effects(Npc& n, const abilities::HitDef& hit, double
     }
 }
 
+void CombatWorld::land_self_hit(Npc& n, const abilities::AbilityDef& ability, const abilities::HitDef& hit, double now) {
+    if ((hit.row.applicable_targets & 1) == 0 || n.dead) return;
+    land_self_effects(n, hit, now);
+    if (!n.dead && (hit.row.applicable_targets & 2) == 0) open_hit_zones(n, ability, hit, n.position(), now);
+}
+
 void CombatWorld::land_ability_effects(Npc& n, const abilities::AbilityDef& ability, double now) {
     if (n.dead || ability.effects.empty()) return;
     Resolved gate;
@@ -1425,7 +1436,7 @@ void CombatWorld::resolve_pending(double now) {
                 const int64_t guid = p.timed_hits[at_hit].second;
                 const BiteArea& area = p.timed_areas[at_hit];
                 // the hit's own effects on the creature itself (a rage, a tracker): its tree's "carries effect E" checks read them
-                if (const abilities::HitDef* hit = catalog_.hit(guid); hit && (hit->row.applicable_targets & 1) != 0) land_self_effects(n, *hit, now);
+                if (const abilities::HitDef* hit = catalog_.hit(guid); hit && (hit->row.applicable_targets & 1) != 0) land_self_hit(n, *p.ability, *hit, now);
                 // a hit lands by its targeting record when its notify falls due (where the creature is by then, facing as it faces): on the player the record's target part finds, wherever he stands
                 // unless the record measures, and on every player inside one of its volumes; a hit that reaches nobody sends nothing
                 const uint64_t aimed = area.has_target_part() ? aimed_at(n, area, p.target, p.by_pick) : 0;
@@ -1492,7 +1503,7 @@ void CombatWorld::resolve_pending(double now) {
         const double d = distance_xy_cm(n.position(), port->fighter().position()) - n.radius_cm() - port->fighter().radius_cm();
         if (d > std::max(reach, 600.0)) continue;
         for (const int64_t guid : p.hits) {
-            if (const abilities::HitDef* hit = catalog_.hit(guid); hit && (hit->row.applicable_targets & 1) != 0) land_self_effects(n, *hit, now);
+            if (const abilities::HitDef* hit = catalog_.hit(guid); hit && (hit->row.applicable_targets & 1) != 0) land_self_hit(n, *p.ability, *hit, now);
             deliver_hit(n, *port, *p.ability, guid, now);
         }
     }
@@ -1636,6 +1647,13 @@ void CombatWorld::advance_flights(double now) {
             // (a hit can begin a fight and pull a pack, which makes combatants and inserts into npcs_: the creature is found again by its id for each hit, no iterator outlives a call into the world)
             const auto again = npcs_.find(l.flight.npc);
             if (again == npcs_.end()) break;
+            // a hit a projectile carries asks its own requirement when the projectile lands, as the hits of the children and the zones do (the Flame Throw's plain hit is for a plain arsonist and its pending
+            // explosion for an elite one: the rank is the instigator's)
+            const abilities::HitDef* carried = catalog_.hit(hit);
+            if (carried && carried->row.requirement_expr != 0 &&
+                !hit_requirement_holds(*again->second, *port, l.flight.ability, *carried, content::kSourceTypeProjectile, l.flight.projectile, l.player == again->second->ai.target())) {
+                continue;
+            }
             deliver_hit(*again->second, *port, *l.flight.ability, hit, now, l.flight.projectile);
         }
     }

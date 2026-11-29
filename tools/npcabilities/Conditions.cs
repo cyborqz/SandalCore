@@ -446,7 +446,15 @@ public static partial class Reader
                 var holder = obj?.Properties.FirstOrDefault(x => x.Name.Text == (cls == "AoCSTC_EvaluateExpression" ? "ExpressionToEvaluate" : "ExpressionValue"))?.Tag?.GenericValue is FScriptStruct es ? es.StructType as FStructFallback : null;
                 if (holder == null || !holder.TryGetValue(out string expression, "Expression")) return Unsaid(cls + "(expression)");
                 var counted = EffectCount.Match(expression);
-                if (!counted.Success) return Unsaid(cls);
+                if (!counted.Success)
+                {
+                    // "GetArraySize(GetHatedCharacters() # {GetDistanceBetween(GetSource(),@) < 250.}) > 0": a character of the set passes the filter (the Flame Ring's "a hated target within 250 cm").  It is the selector's
+                    // atom with no scores and no blackboard variable: the state is entered when some candidate passes the filter, and the task keeps its own target.
+                    var anyOf = AnyOfSet.Match(expression);
+                    if (!anyOf.Success) return Unsaid(cls);
+                    string? exists = Selectors.Exists(anyOf.Groups[1].Value, anyOf.Groups[2].Value, out string existsWhy);
+                    return exists == null ? Unsaid(cls + "(" + existsWhy + ")") : new Atom { Text = exists, Kind = "pick" };
+                }
                 string op = counted.Groups[1].Value switch { ">" => "gt", ">=" => "ge", "<" => "lt", "<=" => "le", "==" => "eq", "!=" => "ne", _ => "" };
                 if (op.Length == 0) return Unsaid(cls + "(operator)");
                 return Constant(Compare(op, 0, Parsed(counted.Groups[2])));
@@ -530,7 +538,7 @@ public static partial class Reader
     /// <summary>The blackboard variable a task's StoredTarget reads (a Get BBCharacter task's Variable Name); "" when it names none.</summary>
     static string ReadBlackboard(TreeInfo t, FStructFallback node)
     {
-        if (!BindingsOf(t, node).TryGetValue("StoredTarget", out var src) || src.Handle == null) return "";
+        if (!BindingsOf(t, node).TryGetValue("StoredTarget", out var src) || src.Handle == null) return ExpressionBlackboard(t, node);
         if (src.Kind != "Task" || !src.Class.Contains("GetBBCharacter", StringComparison.Ordinal) || src.Path != "Output") return "";
         foreach (var task in t.Nodes)
         {
@@ -541,6 +549,19 @@ public static partial class Reader
             return instance != null ? NameOf(instance, "Variable Name") : "";
         }
         return "";
+    }
+
+    /// <summary>The blackboard variable a Use Ability task's own target expression reads: `GetBlackboardGuid(GetSource(),"Target")` (the task aims at what a selector kept there).</summary>
+    static readonly Regex BlackboardTarget = new(@"^\s*GetBlackboardGuid\(\s*GetSource\(\)\s*,\s*""([^""]*)""\s*\)\s*;?\s*$", RegexOptions.CultureInvariant);
+
+    /// <summary>The blackboard variable the task's target expression names (the Flame Throw's aims at "Target", where its selector keeps the winner); "" when it names none.</summary>
+    static string ExpressionBlackboard(TreeInfo t, FStructFallback node)
+    {
+        var task = InstanceOf(node, t.Defaults);
+        var holder = task?.Properties.FirstOrDefault(p => p.Name.Text == "TargetExpression")?.Tag?.GenericValue is FScriptStruct es ? es.StructType as FStructFallback : null;
+        if (holder == null || !holder.TryGetValue(out string expression, "Expression")) return "";
+        var m = BlackboardTarget.Match(expression);
+        return m.Success ? m.Groups[1].Value : "";
     }
 
     /// <summary>One selector atom in a task's conditions: `pick(...)`, whose arguments are filled in for the task (FixPickUses).</summary>
@@ -569,10 +590,15 @@ public static partial class Reader
     const string NumberText = @"(?:-?[0-9]+\.?[0-9]*|-?\.[0-9]+)";    static readonly Regex PlainNumber = new(@"^\s*(" + NumberText + @")\s*;?\s*$", RegexOptions.CultureInvariant);
     static readonly Regex RangeOnly = new(@"^\s*RandDoubleRange\(\s*(" + NumberText + @")\s*,\s*(" + NumberText + @")\s*\)\s*;?\s*$", RegexOptions.CultureInvariant);
     static readonly Regex ChanceOfRange = new(@"^\s*var\s+(\w+)\s*=\s*(" + NumberText + @")\s*;\s*if\s*\(\s*RandDouble\(\)\s*<\s*(" + NumberText + @")\s*\)\s*\{\s*set\s+\1\s*=\s*(?:RandDoubleRange\(\s*(" + NumberText + @")\s*,\s*(" + NumberText + @")\s*\)|(" + NumberText + @"))\s*;\s*\}\s*\1\s*;?\s*$", RegexOptions.CultureInvariant);
+    /// <summary>A range that a chance replaces with one number: "var cooldown = RandDoubleRange(6.,12.); if(RandDouble() &lt; 0.2) { set cooldown = 0.; } cooldown" (the arsonists' first special attacks: a number between 6 and 12 seconds, or none at all one time in five).</summary>
+    static readonly Regex RangeOrNumber = new(@"^\s*var\s+(\w+)\s*=\s*RandDoubleRange\(\s*(" + NumberText + @")\s*,\s*(" + NumberText + @")\s*\)\s*;\s*if\s*\(\s*RandDouble\(\)\s*<\s*(" + NumberText + @")\s*\)\s*\{\s*set\s+\1\s*=\s*(" + NumberText + @")\s*;\s*\}\s*\1\s*;?\s*$", RegexOptions.CultureInvariant);
 
     static double Parsed(Group g) => double.Parse(g.Value, NumberStyles.Float, CultureInfo.InvariantCulture);
 
     /// <summary>An expression that compares how many of an effect the creature itself (or the condition's source, the creature) carries with a number.</summary>
+    /// <summary>An expression that asks whether at least one character of a set passes a filter: the set's function, then the filter in braces after a '#'.</summary>
+    static readonly Regex AnyOfSet = new(@"^\s*GetArraySize\(\s*(GetHatedCharacters|GetPerceivedActors)\(\)\s*#\s*\{(.*)\}\s*\)\s*(?:>\s*0|>=\s*1|!=\s*0)\s*;?\s*$", RegexOptions.CultureInvariant | RegexOptions.Singleline);
+
     static readonly Regex EffectCount = new(@"^\s*GetEffectCount\(\s*Get(?:Self|Source)\(\)\s*,\s*\$#\d+:\d+\$\s*\)\s*(>=|<=|==|!=|>|<)\s*(" + NumberText + @")\s*$", RegexOptions.CultureInvariant);
 
     /// <summary>
@@ -617,6 +643,16 @@ public static partial class Reader
                 chance = Parsed(m.Groups[3]);
                 low = m.Groups[4].Success ? Parsed(m.Groups[4]) : Parsed(m.Groups[6]);
                 high = m.Groups[5].Success ? Parsed(m.Groups[5]) : low;
+            }
+            else if ((m = RangeOrNumber.Match(text)).Success)
+            {
+                // the number is the range's, unless the chance comes up and the number replaces it: said as the replacing number with the chance (1 - P, to the 12th place) of a fresh one in the range
+                double replaced = Parsed(m.Groups[4]);
+                basis = Parsed(m.Groups[5]);
+                chance = Math.Round(1.0 - replaced, 12);
+                low = Parsed(m.Groups[2]);
+                high = Parsed(m.Groups[3]);
+                if (!(replaced >= 0 && replaced <= 1)) return null;
             }
             else return null;
             if (!(chance >= 0 && chance <= 1) || !(low <= high)) return null;
@@ -665,7 +701,9 @@ public static partial class Reader
 
     /// <summary>
     /// The accumulators a task's completion empties: a state on the task's way down (below the Combat state) moves on, when it is done and with no condition, to a state with a task that consumes the
-    /// timer's charge.  Said as (identifier, low, high seconds until it holds a charge again).
+    /// timer's charge (STT_ConsumeAccumulatorCharges: a state that moves on when it is completed).  A state that moves on when its ability only succeeded (OnStateSucceeded) to a task that starts the timer over
+    /// (STT_ChargeAccumulator with its ResetAccumulator, which the class sets and the tree's own instance may switch off) counts too: the Flame Throw's "Reset Flame Throw Cooldown".  Said as (identifier,
+    /// low, high seconds until it holds a charge again).
     /// </summary>
     static List<(string Name, double Low, double High)> ConsumedAfter(TreeInfo t, List<int> path)
     {
@@ -681,16 +719,21 @@ public static partial class Reader
             for (int k = trb; k < trb + trn && k < t.Transitions.Length; k++)
             {
                 var tr = t.Transitions[k];
-                if (!TextOf(tr, "Trigger").Contains("OnStateCompleted", StringComparison.Ordinal) || IntOf(tr, "ConditionsNum", 0) != 0) continue;
+                string trigger = TextOf(tr, "Trigger");
+                bool completed = trigger.Contains("OnStateCompleted", StringComparison.Ordinal), succeeded = trigger.Contains("OnStateSucceeded", StringComparison.Ordinal);
+                if (!(completed || succeeded) || IntOf(tr, "ConditionsNum", 0) != 0) continue;
                 var target = StructOf(tr, "State");
                 int to = target != null ? IntOf(target, "Index") : -1;
                 if (to < 0 || to >= t.States.Length) continue;
                 int tb = IntOf(t.States[to], "TasksBegin", 0), tn = IntOf(t.States[to], "TasksNum", 0);
                 for (int j = tb; j < tb + tn && j < t.Nodes.Length; j++)
                 {
-                    if (t.Nodes[j] == null || ClassOf(t.Nodes[j], "TaskClass") != "STT_ConsumeAccumulatorCharges_C") continue;
+                    if (t.Nodes[j] == null) continue;
+                    string taskClass = ClassOf(t.Nodes[j], "TaskClass");
+                    if (!((succeeded && taskClass == "STT_ChargeAccumulator_C") || (completed && taskClass == "STT_ConsumeAccumulatorCharges_C"))) continue;
                     var task = InstanceOf(t.Nodes[j], t.Defaults);
-                    if (task != null && timers.TryGetValue(NameOf(task, "Identifier"), out var timer) && !found.Any(f => f.Name == timer.Identifier)) found.Add((timer.Identifier, timer.Low, timer.High));
+                    if (task == null || (taskClass == "STT_ChargeAccumulator_C" && InstanceBool(task, null, "ResetAccumulator") == false)) continue;   // (a charge that does not start the timer over is no cooldown)
+                    if (timers.TryGetValue(NameOf(task, "Identifier"), out var timer) && !found.Any(f => f.Name == timer.Identifier)) found.Add((timer.Identifier, timer.Low, timer.High));
                 }
             }
         }

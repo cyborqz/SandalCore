@@ -128,7 +128,7 @@ void CombatWorld::sweep_windows(Npc& n, Pending& p, double now) {
             if (!hit_reaches(n, q->fighter(), w.area, aimed != 0 && q->actor_id() == aimed)) continue;
             // the hit's own effects on the creature itself (a rage, a tracker) land once for the window, with the first player it reaches
             if (!w.self_landed) {
-                if (const abilities::HitDef* hit = catalog_.hit(w.hit); hit && (hit->row.applicable_targets & 1) != 0) land_self_effects(n, *hit, now);
+                if (const abilities::HitDef* hit = catalog_.hit(w.hit); hit && (hit->row.applicable_targets & 1) != 0) land_self_hit(n, *p.ability, *hit, now);
                 w.self_landed = true;
             }
             deliver_hit(n, *q, *p.ability, w.hit, now);
