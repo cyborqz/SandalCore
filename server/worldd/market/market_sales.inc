@@ -43,6 +43,7 @@ uint8_t PlayerSession::market_step_blocked(const repl::GuidValue& listing) const
     if (!mail_claim_in_flight_.empty()) return kRequestInProgress;                 // a mail claim writes the same bags on the mail worker
     if (trade_commit_pending()) return kRequestInProgress;                         // a player trade commit writes the same bags and purse
     if (world_->login_pending(character_id_)) return kRequestInProgress;           // a log-in of this character waits for the saves the world holds
+    if (node_bags_in_flight()) return kRequestInProgress;                          // a node action writes the same bags from the copy it was made from
     market::MarketStore* store = world_->market_listings();
     if (store->busy(character_guid(pb_.setup()))) return kRequestInProgress;       // a step of an earlier session of this character is still being finished
     if (store->listing_busy(listing)) return kRequestInProgress;                   // a step of the listing is in flight: one at a time

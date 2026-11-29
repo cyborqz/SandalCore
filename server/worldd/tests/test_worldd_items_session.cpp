@@ -62,6 +62,7 @@
 #include "session/player_session.h"
 #include "session/position_saver.h"
 #include "session/talents.h"
+#include "fake_node_store.h"
 #include "stats/character_stats.h"
 #include "world_stats.h"
 #include <bit>
@@ -233,6 +234,21 @@ struct RecordingSink : PositionSink {
         save_inventory(id, std::move(items));
     }
     void save_progress(const std::string& id, svc::Progress p) override { progress.emplace_back(id, std::move(p)); }
+    // Node citizenship: the bags and the citizenship in one call.  A test makes the service say no with `citizenship_status`.
+    struct CitizenshipSave {
+        std::vector<svc::InventoryItem> items;
+        svc::Citizenship                citizenship;
+    };
+    std::vector<CitizenshipSave> citizenship_saves;   // the calls the service stored
+    size_t                       citizenship_asked = 0;
+    svc::CallStatus              citizenship_status = svc::CallStatus::Ok;
+    svc::CitizenshipSaveResult save_inventory_and_citizenship_now(const std::string&, std::vector<svc::InventoryItem> items, std::vector<svc::WalletEntry>, std::vector<svc::ProcessingJob>,
+                                                                  std::vector<int64_t>, std::vector<svc::WarehouseItem>, const svc::Citizenship& citizenship) override {
+        ++citizenship_asked;
+        if (citizenship_status != svc::CallStatus::Ok) return svc::CitizenshipSaveResult{citizenship_status, "the test's service says no"};
+        citizenship_saves.push_back({std::move(items), citizenship});
+        return svc::CitizenshipSaveResult{svc::CallStatus::Ok, {}};
+    }
 };
 
 /// The small content.db is made once for the program; the real file is the path

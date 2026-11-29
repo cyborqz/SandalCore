@@ -41,15 +41,17 @@ func TestRealAbilityTables(t *testing.T) {
 		// version 42: the knock-back export writes the impulses of 30 hits, the pushes of 7 crowd-control records and 5 teleports, with the expressions their numbers are (12 more: ab_expr 2,552 -> 2,564,
 		// after all the others, so that no id moves); the removal tags it adds to 5 hits are in the hit rows' extra
 		// the hits' MaxHitsGlobally adds 2 expressions after every other table (the Beam's progress formula and the Throw's bounce
-		// count), so no id moves either (ab_expr 2,571 -> 2,573)
-		"ab_ability": 1410, "ab_hit": 2389, "ab_projectile": 309, "ab_zone": 109, "ab_effect": 1528, "ab_expr": 2573, "ab_effect_control": 1528,
+		// count), so no id moves either (ab_expr 2,571 -> 2,573);
+		// the node boons' effects come into the tables (181 more effects, ab_effect 1,528 -> 1,709, 4 more hits, ab_hit 2,389 -> 2,393, with the reaction and the 231 stat changes they carry) with 140 more
+		// expressions of the abilities' (ab.exprs 1,976 -> 2,116; ab_expr 2,573 -> 2,712), and one text the reward tables used to add is met among them first (loot.exprs 534 -> 533)
+		"ab_ability": 1410, "ab_hit": 2393, "ab_projectile": 309, "ab_zone": 109, "ab_effect": 1709, "ab_expr": 2712, "ab_effect_control": 1709,
 		"ab_hit_impulse": 30, "ab_crowd_push": 7, "ab_teleport": 5,
 	} {
 		if n := scalarInt(t, db, `SELECT count(*) FROM `+table); n != want {
 			t.Errorf("%s has %d rows, want %d", table, n, want)
 		}
 	}
-	for key, want := range map[string]string{"ab.abilities": "1410", "ab.hits": "2389", "ab.effects": "1528", "ab.projectiles": "309", "ab.zones": "109", "ab.exprs": "1976", "loot.exprs": "534", "gather.exprs": "35",
+	for key, want := range map[string]string{"ab.abilities": "1410", "ab.hits": "2393", "ab.effects": "1709", "ab.projectiles": "309", "ab.zones": "109", "ab.exprs": "2116", "loot.exprs": "533", "gather.exprs": "35",
 		"ab.hit_impulses": "30", "ab.crowd_pushes": "7", "ab.teleports": "5"} {
 		if meta[key] != want {
 			t.Errorf("meta %s = %q, want %q", key, meta[key], want)

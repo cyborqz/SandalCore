@@ -391,6 +391,7 @@ void PlayerSession::die(Connection& conn, Clock::time_point now) {
 // -- C | O | A & Cyb --
 
 void PlayerSession::apply_kill(Connection& conn, const combat::KillReward& k, Clock::time_point now) {
+    earn_node_experience(k.adventuring_xp, "a kill");   // the node the player stands in, the base XP times the node rate   // #19 (MrJambix)
     ++kills_rewarded_;
     pvp_npc_kill(conn, k.npc, static_cast<double>(k.adventuring_xp));   // PvP: a creature's kill burns corruption off (CorruptionReductionOnKillNPC)   // #23 (MrJambix)
     const leveling::LevelCurve* curve = world_ ? world_->level_curve() : nullptr;

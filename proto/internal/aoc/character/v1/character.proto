@@ -7,6 +7,8 @@ package aoc.character.v1;
 
 option go_package = "aocrop/services/gen/aoc/character/v1;characterv1";
 
+import "aoc/nodestate/v1/nodestate.proto";
+
 // Internal: the runtime writer of character records (the offline charimport
 // tool is the exception). Access control is the caller's: GetCharacter and
 // SaveCharacterState take only an id, so the gateway compares the returned
@@ -76,6 +78,18 @@ service CharacterService {
   // listing, in ONE transaction. The listed units leave the bags and the listing is stored together or not at all. InvalidArgument, with nothing changed, for a
   // bag or a listing the store's rules refuse (a save of no items included); NotFound for an unknown character.
   rpc SaveInventoryAndListing(SaveInventoryAndListingRequest) returns (SaveInventoryAndListingResponse);
+  // Node citizenship: writes the character's whole bags, wallet, processing jobs, known recipes and warehouse exactly as SaveInventory does, AND makes the citizenship of the
+  // character's account exactly the one given (an empty one removes it), in ONE transaction. The Tax Receipts a join or the dues take leave the bags and the citizenship
+  // row is written together or not at all. InvalidArgument, with nothing changed, for a bag or a citizenship the store's rules refuse (a save of no items included);
+  // NotFound for an unknown character.
+  rpc SaveInventoryAndCitizenship(SaveInventoryAndCitizenshipRequest) returns (SaveInventoryAndCitizenshipResponse);
+  // Step 4 of the nodes in Postgres: ONE transaction that holds a character's bags AND the node's side of an action that moves items or money (a join, the dues, a renounce,
+  // a deposit to a construction, a delivery to a buy order, a shop's tax). Whatever the request names is written, all of it or none: the bags (write_bags), the account's
+  // citizenship, a SaveNode of one node (node_guid, expected_version, parts, node_state: SaveNode's own rules, a stale version is FailedPrecondition and rolls everything
+  // back), an AddTreasury, and one node reputation row of the character. `action_key` makes the call idempotent: a key the character has used already answers Ok with
+  // duplicate = true and writes nothing (a caller whose answer was lost asks again with the same key, and neither gives the action twice nor loses it). InvalidArgument, with
+  // nothing changed, for what the rules refuse (a save of no items when write_bags included); NotFound for an unknown character or node; FailedPrecondition for a stale node.
+  rpc SaveInventoryAndNode(SaveInventoryAndNodeRequest) returns (SaveInventoryAndNodeResponse);
   // Marketplace: every listed row of the world with its seller's name, oldest first by issue time. A world with no listing has none.
   rpc ListMarketListings(ListMarketListingsRequest) returns (ListMarketListingsResponse);
   // Marketplace (migration 0031): a purchase, a removal and an expiry, each ONE transaction (see the messages).
@@ -160,8 +174,14 @@ message Character {
   // A character with none has none; a request at or past its expiry is not sent.
   repeated Friend friends = 33;
   repeated FriendRequest friend_requests = 34;
+  // Node citizenship: contributed by MrJambix in #19.
+  // Node citizenship (migration 0020): the citizenship of the character's account, with the items (include_items). Unset when the account never joined a node.
+  Citizenship citizenship = 36;
+  // Node reputation: contributed by MrJambix in #19.
+  // Node reputation (migration 0033): the character's reputation with each node it has any with, by node, with the items (include_items).
+  repeated NodeReputation node_reputation = 37;
   // PvP: contributed by MrJambix in #23.
-  // PvP (migration 0025): the character's corruption and blight, with the items (include_items). Unset when it has neither. (35 to 37 are taken by a branch in progress.)
+  // PvP (migration 0025): the character's corruption and blight, with the items (include_items). Unset when it has neither. (35 is free.)
   PvpState pvp = 38;
   // Social, step 9: the guild the character is in (migration 0026), with the items (include_items): its ranks, its member rows, the character's rank and
   // its join cooldown (Unix milliseconds; 0: none). Unset when the character is in no guild.
@@ -221,6 +241,25 @@ message FriendRequest {
   string sender_name = 2;
   string recipient_guid = 3; // 32 lowercase hex digits, the character the request is for
   int64 expires_at_ms = 4; // Unix milliseconds; a request at or past this time is not sent
+}
+
+// Node reputation: contributed by MrJambix in #19.
+// A character's reputation with one city node (migration 0033; UOwnerInfoComponent.NodeToPlayerReputation). last_decay_ms is when it last decayed (Unix milliseconds on the server's
+// wall clock; 0 for never).
+message NodeReputation {
+  int64 node_guid = 1; // the city node record (CityNodeRecordBase guid)
+  double reputation = 2;
+  int64 last_decay_ms = 3;
+}
+
+// An account's node citizenship (migration 0020). node_guid 0 is none: then only renounce_cooldown_until_ms counts. Times are Unix milliseconds on the server's wall clock;
+// 0 is none.
+message Citizenship {
+  int64 node_guid = 1; // the city node record (CityNodeRecordBase guid)
+  string primary_character_id = 2; // the character that joined ("" when it was deleted); the account's other characters are its alternates
+  int64 joined_ms = 3;
+  int64 dues_due_ms = 4; // when the next citizenship dues are due
+  int64 renounce_cooldown_until_ms = 5; // the account cannot join a node again before this
 }
 
 // One rank of a guild (social, step 9, migration 0026): its name and its 35 permission booleans as a mask, bit 0 the first of the game data's order
@@ -528,9 +567,20 @@ message SaveProgressRequest {
   repeated Friend friends = 20;
   bool replace_friend_requests = 21;
   repeated FriendRequest friend_requests = 22;
+  // Node citizenship: contributed by MrJambix in #19.
+  // Node citizenship: with replace_citizenship the citizenship of the character's account becomes exactly `citizenship` (unset: none, no cooldown, and the row goes); without it it
+  // is left alone. InvalidArgument, with nothing changed, for a negative time, a primary character that is not of the account, or a node with no join time.
+  bool replace_citizenship = 23;
+  Citizenship citizenship = 24;
+  // Node reputation: contributed by MrJambix in #19.
+  // Node reputation: with replace_node_reputation the character's reputations with the nodes become exactly `node_reputation` (a reputation of 0 keeps no row); without it they are
+  // left alone. InvalidArgument, with nothing changed, for a node of 0 or one given twice, a reputation that is not finite or not within a billion either way, a negative decay time,
+  // or more than 512.
+  bool replace_node_reputation = 25;
+  repeated NodeReputation node_reputation = 26;
   // PvP: contributed by MrJambix in #23.
   // PvP: with replace_pvp the character's corruption and blight become exactly `pvp` (both 0 keeps no row; unset is both 0); without it they are left alone.
-  // InvalidArgument, with nothing changed, for a value that is not finite, below 0 or not under a million. (23 to 26 are taken by a branch in progress.)
+  // InvalidArgument, with nothing changed, for a value that is not finite, below 0 or not under a million.
   bool replace_pvp = 27;
   PvpState pvp = 28;
 }
@@ -665,6 +715,53 @@ message SaveInventoryAndListingRequest {
   MarketListing listing = 7;
 }
 message SaveInventoryAndListingResponse {}
+
+// Node citizenship: the bags and the account's citizenship in one transaction (SaveInventoryAndCitizenship). An unset citizenship is refused; a Citizenship with no
+// node and no cooldown removes the account's row, as SaveProgress's replace_citizenship does.
+message SaveInventoryAndCitizenshipRequest {
+  string character_id = 1;              // the character whose bags are written; its account's citizenship is replaced
+  repeated Item items = 2;              // the character's whole inventory after the Tax Receipts left it
+  repeated WalletEntry wallet = 3;
+  repeated ProcessingJob processing_jobs = 4;
+  repeated int64 known_recipes = 5;
+  repeated WarehouseItem warehouse_items = 6;
+  Citizenship citizenship = 7;
+}
+message SaveInventoryAndCitizenshipResponse {}
+
+// See SaveInventoryAndNode. Every field is optional but character_id and action_key; an empty request (nothing to write) is refused.
+message SaveInventoryAndNodeRequest {
+  string character_id = 1;              // the character whose row is locked; its account's citizenship is the one written
+  string action_key = 2;                // 1 to 64 of A-Z a-z 0-9 . _ : - ; unique per action (a retry carries the same key)
+  bool write_bags = 3;                  // true: the bags below are written exactly as SaveInventory does (a save of no items is refused)
+  repeated Item items = 4;
+  repeated WalletEntry wallet = 5;
+  repeated ProcessingJob processing_jobs = 6;
+  repeated int64 known_recipes = 7;
+  repeated WarehouseItem warehouse_items = 8;
+  Citizenship citizenship = 9;          // set: the account's citizenship becomes exactly this (an empty one removes it)
+  int64 node_guid = 10;                 // != 0: SaveNode of this node ...
+  int64 expected_version = 11;          // ... from this version (0: the node is made) ...
+  uint32 parts = 12;                    // ... replacing these parts (aoc.nodestate.v1.Part bits) ...
+  aoc.nodestate.v1.NodeState node_state = 13;   // ... with these
+  int64 treasury_node_guid = 14;        // != 0: the node's treasury grows by treasury_delta (> 0), no version check (AddTreasury)
+  int64 treasury_delta = 15;
+  NodeReputation reputation = 16;       // set: the character's reputation row of that node becomes exactly this (the construction reward)
+  NodeActionXp progress = 17;           // set: the character's level and one experience row become exactly this (an action whose reward is experience)
+}
+// The part of a character's progress a node action's reward changes: its level and the one experience row (SaveProgress writes the same two things). The rest of the progress
+// (skill ranks, the action bar, the professions) is the progress save's, which follows.
+message NodeActionXp {
+  int32 level = 1;                      // the character's level after the reward (1 or more, at most the level cap)
+  int64 leveling_type_guid = 2;         // the experience row: Adventuring
+  int64 xp = 3;                         // its total after the reward
+  int64 debt = 4;                       // its debt after the reward
+}
+message SaveInventoryAndNodeResponse {
+  bool duplicate = 1;                   // the key was used before: nothing was written now (the versions below are the nodes' current ones)
+  repeated aoc.nodestate.v1.NodeVersion versions = 2;   // each node the request named (node_guid, treasury_node_guid) with the version it has now
+  int64 treasury = 3;                   // the treasury of treasury_node_guid after the call (0 when none)
+}
 
 message ListMarketListingsRequest {}
 message ListMarketListingsResponse {

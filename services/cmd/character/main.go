@@ -41,6 +41,7 @@ import (
 	"google.golang.org/grpc"
 
 	characterv1 "aocrop/services/gen/aoc/character/v1"
+	nodestatev1 "aocrop/services/gen/aoc/nodestate/v1"
 	"aocrop/services/internal/character"
 	"aocrop/services/internal/charactergrpc"
 	"aocrop/services/internal/config"
@@ -48,6 +49,8 @@ import (
 	"aocrop/services/internal/customization"
 	"aocrop/services/internal/db"
 	"aocrop/services/internal/kit"
+	"aocrop/services/internal/nodestate"
+	"aocrop/services/internal/nodestategrpc"
 	"aocrop/services/internal/svcauth"
 )
 
@@ -101,6 +104,8 @@ func run(contentDB string, backfill bool, starterSet bool) error {
 		backfillStarterSets(ctx, store, starter)
 	}
 	srv := newServer(token, store, check, kits, starter)
+	// the node state service (migrations 0035 to 0037) is served on the same address: a change that also touches a player's bag is one transaction of this process
+	nodestatev1.RegisterNodeStateServiceServer(srv, nodestategrpc.New(nodestate.NewStore(pool)))
 
 	errc := make(chan error, 1)
 	go func() { errc <- srv.Serve(lis) }()

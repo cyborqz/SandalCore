@@ -173,7 +173,7 @@ GmOptions GmTravel::field_options(const std::string& command, const std::string&
             whole.options.push_back({p.name, p.display_name.empty() ? p.name : p.display_name});
         }
         sort_by_label(whole.options);
-    } else if (key == "place-station.node" || key == "node-xp.node" || key == "remove-station.node") {
+    } else if (key == "place-station.node" || key == "node-xp.node" || key == "set-mayor.node" || key == "remove-station.node") {
         const world::CityNodes* nodes = world_.city_nodes();
         if (!nodes) {
             whole.note = "This world has no city nodes.";

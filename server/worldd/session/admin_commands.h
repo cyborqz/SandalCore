@@ -247,6 +247,9 @@ inline const std::vector<AdminCommand>& admin_commands() {
          {number_field("hour", "Hour", true, "0 to 24 (24 is midnight); 7.5 is half past seven", true, 0, true, 24)}},
         {"node-xp", "Asks the city node service to add experience to a node.", "nodes", false,
          {with_options(text_field("node", "Node", true, "the city node's name, such as Joeva")), whole_field("amount", "Experience", true, "1 or more", true, 1, true, 2147483647)}},
+        {"set-mayor", "Makes a citizen of a node its mayor, as an election's result does; the citizen has to be in the world.", "nodes", true,
+         {character_field("the citizen to make mayor: a character in the world who is a citizen of the node"),
+          with_options(text_field("node", "Node", true, "the city node's name, such as Joeva"))}},
     };
     return list;
 }

@@ -17,3 +17,7 @@
 #include "items_session_destiny_task_claims_tests.inc"
 #include "items_session_kept_buffs_tests.inc"
 #include "items_session_glint_change_tests.inc"
+#include "items_session_node_shops_tests.inc"
+#include "items_session_node_taxes_tests.inc"
+#include "items_session_node_path_tests.inc"
+#include "items_session_node_xp_tests.inc"

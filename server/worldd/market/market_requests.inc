@@ -172,6 +172,8 @@ void PlayerSession::on_market_registration(Connection& conn, const repl::ClientR
     // a log-in of this character, redeemed and not applied yet, waits for the saves the world holds and then reads the bags: a listing made now would be saved under them, as a mail
     // claim would (mail_claims_held).  The store looks again when it takes the save (submit_listing), so a log-in that marks the character in between is seen too.
     if (world_->login_pending(character_id_)) return refuse(kRequestInProgress, "a log-in of this character is waiting");
+    // a node action (a join, the dues, a crate, a delivery, a taxed purchase) that is out writes the same bags from the copy it was made from: a listing made now would be saved under it
+    if (node_bags_in_flight()) return refuse(kRequestInProgress, "a node action is writing the bags");
     if (store->busy(seller)) return refuse(kRequestInProgress, "a listing of the seller's earlier session is still being saved");
     const svc::InventoryItem* held = inventory_.find_guid(items::guid_hex(request->item.guid));
     if (!held || held->item_record_id != static_cast<int64_t>(request->item.record_id)) return refuse(kItemNotFound, "the seller does not hold that stack");

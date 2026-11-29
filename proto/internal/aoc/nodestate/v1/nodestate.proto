@@ -1,0 +1,219 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Cyb and contributors. Developed by Cyb; thanks to Hatemost and CoA (Creation of Ashes).
+// GNU AGPL v3 with additional terms under section 7: see LICENSE and NOTICE.
+syntax = "proto3";
+
+package aoc.nodestate.v1;
+
+option go_package = "aocrop/services/gen/aoc/nodestate/v1;nodestatev1";
+
+// Internal: the node state service. What a city node keeps beside its level (the citynode service's): its election and its mayor, the candidates and
+// the ballots, the taxes the mayor set, the node's treasury and stores, its buy orders and its service buildings with their projects. The character
+// service serves it on its own address (the character process registers it with CharacterService), because a change that also touches a player's
+// bag is one Postgres transaction there. worldd loads every node when it starts and saves a changed node with SaveNode. Calls carry the service
+// token (internal/svcauth).
+//
+// A node's `version` starts at 1 when its row is made and goes up by 1 with every change. A save names the version it was made from
+// (expected_version, 0 to make the node): a node that is at another version is FailedPrecondition and nothing is written, so two world servers
+// never overwrite each other's change. A part of a node (see Part) is replaced whole by a save that names it; a part not named is left alone.
+//
+// Errors: InvalidArgument for a node the rules refuse (and ImportNodes' own refusals), NotFound for a node that is not there,
+// FailedPrecondition for a stale version (the message says the version the node has), AlreadyExists for an import into a database that holds nodes.
+service NodeStateService {
+  // Every node with every part, and the version it has. A node's citizens are read from the account citizenship (migration 0020): a node that has
+  // citizens and no row of its own comes with version 0. One snapshot.
+  rpc LoadNodes(LoadNodesRequest) returns (LoadNodesResponse);
+  // The version of every node that has a row, for a world server that polls for another one's changes.
+  rpc ListNodeVersions(ListNodeVersionsRequest) returns (ListNodeVersionsResponse);
+  // Replaces the parts of one node that `parts` names, with those of `state`, when the node is at expected_version (0: the node is made, and `parts`
+  // has to name the core).
+  rpc SaveNode(SaveNodeRequest) returns (SaveNodeResponse);
+  // Adds to the node's treasury (negative: takes, down to 0). It does not check a version: money moves commute.
+  rpc AddTreasury(AddTreasuryRequest) returns (AddTreasuryResponse);
+  // Writes every node of the request in ONE transaction, for the import of a file an older server kept. Refused (AlreadyExists) unless the database
+  // holds no node yet, so two world servers that start together import once.
+  rpc ImportNodes(ImportNodesRequest) returns (ImportNodesResponse);
+}
+
+// The parts of a node that a save replaces whole (a bit set).
+enum Part {
+  PART_UNSPECIFIED = 0;
+  PART_CORE = 1;         // the election's state and times, the dues, the treasury, the stocking mark, the order serial, the upkeep and income times, the mayor and the message
+  PART_TAXES = 2;
+  PART_STORES = 4;
+  PART_NEWS = 8;
+  PART_CANDIDATES = 16;
+  PART_BALLOTS = 32;
+  PART_ORDERS = 64;      // the buy orders, with their materials and what each character gave
+  PART_PLOTS = 128;      // the service buildings' plots with their gifts, expansions and votes
+}
+
+// A person of an election: an account and the character that stands for it, with the time it joined, registered or voted.
+message ElectionPerson {
+  int64 account = 1;
+  string character_id = 2; // 32 lower-case hex digits ("" when none)
+  string name = 3;
+  int64 at_ms = 4;
+}
+
+// A citizen's ranked vote: who voted and the candidates' character ids, best first (at most 3).
+message Ballot {
+  ElectionPerson voter = 1;
+  repeated string ranked = 2;
+}
+
+// The mayor's rate for a NodeTax tag: the fraction of the price (0 to 1) and the flat amount.
+message TaxRate {
+  string tag = 1;
+  float percent = 2;
+  int32 flat = 3;
+}
+
+// One entry of the node's notification feed (ENodeSystemNotificationType in `type`).
+message News {
+  int32 type = 1;
+  int64 at_ms = 2;
+  string mayor = 3;
+  int64 plot = 4;
+  int64 building = 5;
+  int64 commission = 6;
+  int32 building_state = 7;
+}
+
+// An item record and how many of it.
+message StoreItem {
+  int64 item_record_id = 1;
+  int32 quantity = 2;
+}
+
+// What one unit of a buy order takes of an item.
+message Material {
+  int64 item_record_id = 1;
+  int32 quantity_per_unit = 2;
+}
+
+// What one character gave a buy order in its current contribution period.
+message Given {
+  string character_id = 1;
+  int32 units = 2;
+  int64 since_ms = 3;
+}
+
+// A buy order the node's mayor placed; its guid is four 32-bit words.
+message BuyOrder {
+  fixed32 guid_a = 1;
+  fixed32 guid_b = 2;
+  fixed32 guid_c = 3;
+  fixed32 guid_d = 4;
+  int64 commodity = 5;
+  int64 recipe = 6;
+  int64 reward = 7;
+  int64 created_ms = 8;
+  int64 expires_ms = 9;
+  int32 contribution_limit = 10;
+  int32 requested = 11;
+  int32 fulfilled = 12;
+  int32 reward_quantity = 13;
+  int64 node_cost = 14;
+  repeated Material materials = 15; // in the order the recipe's requirements came
+  repeated Given given = 16;
+}
+
+// An item and how many of it that players gave to a plot's project.
+message ItemQty {
+  int64 item = 1;
+  int32 quantity = 2;
+}
+
+// A citizen's vote on a plot's expansion (or its removal).
+message PlotVote {
+  int64 account = 1;
+  bool yes = 2;
+}
+
+// What happened to a plot of a node (it overrides the data's row).
+message Plot {
+  int64 plot = 1;
+  int64 building = 2;
+  int32 state = 3;                  // EBuildingState, 0 to 7
+  int64 phase_started_ms = 4;
+  int64 phase_ends_ms = 5;
+  int64 complete_ms = 6;
+  int64 built_ms = 7;
+  repeated ItemQty given = 8;       // the players' cost given so far
+  repeated int64 ranks = 9;         // the expansions bought (their skill ranks), in order
+  int32 exp_state = 10;             // the expansion project: 0 to 10
+  int32 exp_type = 11;              // 0 to 2
+  int64 exp_rank = 12;
+  int64 exp_started_ms = 13;
+  int64 exp_ends_ms = 14;
+  repeated ItemQty exp_given = 15;
+  repeated PlotVote votes = 16;
+}
+
+// One node, every part.
+message NodeState {
+  int64 node_guid = 1;              // the city node record
+  int64 version = 2;                // 0: no row yet (a node that has citizens only); on an import, 0
+  int32 election_state = 3;         // 0 to 4 (AwaitingFirst, Registration, Active, AwaitingResults, Post)
+  int64 phase_started_ms = 4;
+  int64 phase_ends_ms = 5;
+  bool first = 6;
+  bool dues_disabled = 7;
+  int64 dues_anchor_ms = 8;
+  int64 treasury = 9;               // copper
+  bool stocked = 10;
+  uint64 buy_order_serial = 11;
+  int64 next_upkeep_ms = 12;
+  int64 next_income_ms = 13;
+  ElectionPerson mayor = 14;        // account 0: no mayor
+  string mayor_message = 15;        // at most 512 bytes
+  repeated ElectionPerson candidates = 16;   // in the order they registered
+  repeated Ballot ballots = 17;
+  repeated ElectionPerson citizens = 18;     // READ ONLY: from the account citizenship, by when they joined; a save ignores it
+  repeated TaxRate taxes = 19;
+  repeated News news = 20;          // oldest first, at most 32
+  repeated StoreItem stores = 21;
+  repeated BuyOrder buy_orders = 22; // in the order they were placed
+  repeated Plot plots = 23;
+}
+
+message LoadNodesRequest {}
+message LoadNodesResponse {
+  repeated NodeState nodes = 1;     // in node guid order
+}
+
+message NodeVersion {
+  int64 node_guid = 1;
+  int64 version = 2;
+}
+message ListNodeVersionsRequest {}
+message ListNodeVersionsResponse {
+  repeated NodeVersion nodes = 1;
+}
+
+message SaveNodeRequest {
+  int64 node_guid = 1;
+  int64 expected_version = 2;       // 0: the node is made
+  uint32 parts = 3;                 // a bit set of Part values: at least one, and the core when the node is made
+  NodeState state = 4;              // its node_guid is node_guid; only the parts named are read
+}
+message SaveNodeResponse {
+  int64 new_version = 1;
+}
+
+message AddTreasuryRequest {
+  int64 node_guid = 1;
+  int64 delta = 2;                  // copper, not 0
+}
+message AddTreasuryResponse {
+  int64 new_version = 1;
+  int64 treasury = 2;               // what the node holds now
+}
+
+message ImportNodesRequest {
+  repeated NodeState nodes = 1;     // versions 0; a node's citizens are not imported
+}
+message ImportNodesResponse {
+  int32 imported = 1;
+}

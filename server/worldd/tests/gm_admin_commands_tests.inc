@@ -16,6 +16,8 @@
 #include "quest/quest_service.h"
 #include "session/admin_commands.h"
 #include "svc/services.h"
+#include "fake_node_store.h"
+#include "world/node_store.h"
 
 #include <atomic>
 #include <condition_variable>
@@ -191,7 +193,7 @@ static void test_gm_admin_command_list_is_complete() {
     }
     // and the game-master test commands of this change
     for (const char* name : {"heal", "set-health", "set-mana", "revive", "kill", "give-experience", "start-quest", "complete-quest", "complete-objective", "reset-quests",
-                             "clear-cooldowns", "give-mount", "set-time", "node-xp"}) {
+                             "clear-cooldowns", "give-mount", "set-time", "node-xp", "set-mayor"}) {
         CHECK(admin_command_named(commands, name) != nullptr, (std::string("the test command ") + name + " is in the list").c_str());
     }
     bool descriptions = true, groups = true, labels = true, rules = true, character_fields = true;
@@ -550,6 +552,213 @@ static void test_gm_admin_node_xp() {
     CHECK(travel.run_command("node-xp", {{"node", "Joeva"}, {"amount", "1"}}, "the test").status == GmStatus::FailedPrecondition, "a world without the node service refuses it");
 }
 AOC_REGISTER_TEST(test_gm_admin_node_xp);
+
+// ---- set-mayor ------------------------------------------------------------------------------------------------------------------------------------------------------
+
+namespace {
+
+/// The node writer with short pauses: a test waits for its answers.
+world::NodeStateWriter::Config quick_node_writer() {
+    world::NodeStateWriter::Config c;
+    c.retry_first = std::chrono::milliseconds(5);
+    c.retry_max = std::chrono::milliseconds(20);
+    c.load_every = std::chrono::milliseconds(5);
+    c.flush_pause = std::chrono::milliseconds(5);
+    return c;
+}
+
+/// cyb (account 3) a citizen of Joeva.  `stored`: the nodes are kept by a node state service in memory (the writer's thread makes its calls, a change answers on a later tick);
+/// otherwise they are in memory only and a change is the node's at once.  `elections` false: a world that holds no elections.
+struct MayorRig {
+    Harness                               h;
+    aoc::worldd::tests::FakeNodeStore     store;
+    std::atomic<bool>                     hold{false};   // the store's saves wait while this is set
+    world::Elections*                     el = nullptr;
+    int64_t                               joeva = 0, aela = 0;
+    world::ElectionPerson                 me;
+    size_t                                saves_before = 0;   // the saves the store had made before the test's own change
+
+    explicit MayorRig(bool stored, bool elections = true) : h(cyb_on_the_ground(), on_the_ground) {
+        h.play();
+        const world::CityNodeInfo* j = g_nodes->by_name("Joeva");
+        const world::CityNodeInfo* a = g_nodes->by_name("New Aela");
+        joeva = j ? j->guid : 0;
+        aela = a ? a->guid : 0;
+        me = world::ElectionPerson{h.record.account_id, h.record.id, "cyb", 1000};
+        if (!elections) return;
+        if (stored) {
+            world::Elections seed{world::ElectionRules{}};
+            seed.set_citizen(joeva, me);
+            svc::NodeState s = world::to_node_state(joeva, *seed.node(joeva), 1);
+            store.citizens[joeva] = s.citizens;
+            s.citizens.clear();
+            store.put(s);
+            store.before_save = [this](int64_t) {
+                while (hold) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            };
+            h.fx.world->set_node_state_api(&store, quick_node_writer());
+            h.fx.world->set_elections(world::ElectionRules{}, "");
+            h.fx.world->flush_node_state(std::chrono::seconds(3));   // (what the world itself queued at the start is stored: a test's own save is the next one the store sees)
+            saves_before = store.save_log.size();
+        } else {
+            h.fx.world->set_elections(world::ElectionRules{}, "");
+            if (h.fx.world->elections()) h.fx.world->elections()->set_citizen(joeva, me);
+        }
+        el = h.fx.world->elections();
+    }
+    ~MayorRig() { hold = false; }
+
+    /// Steps the session and the world (a store's answer lands on the writer's thread and is taken on a tick) until `done`, for at most 3 s of real time.
+    bool pump(const std::function<bool()>& done) {
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+        while (!done()) {
+            if (std::chrono::steady_clock::now() > until) return false;
+            h.step();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return true;
+    }
+    bool no_mayor() const { return el && el->mayor_node(me.account) == 0 && el->node(joeva) && el->node(joeva)->mayor.account == 0; }
+    int64_t stored_mayor() { return store.snapshot().count(joeva) ? store.snapshot().at(joeva).mayor.account : -1; }
+};
+
+}  // namespace
+
+static void test_gm_admin_set_mayor() {
+    std::printf("set-mayor: a citizen of a node in the world becomes its mayor, as an election's result does\n");
+    MayorRig r(/*stored=*/false);
+    CHECK(r.el && r.joeva != 0 && r.aela != 0 && r.no_mayor(), "(Joeva has cyb as a citizen and no mayor)");
+    if (!r.el) return;
+    GmTravel travel = make_travel(r.h);
+    const auto run = [&](std::map<std::string, std::string> fields) { return travel.run_command("set-mayor", fields, "the test"); };
+    // each refusal says why in one line and changes nothing
+    GmRunResult x = run({{"node", "Nowhere"}, {"character", "cyb"}});
+    CHECK(x.status == GmStatus::NotFound && x.message.find("Nowhere") != std::string::npos && one_line(x.message) && r.no_mayor(), "an unknown node: NotFound, naming it, and nothing is changed");
+    x = run({{"node", "Joeva"}, {"character", "nobody"}});
+    CHECK(x.status == GmStatus::NotFound && x.message.find("not in the world") != std::string::npos && r.no_mayor(), "a character who is not in the world: NotFound, nothing changed");
+    x = run({{"node", "New Aela"}, {"character", "cyb"}});
+    CHECK(x.status == GmStatus::FailedPrecondition && x.message.find("citizen") != std::string::npos && one_line(x.message) && r.no_mayor() && r.el->mayor_node(r.me.account) == 0,
+          "a character who is no citizen of the node: FailedPrecondition, nothing changed");
+    CHECK(run({{"character", "cyb"}}).status == GmStatus::InvalidArgument && r.no_mayor(), "a command with no node is refused by the list's own rules");
+    CHECK(run({{"node", "Joeva"}}).status == GmStatus::InvalidArgument && r.no_mayor(), "... and so is one with no character");
+    {
+        MayorRig none(/*stored=*/false, /*elections=*/false);
+        GmTravel bare = make_travel(none.h);
+        const GmRunResult y = bare.run_command("set-mayor", {{"node", "Joeva"}, {"character", "cyb"}}, "the test");
+        CHECK(none.h.fx.world->elections() == nullptr && y.status == GmStatus::FailedPrecondition && y.message.find("elections") != std::string::npos,
+              "a world that holds no elections refuses it: FailedPrecondition");
+    }
+    // the citizen becomes the mayor (the character is named in any case)
+    x = run({{"node", "Joeva"}, {"character", "CYB"}});
+    CHECK(x.status == GmStatus::Ok && !x.pending && x.character == "cyb" && one_line(x.message) && x.message.find("Joeva") != std::string::npos, "a citizen of Joeva in the world: Ok, one line");
+    const world::NodeElection* joeva = r.el->node(r.joeva);
+    CHECK(joeva && joeva->mayor.account == r.me.account && joeva->mayor.name == "cyb" && joeva->mayor.character_id == r.h.record.id && r.el->mayor_node(r.me.account) == r.joeva,
+          "... the node's mayor is the citizen, in the world's elections");
+    CHECK(r.h.s->mayor_node() == r.joeva, "... and the session knows it, so the client's MayorNode follows (run_elections)");
+    CHECK(run({{"node", "Verra_RVR_Joeva"}, {"character", "cyb"}}).status == GmStatus::Ok && r.el->mayor_node(r.me.account) == r.joeva, "the node's record name takes the same, and the mayor stays the mayor");
+}
+AOC_REGISTER_TEST(test_gm_admin_set_mayor);
+
+static void test_gm_admin_set_mayor_stored() {
+    std::printf("set-mayor: with the nodes in the node state service, the answer comes when the store has the change\n");
+    MayorRig r(/*stored=*/true);
+    CHECK(r.el && !r.h.fx.world->node_records_off() && r.no_mayor() && r.stored_mayor() == 0, "(the nodes are read: Joeva has cyb as a citizen and no mayor, in the world and in the store)");
+    if (!r.el) return;
+    GmTravel travel = make_travel(r.h);
+    const auto asked = [&](GmTravel::GmRunDone done) { return travel.run_command("set-mayor", {{"node", "Joeva"}, {"character", "cyb"}}, "the test", std::move(done)); };
+    std::optional<GmRunResult> answer;
+    size_t answers = 0;
+    r.hold = true;   // (the store keeps the save until it is let go)
+    GmRunResult first = asked([&](const GmRunResult& f) {
+        answer = f;
+        ++answers;
+    });
+    CHECK(first.status == GmStatus::Ok && first.pending && !answer, "the run is pending while the store has the change");
+    CHECK(r.no_mayor() && r.h.s->node_job_in_flight(), "... the world's node is the old one until the store answers, and the player's change is in flight");
+    // a second change of the same player, before the first is stored, is refused at once and changes nothing
+    std::optional<GmRunResult> second_answer;
+    const GmRunResult second = asked([&](const GmRunResult& f) { second_answer = f; });
+    CHECK(second.status == GmStatus::FailedPrecondition && !second.pending && !second_answer && one_line(second.message) && second.message.find("nothing was changed") != std::string::npos,
+          "a second run before the first is stored is refused at once, in one line, and the first is not touched");
+    CHECK(!answer && r.no_mayor() && r.h.s->node_job_in_flight(), "... the first is still out");
+    r.hold = false;
+    CHECK(r.pump([&] { return answer.has_value(); }), "the answer comes on a later tick");
+    CHECK(answers == 1 && answer && answer->status == GmStatus::Ok && answer->command == "set-mayor" && answer->character == "cyb" && one_line(answer->message) &&
+              answer->message.find("Joeva") != std::string::npos,
+          "... once, Ok, naming the command, the character and the node");
+    CHECK(r.el->mayor_node(r.me.account) == r.joeva && r.h.s->mayor_node() == r.joeva && !r.h.s->node_job_in_flight(), "the world's node has the mayor now, the session knows it, and nothing is in flight");
+    CHECK(r.stored_mayor() == r.me.account, "the node's save reached the node store: its mayor is the citizen's account");
+    {
+        std::lock_guard<std::mutex> lock(r.store.mu());
+        CHECK(r.store.save_log.size() == r.saves_before + 1 && r.store.save_log.back().node == r.joeva && r.store.save_log.back().thread != std::this_thread::get_id(),
+              "... in one save, made on the writer's thread");
+    }
+    // a store that fails leaves the node as it was, and the run says so
+    {
+        MayorRig f(/*stored=*/true);
+        GmTravel ft = make_travel(f.h);
+        std::optional<GmRunResult> failed;
+        {
+            std::lock_guard<std::mutex> lock(f.store.mu());
+            f.store.fail_saves = 1;
+        }
+        const GmRunResult pending = ft.run_command("set-mayor", {{"node", "Joeva"}, {"character", "cyb"}}, "the test", [&](const GmRunResult& r2) { failed = r2; });
+        CHECK(pending.pending, "(the run is pending)");
+        CHECK(f.pump([&] { return failed.has_value(); }), "a store that is down answers the run too");
+        CHECK(failed && failed->status == GmStatus::FailedPrecondition && one_line(failed->message) && failed->message.find("nothing was changed") != std::string::npos,
+              "... FailedPrecondition, saying nothing was changed");
+        CHECK(f.no_mayor() && f.stored_mayor() == 0 && f.h.s->mayor_node() == 0, "... and the world, the store and the session are as they were");
+        const GmRunResult again = ft.run_command("set-mayor", {{"node", "Joeva"}, {"character", "cyb"}}, "the test");   // (no callback: the answer waits for take_run)
+        GmRunResult taken;
+        CHECK(again.pending && again.ticket != 0 && f.pump([&] { return ft.take_run(again.ticket, taken); }) && taken.status == GmStatus::Ok && f.el->mayor_node(f.me.account) == f.joeva &&
+                  f.stored_mayor() == f.me.account,
+              "the next try works (a caller with no callback takes the answer with take_run)");
+    }
+    // the character leaves the world while the store has the change: the run is answered, and the world still applies what the store took
+    {
+        MayorRig g(/*stored=*/true);
+        GmTravel gt = make_travel(g.h);
+        std::optional<GmRunResult> left;
+        g.hold = true;
+        const GmRunResult pending = gt.run_command("set-mayor", {{"node", "Joeva"}, {"character", "cyb"}}, "the test", [&](const GmRunResult& r2) { left = r2; });
+        CHECK(pending.pending && !left, "(the run is pending)");
+        g.h.s.reset();
+        CHECK(left.has_value() && left->status == GmStatus::FailedPrecondition && one_line(left->message) && left->message.find("left the world") != std::string::npos,
+              "a session that ends with the change out answers the run at once (the run never waits for ever)");
+        g.hold = false;
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+        while (std::chrono::steady_clock::now() < until && !(g.stored_mayor() == g.me.account && g.el->mayor_node(g.me.account) == g.joeva)) {
+            g.h.fx.world->poll_node_state();   // (the session is gone: the world's thread takes the writer's answer and applies the change itself)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        CHECK(g.stored_mayor() == g.me.account && g.el->mayor_node(g.me.account) == g.joeva, "... and the world applies what the store took");
+    }
+}
+AOC_REGISTER_TEST(test_gm_admin_set_mayor_stored);
+
+static void test_gm_admin_set_mayor_over_the_admin_api() {
+    std::printf("set-mayor: RunCommand over gRPC, with the service token, the command list and the node's options\n");
+    MayorRig r(/*stored=*/true);
+    if (!r.el) return;
+    Admin a(r.h);
+    const std::vector<adminv1::AdminCommand> commands = admin_command_list(a);
+    const adminv1::AdminCommand* c = admin_command_named(commands, "set-mayor");
+    const adminv1::CommandField* node = c ? admin_field_named(*c, "node") : nullptr;
+    const adminv1::CommandField* character = c ? admin_field_named(*c, "character") : nullptr;
+    CHECK(c && c->acts_on_character() && c->group() == "nodes" && node && node->required() && node->has_options() && character && character->required() &&
+              character->type() == adminv1::COMMAND_FIELD_TYPE_CHARACTER,
+          "ListCommands has set-mayor (group nodes) with a required node that has options and a required character");
+    const AdminRun refused = admin_run(a, "set-mayor", {{"node", "New Aela"}, {"character", "cyb"}});
+    CHECK(refused.status.error_code() == grpc::StatusCode::FAILED_PRECONDITION && r.no_mayor() && r.stored_mayor() == 0, "a character who is no citizen of the node: FailedPrecondition, nothing changed");
+    const AdminRun unknown = admin_run(a, "set-mayor", {{"node", "Nowhere"}, {"character", "cyb"}});
+    CHECK(unknown.status.error_code() == grpc::StatusCode::NOT_FOUND && r.no_mayor(), "an unknown node: NotFound");
+    const AdminRun gone = admin_run(a, "set-mayor", {{"node", "Joeva"}, {"character", "nobody"}});
+    CHECK(gone.status.error_code() == grpc::StatusCode::NOT_FOUND && r.no_mayor(), "a character who is not in the world: NotFound");
+    const AdminRun ok = admin_run_ticking(a, "set-mayor", {{"node", "Joeva"}, {"character", "cyb"}});
+    CHECK(ok.status.ok() && ok.response.command() == "set-mayor" && ok.response.character() == "cyb" && one_line(ok.response.result()), "RunCommand answers when the store has the change");
+    CHECK(r.el->mayor_node(r.me.account) == r.joeva && r.stored_mayor() == r.me.account, "... the world and the store have the mayor");
+}
+AOC_REGISTER_TEST(test_gm_admin_set_mayor_over_the_admin_api);
 
 // ---- the log ----------------------------------------------------------------------------------------------------------------------------------------------------
 

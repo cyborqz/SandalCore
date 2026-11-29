@@ -9,6 +9,7 @@
 #include "content_db_fixture.h"
 #include "cyb_appearance.h"
 #include "fake_client.h"
+#include "fake_node_store.h"
 #include "bootstrap/bootstrap.h"
 #include "content/content_db.h"
 #include "items/inventory.h"
@@ -26,6 +27,8 @@
 #include "session/player_session.h"
 #include "session/player_world.h"
 #include "trade/trade_book.h"
+#include "world/node_state_writer.h"
+#include "world/node_store.h"
 
 #include <spdlog/sinks/ostream_sink.h>
 #include <spdlog/spdlog.h>
@@ -205,6 +208,12 @@ struct RecordingSink : PositionSink {
     std::vector<svc::CommitTradeRequest>                                commits;
     std::vector<std::pair<std::string, std::vector<svc::SavedEffect>>>  effect_saves;   // buffs that stay through a logout: (character, kept effects) of each SaveInventory that named them
     std::function<svc::CommitTradeResult(const svc::CommitTradeRequest&)> on_commit;
+    struct CitizenshipSave {
+        std::string                   id;
+        std::vector<svc::WalletEntry> wallet;
+        svc::Citizenship              citizenship;
+    };
+    std::vector<CitizenshipSave>                                        citizenship_saves;   // the bags and the account's citizenship in one call (a world with no node state service)
     std::function<svc::MailsResult(const std::string&)>                 on_load_mails;
     std::function<svc::MailClaimResult(const std::string&)>             on_claim_mail;
 
@@ -230,6 +239,14 @@ struct RecordingSink : PositionSink {
     void save_progress(const std::string& id, svc::Progress p) override {
         std::lock_guard<std::mutex> lk(mu);
         progress.emplace_back(id, std::move(p));
+    }
+    svc::CitizenshipSaveResult save_inventory_and_citizenship_now(const std::string& id, std::vector<svc::InventoryItem> items, std::vector<svc::WalletEntry> wallet,
+                                                                  std::vector<svc::ProcessingJob>, std::vector<int64_t>, std::vector<svc::WarehouseItem>,
+                                                                  const svc::Citizenship& citizenship) override {
+        std::lock_guard<std::mutex> lk(mu);
+        citizenship_saves.push_back({id, wallet, citizenship});
+        inventories.push_back({id, std::move(items), std::move(wallet)});
+        return svc::CitizenshipSaveResult{svc::CallStatus::Ok, {}};
     }
     svc::CommitTradeResult commit_player_trade_now(const svc::CommitTradeRequest& req) override {
         std::function<svc::CommitTradeResult(const svc::CommitTradeRequest&)> hook;
@@ -282,6 +299,7 @@ struct RecordingSink : PositionSink {
         effect_saves.clear();
         progress.clear();
         commits.clear();
+        citizenship_saves.clear();
     }
 };
 
@@ -3079,6 +3097,332 @@ static void trade_a_given_up_save_of_the_kept_buffs_is_sent_again_at_the_logout(
     CHECK(api.effect_saves == 1 && is_the_buff(api.effect_rows, scroll), "the end of the session sent the kept buffs again: the service holds the scroll's row, and the elixir's is gone");
 }
 AOC_REGISTER_TEST(trade_a_given_up_save_of_the_kept_buffs_is_sent_again_at_the_logout);
+
+// ============================================================================
+//  17. A trade commit and a node action that writes the bags wait for each other (the nodes in Postgres joined with the trades)
+//
+//  A trade commit writes both players' bags and purses in one call of its own (commit_player_trade_now); a node action that holds the bags (a join, the dues, a crate, a delivery,
+//  a taxed purchase) writes them in ONE call with the node's side, from the copy of the bags it was made from.  Neither may start while the other is out: the later write would
+//  take the earlier one back, and an item or a copper would be lost or doubled.
+// ============================================================================
+namespace nodetrade {
+
+constexpr int64_t kNode = 7770001;
+
+world::NodeStateWriter::Config quick_writer() {
+    world::NodeStateWriter::Config c;
+    c.retry_first = milliseconds(5);
+    c.retry_max = milliseconds(20);
+    c.load_every = milliseconds(5);
+    c.flush_pause = milliseconds(5);
+    return c;
+}
+
+/// A node state service in memory behind the world, with one node, and a gate that holds the next coupled call at the store (the call is on the writer's thread).
+struct NodeSide {
+    aoc::worldd::tests::FakeNodeStore store;
+    std::mutex                        mu;
+    std::condition_variable           cv;
+    bool                              on = false, entered = false;
+
+    void attach(TradeWorldFixture& fx) {
+        svc::NodeState s = world::to_node_state(kNode, world::NodeElection{}, 1);
+        s.citizens.clear();
+        store.put(s);
+        store.before_coupled = [this] {
+            std::unique_lock<std::mutex> lk(mu);
+            if (!on) return;
+            entered = true;
+            cv.notify_all();
+            cv.wait(lk, [this] { return !on; });
+        };
+        fx.world->set_node_state_api(&store, quick_writer());
+        fx.world->set_elections(world::ElectionRules{}, "");
+    }
+    void hold() {
+        std::lock_guard<std::mutex> lk(mu);
+        on = true;
+        entered = false;
+    }
+    void release() {
+        {
+            std::lock_guard<std::mutex> lk(mu);
+            on = false;
+        }
+        cv.notify_all();
+    }
+    bool wait_entered(int limit_ms = 3000) {
+        std::unique_lock<std::mutex> lk(mu);
+        return cv.wait_for(lk, milliseconds(limit_ms), [this] { return entered; });
+    }
+    int coupled_calls() {
+        std::lock_guard<std::mutex> lk(store.mu());
+        return store.coupled;
+    }
+    int64_t treasury() {
+        std::lock_guard<std::mutex> lk(store.mu());
+        return store.nodes.count(kNode) ? store.nodes[kNode].treasury : -1;
+    }
+    int64_t stored_copper(const std::string& character) {
+        std::lock_guard<std::mutex> lk(store.mu());
+        const auto it = store.bags.find(character);
+        return it == store.bags.end() || it->second.wallet.empty() ? -1 : it->second.wallet[0].amount;
+    }
+};
+
+/// Lets a held call go when a test ends, whatever it did (the world waits for its writer's thread).
+struct Open {
+    NodeSide& side;
+    ~Open() { side.release(); }
+};
+
+/// The world's thread until `done`: the writer's answers are taken (poll_node_state) and the sessions tick.
+bool pump(TradeWorldFixture& fx, NodeSide&, TradeClient& a, TradeClient& b, const std::function<bool()>& done, int limit_ms = 3000) {
+    const auto until = std::chrono::steady_clock::now() + milliseconds(limit_ms);
+    while (!done()) {
+        if (std::chrono::steady_clock::now() > until) return false;
+        fx.world->poll_node_state();
+        fx.step({&a, &b}, milliseconds(10));
+        std::this_thread::sleep_for(milliseconds(2));
+    }
+    return true;
+}
+
+/// Alice offers 500 copper and both lock; the time passes the locks' guard.  Returns the trade's guid.
+std::optional<repl::GuidValue> lock_trade(TradeWorldFixture& fx, TradeClient& a, TradeClient& b) {
+    const auto tg = open_active_trade(fx, a, b);
+    if (!tg) return std::nullopt;
+    repl::TradeOffer oa;
+    oa.money = repl::trade_money_container(500);
+    oa.version = 1;
+    a.send_update_items(*tg, oa, fx.t);
+    fx.settle({&a, &b}, 4);
+    a.send_transaction(b.guid(), *tg, static_cast<uint8_t>(repl::TradeTransactionRequest::LockTrade), fx.t);
+    b.send_transaction(a.guid(), *tg, static_cast<uint8_t>(repl::TradeTransactionRequest::LockTrade), fx.t);
+    fx.settle({&a, &b}, 4);
+    fx.t += milliseconds(2500);
+    return tg;
+}
+
+}  // namespace nodetrade
+
+static void trade_waits_for_a_node_action_that_writes_the_bags() {
+    std::printf("17a. a trade commit is not started while a node action that writes the bags is out; it goes through once the action is answered, and nothing is lost or doubled\n");
+    TradeWorldFixture fx;
+    nodetrade::NodeSide node;
+    nodetrade::Open open{node};
+    TradeClient a(*fx.world, make_trader(kAliceId, "Alice", 0, 0, 0, 5000, default_trader_items(100)), fx.t, fx.now_sec(), 0);
+    TradeClient b(*fx.world, make_trader(kBobId, "Bob", 200, 0, 0, 5000, default_trader_items(200)), fx.t, fx.now_sec(), 1);
+    fx.settle_join_and_phase_in({&a, &b});
+    node.attach(fx);
+
+    // Alice pays a tax of 100 copper into the node's treasury: ONE call that writes her bags and the node, held at the store
+    node.hold();
+    CHECK(a.s->pay_tax_for_test(a.conn, nodetrade::kNode, 100, fx.t), "Alice's tax payment is submitted");
+    CHECK(node.wait_entered() && a.s->node_job_in_flight() && a.s->wallet().copper() == 4900, "its call is held at the store and the 100 copper are out of her purse");
+
+    // both lock a trade of 500 copper and both finalize
+    const auto tg = nodetrade::lock_trade(fx, a, b);
+    CHECK(tg.has_value(), "(the trade opened and both locked)");
+    if (!tg) return;
+    a.mirror.clear_events();
+    a.send_transaction(b.guid(), *tg, static_cast<uint8_t>(repl::TradeTransactionRequest::FinalizeTrade), fx.t);
+    b.send_transaction(a.guid(), *tg, static_cast<uint8_t>(repl::TradeTransactionRequest::FinalizeTrade), fx.t);
+    fx.settle({&a, &b}, 6);
+    std::this_thread::sleep_for(milliseconds(100));
+    fx.settle({&a, &b}, 4);
+    CHECK(fx.sink.commit_count() == 0 && !a.s->trade_commit_pending() && !b.s->trade_commit_pending() && a.mirror.confirms.empty(),
+          "no trade commit was made while the node action is out (the finalize is told it cannot be finalized now)");
+    CHECK(a.s->wallet().copper() == 4900 && b.s->wallet().copper() == 5000, "nobody's purse moved");
+
+    // the action is answered: the node has the tax and the store holds Alice's bags as the action made them
+    node.release();
+    CHECK(nodetrade::pump(fx, node, a, b, [&] { return !a.s->node_job_in_flight(); }), "the node action is answered");
+    CHECK(node.coupled_calls() == 1 && node.treasury() == 100 && node.stored_copper(kAliceId) == 4900 && a.s->wallet().copper() == 4900, "it committed once: the treasury has 100 and the store holds Alice's purse as 4,900");
+
+    // and now the trade goes through, once
+    fx.t += milliseconds(2500);
+    a.send_transaction(b.guid(), *tg, static_cast<uint8_t>(repl::TradeTransactionRequest::FinalizeTrade), fx.t);
+    b.send_transaction(a.guid(), *tg, static_cast<uint8_t>(repl::TradeTransactionRequest::FinalizeTrade), fx.t);
+    const bool done = fx.wait_until([&] { return !a.mirror.closes.empty() && !b.mirror.closes.empty(); }, {&a, &b});
+    CHECK(done && fx.sink.commit_count() == 1, "the trade is committed once after the action");
+    CHECK(a.s->wallet().copper() == 4400 && b.s->wallet().copper() == 5500 && node.treasury() == 100 && a.s->wallet().copper() + b.s->wallet().copper() + node.treasury() == 10000,
+          "nothing is lost or doubled: 4,400 + 5,500 + the treasury's 100 are the 10,000 there were");
+}
+AOC_REGISTER_TEST(trade_waits_for_a_node_action_that_writes_the_bags);
+
+static void a_node_action_that_writes_the_bags_waits_for_a_trade_commit() {
+    std::printf("17b. a node action that writes the bags is refused while a trade commit is out; it works once the trade is settled, and nothing is lost or doubled\n");
+    TradeWorldFixture fx;
+    nodetrade::NodeSide node;
+    nodetrade::Open open{node};
+    TradeClient a(*fx.world, make_trader(kAliceId, "Alice", 0, 0, 0, 5000, default_trader_items(100)), fx.t, fx.now_sec(), 0);
+    TradeClient b(*fx.world, make_trader(kBobId, "Bob", 200, 0, 0, 5000, default_trader_items(200)), fx.t, fx.now_sec(), 1);
+    fx.settle_join_and_phase_in({&a, &b});
+    node.attach(fx);
+    const auto tg = nodetrade::lock_trade(fx, a, b);
+    CHECK(tg.has_value(), "(the trade opened and both locked)");
+    if (!tg) return;
+
+    // the commit is held at the sink: both sessions are Committing
+    std::mutex gate_mu;
+    std::condition_variable gate_cv;
+    bool commit_entered = false, commit_release = false;
+    struct GateOpen {
+        std::mutex& mu;
+        std::condition_variable& cv;
+        bool& release;
+        ~GateOpen() {
+            {
+                std::lock_guard<std::mutex> lk(mu);
+                release = true;
+            }
+            cv.notify_all();
+        }
+    } gate_open{gate_mu, gate_cv, commit_release};
+    fx.sink.on_commit = [&](const svc::CommitTradeRequest&) {
+        std::unique_lock<std::mutex> lk(gate_mu);
+        commit_entered = true;
+        gate_cv.notify_all();
+        gate_cv.wait(lk, [&] { return commit_release; });
+        return svc::CommitTradeResult{svc::CallStatus::Ok, false, {}};
+    };
+    a.send_transaction(b.guid(), *tg, static_cast<uint8_t>(repl::TradeTransactionRequest::FinalizeTrade), fx.t);
+    b.send_transaction(a.guid(), *tg, static_cast<uint8_t>(repl::TradeTransactionRequest::FinalizeTrade), fx.t);
+    fx.settle({&a, &b}, 4);
+    {
+        std::unique_lock<std::mutex> lk(gate_mu);
+        gate_cv.wait_for(lk, seconds(2), [&] { return commit_entered; });
+    }
+    CHECK(commit_entered && a.s->trade_commit_pending() && b.s->trade_commit_pending(), "the trade is Committing, its call held at the sink");
+
+    // Alice's tax payment comes now: it is refused, her purse and the node are as they were, and the store was not asked
+    CHECK(!a.s->pay_tax_for_test(a.conn, nodetrade::kNode, 100, fx.t), "the payment is refused while the trade commit is out");
+    CHECK(!a.s->node_job_in_flight() && a.s->node_jobs_refused() == 1 && node.coupled_calls() == 0, "it is counted as refused, nothing is in flight and the store made no call");
+    CHECK(a.s->wallet().copper() == 5000 && node.treasury() == 0, "her purse is as it was and the treasury has nothing");
+
+    // the trade settles
+    {
+        std::lock_guard<std::mutex> lk(gate_mu);
+        commit_release = true;
+    }
+    gate_cv.notify_all();
+    const bool done = fx.wait_until([&] { return !a.mirror.closes.empty() && !b.mirror.closes.empty(); }, {&a, &b});
+    CHECK(done && fx.sink.commit_count() == 1 && a.s->wallet().copper() == 4500 && b.s->wallet().copper() == 5500, "the trade is committed once: 4,500 and 5,500");
+
+    // and the payment works now, once
+    CHECK(a.s->pay_tax_for_test(a.conn, nodetrade::kNode, 100, fx.t), "the same payment is submitted after the trade");
+    CHECK(nodetrade::pump(fx, node, a, b, [&] { return !a.s->node_job_in_flight(); }), "it is answered");
+    CHECK(node.coupled_calls() == 1 && node.treasury() == 100 && node.stored_copper(kAliceId) == 4400 && a.s->wallet().copper() == 4400,
+          "it committed once: the treasury has 100 and the store holds Alice's purse as the trade left it less the 100");
+    CHECK(a.s->wallet().copper() + b.s->wallet().copper() + node.treasury() == 10000, "nothing is lost or doubled: the purses and the treasury are the 10,000 there were");
+}
+AOC_REGISTER_TEST(a_node_action_that_writes_the_bags_waits_for_a_trade_commit);
+
+static void a_logout_during_a_node_action_writes_the_kept_buffs_with_the_bags() {
+    std::printf("17c. a logout while a node action that writes the bags is out: the world writes the bags the session ends with, and the kept buffs go with them\n");
+    TradeWorldFixture fx;
+    nodetrade::NodeSide node;
+    nodetrade::Open open{node};
+    svc::Character rec = make_trader(kAliceId, "Alice", 0, 0, 0, 5000, default_trader_items(100));
+    const svc::SavedEffect buff = kept_buff_row(kConstitutionEffect, 7'200'000);
+    rec.effects = {buff};
+    TradeClient a(*fx.world, rec, fx.t, fx.now_sec(), 0);
+    TradeClient b(*fx.world, make_trader(kBobId, "Bob", 200, 0, 0, 5000, default_trader_items(200)), fx.t, fx.now_sec(), 1);
+    fx.settle_join_and_phase_in({&a, &b});
+    CHECK(a.s->effects_restored() && a.s->pipeline() && a.s->pipeline()->kept_effects().size() == 1, "(Alice holds the buff the login loaded: the pipeline put it back)");
+    node.attach(fx);
+    node.hold();
+    CHECK(a.s->pay_tax_for_test(a.conn, nodetrade::kNode, 100, fx.t) && node.wait_entered(), "Alice's tax payment is out, its call held at the store");
+    a.s->finish("disconnect during the node action");   // (the session's own saves were held: the world writes the bags this session ends with, after the answer)
+    CHECK(fx.sink.inv_count() == 0 && fx.sink.effect_saves.empty(), "the end of the session writes nothing next to the call");
+    node.release();
+    const bool done = fx.wait_until([&] {
+        fx.world->poll_node_state();
+        return !fx.world->character_writes_pending(kAliceId) && node.coupled_calls() == 1;
+    }, {&b});
+    CHECK(done, "the call was answered and the log-in barrier cleared");
+    std::lock_guard<std::mutex> lk(fx.sink.mu);
+    size_t alice_effect_saves = 0, alice_bag_saves = 0;
+    const std::vector<svc::SavedEffect>* alice_rows = nullptr;
+    const RecordingSink::SavedInv* alice_bags = nullptr;
+    for (const auto& s : fx.sink.effect_saves) {
+        if (s.first != kAliceId) continue;
+        ++alice_effect_saves;
+        alice_rows = &s.second;
+    }
+    for (const auto& s : fx.sink.inventories) {
+        if (s.id != kAliceId) continue;
+        ++alice_bag_saves;
+        alice_bags = &s;
+    }
+    CHECK(alice_effect_saves == 1 && alice_rows && is_the_buff(*alice_rows, buff), "Alice's kept buff is written: one SaveInventory names it, with the scroll's row as it was");
+    CHECK(alice_bag_saves == 1 && alice_bags && !alice_bags->wallet.empty() && alice_bags->wallet[0].amount == 4900, "and it is the same save as her bags after the payment (4,900)");
+}
+AOC_REGISTER_TEST(a_logout_during_a_node_action_writes_the_kept_buffs_with_the_bags);
+
+static void a_citizenship_step_that_writes_the_bags_waits_for_a_trade_commit() {
+    std::printf("17d. in a world with no node state service, a step that writes the bags and the citizenship in the saver's own call waits for a trade commit\n");
+    TradeWorldFixture fx;
+    TradeClient a(*fx.world, make_trader(kAliceId, "Alice", 0, 0, 0, 5000, default_trader_items(100)), fx.t, fx.now_sec(), 0);
+    TradeClient b(*fx.world, make_trader(kBobId, "Bob", 200, 0, 0, 5000, default_trader_items(200)), fx.t, fx.now_sec(), 1);
+    fx.settle_join_and_phase_in({&a, &b});
+    const auto tg = nodetrade::lock_trade(fx, a, b);
+    CHECK(tg.has_value(), "(the trade opened and both locked)");
+    if (!tg) return;
+    std::mutex gate_mu;
+    std::condition_variable gate_cv;
+    bool commit_entered = false, commit_release = false;
+    struct GateOpen {
+        std::mutex& mu;
+        std::condition_variable& cv;
+        bool& release;
+        ~GateOpen() {
+            {
+                std::lock_guard<std::mutex> lk(mu);
+                release = true;
+            }
+            cv.notify_all();
+        }
+    } gate_open{gate_mu, gate_cv, commit_release};
+    fx.sink.on_commit = [&](const svc::CommitTradeRequest&) {
+        std::unique_lock<std::mutex> lk(gate_mu);
+        commit_entered = true;
+        gate_cv.notify_all();
+        gate_cv.wait(lk, [&] { return commit_release; });
+        return svc::CommitTradeResult{svc::CallStatus::Ok, false, {}};
+    };
+    a.send_transaction(b.guid(), *tg, static_cast<uint8_t>(repl::TradeTransactionRequest::FinalizeTrade), fx.t);
+    b.send_transaction(a.guid(), *tg, static_cast<uint8_t>(repl::TradeTransactionRequest::FinalizeTrade), fx.t);
+    fx.settle({&a, &b}, 4);
+    {
+        std::unique_lock<std::mutex> lk(gate_mu);
+        gate_cv.wait_for(lk, seconds(2), [&] { return commit_entered; });
+    }
+    CHECK(commit_entered && a.s->trade_commit_pending(), "the trade is Committing, its call held at the sink");
+    svc::Citizenship joined;
+    joined.node_guid = nodetrade::kNode;
+    joined.primary_character_id = kAliceId;
+    joined.joined_ms = system_now_ms();
+    CHECK(!a.s->pay_dues_for_test(a.conn, joined, 100, fx.t), "the step is refused while the trade commit is out");
+    CHECK(fx.sink.citizenship_saves.empty() && a.s->wallet().copper() == 5000 && a.s->citizenship().node_guid == 0, "the saver was not asked, her purse is as it was and she is no citizen");
+    {
+        std::lock_guard<std::mutex> lk(gate_mu);
+        commit_release = true;
+    }
+    gate_cv.notify_all();
+    const bool done = fx.wait_until([&] { return !a.mirror.closes.empty() && !b.mirror.closes.empty(); }, {&a, &b});
+    CHECK(done && fx.sink.commit_count() == 1 && a.s->wallet().copper() == 4500 && b.s->wallet().copper() == 5500, "the trade is committed once: 4,500 and 5,500");
+    CHECK(a.s->pay_dues_for_test(a.conn, joined, 100, fx.t), "the same step is made after the trade");
+    {
+        std::lock_guard<std::mutex> lk(fx.sink.mu);
+        CHECK(fx.sink.citizenship_saves.size() == 1 && fx.sink.citizenship_saves[0].id == kAliceId && !fx.sink.citizenship_saves[0].wallet.empty() &&
+                  fx.sink.citizenship_saves[0].wallet[0].amount == 4400 && fx.sink.citizenship_saves[0].citizenship.node_guid == nodetrade::kNode,
+              "it was stored once, with the purse the trade left less the 100 (4,400)");
+    }
+    CHECK(a.s->citizenship().node_guid == nodetrade::kNode && a.s->wallet().copper() + b.s->wallet().copper() == 9900, "she is a citizen, and 4,400 + 5,500 are the 9,900 the purses hold after the 100 paid");
+}
+AOC_REGISTER_TEST(a_citizenship_step_that_writes_the_bags_waits_for_a_trade_commit);
 
 int main() {
     std::setvbuf(stdout, nullptr, _IONBF, 0);

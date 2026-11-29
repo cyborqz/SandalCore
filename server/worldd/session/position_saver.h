@@ -146,6 +146,16 @@ public:
         (void)character_id;
         return false;
     }
+    /// A node action that is ONE call of the character service writing the character's bags (`bags`) and/or his progress, which is his level, experience, citizenship and reputation
+    /// (`progress`), claims the sink's own writes of him first, as the direct bag writes do: it waits for a write of the kind that is running now and drops the ones that are queued, so
+    /// that an older save cannot land after the call's commit.  The session holds its own saves while the call is out, so nothing newer can be queued meanwhile.  Called on the node
+    /// writer's thread.  False: the sink is stopping (the call is not made).  A sink that keeps nothing (a test's) answers true.
+    virtual bool claim_character_writes(const std::string& character_id, bool bags, bool progress) {
+        (void)character_id;
+        (void)bags;
+        (void)progress;
+        return true;
+    }
     /// Marketplace: the character service's two market calls.  The load reads every listed row with its seller's name; the save writes the bags, the purse and
     /// the rest with one listing in one transaction, answering after the store has it.  Both block; the load is made when the world gets its sink (and again off the
     /// network thread when it failed), the save on the world's market worker, which asks for the same save again until the answer is clear (Ok, already saved, or a
@@ -171,6 +181,22 @@ public:
     /// the listing (nothing written), a refusal (Refused, NotFound) or Unsupported.  Unavailable and Failed settle nothing: the step may or may not be stored.  A purchase and a
     /// removal write the character's bags, so they wait for a same-character inventory write in flight and drop a queued older bag, as the listing's save does.  A sink that cannot
     /// ask answers Unavailable.
+    /// Node citizenship: the bags and the account's citizenship in ONE call of the character service (SaveInventoryAndCitizenship), answering after the store has both or neither.
+    /// Blocks; the caller may be the network thread (a join or a payment of the dues is rare, and the call has the service's save timeout).  It waits for a same-character inventory
+    /// write in flight and drops a queued older bag, as the market's save does.  Ok: both stored.  Anything else: neither was.  A sink that cannot ask answers Unavailable.
+    virtual svc::CitizenshipSaveResult save_inventory_and_citizenship_now(const std::string& character_id, std::vector<svc::InventoryItem> items,
+                                                                          std::vector<svc::WalletEntry> wallet, std::vector<svc::ProcessingJob> jobs,
+                                                                          std::vector<int64_t> known_recipes, std::vector<svc::WarehouseItem> warehouse,
+                                                                          const svc::Citizenship& citizenship) {
+        (void)character_id;
+        (void)items;
+        (void)wallet;
+        (void)jobs;
+        (void)known_recipes;
+        (void)warehouse;
+        (void)citizenship;
+        return svc::CitizenshipSaveResult{svc::CallStatus::Unavailable, "this sink keeps no citizenship"};
+    }
     virtual svc::BuyResult buy_listing_now(const svc::BuyRequest& request) {
         (void)request;
         svc::BuyResult r;
@@ -306,6 +332,8 @@ public:
 
     /// A write of the character is queued, or the worker is writing it now (including the pause before a retry): see PositionSink.  A saver that gave up its queue is never busy.
     bool character_busy(const std::string& character_id) const override;
+    /// A node action's claim of the character's writes (see PositionSink): waits for a running bag or progress write of the character and drops the queued ones.
+    bool claim_character_writes(const std::string& character_id, bool bags, bool progress) override;
     /// Marketplace: the two blocking forwards to the character service (see PositionSink); the save also waits for a same-character inventory write in flight and
     /// drops a queued older bag, as claim_mail_items does.
     svc::MarketListingsResult list_market_listings() override;
@@ -316,6 +344,10 @@ public:
     /// The saver's own pause before a retry (Config::retry_delay): the world's market worker paces its repeated calls the same way.
     std::chrono::milliseconds retry_delay() const override { return config_.retry_delay; }
     /// Marketplace sales (migration 0031): the blocking forwards (see PositionSink); a purchase and a removal also wait for a same-character inventory write in flight.
+    /// Node citizenship: the bags and the account's citizenship in one call (see PositionSink).
+    svc::CitizenshipSaveResult save_inventory_and_citizenship_now(const std::string& character_id, std::vector<svc::InventoryItem> items, std::vector<svc::WalletEntry> wallet,
+                                                                  std::vector<svc::ProcessingJob> jobs, std::vector<int64_t> known_recipes,
+                                                                  std::vector<svc::WarehouseItem> warehouse, const svc::Citizenship& citizenship) override;
     svc::BuyResult buy_listing_now(const svc::BuyRequest& request) override;
     svc::RemoveResult remove_listing_now(const svc::RemoveRequest& request) override;
     svc::ExpireResult expire_listing_now(const std::string& listing_id, const std::string& item_name) override;

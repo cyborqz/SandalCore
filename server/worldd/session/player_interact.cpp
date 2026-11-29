@@ -164,7 +164,8 @@ void PlayerSession::on_interact(Connection& conn, const repl::ClientRpc& rpc, Cl
             const FIntrepidNetworkGUID npc = a->actor.guid;
             // what the window hides or greys out for this player and this shopkeeper: the list the cart is checked with (a conversation's shops send it too)
             bool unreadable = false;
-            repl::UnavailableList unavailable = vendor::window_unavailable(*shops, shop, world_->city_nodes(), at.x, at.y, a->x, a->y, &unreadable);
+            repl::UnavailableList unavailable =
+                vendor::window_unavailable(*shops, shop, world_->city_nodes(), at.x, at.y, a->x, a->y, &unreadable, pb_.setup().citizen_node, reputation_rank_at(citizenship_node_at(a->x, a->y).first));
             size_t hidden_tabs = 0, listings = 0;
             for (const repl::UnavailableTab& t : unavailable) {
                 hidden_tabs += t.inventory.hidden ? 1 : 0;

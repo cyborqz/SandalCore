@@ -295,6 +295,7 @@
 #include "session/weapon_lines.h"
 #include "stats/character_stats.h"
 #include "svc/services.h"
+#include "vendor/shop_window.h"
 #include "warehouse/warehouse.h"
 
 #include <spdlog/common.h>
@@ -636,9 +637,6 @@ public:
     /// Vendor requests (an interaction, a purchase): a burst of eight, then ten a second.
     static constexpr uint32_t                  kVendorBurst = 8;
     static constexpr std::chrono::milliseconds kVendorInterval{100};
-    /// Tax-table requests (the answer is 7 KB): a burst of three, then one a second.
-    static constexpr uint32_t                  kTaxBurst = 3;
-    static constexpr std::chrono::milliseconds kTaxInterval{1000};
     // ---- plan E1, stage 3, part 2: kills, loot ---------------------------------------------------------------------------------------
     /// Loot requests (a window opened, items taken): a burst of eight, then ten a second.
     static constexpr uint32_t                  kLootBurst = 8;
@@ -790,9 +788,6 @@ public:
     size_t   warehouse_moves() const { return wh_moves_; }
     size_t   warehouse_refused() const { return wh_refused_; }
     const warehouse::Storage& warehouse_storage() const { return wh_storage_; }
-    /// The tax-table requests of the vendor windows, and the tables sent in answer.
-    size_t   tax_requests() const { return tax_requests_; }
-    size_t   tax_tables_sent() const { return tax_tables_sent_; }
 
     // ---- the GM travel tools (session/gm_travel.h) -----------------------------------------------------------------------------------
     /// What a GM teleport did.
@@ -879,7 +874,6 @@ public:
     size_t node_map_updates() const { return node_map_updates_; }
     size_t node_requests_dropped() const { return node_requests_dropped_; }
     size_t node_gm_rpcs() const { return node_gm_rpcs_; }
-    size_t citizenship_requests() const { return citizenship_requests_; }
     /// The registry version the GameState's node maps were last brought to.
     uint64_t node_maps_version() const { return node_maps_version_; }
 
@@ -1182,8 +1176,11 @@ private:
     /// abilities, the effect items of the passives of the line in hand, the tree's list in the XPTracker) and the stats.  Nothing is queued: the caller sends the XPTracker block and the
     /// rest.  True when the pawn took an effect item or the stats may have changed, so that the pawn's update is due.
     bool apply_weapon_levels(const std::vector<weaponxp::Change>& changes, Clock::time_point now);
-    /// Hands the progress (level, class, XP, debt) to the sink; `why` is for the log.
+    /// Hands the progress (level, class, XP, debt) to the sink; `why` is for the log.  A progress save waits while an action's save that holds the level and the experience is in
+    /// flight (coupled_hold_progress_save: the save would carry the experience as it was and could land after the action's).
     void hand_over_progress(const char* why);
+    /// Everything hand_over_progress hands over, as the session holds it now.
+    svc::Progress build_progress();
     /// Missing systems, step 0: the tutorial component's call Server_RemoveLocaleFTUEs(FTUEsToRemove): the client says these tutorials are finished.  Each id not on the list yet joins it,
     /// in call order, and the list is saved and sent back, which is what makes the client stop reporting them.  An id of 0 or less is ignored; a call that would take the list over its cap is refused.
     void on_remove_ftues(Connection& conn, const protocol::repl::ClientRpc& rpc, Clock::time_point now);
@@ -1291,15 +1288,14 @@ private:
     void on_vendor_purchase(Connection& conn, const protocol::repl::ClientRpc& rpc, Clock::time_point now);
     /// Vendors, step 2: the client opens the shop a line of its conversation names (ServerOpenVendor): the NPC it talks to, a shop of that conversation.
     void on_open_vendor(Connection& conn, const protocol::repl::ClientRpc& rpc, Clock::time_point now);
-    /// Opens the window of `def` for the shopkeeper `npc` the player talks to: the same answer for a line the server runs and a request of the client.  False when it does not open.
-    bool open_talk_shop(Connection& conn, const world::WorldActor& npc, int64_t def, Clock::time_point now);
+    /// Opens the window of `def` for the shopkeeper `npc` the player talks to: the same answer for a line the server runs and a request of the client (`by_request`: only the client's
+    /// request that follows the line's own opening is not answered again).  False when it does not open.
+    bool open_talk_shop(Connection& conn, const world::WorldActor& npc, int64_t def, Clock::time_point now, bool by_request = false);
     void on_vendor_transaction(Connection& conn, const protocol::repl::ClientRpc& rpc, Clock::time_point now);
-    void on_node_tax_request(Connection& conn, const protocol::repl::ClientRpc& rpc, Clock::time_point now);
     // ---- Nodes 1, stage 2 ----
     void on_node_summary_request(const protocol::repl::ClientRpc& rpc);
     void on_siege_summary_request(const protocol::repl::ClientRpc& rpc);
     void on_siege_cooldowns_request();
-    void on_citizenship_window_request();
     /// ServerSetNodeLevel, ServerAddNodeExperience, ServerGMGetNodeData, ServerGMWhatTimeIsIt, ServerGMFastForwardRealTime: the client's node GM console, answered through the
     /// node service (world/node_control.h) with the GM switch on; every other ServerGM* is logged as not implemented.  Each received is logged, switch or no switch.
     void on_gm_node_rpc(const protocol::repl::ClientRpc& rpc, Clock::time_point now);
@@ -1662,8 +1658,9 @@ private:
     bool                           cooldowns_pending_ = false;
     uint64_t                       node_maps_version_ = 0;               // the registry version the GameState's maps were last brought to
     size_t node_requests_ = 0, node_summaries_sent_ = 0, siege_summaries_sent_ = 0, siege_cooldowns_sent_ = 0, node_map_updates_ = 0, node_requests_dropped_ = 0,
-           node_gm_rpcs_ = 0, citizenship_requests_ = 0, node_logged_ = 0;
-    bool                           node_unreadable_logged_ = false, node_overflow_logged_ = false, citizenship_logged_ = false, node_unknown_logged_ = false;
+           // Node citizenship: contributed by MrJambix in #19.
+           node_gm_rpcs_ = 0, node_logged_ = 0;
+    bool                           node_unreadable_logged_ = false, node_overflow_logged_ = false, node_unknown_logged_ = false;
     std::optional<Ride>            ride_;                        // the mount the player rides, or has been on and has not lost (desummoned)
     double                         dash_ready_at_ = -1.0;        // review A I3: when the mount dash is ready again (the session's ability clock): a new mount's Ride starts with it, so a desummon and a summon do not reset the 30 s
     protocol::emit::FIntrepidNetworkGUID mount_guid_, mount_cylinder_, mount_ability_, mount_mesh_;   // of the ride's mount
@@ -1709,8 +1706,6 @@ private:
     std::vector<WhComponent>       wh_components_;             // the pawn's warehouse components of this connection, with their guids
     RequestBudget                  wh_budget_{kVendorBurst, kVendorInterval};
     size_t wh_opens_ = 0, wh_moves_ = 0, wh_refused_ = 0, wh_logged_ = 0, wh_refused_logged_ = 0, wh_unreadable_logged_ = 0;
-    RequestBudget                  tax_budget_{kTaxBurst, kTaxInterval};
-    size_t tax_requests_ = 0, tax_tables_sent_ = 0, tax_logged_ = 0;
     size_t vendor_opens_ = 0, vendor_purchases_ = 0, vendor_refused_ = 0, interact_ignored_ = 0, vendor_logged_ = 0, interact_logged_ = 0;
     size_t station_opens_ = 0, station_logged_ = 0, station_ignored_logged_ = 0;   // crafting, step 0: windows opened, log lines said
     std::vector<svc::ProcessingJob> jobs_;            // crafting, step 1: the character's processing jobs, in the order they were queued (saved with the inventory)

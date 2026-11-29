@@ -10,6 +10,7 @@
 // ============================================================================
 #pragma once
 
+#include "svc/node_state.h"
 #include "svc/services.h"
 #include <chrono>
 #include <memory>
@@ -23,7 +24,7 @@ namespace aoc { namespace worldd { namespace svc {
 /// service token is wrong: a setup error, reported as Failed.
 CallStatus map_grpc_status(const grpc::Status& s);
 
-class GrpcServices : public GatewayApi, public CharacterApi, public MeshApi {
+class GrpcServices : public GatewayApi, public CharacterApi, public MeshApi, public NodeStateApi {
 public:
     struct Addresses {
         std::string gateway;    // gateway's internal gRPC, e.g. 127.0.0.1:50054
@@ -68,6 +69,10 @@ public:
                                                 const std::vector<WalletEntry>& wallet, const std::vector<ProcessingJob>& jobs,
                                                 const std::vector<int64_t>& known_recipes, const std::vector<WarehouseItem>& warehouse,
                                                 const MarketListing& listing) override;
+    /// Node citizenship: SaveInventoryAndCitizenship, the bags and the account's citizenship in one transaction.
+    CitizenshipSaveResult save_inventory_and_citizenship(const std::string& character_id, const std::vector<InventoryItem>& items, const std::vector<WalletEntry>& wallet,
+                                                         const std::vector<ProcessingJob>& jobs, const std::vector<int64_t>& known_recipes,
+                                                         const std::vector<WarehouseItem>& warehouse, const Citizenship& citizenship) override;
     MarketListingsResult list_market_listings() override;
     BuyResult buy_listing(const BuyRequest& request) override;
     RemoveResult remove_listing(const RemoveRequest& request) override;
@@ -78,6 +83,14 @@ public:
                                const std::vector<InventoryItem>& items, const std::vector<WalletEntry>& wallet, const std::vector<ProcessingJob>& jobs,
                                const std::vector<int64_t>& known_recipes, const std::vector<WarehouseItem>& warehouse) override;
     CommitTradeResult commit_player_trade(const CommitTradeRequest& request) override;
+    /// The node state service (aoc.nodestate.v1, served by the character process; migrations 0035 to 0037): the nodes' state in Postgres.  Each call blocks; a save and a treasury
+    /// change carry the save deadline, the others the ordinary one.
+    NodeLoadResult load_nodes() override;
+    NodeVersionsResult list_node_versions() override;
+    NodeSaveResult save_node(int64_t node, int64_t expected_version, uint32_t parts, const NodeState& state) override;
+    NodeTreasuryResult add_treasury(int64_t node, int64_t delta) override;
+    NodeImportResult import_nodes(const std::vector<NodeState>& nodes) override;
+    NodeCoupledResult save_inventory_and_node(const NodeCoupledRequest& request) override;
     RegisterResult register_server(const std::string& address,
                                    const std::vector<std::string>& regions) override;
     CallStatus heartbeat(uint32_t server_id) override;

@@ -296,6 +296,9 @@ bool PlayerSession::can_commit_trade() const {
     if (world_->login_pending(character_id_)) return false;
     if (world_->market_saving(character_id_)) return false;
     if (world_->trade_saving(character_id_)) return false;
+    // a node action that writes the same bags (a join, the dues, a crate, a delivery, a taxed purchase) is out: its call was made from the bags as they were, so a trade written now would be
+    // taken back by it, or take it back, and an item or a copper would be lost or doubled (the partner's session asks its own can_commit_trade)
+    if (node_bags_in_flight()) return false;
     return true;
 }
 

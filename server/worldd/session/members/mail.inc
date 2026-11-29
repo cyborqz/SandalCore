@@ -37,6 +37,9 @@ public:
 
     /// Mail: the sink the session reads and writes mails through; a test takes it away to reach a claim's no-sink guard.
     void set_mail_sink(PositionSink* sink) { sink_ = sink; }
+    /// A test: a mail in the session's cache (what the store's read would have put there), and the claim of one of its attachments as the mail window's claim makes it.
+    void add_mail_for_test(svc::Mail mail) { mails_.push_back(std::move(mail)); }
+    bool claim_mail_item_for_test(Connection& conn, size_t mail_index, int32_t item_index) { return mail_claim_one(conn, mail_index, item_index); }
 
 private:
     /// What a request that needed the list does when the load lands.

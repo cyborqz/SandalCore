@@ -111,7 +111,8 @@ static const std::vector<std::string>& fields_with_options() {
         "teleport.place",        "give-item.item",         "give-item.rarity",     "place-station.node",       "place-station.plot",      "place-station.station",
         "remove-station.node",   "remove-station.plot",    "finish-jobs.station",  "teach-recipe.recipe",      "forget-recipe.recipe",    "weapon-xp.line",
         "npc-kill.id",           "npc-respawn.id",         "npc-reset.id",         "npc-heal.id",              "npc-despawn.id",          "npc-move.id",
-        "start-quest.quest",     "complete-quest.quest",   "complete-objective.quest", "complete-objective.objective", "give-mount.mount", "node-xp.node"};
+        "start-quest.quest",     "complete-quest.quest",   "complete-objective.quest", "complete-objective.objective", "give-mount.mount", "node-xp.node",
+        "set-mayor.node"};
     return names;
 }
 
@@ -291,6 +292,10 @@ static void test_gm_options_nodes_and_plots() {
     size_t with_place = 0;
     for (const world::CityNodeInfo& n : w.nodes->nodes()) with_place += world::has_travel_place(n) ? 1 : 0;
     CHECK(all_nodes.options.size() == with_place && with_place > 20 && option_with_value(all_nodes, "Verra_RVR_Joeva") != nullptr, "node-xp's nodes: every city node that is on the map");
+    const GmOptions mayor_nodes = options_of(*w.travel, "set-mayor", "node");
+    bool same_nodes = mayor_nodes.options.size() == all_nodes.options.size();
+    for (size_t i = 0; same_nodes && i < all_nodes.options.size(); ++i) same_nodes = mayor_nodes.options[i].value == all_nodes.options[i].value && mayor_nodes.options[i].label == all_nodes.options[i].label;
+    CHECK(mayor_nodes.status == GmStatus::Ok && same_nodes, "set-mayor's nodes: the same list as node-xp's");
     const GmOptions towns = options_of(*w.travel, "place-station", "node");
     CHECK(towns.options.size() == 2 && option_with_value(towns, "Verra_RVR_Joeva") && option_with_value(towns, "Verra_RVR_Halcyon") && !option_with_value(towns, "Verra_RVR_Winstead"),
           "place-station's nodes: only the Village and the Town (a Camp and the Wilderness have no service plots)");

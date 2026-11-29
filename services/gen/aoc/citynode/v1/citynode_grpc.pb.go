@@ -59,7 +59,7 @@ type CityNodeServiceClient interface {
 	// Sets a node's level, 0..MaxNodeLevel (4, Town). It changes nothing else.
 	SetNodeLevel(ctx context.Context, in *SetNodeLevelRequest, opts ...grpc.CallOption) (*SetNodeLevelResponse, error)
 	// Adds XP to a node (a negative amount takes XP away, down to 0). It stores the XP and moves the progress toward the next
-	// level; it does NOT change the level (there is no level-up from XP in Nodes 1).
+	// level; with leveling on (Nodes 2) a node that reaches its next threshold starts its level-up countdown.   // #19 (MrJambix)
 	AddNodeExperience(ctx context.Context, in *AddNodeExperienceRequest, opts ...grpc.CallOption) (*AddNodeExperienceResponse, error)
 	// The node clock = real time x speed + offset. AdvanceClock skips ahead (a GM's skip); SetClockSpeed is the speed knob.
 	AdvanceClock(ctx context.Context, in *AdvanceClockRequest, opts ...grpc.CallOption) (*AdvanceClockResponse, error)
@@ -76,8 +76,6 @@ type cityNodeServiceClient struct {
 func NewCityNodeServiceClient(cc grpc.ClientConnInterface) CityNodeServiceClient {
 	return &cityNodeServiceClient{cc}
 }
-
-// == C | O | A | C_Y_B ==
 
 func (c *cityNodeServiceClient) ListNodes(ctx context.Context, in *ListNodesRequest, opts ...grpc.CallOption) (*ListNodesResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
@@ -203,7 +201,7 @@ type CityNodeServiceServer interface {
 	// Sets a node's level, 0..MaxNodeLevel (4, Town). It changes nothing else.
 	SetNodeLevel(context.Context, *SetNodeLevelRequest) (*SetNodeLevelResponse, error)
 	// Adds XP to a node (a negative amount takes XP away, down to 0). It stores the XP and moves the progress toward the next
-	// level; it does NOT change the level (there is no level-up from XP in Nodes 1).
+	// level; with leveling on (Nodes 2) a node that reaches its next threshold starts its level-up countdown.   // #19 (MrJambix)
 	AddNodeExperience(context.Context, *AddNodeExperienceRequest) (*AddNodeExperienceResponse, error)
 	// The node clock = real time x speed + offset. AdvanceClock skips ahead (a GM's skip); SetClockSpeed is the speed knob.
 	AdvanceClock(context.Context, *AdvanceClockRequest) (*AdvanceClockResponse, error)
@@ -250,8 +248,6 @@ func (UnimplementedCityNodeServiceServer) ApplySeed(context.Context, *ApplySeedR
 }
 func (UnimplementedCityNodeServiceServer) mustEmbedUnimplementedCityNodeServiceServer() {}
 func (UnimplementedCityNodeServiceServer) testEmbeddedByValue()                         {}
-
-// C Y B.C-O-A
 
 // UnsafeCityNodeServiceServer may be embedded to opt out of forward compatibility for this service.
 // Use of this interface is not recommended, as added methods to CityNodeServiceServer will
@@ -354,8 +350,6 @@ func _CityNodeService_SetNodeLevel_Handler(srv interface{}, ctx context.Context,
 	return interceptor(ctx, in, info, handler)
 }
 
-// (C-O-A) (C Y B)
-
 func _CityNodeService_AddNodeExperience_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(AddNodeExperienceRequest)
 	if err := dec(in); err != nil {
@@ -427,8 +421,6 @@ func _CityNodeService_ApplySeed_Handler(srv interface{}, ctx context.Context, de
 	}
 	return interceptor(ctx, in, info, handler)
 }
-
-// C.Y.B + C O A
 
 // CityNodeService_ServiceDesc is the grpc.ServiceDesc for CityNodeService service.
 // It's only intended for direct use with grpc.RegisterService,

@@ -1332,6 +1332,26 @@ Outcome Inventory::add_at(svc::ItemContainer container, int slot, svc::Inventory
     return out;
 }
 
+// Service buildings: contributed by MrJambix in #19.
+Outcome Inventory::remove_cargo(const std::string& guid) {
+    Outcome out;
+    const svc::InventoryItem* crate = find(svc::ItemContainer::Equipment, equip::CargoHold);
+    if (!crate || crate->instance_guid != guid) {
+        out.refusal = "the cargo slot does not hold that crate";
+        return out;
+    }
+    Event remove;
+    remove.type = repl::StorageEventType::Remove;
+    remove.container = svc::ItemContainer::Equipment;
+    remove.slot = equip::CargoHold;
+    remove.item = *crate;
+    slots_.erase({static_cast<uint8_t>(svc::ItemContainer::Equipment), equip::CargoHold});
+    out.events = {std::move(remove)};
+    out.equipment_changed = true;
+    out.ok = true;
+    return out;
+}
+
 Outcome Inventory::grant_cargo(svc::InventoryItem item, const ItemCatalog& catalog) {
     Outcome out;
     const auto refuse = [&](std::string why) {
@@ -1347,6 +1367,35 @@ Outcome Inventory::grant_cargo(svc::InventoryItem item, const ItemCatalog& catal
     item.slot = equip::CargoHold;
     if (const std::string problem = item_problem(item); !problem.empty()) return refuse(problem);
     if (find_guid(item.instance_guid)) return refuse("the inventory holds an item with that instance guid already");
+    slots_[{static_cast<uint8_t>(item.container), item.slot}] = item;
+    Event add;
+    add.type = repl::StorageEventType::Add;
+    add.container = item.container;
+    add.slot = item.slot;
+    add.item = item;
+    add.instigated = true;
+    out.events.push_back(std::move(add));
+    out.equipment_changed = true;
+    out.ok = true;
+    return out;
+}
+
+Outcome Inventory::restore_cargo(svc::InventoryItem item) {
+    Outcome out;
+    if (find(svc::ItemContainer::Equipment, equip::CargoHold)) {
+        out.refusal = "the cargo slot holds a crate already";
+        return out;
+    }
+    item.container = svc::ItemContainer::Equipment;
+    item.slot = equip::CargoHold;
+    if (const std::string problem = item_problem(item); !problem.empty()) {
+        out.refusal = problem;
+        return out;
+    }
+    if (find_guid(item.instance_guid)) {
+        out.refusal = "the inventory holds an item with that instance guid already";
+        return out;
+    }
     slots_[{static_cast<uint8_t>(item.container), item.slot}] = item;
     Event add;
     add.type = repl::StorageEventType::Add;

@@ -17,6 +17,8 @@
 // ============================================================================
 #include "dialogue/talk.h"
 #include "protocol/repl/dialogue_rpc.h"
+#include "world/city_nodes.h"
+#include "world/zoi_surface.h"
 
 namespace dl = aoc::worldd::dialogue;
 
@@ -84,15 +86,16 @@ constexpr int64_t kTownCrierRoot = 6064634349883577684ll;      // the Town Crier
 constexpr int64_t kTownCrierGreeting = 6064634349883577686ll;  // the node it shows: nine lines
 constexpr int64_t kLionhold = 6064630651307950121ll;           // the node record the first line is hidden in
 
-/// What the evaluator asks of a character who stands in `node`, is a citizen or not, and talks to an NPC in `npc_node`.
+/// What the evaluator asks of a character who stands in `node`, is a citizen of `citizen_node` (0: none) and talks to an NPC in `npc_node`.
 struct CrierFacts : dl::Facts {
-    int64_t node = 6064630651307950001ll, npc_node = 6064630651307950001ll;
+    int64_t node = 6064630651307950001ll, npc_node = 6064630651307950001ll, citizen_node = 0;
     bool    citizen = false;
     std::optional<dl::ExprValue> call(const std::string& name, const std::vector<dl::ExprValue>& args) const override {
         if (name == "GetPlayer") return dl::ExprValue::of(1);
         if (name == "GetInteractionTarget") return dl::ExprValue::of(2);
         if (name == "GetCurrentNode") return dl::ExprValue::of(node);
-        if (name == "Node_GetActorCityNode") return dl::ExprValue::of(!args.empty() && args[0].i == 2 ? npc_node : node);
+        // a player's is the account's citizenship node (0 for none), an NPC's the node it stands in
+        if (name == "Node_GetActorCityNode") return dl::ExprValue::of(!args.empty() && args[0].i == 2 ? npc_node : citizen_node);
         if (name == "Node_IsPlayerCitizen") return dl::ExprValue::of(citizen ? 1 : 0);
         if (name.rfind("Node_", 0) == 0) return dl::ExprValue::of(0);   // buildings under construction, elections, expansions: none
         return std::nullopt;
@@ -168,6 +171,155 @@ static void test_dialogue_book() {
     CHECK(n && n->choices.size() == 3 && n->type == "Response", "node 6064634349883578023 has exactly 3 lines (the 3 retail sent), indexes 0 to 2");
 }
 
+// Node stores and buy orders: contributed by MrJambix in #19.
+/// Buy orders: the Buy Order Manager's root goes, while the NPC's node has an order running, first to its quest (zLegacy_CSQ_0154_FTUE_WoodStoneBuildingHomes, while the
+/// character can take it), then, once it is done, to its BuyOrderFulfillment node, whose panel (ESubDialogueType 5) is queued over the conversation and the result says to open
+/// the window; with no order it shows its plain answer.
+static void test_dialogue_buy_orders() {
+    std::printf("the Buy Order Manager's window\n");
+    std::string why;
+    const auto book = dialogue_book(why);
+    if (!book) { std::printf("  [skip] SKIP: %s\n", why.c_str()); return; }
+    constexpr int64_t kRoot = 6064634349883573147ll;      // zLegacy_DD_ServiceNPC_BuyOrderManager
+    constexpr int64_t kQuestNode = 6064634349883573149ll; // its node 99: the quest's start
+    constexpr int64_t kWindow = 6064634772800864256ll;    // its BuyOrderFulfillment node
+    constexpr int64_t kNoOrders = 6064634349883573156ll;  // its node 92
+    struct OrderFacts : CrierFacts {
+        bool orders = false, quest_done = false;
+        std::optional<dl::ExprValue> call(const std::string& name, const std::vector<dl::ExprValue>& args) const override {
+            if (name == "Node_IsBuyOrderActive") return dl::ExprValue::of(orders ? 1 : 0);
+            return CrierFacts::call(name, args);
+        }
+        std::optional<int64_t> quest_count(int64_t, const std::string& query) const override {
+            if (!quest_done) return std::nullopt;   // no quest log: the quest's own rules decide whether it can be taken
+            return query == "Completed" ? 1 : 0;
+        }
+    };
+    OrderFacts facts;
+    facts.orders = true;
+    {
+        dl::Evaluator ev(*book, facts, [](const std::string&) {});
+        dl::Talk t;
+        const dl::Result r = t.begin(*book, ev, 1, kRoot);
+        CHECK(r.outcome == dl::Outcome::Changed && !r.open_buy_orders && t.state().shown_node == kQuestNode,
+              "with an order running and the manager's quest still to take, the greeting is the quest's (the data's first line)");
+    }
+    facts.quest_done = true;
+    {
+        dl::Evaluator ev(*book, facts, [](const std::string&) {});
+        dl::Talk t;
+        const dl::Result r = t.begin(*book, ev, 1, kRoot);
+        CHECK(r.outcome == dl::Outcome::Changed && r.open_buy_orders && t.sub() && t.sub()->type == 5 && t.sub()->node == kWindow && t.state().shown_node == kWindow,
+              "with an order running, the greeting is the BuyOrderFulfillment node: its panel (type 5) is queued and the window is to open");
+        const dl::Result closed = t.close(&*book);
+        CHECK(closed.outcome == dl::Outcome::Changed && closed.offer_answered && !t.open(), "the panel's close ends the talk");
+    }
+    facts.orders = false;
+    {
+        dl::Evaluator ev(*book, facts, [](const std::string&) {});
+        dl::Talk t;
+        const dl::Result r = t.begin(*book, ev, 1, kRoot);
+        CHECK(r.outcome == dl::Outcome::Changed && !r.open_buy_orders && !t.sub() && t.state().shown_node == kNoOrders, "with none, the manager gives its plain answer and no window opens");
+    }
+}
+
+/// Node citizenship: the Node Administrator's (the Sheriff's) lines run the action responses AddNodeCitizenship, with the town hall's shop of the tax
+/// receipts, and RemoveNodeCitizenship; the shop is one the conversation may open (the join dialog's purchase button).
+static void test_dialogue_citizenship() {
+    std::printf("the Node Administrator's citizenship lines\n");
+    std::string why;
+    const auto book = dialogue_book(why);
+    if (!book) { std::printf("  [skip] SKIP: %s\n", why.c_str()); return; }
+    constexpr int64_t kRoot = 6064634349883573180ll;     // zLegacy_DD_ServiceNPC_NodeAdministrator
+    constexpr int64_t kJoin = 6064634349883573206ll;     // its node 132: "become a citizen"
+    constexpr int64_t kRenounce = 6064634349883573217ll; // its node 41: "renounce"
+    constexpr int64_t kShop = 6064632048405643268ll;     // ServiceBuilding_TownHallAdmin_Vendor (the TaxVoucher)
+    CrierFacts facts;
+    dl::Evaluator ev(*book, facts, [](const std::string&) {});
+    {
+        dl::Talk t;
+        const dl::Result open = t.begin(*book, ev, 1, kRoot, kJoin);
+        CHECK(open.outcome == dl::Outcome::Changed && t.state().shown_node == kJoin, "the conversation shows the join node");
+        const dl::Result r = t.choose(*book, ev, choice_of(kJoin, 0));
+        CHECK(r.outcome == dl::Outcome::Changed && r.citizenship == 1 && r.citizenship_vendor == kShop, "its first line runs AddNodeCitizenship, naming the town hall's shop of the tax receipts");
+    }
+    {
+        dl::Talk t;
+        t.begin(*book, ev, 1, kRoot, kRenounce);
+        const dl::Result r = t.choose(*book, ev, choice_of(kRenounce, 0));
+        CHECK(r.outcome == dl::Outcome::Changed && r.citizenship == 2, "the renounce node's first line runs RemoveNodeCitizenship");
+    }
+    CHECK(book->vendor_defs(kRoot).count(kShop) == 1, "the conversation may open the shop of the tax receipts (the dialog's purchase button)");
+    // stage 2: the Sheriff's line 4 of node 14 runs AddNodeMayorCandidate, in the registration ("prevote") for a citizen who does not stand yet
+    const auto* stand = book->node(6064634349883573185ll);
+    bool candidate_line = false;
+    if (stand && stand->choices.size() > 4) {
+        for (const auto& a : stand->choices[4].actions) candidate_line = candidate_line || (a.action == "ActionResponse" && a.response == "AddNodeMayorCandidate");
+    }
+    CHECK(candidate_line, "the Sheriff's \"stand for mayor\" line runs AddNodeMayorCandidate");
+}
+
+/// The Sheriff's conversation with the session's own facts: the player and the Sheriff stand in a node of the test's, the account is a citizen of `citizen_node` (0: none).
+struct SheriffHarness : Harness {
+    uint64_t sheriff = 0;
+    std::unique_ptr<world::CityNodes> nodes;
+    static constexpr int64_t kNode = 7770001;
+
+    SheriffHarness(dl::Book book, int64_t citizen_node) : Harness() {
+        const uint64_t zoi = world::zoi_at(kCx, kCy);
+        world::CityNodeInfo n;
+        n.guid = kNode;
+        n.name = "Verra_Test_Node";
+        n.display_name = "Testhold";
+        n.x = kCx;
+        n.y = kCy;
+        n.zoi_guid = static_cast<int64_t>(zoi);
+        world::CityZoneInfo z;
+        z.guid = static_cast<int64_t>(zoi);
+        z.name = "ZOI_Test";
+        z.node_guid = kNode;
+        nodes = std::make_unique<world::CityNodes>(std::vector<world::CityNodeInfo>{n}, std::vector<world::CityZoneInfo>{z});
+        nodes->apply_change(world::LiveNode{kNode, 4, 0, 0});
+        fx.world->set_city_nodes(nodes.get());
+        fx.world->set_dialogue(std::move(book));
+        fx.world->set_account_citizenship(record.account_id, svc::Citizenship{citizen_node, kCyb, 1, 2, 0});
+        const spawns::OpenTemplate* t = fx.captured->template_for(spawns::kGmVendorArchetype);
+        if (!t) {
+            std::printf("  [FAIL] no NPC template\n");
+            std::exit(2);
+        }
+        sheriff = fx.add(*t, kCx + 100, kCy, false, 0, "Sheriff Soandso", 6064634349883573180ll);
+        start();
+    }
+};
+
+/// The Sheriff's join line 7 and renounce line 13 ask the account's citizenship node, not the node the player stands in.
+static void test_dialogue_sheriff_lines() {
+    std::printf("the Sheriff's join and renounce lines by the account's citizenship\n");
+    std::string why;
+    const auto book = dialogue_book(why);
+    if (!book) { std::printf("  [skip] SKIP: %s\n", why.c_str()); return; }
+    constexpr int64_t kLines = 6064634349883573185ll;   // the Sheriff's 15 lines
+    constexpr int64_t kOther = 7770002;
+    const auto visible = [&](int64_t citizen_node) {
+        SheriffHarness h(*book, citizen_node);
+        CHECK(h.nodes->node_at(kCx, kCy).node_rank == 0 && h.nodes->node_at(kCx + 100, kCy).node_rank == 0, "the player and the Sheriff stand in the test's node");
+        h.play();
+        h.run(milliseconds(1500));
+        const world::WorldActor* npc = h.fx.world->registry().find(h.sheriff);
+        h.client_request(interact(npc->npc.interact_component), h.pawn_ch);
+        CHECK(h.s->talk().open() && h.s->talk().state().shown_node == kLines, "the click shows the Sheriff's lines");
+        return line_indexes(h.s->talk());
+    };
+    const auto has = [](const std::vector<int32_t>& v, int32_t i) { return std::find(v.begin(), v.end(), i) != v.end(); };
+    const auto nobody = visible(0);
+    CHECK(has(nobody, 7) && !has(nobody, 13), "a non-citizen sees the join line 7 and not the renounce line 13");
+    const auto citizen = visible(SheriffHarness::kNode);
+    CHECK(has(citizen, 13) && !has(citizen, 7), "a citizen of the node sees the renounce line 13 and not the join line 7");
+    const auto elsewhere = visible(kOther);
+    CHECK(has(elsewhere, 7) && !has(elsewhere, 13), "a citizen of another node sees the join line 7 and not the renounce line 13");
+}
+
 static void test_dialogue_town_crier() {
     std::printf("the Town Crier's lines for a character with no quests\n");
     std::string why;
@@ -195,6 +347,7 @@ static void test_dialogue_town_crier() {
     CHECK(visible(in_lionhold) == std::vector<int32_t>({5, 6, 7, 8}), "in Lionhold the first line is hidden");
     CrierFacts citizen;
     citizen.citizen = true;
+    citizen.citizen_node = citizen.node;
     CHECK(visible(citizen) == std::vector<int32_t>({5, 6, 7, 8}), "a citizen does not get the first line, and the election line needs an election");
     // "Exit." ends the conversation; "Show me the bulletin." does nothing yet; "Can you tell me about this settlement?" leads on
     CrierFacts f;

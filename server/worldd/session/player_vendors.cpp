@@ -29,6 +29,7 @@
 #include "items/glint_payment.h"
 #include "vendor/node_tax.h"
 #include "vendor/sell_rules.h"
+#include "vendor/shop_window.h"
 #include "quest/quest_wire.h"
 #include "quest/registry_points.h"
 #include "world/zoi_surface.h"
@@ -62,12 +63,16 @@ using protocol::emit::FIntrepidNetworkGUID;
 
 namespace {
 
-/// What a shop's predicates are asked: the node the player stands in and the node the shopkeeper stands in.
-vendor::ShopFacts shop_facts_for(const world::CityNodes* nodes, const GoodPosition& player, const world::WorldActor* npc) {
+// Node citizenship: contributed by MrJambix in #19.
+/// What a shop's predicates are asked: the node the player stands in, the node the player is a citizen of and the node the shopkeeper stands in.
+vendor::ShopFacts shop_facts_for(const world::CityNodes* nodes, const GoodPosition& player, const world::WorldActor* npc, int64_t citizen_node, int reputation_rank) {
     vendor::ShopFacts facts;
     facts.nodes = nodes;
     facts.player_x = player.x;
     facts.player_y = player.y;
+    // Node citizenship: contributed by MrJambix in #19.
+    facts.citizen_node = citizen_node;
+    facts.reputation_rank = reputation_rank;
     if (npc) {
         facts.has_npc = true;
         facts.npc_x = npc->x;
@@ -78,7 +83,7 @@ vendor::ShopFacts shop_facts_for(const world::CityNodes* nodes, const GoodPositi
 
 }  // namespace
 
-bool PlayerSession::open_talk_shop(Connection& conn, const world::WorldActor& npc, int64_t def, Clock::time_point /*now*/) {
+bool PlayerSession::open_talk_shop(Connection& conn, const world::WorldActor& npc, int64_t def, Clock::time_point now, bool by_request) {
     const vendor::TownShops* shops = world_ ? world_->town_shops() : nullptr;
     const dialogue::Book* book = world_ ? world_->dialogue() : nullptr;
     const auto refuse = [&](const std::string& why) {
@@ -94,19 +99,23 @@ bool PlayerSession::open_talk_shop(Connection& conn, const world::WorldActor& np
     if (dx * dx + dy * dy + dz * dz >= vendor::kShopRangeCm * vendor::kShopRangeCm) {
         return refuse("the shopkeeper is " + std::to_string(static_cast<int>(std::sqrt(dx * dx + dy * dy + dz * dz) / 100.0)) + " m away (a shop opens within 12 m)");
     }
-    // the window answers once: the line the server ran and the request the client may send for the same shop are one opening
-    if (vendor_actor_ == npc.id && vendor_def_ == def && vendor_by_talk_) {
-        spdlog::log(level_for(vendor_logged_), "[session] {}: the shop {} of {} is open already: not answered again", name(), def, npc.npc.name);
+    // A line the player runs opens the shop every time: the client tells the server nothing when its window closes, so an open window cannot be told from a closed one.  Only the
+    // client's own request for the shop a line has just opened is the same opening (vendor/shop_window.h).
+    if (by_request && vendor_line_opening_.take_follow_up(npc.id, def, now)) {
+        spdlog::log(level_for(vendor_logged_), "[session] {}: the client's request for the shop {} of {} follows the line that opened it: not answered again", name(), def, npc.npc.name);
         return true;
     }
     if (!room_for(2)) return false;
+    if (by_request) vendor_line_opening_.clear();
+    else vendor_line_opening_.line_opened(npc.id, def, now);
     vendor_actor_ = npc.id;
     vendor_def_ = def;
     vendor_by_talk_ = true;
     ++vendor_opens_;
     // what the window hides or greys out for this player and this shopkeeper
     bool unreadable = false;
-    repl::UnavailableList unavailable = vendor::window_unavailable(*shops, def, world_->city_nodes(), at.x, at.y, npc.x, npc.y, &unreadable);
+    repl::UnavailableList unavailable =
+        vendor::window_unavailable(*shops, def, world_->city_nodes(), at.x, at.y, npc.x, npc.y, &unreadable, pb_.setup().citizen_node, reputation_rank_at(citizenship_node_at(npc.x, npc.y).first));
     size_t hidden_tabs = 0, listings = 0;
     for (const repl::UnavailableTab& t : unavailable) {
         hidden_tabs += t.inventory.hidden ? 1 : 0;
@@ -135,10 +144,18 @@ void PlayerSession::on_open_vendor(Connection& conn, const repl::ClientRpc& rpc,
     };
     if (dead_) return refuse("the character is dead");
     // the NPC the client may name is the one it talks to; the shopkeeper's own guid in the request is not what decides
-    if (!talk_.open()) return refuse("no conversation is open");
+    // Node citizenship: contributed by MrJambix in #19.
+    if (!talk_.open()) {
+        // node citizenship: the join dialog's purchase button names the shop of the tax receipts of the Node Administrator who offered it, after the conversation went on
+        if (const world::WorldActor* offered = citizenship_offer_npc(request->vendor, now)) {
+            open_talk_shop(conn, *offered, request->vendor, now, /*by_request=*/true);
+            return;
+        }
+        return refuse("no conversation is open");
+    }
     const world::WorldActor* npc = registry_ ? registry_->find(talk_.state().source) : nullptr;
     if (!npc) return refuse("the NPC the player talks to is gone");
-    open_talk_shop(conn, *npc, request->vendor, now);
+    open_talk_shop(conn, *npc, request->vendor, now, /*by_request=*/true);
 }
 
 // The vendor window waits for this answer (vendor/node_tax.h): the exe's UVendorMenu::InitializeVendor sent the request, and only the table's
@@ -170,9 +187,28 @@ void PlayerSession::on_node_tax_request(Connection& conn, const repl::ClientRpc&
             return;
         }
         ++tax_tables_sent_;
-        spdlog::log(level_for(tax_logged_), "[session] {}: the window of {} asks for the taxes of node {}: sending the default table ({} tags)", name(), a->npc.name, asked,
-                    vendor::default_table(asked).entries.size());
-        queue("ClientSetNodeTaxTable", [asked](bootstrap::PlayerBootstrap& pb) { return pb.node_tax_table(vendor::default_table(asked)); }, conn, /*must_build=*/true);
+        // Node citizenship: contributed by MrJambix in #19.
+        // The client prices the window's cart from this table alone, so the table holds what the purchase is charged: the rates of the node the shopkeeper stands in (buy_from_town_shop's
+        // shop node), each scaled by the buyer's reputation modifier there as reputation_taxed scales the charge (the owning node's percent is no part of the price and stays).  The node the
+        // client names is the one its shopkeeper's plot component holds, which for a shopkeeper whose open carries no such component is the town its Blueprint was recorded in (the artisan
+        // outposts' vendors, the Black Market's, the Sheriff): the table is filed under the node the client asked, and its rates are the shop's own node's.
+        const int64_t priced = citizenship_node_at(a->x, a->y).first;
+        const int64_t rates_of = priced != 0 ? priced : asked;
+        const world::Elections* el = world_ ? world_->elections() : nullptr;
+        const auto* mayor = el ? el->taxes(rates_of) : nullptr;
+        auto table = std::make_shared<protocol::repl::NodeTaxDetails>(vendor::node_table(asked, mayor));
+        const bool by_rank = reputation_taxed(vendor::TaxRate{1.0f, 0, true}, rates_of).percent != 1.0f;
+        if (by_rank) {
+            for (protocol::repl::NodeTaxEntry& e : table->entries) {
+                const vendor::TaxRate scaled = reputation_taxed(vendor::TaxRate{e.tax_percent, e.flat_tax, true}, rates_of);
+                e.tax_percent = scaled.percent;
+                e.flat_tax = scaled.flat;
+            }
+        }
+        spdlog::log(level_for(tax_logged_), "[session] {}: the window of {} asks for the taxes of node {}: sending its table ({} tags{}{}{})", name(), a->npc.name, asked,
+                    table->entries.size(), rates_of != asked ? ", the rates of node " + std::to_string(rates_of) : std::string(), mayor ? ", with the mayor's rates" : "",
+                    by_rank ? ", for the buyer's reputation" : "");
+        queue("ClientSetNodeTaxTable", [table](bootstrap::PlayerBootstrap& pb) { return pb.node_tax_table(*table); }, conn, /*must_build=*/true);
         return;
     }
     ++tax_tables_sent_;
@@ -192,9 +228,10 @@ void PlayerSession::on_vendor_purchase(Connection& conn, const repl::ClientRpc& 
     }
     if (!within_budget(vendor_budget_, "ServerHandleVendorPurchase", now) || !room_for(6)) return;
     const char* what = "ServerHandleVendorPurchase";
-    const auto refuse = [&](const std::string& why) {
+    // every refusal tells the player why, with the message the vendor window shows for that reason (vendor/shop_window.h)
+    const auto refuse = [&](const std::string& why, vendor::PurchaseRefusal reason = vendor::PurchaseRefusal::Unknown) {
         ++vendor_refused_;
-        refuse_item_request(conn, what, why, now);
+        refuse_vendor_purchase(conn, what, why, reason, now);
     };
     const content::ContentDb* db = world_ ? world_->content() : nullptr;
     const vendor::GmVendors* gm = world_ ? world_->gm_vendors() : nullptr;
@@ -210,7 +247,10 @@ void PlayerSession::on_vendor_purchase(Connection& conn, const repl::ClientRpc& 
     if (!def) return refuse("the open window's vendor def is unknown");
     const size_t free = static_cast<size_t>(items::kBackpackSlots) - inventory_.count(svc::ItemContainer::Backpack);
     const vendor::PurchasePlan plan = gm->plan_purchase(*db, *def, *cart, free);
-    if (!plan.ok) return refuse(plan.refusal);
+    if (!plan.ok) {
+        const bool no_room = plan.refusal.find("free slot") != std::string::npos || plan.refusal.find("material bags hold") != std::string::npos;
+        return refuse(plan.refusal, no_room ? vendor::PurchaseRefusal::NotEnoughStorage : vendor::PurchaseRefusal::Unknown);
+    }
     std::vector<svc::InventoryItem> fresh;
     const int64_t created = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count() * 1000;
     for (const use::Granted& g : plan.stacks) {
@@ -229,7 +269,7 @@ void PlayerSession::on_vendor_purchase(Connection& conn, const repl::ClientRpc& 
         fresh.push_back(std::move(it));
     }
     const items::Outcome outcome = inventory_.grant(std::move(fresh), item_catalog());
-    if (!outcome.ok) return refuse(outcome.refusal);
+    if (!outcome.ok) return refuse(outcome.refusal, vendor::PurchaseRefusal::NotEnoughStorage);
     inventory_dirty_ = true;
     inventory_changed_ = true;
     ++items_applied_;
@@ -256,24 +296,31 @@ int64_t PlayerSession::town_shop_of(const world::WorldActor& npc) const {
 
 void PlayerSession::buy_from_town_shop(Connection& conn, const repl::VendorPurchaseCart& cart, Clock::time_point now) {
     const char* what = "ServerHandleVendorPurchase";
-    const auto refuse = [&](const std::string& why) {
+    const auto refuse = [&](const std::string& why, vendor::PurchaseRefusal reason = vendor::PurchaseRefusal::Unknown) {
         ++vendor_refused_;
-        refuse_item_request(conn, what, why, now);
+        refuse_vendor_purchase(conn, what, why, reason, now);
     };
     const vendor::TownShops* shops = world_ ? world_->town_shops() : nullptr;
     const content::ContentDb* db = world_ ? world_->content() : nullptr;
     if (!shops || !db) return refuse("worldd has no town shops");
-    // the shop's predicates: the node the player stands in, and the node the shopkeeper stands in
+    // the shop's predicates: the node the player stands in, the node the shopkeeper stands in and the account's citizenship node
     const GoodPosition at = checker_.good();
     const world::WorldActor* keeper = registry_ ? registry_->find(vendor_actor_) : nullptr;
-    const vendor::ShopFacts facts = shop_facts_for(world_->city_nodes(), at, keeper);
+    // Node citizenship: contributed by MrJambix in #19.
+    const int64_t keeper_node = keeper ? citizenship_node_at(keeper->x, keeper->y).first : 0;
+    const vendor::ShopFacts facts = shop_facts_for(world_->city_nodes(), at, keeper, pb_.setup().citizen_node, reputation_rank_at(keeper_node));
     bool unreadable = false;
     const vendor::TownShops::Holds holds = [&](const content::VendorPredicateRow& p) {
         const auto v = dialogue::evaluate_expression(p.expression, facts);
         if (!v) unreadable = true;
         return v && v->i != 0;
     };
-    const vendor::TownShops::Quote quote = shops->quote(vendor_def_, cart, shops->default_rate(vendor_def_), holds);
+    // Node citizenship: contributed by MrJambix in #19.
+    // the shopkeeper's node: its mayor's rates, and its treasury takes the tax
+    const int64_t shop_node = keeper_node;
+    world::Elections* governed = world_->elections();
+    const vendor::TownShops::Quote quote =
+        shops->quote(vendor_def_, cart, reputation_taxed(shops->rate(vendor_def_, governed ? governed->taxes(shop_node) : nullptr), shop_node), holds);
     if (!quote.ok) {
         if (unreadable) spdlog::warn("[session] {}: a shop predicate does not evaluate: the listing is not sold", name());
         return refuse(quote.refusal);
@@ -282,13 +329,14 @@ void PlayerSession::buy_from_town_shop(Connection& conn, const repl::VendorPurch
     // from the purse
     const bool in_glint = quote.currency == items::kGlintTier;
     if (!in_glint && !wallet_.can_pay(quote.total)) {
-        return refuse("the purse holds " + std::to_string(wallet_.copper()) + " copper and the cart costs " + std::to_string(quote.total) + " (not enough money)");
+        return refuse("the purse holds " + std::to_string(wallet_.copper()) + " copper and the cart costs " + std::to_string(quote.total) + " (not enough money)",
+                      vendor::PurchaseRefusal::InsufficientFunds);
     }
     items::GlintPayment glint_plan;
     if (in_glint) {
         const items::CurrencyTier glint = items::glint_tier(world_->currencies());
         glint_plan = items::plan_glint_payment(glint, items::glint_held(glint, inventory_), quote.total);
-        if (!glint_plan.ok) return refuse(glint_plan.refusal);
+        if (!glint_plan.ok) return refuse(glint_plan.refusal, glint_plan.held < quote.total ? vendor::PurchaseRefusal::InsufficientFunds : vendor::PurchaseRefusal::Unknown);
         if (glint_plan.take.empty()) return refuse("the cart costs " + std::to_string(quote.total) + " Glint: there is nothing to take");
     }
     // the goods, as stacks, routed by the bag rule; a cart that does not fit whole is refused whole
@@ -318,6 +366,9 @@ void PlayerSession::buy_from_town_shop(Connection& conn, const repl::VendorPurch
         give_fresh_guids(inventory_, fresh);   // (every stack of the batch, the goods included, a guid that none of the others and no stack of the bags has)
     }
     // paying in Glint: the stacks give first, and the change and the goods must fit behind that; any failure puts the bags back as they were
+    const auto plan = std::make_shared<CoupledPlan>();   // (a purchase that pays a node tax is stored with it: step 4 of the nodes in Postgres)
+    plan->kind = "shop";
+    plan_snapshot(*plan);
     const items::Inventory kept = inventory_;
     items::Outcome paid;
     if (in_glint) {
@@ -330,15 +381,25 @@ void PlayerSession::buy_from_town_shop(Connection& conn, const repl::VendorPurch
     const items::Outcome outcome = inventory_.grant(std::move(fresh), item_catalog());
     if (!outcome.ok || (in_glint && paid.events.size() + outcome.events.size() > bootstrap::kMaxEventsPerChain)) {
         inventory_ = kept;
-        if (!outcome.ok) return refuse(outcome.refusal + (in_glint && !glint_plan.change.empty() ? " (the Glint change has to fit with the goods)" : ""));
+        if (!outcome.ok) return refuse(outcome.refusal + (in_glint && !glint_plan.change.empty() ? " (the Glint change has to fit with the goods)" : ""), vendor::PurchaseRefusal::NotEnoughStorage);
         return refuse("the payment, the Glint change and the goods are more events than one answer holds");
     }
     const int64_t before = wallet_.copper();
     if (!in_glint) wallet_.pay(quote.total);   // checked above: it cannot be short
+    // Node citizenship: contributed by MrJambix in #19.
+    int64_t tax = 0;
+    if (!in_glint && governed && shop_node != 0) {
+        // the tax of a purchase in money goes to the node's treasury: what the cart costs less what it costs untaxed.  A purchase in Glint adds none: nothing in the shops' data or the
+        // client ties a tax to a currency, and nothing shows retail crediting a treasury from one, so the Glint tax only leaves the buyer's bags
+        const vendor::TownShops::Quote untaxed = shops->quote(vendor_def_, cart, vendor::TaxRate{}, holds);
+        if (untaxed.ok && quote.total > untaxed.total) tax = quote.total - untaxed.total;
+    }
     inventory_dirty_ = true;
     inventory_changed_ = true;
-    ++items_applied_;
-    ++vendor_purchases_;
+    // what the client is told, once the purchase is the character's: at once, or when the character service has stored the bags and the node's tax in ONE call
+    const auto answer = [=, this](Connection& cc) {
+        ++items_applied_;
+        ++vendor_purchases_;
     if (in_glint) {
         // the answer to a purchase paid in items, as the original game sends it: the Remove of the Glint stack(s) (no toast) in a send of their own, then kAddsAfterRemoves later the callout in the Glint tier
         // (no Currencies change) with the Add of the change and of the goods
@@ -346,13 +407,14 @@ void PlayerSession::buy_from_town_shop(Connection& conn, const repl::VendorPurch
         std::vector<bootstrap::ItemEvent> bought = item_events_for(outcome);
         add_item_toasts(bought, /*removals=*/false);
         const int64_t glint_delta = -quote.total;
-        queue_later("ClientReceiveStorageEvent", [paid_events](bootstrap::PlayerBootstrap& pb) { return pb.item_events(paid_events); }, conn, now, /*must_build=*/true);
-        queue_later("purchase answer", [bought, glint_delta](bootstrap::PlayerBootstrap& pb) { return pb.purchase_answer(items::kGlintTier, glint_delta, bought); }, conn, now + kAddsAfterRemoves,
+        // (a Glint price makes no node call and adds nothing to the treasury: this answer is given at once, so the sends are timed from the request)
+        queue_later("ClientReceiveStorageEvent", [paid_events](bootstrap::PlayerBootstrap& pb) { return pb.item_events(paid_events); }, cc, now, /*must_build=*/true);
+        queue_later("purchase answer", [bought, glint_delta](bootstrap::PlayerBootstrap& pb) { return pb.purchase_answer(items::kGlintTier, glint_delta, bought); }, cc, now + kAddsAfterRemoves,
                     /*must_build=*/true);
         spdlog::log(level_for(vendor_logged_), "[session] {}: bought {} line(s) at the shop for {} Dull Glint (taken {}, given back {}): {} + {} storage event(s)", name(), quote.lines.size(), quote.total,
                     glint_plan.taken, glint_plan.returned, paid.events.size(), outcome.events.size());
         spdlog::info("[session] {}: Glint payment of {} at the shop: {}", name(), quote.total, glint_payment_line(db, glint_plan, paid_events, bought));
-        quest_made(conn, "Purchase", bought_stacks, now);
+        quest_made(cc, "Purchase", bought_stacks, std::max(now, last_now_));
         return;
     }
     // the answer: the callout first, then the Add events (in one chain), then the new balance in the pawn's Currencies; each Add carries the "Acquired" toast of the item feed
@@ -363,16 +425,51 @@ void PlayerSession::buy_from_town_shop(Connection& conn, const repl::VendorPurch
         const std::vector<bootstrap::ItemEvent> part(events.begin() + static_cast<std::ptrdiff_t>(at_event),
                                                      events.begin() + static_cast<std::ptrdiff_t>(std::min(events.size(), at_event + bootstrap::kMaxEventsPerChain)));
         if (at_event == 0) {
-            queue("purchase answer", [part, delta](bootstrap::PlayerBootstrap& pb) { return pb.purchase_answer(items::kMoneyTier, delta, part); }, conn, /*must_build=*/true);
+            queue("purchase answer", [part, delta](bootstrap::PlayerBootstrap& pb) { return pb.purchase_answer(items::kMoneyTier, delta, part); }, cc, /*must_build=*/true);
         } else {
-            queue("ClientReceiveStorageEvent", [part](bootstrap::PlayerBootstrap& pb) { return pb.item_events(part); }, conn, /*must_build=*/true);
+            queue("ClientReceiveStorageEvent", [part](bootstrap::PlayerBootstrap& pb) { return pb.item_events(part); }, cc, /*must_build=*/true);
         }
     }
     pb_.set_currency(items::kCopperCurrency, wallet_.copper());
-    queue("Currencies", [](bootstrap::PlayerBootstrap& pb) { return pb.currencies_update(); }, conn, /*must_build=*/true);
+    queue("Currencies", [](bootstrap::PlayerBootstrap& pb) { return pb.currencies_update(); }, cc, /*must_build=*/true);
     spdlog::log(level_for(vendor_logged_), "[session] {}: bought {} line(s) at the shop for {} copper ({} -> {}): {} storage event(s)", name(), quote.lines.size(), quote.total, before,
                 wallet_.copper(), outcome.events.size());
-    quest_made(conn, "Purchase", bought_stacks, now);
+    quest_made(cc, "Purchase", bought_stacks, std::max(now, last_now_));
+    };
+    if (tax > 0 && world_->has_node_writer()) {
+        plan->treasury_node = shop_node;
+        plan->treasury_delta = tax;
+        node_job(conn, now, 0, nullptr, answer, [this](Connection& cc) {
+            ++vendor_refused_;
+            show_purchase_refusal(cc, vendor::PurchaseRefusal::Unknown, last_now_);
+            resync_storage(cc, last_now_);   // (the goods are out of the bags and the money is back)
+        }, plan);
+        return;
+    }
+    if (tax > 0) {
+        governed->add_treasury(shop_node, tax);
+        world_->save_elections();
+    }
+    answer(conn);
+}
+
+void PlayerSession::refuse_vendor_purchase(Connection& conn, const char* what, const std::string& why, vendor::PurchaseRefusal reason, Clock::time_point now) {
+    show_purchase_refusal(conn, reason, now);   // (first: the bags' answer may use what room is left)
+    refuse_item_request(conn, what, why, now);   // counts, logs, and tells the client its bags again
+}
+
+void PlayerSession::show_purchase_refusal(Connection& conn, vendor::PurchaseRefusal reason, Clock::time_point now) {
+    constexpr std::chrono::seconds kCalloutLife{3};
+    if (!room_for(2)) return;
+    const char* text = vendor::purchase_refusal_text(reason);
+    const uint64_t key_of_callout = (static_cast<uint64_t>(pb_.setup().player_id) << 32) | (0x40000000u + gather_callout_seq_++);
+    const int64_t ticks = items::ticks_of_ms(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count());
+    queue("a callout", [text, ticks, key_of_callout](bootstrap::PlayerBootstrap& pb) {
+        return pb.callout_add(text, vendor::kPurchaseRefusalCalloutType, vendor::kPurchaseRefusalPointSize, ticks, key_of_callout);
+    }, conn);
+    gather_callouts_.push_back({now + kCalloutLife, key_of_callout});
+    ++vendor_refusals_shown_;
+    vendor_refusal_last_ = text;
 }
 
 // ============================================================================================================================
@@ -492,7 +589,12 @@ void PlayerSession::repair_at_town_shop(Connection& conn, const repl::VendorTran
     const content::ContentDb* db = world_ ? world_->content() : nullptr;
     if (!shops || !db) return refuse("worldd has no town shops");
     if (cart.instances.empty() || cart.instances.size() > vendor::kMaxShopCartLines) return refuse("a repair of " + std::to_string(cart.instances.size()) + " items");
-    const vendor::TaxRate tax = shops->default_rate(vendor_def_);
+    // Node citizenship: contributed by MrJambix in #19.
+    const world::WorldActor* keeper = registry_ ? registry_->find(vendor_actor_) : nullptr;
+    const int64_t shop_node = keeper ? citizenship_node_at(keeper->x, keeper->y).first : 0;   // its mayor's rates; its treasury takes the tax
+    world::Elections* governed = world_->elections();
+    const vendor::TaxRate tax = reputation_taxed(shops->rate(vendor_def_, governed ? governed->taxes(shop_node) : nullptr), shop_node);
+    int64_t untaxed_total = 0;
     struct Mended {
         svc::InventoryItem item;
         float              full = 0;
@@ -516,11 +618,18 @@ void PlayerSession::repair_at_town_shop(Connection& conn, const repl::VendorTran
                                                                *facts, items::kMoneyTier, tax, progress_.level);
         if (!quote.ok) return refuse("item " + std::to_string(held->item_record_id) + " is not repaired: " + quote.refusal);
         total += quote.total;
+        // Node citizenship: contributed by MrJambix in #19.
+        const vendor::RepairQuote untaxed = vendor::quote_repair(shops->data(), vendor_def_, held->item_record_id, held->quality, static_cast<double>(held->durability),
+                                                                 static_cast<double>(full), *facts, items::kMoneyTier, vendor::TaxRate{}, progress_.level);
+        untaxed_total += untaxed.ok ? untaxed.total : quote.total;
         mended.push_back({*held, full});
     }
     if (!wallet_.can_pay(total)) {
         return refuse("the purse holds " + std::to_string(wallet_.copper()) + " copper and the repair costs " + std::to_string(total) + " (not enough money)");
     }
+    const auto plan = std::make_shared<CoupledPlan>();   // (a repair that pays a node tax is stored with it: step 4 of the nodes in Postgres)
+    plan->kind = "repair";
+    plan_snapshot(*plan);
     // the wear is mended to full; the client is told with one durability update per storage and the money callout
     struct Update {
         bootstrap::ItemStorage storage;
@@ -534,22 +643,45 @@ void PlayerSession::repair_at_town_shop(Connection& conn, const repl::VendorTran
     }
     const int64_t before = wallet_.copper();
     wallet_.pay(total);   // checked above: it cannot be short
+    // Node citizenship: contributed by MrJambix in #19.
+    const int64_t tax_paid = governed && shop_node != 0 && total > untaxed_total ? total - untaxed_total : 0;   // the repair's tax goes to the node's treasury
     inventory_dirty_ = true;
     inventory_changed_ = true;
-    ++items_applied_;
-    ++vendor_repairs_;
-    for (size_t i = 0; i < updates.size(); ++i) {
-        const Update u = updates[i];
-        if (i + 1 < updates.size()) {
-            queue("ClientUpdateItemDurability", [u](bootstrap::PlayerBootstrap& pb) { return pb.item_durability(u.storage, u.slot, u.durability); }, conn, /*must_build=*/true);
-        } else {
-            const int64_t delta = -total;
-            queue("repair answer", [u, delta](bootstrap::PlayerBootstrap& pb) { return pb.repair_answer(u.storage, u.slot, u.durability, items::kMoneyTier, delta); }, conn, /*must_build=*/true);
+    const size_t items_mended = mended.size();
+    const auto answer = [=, this](Connection& cc) {
+        ++items_applied_;
+        ++vendor_repairs_;
+        for (size_t i = 0; i < updates.size(); ++i) {
+            const Update u = updates[i];
+            if (i + 1 < updates.size()) {
+                queue("ClientUpdateItemDurability", [u](bootstrap::PlayerBootstrap& pb) { return pb.item_durability(u.storage, u.slot, u.durability); }, cc, /*must_build=*/true);
+            } else {
+                const int64_t delta = -total;
+                queue("repair answer", [u, delta](bootstrap::PlayerBootstrap& pb) { return pb.repair_answer(u.storage, u.slot, u.durability, items::kMoneyTier, delta); }, cc, /*must_build=*/true);
+            }
         }
+        pb_.set_currency(items::kCopperCurrency, wallet_.copper());
+        queue("Currencies", [](bootstrap::PlayerBootstrap& pb) { return pb.currencies_update(); }, cc, /*must_build=*/true);
+        spdlog::log(level_for(vendor_logged_), "[session] {}: repaired {} item(s) at the shop for {} copper ({} -> {})", name(), items_mended, total, before, wallet_.copper());
+    };
+    if (tax_paid > 0 && world_->has_node_writer()) {
+        // the purse and the tax are stored by ONE call of the character service: all of it or none (the money and the wear come back when the store did not take it)
+        plan->treasury_node = shop_node;
+        plan->treasury_delta = tax_paid;
+        std::vector<std::pair<svc::InventoryItem, float>> worn;   // what each item's durability was
+        for (const Mended& m : mended) worn.emplace_back(m.item, m.item.durability);
+        node_job(conn, now, 0, nullptr, answer, [this, worn](Connection& cc) {
+            ++vendor_refused_;
+            for (const auto& [item, durability] : worn) inventory_.set_durability(item.container, item.slot, item.instance_guid, durability);
+            resync_storage(cc, last_now_);
+        }, plan);
+        return;
     }
-    pb_.set_currency(items::kCopperCurrency, wallet_.copper());
-    queue("Currencies", [](bootstrap::PlayerBootstrap& pb) { return pb.currencies_update(); }, conn, /*must_build=*/true);
-    spdlog::log(level_for(vendor_logged_), "[session] {}: repaired {} item(s) at the shop for {} copper ({} -> {})", name(), mended.size(), total, before, wallet_.copper());
+    if (tax_paid > 0) {
+        governed->add_treasury(shop_node, tax_paid);
+        world_->save_elections();
+    }
+    answer(conn);
 }
 
 PlayerSession::GmMoneyResult PlayerSession::gm_give_money(Connection& conn, int64_t copper, Clock::time_point now, const std::string& by) {

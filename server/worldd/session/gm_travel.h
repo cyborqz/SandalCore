@@ -286,6 +286,9 @@ public:
 
     /// The player named `name` (case does not count), or an empty handle.
     PlayerHandle find_player(const std::string& name);
+    // Node citizenship: contributed by MrJambix in #19.
+    /// Every player in the world now.
+    std::vector<PlayerHandle> online() { return directory_ ? directory_() : std::vector<PlayerHandle>{}; }
 
 private:
     PlayerWorld& world_;
@@ -301,6 +304,7 @@ private:
     };
     std::map<uint64_t, OfflineSend> offline_sends_;
     uint64_t                        next_run_ticket_ = 1;
+    static constexpr uint64_t       kSetMayorTicketBase = uint64_t{1} << 62;   // (the mail jobs' tickets count up from 1)
 };
 
 }}  // namespace aoc::worldd

@@ -27,6 +27,7 @@
 #include "cyb_appearance.h"
 #include "dialogue/talk.h"
 #include "fake_client.h"
+#include "fake_node_store.h"
 #include "test_registry.h"
 #include "bootstrap/character_setup.h"
 #include "items/inventory.h"
@@ -44,7 +45,11 @@
 #include "vendor/node_tax.h"
 #include "world/actor_registry.h"
 #include "world/interaction_state.h"
+#include "world/node_state_writer.h"
+#include "world/node_store.h"
+#include "world/zoi_surface.h"
 
+#include <spdlog/sinks/ostream_sink.h>
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
@@ -156,8 +161,12 @@ struct RecordingSink : PositionSink {
     std::vector<std::vector<svc::InventoryItem>> inventories;
     std::vector<svc::Progress>                   progress;        // the professions and the rest of a hand-over
     std::vector<int64_t>                         known_recipes;   // the recipes the last inventory save carried
+    std::function<void()>                        on_save;         // a test's look at the moment a bag or a progress save reaches the saver
     void save(const std::string&, const svc::Position&) override {}
-    void save_inventory(const std::string&, std::vector<svc::InventoryItem> items) override { inventories.push_back(std::move(items)); }
+    void save_inventory(const std::string&, std::vector<svc::InventoryItem> items) override {
+        if (on_save) on_save();
+        inventories.push_back(std::move(items));
+    }
     void save_inventory(const std::string& id, std::vector<svc::InventoryItem> items, std::vector<svc::WalletEntry> /*wallet*/, std::vector<svc::ProcessingJob> /*jobs*/,
                         std::vector<int64_t> known) override {
         known_recipes = std::move(known);
@@ -174,7 +183,25 @@ struct RecordingSink : PositionSink {
         save_inventory(id, std::move(items));
         return svc::MarketSaveResult{svc::CallStatus::Ok, {}};
     }
-    void save_progress(const std::string&, svc::Progress p) override { progress.push_back(std::move(p)); }
+    void save_progress(const std::string&, svc::Progress p) override {
+        if (on_save) on_save();
+        progress.push_back(std::move(p));
+    }
+    // Node citizenship: the bags and the citizenship in one call.  A test makes the service say no with `citizenship_status`.
+    struct CitizenshipSave {
+        std::vector<svc::InventoryItem> items;
+        svc::Citizenship                citizenship;
+    };
+    std::vector<CitizenshipSave> citizenship_saves;   // the calls the service stored
+    size_t                       citizenship_asked = 0;
+    svc::CallStatus              citizenship_status = svc::CallStatus::Ok;
+    svc::CitizenshipSaveResult save_inventory_and_citizenship_now(const std::string&, std::vector<svc::InventoryItem> items, std::vector<svc::WalletEntry>, std::vector<svc::ProcessingJob>,
+                                                                  std::vector<int64_t>, std::vector<svc::WarehouseItem>, const svc::Citizenship& citizenship) override {
+        ++citizenship_asked;
+        if (citizenship_status != svc::CallStatus::Ok) return svc::CitizenshipSaveResult{citizenship_status, "the test's service says no"};
+        citizenship_saves.push_back({std::move(items), citizenship});
+        return svc::CitizenshipSaveResult{svc::CallStatus::Ok, {}};
+    }
 };
 
 // ---- the world ---------------------------------------------------------------------------------------------------------------------
@@ -885,6 +912,38 @@ static void test_vendor_refusals() {
     CHECK(n.s->vendor_purchases() == 1 && bag_items(n) == 70, "a cart that needs exactly the seven free slots is applied");
 }
 
+/// The vendor data's citizen predicate: Node_GetActorCityNode(GetPlayer()) is the account's citizenship node, not the node it stands in.
+static void test_vendor_citizen_predicate() {
+    std::printf("the vendor predicates ask the player's citizenship node\n");
+    constexpr int64_t kNode = 7770010;
+    const uint64_t zoi = world::zoi_at(kCx, kCy);
+    world::CityNodeInfo n;
+    n.guid = kNode;
+    n.name = "Verra_Test_Node";
+    n.display_name = "Testhold";
+    n.x = kCx;
+    n.y = kCy;
+    n.zoi_guid = static_cast<int64_t>(zoi);
+    world::CityZoneInfo z;
+    z.guid = static_cast<int64_t>(zoi);
+    z.name = "ZOI_Test";
+    z.node_guid = kNode;
+    const world::CityNodes nodes({n}, {z});
+    CHECK(nodes.node_at(kCx, kCy).node_rank == 0 && nodes.node_at(kCx + 300, kCy).node_rank == 0, "the player and the shopkeeper stand in the test's node");
+    vendor::ShopFacts facts;
+    facts.nodes = &nodes;
+    facts.player_x = kCx;
+    facts.player_y = kCy;
+    facts.has_npc = true;
+    facts.npc_x = kCx + 300;
+    facts.npc_y = kCy;
+    const auto v = dialogue::evaluate_expression("Node_GetActorCityNode(GetInteractionTarget()) == Node_GetActorCityNode(GetPlayer())", facts);
+    CHECK(v && v->i == 0, "the data's \"Must be a citizen of this settlement\" predicate does not hold for a player in the node who is a citizen of none");
+    facts.has_npc = false;
+    const auto none = dialogue::evaluate_expression("Node_GetActorCityNode(GetInteractionTarget()) == 0", facts);
+    CHECK(none && none->i != 0, "with no shopkeeper, Node_GetActorCityNode of no actor is 0");
+}
+
 static void test_vendor_spam() {
     std::printf("the GM vendor: a flood of requests\n");
     VendorHarness h;
@@ -1385,12 +1444,16 @@ int main() {
     test_vendor_flow();
     test_vendor_tax_table();
     test_vendor_refusals();
+    test_vendor_citizen_predicate();  // #19 review
     test_vendor_spam();
     test_interaction_gate();
     test_interaction_per_connection();
     test_crowd();
     test_crowd_moving();
     test_dialogue_book();
+    test_dialogue_citizenship();   // #19 (MrJambix)
+    test_dialogue_sheriff_lines();  // #19 review
+    test_dialogue_buy_orders();   // #19 (MrJambix)
     test_dialogue_town_crier();
     test_dialogue_session();
     test_dialogue_1531();

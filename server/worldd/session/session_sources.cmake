@@ -52,7 +52,18 @@ target_sources(worldd_core PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/session/player_mounts.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/session/player_move_ack.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/session/player_movement.cpp
+    # Node citizenship: contributed by MrJambix in #19.
+    ${CMAKE_CURRENT_SOURCE_DIR}/session/player_citizenship.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/session/player_citizenship_gm.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/session/player_node_taxes.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/session/player_node_inventory.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/session/player_buy_orders.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/session/player_reputation.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/session/player_node_xp.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/session/player_node_boons.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/session/player_node_buildings.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/session/player_nodes.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/session/player_node_state.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/session/player_pets.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/session/player_presence.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/session/player_processing.cpp
@@ -75,4 +86,14 @@ target_sources(worldd_core PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/session/view_pool.h
     ${CMAKE_CURRENT_SOURCE_DIR}/session/view_worker.h
     ${CMAKE_CURRENT_SOURCE_DIR}/warehouse/player_warehouse.cpp
+    # Node citizenship: contributed by MrJambix in #19.
+    ${CMAKE_CURRENT_SOURCE_DIR}/world/citizenship.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/world/citizenship.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/world/elections.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/world/elections.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/world/node_state_writer.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/world/node_state_writer.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/world/node_store.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/world/node_store.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/svc/node_state.h
 )

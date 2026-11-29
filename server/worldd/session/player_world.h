@@ -45,6 +45,7 @@
 #include "foliage/foliage.h"
 #include "gather/gathering.h"
 #include "items/currency.h"
+#include "items/bag_delta.h"
 #include "items/inventory.h"
 #include "items/rarity.h"
 #include "market/market_store.h"
@@ -78,6 +79,12 @@
 #include "vendor/town_shops.h"
 #include "warehouse/warehouse.h"
 #include "world/actor_registry.h"
+// Node citizenship: contributed by MrJambix in #19.
+#include "world/citizenship.h"
+#include "world/elections.h"
+#include "world/node_state_writer.h"
+#include "world/node_reputation.h"
+#include "world/node_rewards.h"
 #include "world/city_nodes.h"
 #include "world/duels.h"   // #23 (MrJambix)
 #include "trade/trade_book.h"
@@ -163,7 +170,10 @@ public:
     /// Glint tiers (contentc version 24): the currency tiers and their kinds (content.db's currency_tier and currency_def, read once at startup): which item is the next kind of a Glint
     /// certificate, and how a reward of Glint is split into kinds.  Null when the file has none of those tables (an older file or fixture): no stack of Glint changes kind and a reward
     /// is paid as it is rolled.
-    const items::CurrencyTable* currencies() const { return data_ ? data_->currencies() : nullptr; }
+    const items::CurrencyTable* currencies() const { return currencies_ ? &*currencies_ : data_ ? data_->currencies() : nullptr; }
+    // Node citizenship: contributed by MrJambix in #19.
+    /// A test's currency tiers (the area's content.db may have none).
+    void set_currencies_for_test(items::CurrencyTable table) { currencies_ = std::move(table); }
     /// Plan D2: every ability, hit, effect and expression of content.db's ab_* tables, read once at startup: what the generic ability runtime
     /// runs. Null when the file has none (an older fixture) or they did not read: then only Sprint, Dodge and Rest run, and the log says why.
     const abilities::Catalog* ability_catalog() const { return catalog_override_set_ ? ability_catalog_override_ : data_ ? data_->ability_catalog() : nullptr; }
@@ -195,6 +205,16 @@ public:
     /// Plan A6: the movement limits and the save interval of every session started from now on.
     void                  set_movement(const MovementConfig& config) { movement_ = config; }
     const MovementConfig& movement() const { return movement_; }
+    // Node levels: contributed by MrJambix in #19.
+    /// Nodes 2 (session/player_node_xp.cpp): the node XP rate (--node-exp-rate: a node gets the players' base XP times it), the XP gathered for citynode.
+    void set_node_experience_rate(double multiplier) { node_experience_rate_ = multiplier >= 0.0 && multiplier <= 1000.0 ? multiplier : 100.0; }
+    double node_experience_rate() const { return node_experience_rate_; }
+    /// `base` XP a player earned in node `guid` (before any rate): true when it is a node that grows and the XP is kept for it.  `rated` false: the amount is the node's
+    /// XP itself (a construction project's CompletionNodeExperience), not scaled.
+    bool add_node_experience(int64_t guid, int64_t base, const char* why, bool rated = true) const;
+    /// Sends what was gathered to citynode, every 10 s (or now with `force`).
+    void flush_node_experience(int64_t now_ms, bool force = false) const;
+    int64_t node_experience_total() const { return node_xp_total_; }
     /// Where the sessions hand positions to be saved; null (the default) saves nothing. Must outlive the sessions.
     void          set_position_sink(PositionSink* sink);
     PositionSink* position_sink() const { return sink_; }
@@ -409,6 +429,126 @@ public:
     const market::BadWords* market_bad_words() const;
     /// A test's own list in place of content.db's.
     void set_market_bad_words(market::BadWords words) { market_bad_words_ = std::move(words); }
+    // Node citizenship: contributed by MrJambix in #19.
+    /// Node citizenship (world/citizenship.h): its rules from content.db, set by main with the registry; null in a world with no citizenship (the Node Administrator's lines then
+    /// open nothing).
+    void set_citizenship_rules(std::optional<world::CitizenshipRules> rules) {
+        citizenship_rules_ = std::move(rules);
+        prune_node_taxes();   // (the saved rates are judged against the node's table: they may have been loaded before it)
+    }
+    const world::CitizenshipRules* citizenship_rules() const { return citizenship_rules_ ? &*citizenship_rules_ : nullptr; }
+    /// Node reputation (world/node_reputation.h): its rules from content.db, set by main; a world without them uses the data's numbers (ReputationRules{}).
+    void set_reputation_rules(world::ReputationRules rules) { reputation_rules_ = std::move(rules); }
+    const world::ReputationRules& reputation_rules() const { return reputation_rules_; }
+    /// The mayoral commissions' node rewards (world/node_rewards.h): set by main from content.db; null for a file from before the node reward tables (a done commission
+    /// then gives its first NodeModification, which puts nothing on anyone).
+    void set_node_rewards(std::optional<world::NodeRewards> rewards) { node_rewards_ = std::move(rewards); }
+    const world::NodeRewards* node_rewards() const { return node_rewards_ ? &*node_rewards_ : nullptr; }
+    /// The accounts' citizenship as the sessions changed it since worldd started (account id -> its citizenship): what a later login of the account reads is older than this.
+    const svc::Citizenship* account_citizenship(int64_t account) const {
+        const auto it = account_citizenship_.find(account);
+        return it == account_citizenship_.end() ? nullptr : &it->second;
+    }
+    void set_account_citizenship(int64_t account, const svc::Citizenship& c) const { if (account != 0) account_citizenship_[account] = c; }
+    /// The nodes' state in Postgres (session/player_node_state.cpp): the node state service the elections are read from and saved to; none (null): a world that keeps them in memory
+    /// only (a restart loses them).  Called before set_elections; `config` is the writer's pauses (a test makes them short).
+    void set_node_state_api(svc::NodeStateApi* api, world::NodeStateWriter::Config config = {});
+    /// Node citizenship, stage 2: the mayoral elections (world/elections.h), read from the node state service now (from the nodes of `file`, an elections.json an older worldd kept,
+    /// when the database holds none: imported once, then renamed).  The nodes' features stay off until the service has answered (node_records_off).  Null elections in a world without
+    /// them.
+    void set_elections(world::ElectionRules rules, std::string file);
+    /// The world has a node state service and has not read the nodes from it yet: elections() is null, and a player who asks for a node's feature is told so.
+    bool node_records_off() const { return node_api_ && !node_ready_; }
+    /// The world's thread, every tick: takes the nodes the writer's thread read (the first read that failed at the start, or a node another world server changed).  Never calls the service.
+    void poll_node_state();
+    /// Queues what changed and waits for the writer to save it, at most `max_wait`; true when everything is saved.  What is left is logged.  Used at the world's stop, and by the tests.
+    bool flush_node_state(std::chrono::milliseconds max_wait) const;
+    const world::NodeStateWriter* node_writer() const { return node_writer_.get(); }
+
+    // ---- a player's change of a node (session/player_node_state.cpp): the store call is made by the writer's thread, never by the loop thread
+    /// What submit_node_change and submit_node_treasury answer.  `ticket` 0 with `why` None: the world keeps no store, and the change was applied at once.  `why` set: refused
+    /// at once, nothing queued (the node is leased by a change in flight; the circuit breaker is open; the nodes' records are off).
+    struct NodeSubmit {
+        uint64_t ticket = 0;
+        enum Why : uint8_t { None, Off, Busy, BreakerOpen } why = None;
+    };
+    /// What a ticket came to once the writer's thread answered and the world applied it.
+    struct NodeAnswer {
+        enum Kind : uint8_t { Done, Failed, Stale } kind = Done;
+        std::string reason;
+    };
+    /// Queues the change of `node` from `before` to `after` (a COPY the rules ran on) for the writer: it stores the parts that differ, from the version the worker knows.  The node is
+    /// leased until the answer is applied: the tick leaves it alone, no other change of it is queued, and the world's other writers wait for the lease's end to be saved.  When
+    /// the store took it, the changed parts of `after` become the node's (poll_node_state); when it did not, the node is as it was.
+    NodeSubmit submit_node_change(const std::string& character_id, int64_t node, const world::NodeElection& before, const world::NodeElection& after) const;
+    /// The same for a change of the node's treasury by `delta` copper (never below 0): AddTreasury, which checks no version.
+    NodeSubmit submit_node_treasury(const std::string& character_id, int64_t node, int64_t delta) const;
+    /// What a coupled action changes in the world besides the node's parts when the store has it: the account's citizenship (and with it the node's citizens, and the mayor's
+    /// office, candidacy and ballot when the citizenship ends).
+    struct CoupledEffect {
+        bool                  citizenship = false;
+        int64_t               account = 0;
+        svc::Citizenship      value;     // the citizenship after the action (node_guid 0: none)
+        world::ElectionPerson person;    // the citizen, when value.node_guid != 0
+    };
+    /// The bags and the progress a session ended with while a coupled action of it was out: the world finishes the action and writes these bags and this progress (see hand_over_coupled).
+    struct EndedCoupled {
+        std::string                     character_id;
+        bool                            write_bags = false;
+        std::vector<svc::InventoryItem> items;
+        std::vector<svc::WalletEntry>   wallet;
+        std::vector<svc::ProcessingJob> jobs;
+        std::vector<int64_t>            recipes;
+        std::vector<svc::WarehouseItem> warehouse;
+        std::vector<svc::SavedEffect>   effects;          // the kept buffs the session ends with (migration 0038): they go with the bags, as the other writers of an ended session's bags have them
+        items::BagDelta                 delta;
+        bool                            write_progress = false;   // the action's call writes what a progress save writes (level and experience, citizenship, a reputation row): the session's last progress save was held for the answer
+        svc::Progress                   progress;                 // written when the store did not take the action: the progress as the session ended
+        svc::Progress                   progress_after;           // written when it did: the same with the level, the experience, the citizenship and the reputation row the call stored
+    };
+    /// A player's action that also holds his bags or his citizenship, ONE call of the character service made by the writer's thread: `request` has the character, the action key,
+    /// the bags (write_bags), the citizenship and the treasury and reputation parts; the node part is `before` -> `after` (a COPY the rules ran on; the same node twice, or none
+    /// with `node` 0, when only the bags and the citizenship change).  The node is leased as submit_node_change leases it.  Stored: the node's changed parts become its parts and
+    /// `effect` is applied; refused or failed: nothing is, and the session gives the bags back (`delta`) when it takes the answer, or the world does when the session ended.
+    NodeSubmit submit_node_coupled(const std::string& character_id, int64_t node, const world::NodeElection& before, const world::NodeElection& after, svc::NodeCoupledRequest request,
+                                   CoupledEffect effect) const;
+    /// The session ended with `ticket` out: the world takes its answer, applies it, undoes `over.delta` on `over`'s bags when the store did not take it, and writes those bags.
+    void hand_over_coupled(uint64_t ticket, EndedCoupled over) const;
+    /// Whether this world stores node actions through a writer's thread (false: a world with no node state service, where an action applies at once).
+    bool has_node_writer() const { return node_writer_ != nullptr; }
+    /// The answer of a ticket once the world applied it (taken once); false while the writer's thread has not answered.
+    bool take_node_answer(uint64_t ticket, NodeAnswer& out) const;
+    /// The session that queued the ticket ended: its answer is applied to the node and dropped.
+    void orphan_node_change(uint64_t ticket) const;
+    /// A change of the node is being stored: the tick and every other writer leave it.
+    bool node_leased(int64_t node) const { return node_leases_.count(node) != 0; }
+    /// Changes in flight, and answers applied that no session took yet (the tests).
+    size_t node_changes_in_flight() const { return node_pending_.size(); }
+    /// The mayors' saved rates that name no tag of their node's table (or more of them than the table has) are dropped: after a load of the file and when the rules arrive.
+    void prune_node_taxes();
+    /// Each node has what its record starts it with, once (session/player_node_inventory.cpp): set_elections calls it whatever the file held.
+    void stock_node_stores();
+    world::Elections* elections() const { return elections_ && !node_records_off() ? &*elections_ : nullptr; }   // (the sessions change it through a const world, as the banks)
+    /// Brings the elections to `now_ms` (at most every 5 s; `force`: now) and queues what changed for the writer.  The phase changes.
+    std::vector<world::Elections::Change> tick_elections(int64_t now_ms, bool force = false) const;
+    /// Gives the writer's thread the nodes that changed since the last call, by part (it saves them a moment later: no call is made here).
+    void save_elections() const;
+    /// Nodes 3 (session/player_node_buildings.cpp): brings every node's service buildings to `now_ms` (from tick_elections): constructions done or run out, expansions,
+    /// demolitions, repairs, the hourly income of the buildings' node effects and the weekly upkeep; a project built gives the node its XP; the news; then the plots shown.
+    void tick_buildings(int64_t now_ms) const;
+    /// The node's plots at its level now as the buildings' rules take them (NodeWire::plot_infos); empty without the node data.
+    std::vector<world::PlotInfo> node_plots(int64_t node) const;
+    /// Shows the node's buildings: its live plots to the registry (CityNodes::set_live_plots: the summary, the scenery and the people follow) and its running
+    /// modifications to the boons (building_mods).
+    void show_node_plots(int64_t node) const;
+    /// The modifications the node's Operational buildings and their expansions run now (their effects are boons, session/player_node_boons.cpp).
+    const std::vector<int64_t>& building_mods(int64_t node) const;
+    /// What the buildings' ticks did so far (the tests and the log).
+    size_t building_events() const { return building_events_; }
+    /// A test: the node's plots, with no node data (node_plots and tick_buildings use them).
+    void set_node_plots_for_test(int64_t node, std::vector<world::PlotInfo> plots) { plots_for_test_[node] = std::move(plots); }
+    /// A test: the modifications the node runs, in place of its buildings' (building_mods); an empty list runs none.
+    void set_building_mods_for_test(int64_t node, std::vector<int64_t> mods) { mods_for_test_[node] = std::move(mods); }
     /// Nodes 1, stage 2: what the client is told about the nodes (world/node_wire.h; built from content.db and the registry), set by main with the registry; null in a world
     /// with no nodes (a GameStateMode::Tier3 join then lists none).  The pointer must outlive this object.
     void set_node_wire(const world::NodeWire* wire) { node_wire_ = wire; }
@@ -678,6 +818,7 @@ private:
     std::string                          content_problem_;
     std::shared_ptr<const WorldData>     data_;
     std::optional<spawns::MountBook>     mounts_;           // a test's mounts, or a copy the speed/rider loaders write; else the shared book
+    std::optional<items::CurrencyTable>  currencies_;       // a test's currency tiers; else the shared table
     world::RoadMap                       roads_;            // the mounts milestone, stage 3
     const abilities::Catalog*                ability_catalog_override_ = nullptr;
     bool                                     catalog_override_set_ = false;
@@ -688,6 +829,15 @@ private:
     protocol::emit::FIntrepidNetworkGUID game_state_;
     int32_t                              next_player_id_ = 1;
     MovementConfig                       movement_;
+    // Node levels: contributed by MrJambix in #19.
+    double                               node_experience_rate_ = 100.0;
+    mutable std::map<int64_t, std::vector<int64_t>> building_mods_;   // node -> the modifications its buildings run (show_node_plots)
+    std::map<int64_t, std::vector<world::PlotInfo>> plots_for_test_;
+    std::map<int64_t, std::vector<int64_t>>         mods_for_test_;
+    mutable size_t                       building_events_ = 0;
+    mutable std::map<int64_t, int64_t>   node_xp_pending_;      // node -> the XP gathered since the last flush
+    mutable int64_t                      node_xp_flushed_ms_ = 0;
+    mutable int64_t                      node_xp_total_ = 0;
     PositionSink*                        sink_ = nullptr;
     mutable std::unique_ptr<FriendLookups> friend_lookups_;   // created at the first friend lookup; destroyed with the world (before the sink it holds)
     mutable std::unique_ptr<MailJobs>      mail_jobs_;        // created at the first mail call; destroyed with the world (before the sink it holds)
@@ -737,6 +887,52 @@ private:
     std::optional<combat::RewardBook>    rewards_;
     std::unique_ptr<combat::Aftermath>   aftermath_;   // after combat_: it is destroyed first (it holds the death hook's `this`)
     world::CityNodes*                    city_nodes_ = nullptr;
+    // Node citizenship: contributed by MrJambix in #19.
+    std::optional<world::CitizenshipRules> citizenship_rules_;
+    world::ReputationRules                 reputation_rules_;
+    std::optional<world::NodeRewards>      node_rewards_;
+    mutable std::map<int64_t, svc::Citizenship> account_citizenship_;
+    mutable std::optional<world::Elections> elections_;
+    std::string                          elections_file_;   // (an old elections.json: the source of the one-time import)
+    svc::NodeStateApi*                   node_api_ = nullptr;
+    bool                                 node_ready_ = true;   // false from set_elections until the nodes were read
+    world::NodeStateWriter::Config       node_writer_config_;
+    mutable std::unique_ptr<world::NodeStateWriter> node_writer_;
+    mutable std::map<int64_t, world::NodeElection>  node_baseline_;   // each node as it was last queued for the writer (what changed_parts compares with)
+    mutable uint64_t                     elections_queued_ = 0;       // the elections' version then
+    void apply_node_load(std::vector<svc::NodeState> nodes);
+    /// A player's change of a node in flight: what the world needs to apply the answer.
+    struct NodePending {
+        int64_t             node = 0;
+        std::string         character_id;
+        bool                treasury = false;
+        int64_t             delta = 0;
+        uint32_t            parts = 0;
+        world::NodeElection before, after;
+        bool                coupled = false;
+        CoupledEffect       effect;
+        int64_t             treasury_node = 0, treasury_delta = 0;   // a coupled call that adds to a node's treasury (the tax of a purchase or a repair): the world's node gets it with the answer
+    };
+    /// Whether a player's change of a node is refused at once: the service did not answer the last calls in a row (and the circuit's time is not over), or an action that holds
+    /// a player's bags is being asked for again right now and the writer counts as many unanswered tries as the circuit's number.
+    bool node_breaker_open() const;
+    /// A treasury delta the store has taken: the world's node and the baseline its next save compares with both get it (the next save of the node's core part writes the treasury).
+    void apply_treasury_delta(int64_t node, int64_t delta);
+    void apply_node_result(const world::NodeStateWriter::ActionResult& result);
+    void finish_ended_coupled(uint64_t ticket, bool stored) const;
+    void apply_coupled_effect(const CoupledEffect& effect) const;
+    mutable std::map<uint64_t, EndedCoupled> node_ended_;   // by ticket: the bags and the progress of a session that ended with its action out
+    /// How many of poll_node_state's applications of the writer's answers are under way (a log-in's thread reads it): raised BEFORE the answers leave the writer's list and lowered AFTER
+    /// what they hand over (the bags and the progress of an ended session) is in the saver, so character_writes_pending never sees "the writer is done" and "the saver is empty" at once.
+    std::atomic<int>                         node_applying_{0};
+    mutable std::map<uint64_t, NodePending>  node_pending_;       // by ticket
+    mutable std::map<int64_t, uint64_t>      node_leases_;        // node -> the ticket that holds it
+    mutable std::map<uint64_t, NodeAnswer>   node_answers_;       // applied, not taken yet
+    mutable std::set<uint64_t>               node_orphans_;       // tickets whose session ended
+    mutable uint64_t                         node_next_ticket_ = 1;
+    mutable int                              node_failures_ = 0;  // player saves the service did not take, in a row
+    mutable std::chrono::steady_clock::time_point node_breaker_until_{};   // the circuit breaker is open until then
+    mutable int64_t                      elections_ticked_ms_ = 0;   // (as banks_: the sessions hold a const world)
     const world::NodeWire*               node_wire_ = nullptr;
     world::NodeControl*                  node_control_ = nullptr;
     std::optional<dialogue::Book>        dialogue_;

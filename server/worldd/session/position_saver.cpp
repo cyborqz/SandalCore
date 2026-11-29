@@ -431,6 +431,33 @@ svc::MailClaimResult CharacterSaver::claim_mail(const std::string& character_id,
     }
 }
 
+bool CharacterSaver::claim_character_writes(const std::string& character_id, bool bags, bool progress) {
+    std::unique_lock<std::mutex> lock(mu_);
+    if (stop_ || abandon_) return false;
+    // a write of the kinds the call replaces that is running now finishes first (the whole entry's flags stay set until it is done)
+    idle_cv_.wait(lock, [this, &character_id, bags, progress] {
+        return stop_ || abandon_ || !(in_flight_ && in_flight_character_ == character_id && ((bags && in_flight_inventory_) || (progress && in_flight_progress_)));
+    });
+    if (stop_ || abandon_) return false;
+    // the call's data is the newer: the queued older saves of those kinds are dropped, so the worker cannot write them after the commit
+    const auto it = entries_.find(character_id);
+    if (it != entries_.end()) {
+        if (bags) {
+            it->second.inventory.reset();
+            it->second.wallet.reset();
+            it->second.jobs.reset();
+            it->second.known_recipes.reset();
+            it->second.warehouse.reset();
+            it->second.inventory_attempts = 0;
+        }
+        if (progress) {
+            it->second.progress.reset();
+            it->second.progress_attempts = 0;
+        }
+    }
+    return true;
+}
+
 bool CharacterSaver::character_busy(const std::string& character_id) const {
     std::lock_guard<std::mutex> lock(mu_);
     if (abandon_) return false;
@@ -461,6 +488,24 @@ svc::MarketSaveResult CharacterSaver::save_inventory_and_listing_now(const std::
     } catch (const std::exception& e) {
         spdlog::error("[saver] the market listing save of {} threw {}", character_id, e.what());
         return svc::MarketSaveResult{svc::CallStatus::Unavailable, "the call threw"};
+    }
+}
+
+svc::CitizenshipSaveResult CharacterSaver::save_inventory_and_citizenship_now(const std::string& character_id, std::vector<svc::InventoryItem> items,
+                                                                              std::vector<svc::WalletEntry> wallet, std::vector<svc::ProcessingJob> jobs,
+                                                                              std::vector<int64_t> known_recipes, std::vector<svc::WarehouseItem> warehouse,
+                                                                              const svc::Citizenship& citizenship) {
+    if (!claim_the_inventory_write(character_id)) return svc::CitizenshipSaveResult{svc::CallStatus::Unavailable, "the saver is stopping"};
+    try {
+        const svc::CitizenshipSaveResult result = api_.save_inventory_and_citizenship(character_id, items, wallet, jobs, known_recipes, warehouse, citizenship);
+        if (result.status == svc::CallStatus::Ok) {
+            std::lock_guard<std::mutex> lock(mu_);
+            ++inventories_saved_;
+        }
+        return result;
+    } catch (const std::exception& e) {
+        spdlog::error("[saver] the citizenship save of {} threw {}", character_id, e.what());
+        return svc::CitizenshipSaveResult{svc::CallStatus::Unavailable, "the call threw"};
     }
 }
 

@@ -1228,6 +1228,30 @@ GmRunResult GmTravel::run_command(const std::string& command, const std::map<std
         if (!control) return failed(GmStatus::FailedPrecondition, "worldd has no city node service: the node commands are unavailable");
         control->add_experience(text("node"), whole("amount"), by);
         out.message = "asked the city node service to add " + std::to_string(whole("amount")) + " XP to " + text("node") + " (its answer is in the log)";
+    } else if (def->name == "set-mayor") {
+        // The citizen's own session runs the change (PlayerSession::gm_set_mayor, the body of the console's SetMayor): a world with no node store has it done at once, and a world with one answers
+        // when the store has stored it or has not (the same `when_done` as an offline send-mail), on the network thread.  The admin service's token is the authority, as for give-money.
+        const std::string character = out.character, fields_text = fields_for_log(fields);
+        const uint64_t ticket = kSetMayorTicketBase + next_run_ticket_++;   // (a direct caller's answer waits in pending_runs_ under it, apart from the mail jobs' tickets)
+        const PlayerSession::GmMayorResult r = handle.player->gm_set_mayor(
+            *handle.connection, now_(), text("node"), character, log_text("set-mayor by " + by),
+            [this, ticket, character, by, fields_text, when_done](bool ok, const std::string& what) {
+                GmRunResult done;
+                done.command = "set-mayor";
+                done.character = character;
+                done.status = ok ? GmStatus::Ok : GmStatus::FailedPrecondition;
+                done.message = what;
+                spdlog::info("[admin] run set-mayor by {}: character=\"{}\" fields={} -> {}{}", log_text(by), log_text(character), fields_text, ok ? "" : "refused: ", log_text(done.message));
+                if (when_done) when_done(done);
+                else pending_runs_[ticket] = std::move(done);
+            });
+        if (!r.ok) return failed(r.not_found ? GmStatus::NotFound : GmStatus::FailedPrecondition, r.refusal);
+        if (r.pending) {
+            out.pending = true;
+            out.ticket = ticket;
+            return out;
+        }
+        out.message = r.text;
     } else {
         return failed(GmStatus::InvalidArgument, "no command is named \"" + log_text(def->name) + "\"");
     }

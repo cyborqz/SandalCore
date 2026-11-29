@@ -1354,6 +1354,7 @@ void PlayerWorld::tick_props(double now_seconds) {
 
 void PlayerWorld::tick_world(double now_seconds) {
     world_clock_ = now_seconds;
+    poll_node_state();   // the nodes the writer's thread read (the world's thread takes them; it never calls the node state service)
     market_listings_.poll(item_catalog(), now_seconds);   // the listings the saves of ended sessions made, and the listings a failed first read was asked for again
     if (view_config_.phases) view_config_.phases->begin_tick();   // (the endpoint's tick count: the tick each player's view passes on, view_phases.h)
     tick_props(now_seconds);

@@ -1452,6 +1452,74 @@ static world::RoadMap::Polyline by_level_road(int64_t zoi, std::array<int, 7> ti
     r.xy = {x0, y0, x1, y1};
     return r;
 }
+
+// ---- the shopkeepers' node ---------------------------------------------------------------------------------------------------------------
+
+/// The NodeRecordGuid of the actor's UAoCNodePlotComponent: the node the client's vendor window asks the taxes of.  `has` says whether the actor carries the component at all.
+static int64_t node_named_by(const repl::Actor& actor, bool* has = nullptr) {
+    if (has) *has = false;
+    for (const repl::Subobject& s : actor.subobjects) {
+        if (!s.obj.schema || std::string(s.obj.schema->name) != "UAoCNodePlotComponent") continue;
+        if (has) *has = true;
+        const repl::Value* v = s.obj.state.get(*s.obj.schema, "NodeRecordGuid");
+        const auto* g = v ? v->get_if<int64_t>() : nullptr;
+        return g ? *g : 0;
+    }
+    return 0;
+}
+
+/// The keepers of the open town shops that the world spawns for the towns and the artisan outposts of the Riverlands (the real content.db, the real captures): a keeper whose open carries a
+/// plot component names the node its purchases are taxed to (the node whose zone holds it: PlayerSession::buy_from_town_shop).  Most keepers' captures carry none (the outposts' vendors,
+/// the Black Market's, the Sheriff, which are not in a capture or whose capture has no component): the client then names the town its Blueprint was recorded in, and the window's answer
+/// is the shop's own node's (test_ntx_window_table_is_the_shops_own_node in test_worldd_items_session).
+static void test_shopkeepers_node() {
+    std::printf("the keepers of the open town shops: the node a plot component names is the node the purchases are taxed to\n");
+    std::string error;
+    aoc::protocol::ServerGuidAllocator guids{60, 0x6ee87ee4u};
+    PlayerWorld world(&*g_env.db, "", bs::GameStateMode::Tier3, 60, guids);
+    CHECK(world.ready(), "a PlayerWorld on the real content.db is ready");
+    if (!world.ready()) return;
+    auto nodes = fresh_nodes();
+    world.set_spawn_context(g_env.base);
+    CHECK(world.load_blueprints(motion_path(), error), "the Blueprint table loads");
+    world.set_city_nodes(nodes.get());
+    world.set_node_wire(g_env.wire.get());
+    world.set_node_population_data(g_env.data.get());
+    CHECK(world.load_area(spawns::AreaConfig::riverlands(), error), "the Riverlands load");
+    spawns::NodePopulations::Config cfg;
+    CHECK(world.start_node_people(cfg) > 0, "the towns' and the outposts' people start");
+    const vendor::TownShops* shops = world.town_shops();
+    const dialogue::Book* book = world.dialogue();
+    CHECK(shops && book && shops->open_shops().size() == 10, "the world has the ten open town shops and the conversations");
+    if (!shops || !book) return;
+    size_t keepers = 0, with = 0, without = 0, right = 0;
+    std::set<int64_t> shops_seen;
+    world.registry().for_each([&](const world::WorldActor& a) {
+        if (a.kind != world::ActorKind::Npc || a.npc.is_gm_vendor) return;
+        int64_t shop = shops->shop_of(a.npc.instance_guid, a.npc.asset_guid);
+        if (shop == 0 && a.npc.dialogue_root != 0) {
+            for (const int64_t def : book->vendor_defs(a.npc.dialogue_root)) {
+                if (shops->is_open(def)) shop = def;
+            }
+        }
+        if (shop == 0) return;
+        ++keepers;
+        shops_seen.insert(shop);
+        bool has = false;
+        const int64_t named = node_named_by(a.actor, &has);
+        if (!has) {
+            ++without;
+            return;
+        }
+        ++with;
+        const world::CityNodeInfo* taxed = nodes->by_rank(nodes->node_at(a.x, a.y).node_rank);
+        right += taxed && named == taxed->guid ? 1 : 0;
+        CHECKF(taxed && named == taxed->guid, "keeper %s of %s names node %lld, its purchases are taxed to %lld (%s)", a.npc.name.c_str(), shops->def(shop) ? shops->def(shop)->name.c_str() : "?",
+               static_cast<long long>(named), static_cast<long long>(taxed ? taxed->guid : 0), taxed ? taxed->display_name.c_str() : "-");
+    });
+    std::printf("    [info] %zu keepers of the open shops (%zu of the %zu shops): %zu carry a plot component, %zu carry none\n", keepers, shops_seen.size(), shops->open_shops().size(), with, without);
+    CHECK(keepers > 0 && with > 0 && right == with, "every keeper that carries a plot component names the node its purchases are taxed to");
+}
 // CoA captures, C.Y.B code
 
 static void test_roads() {
@@ -2272,6 +2340,7 @@ int main() {
     test_replacement();
     test_pending();
     test_world();
+    test_shopkeepers_node();
     test_roads();
     test_town_floor_class();
     test_bowl_world();

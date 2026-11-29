@@ -306,6 +306,12 @@ bool PlayerWorld::character_writes_pending(const std::string& character_id) cons
     if (market_listings_.saving(character_id)) return true;
     const MailJobs* jobs = mail_jobs(false);
     if (jobs && jobs->claim_open(character_id)) return true;
+    // a change of a node this character made that the writer's thread has not answered (queued or running) or the world's thread has not taken yet: the next log-in waits for it as for the
+    // bags (the writer takes its own lock, so the log-in's thread may ask)
+    if (node_writer_ && node_writer_->actions_open(character_id)) return true;
+    // ... or the world's thread is applying the writer's answers (poll_node_state), where the bags and the progress of an ended session reach the saver: the order of the three questions
+    // follows the order a write travels (the writer, the world's thread, the saver), and each is raised before the one before it is lowered
+    if (node_applying_.load(std::memory_order_seq_cst) > 0) return true;
     if (quest_worker_ && quest_worker_->pending(character_id)) return true;   // (the quest log is saved apart from the bags: a login before its save would read the log from before a claim)
     return sink_ && sink_->character_busy(character_id);
 }

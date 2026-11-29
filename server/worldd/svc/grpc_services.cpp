@@ -9,6 +9,7 @@
 #include "aoc/character/v1/character.grpc.pb.h"
 #include "aoc/gateway/v1/gateway.grpc.pb.h"
 #include "aoc/mesh/v1/mesh.grpc.pb.h"
+#include "aoc/nodestate/v1/nodestate.grpc.pb.h"
 #include <grpcpp/grpcpp.h>
 
 namespace aoc { namespace worldd { namespace svc {
@@ -16,11 +17,13 @@ namespace aoc { namespace worldd { namespace svc {
 namespace characterv1 = ::aoc::character::v1;
 namespace gatewayv1 = ::aoc::gateway::v1;
 namespace meshv1 = ::aoc::mesh::v1;
+namespace nodestatev1 = ::aoc::nodestate::v1;
 
 struct GrpcServices::Stubs {
     std::unique_ptr<gatewayv1::GatewayService::Stub> gateway;
     std::unique_ptr<characterv1::CharacterService::Stub> character;
     std::unique_ptr<meshv1::MeshService::Stub> mesh;
+    std::unique_ptr<nodestatev1::NodeStateService::Stub> nodestate;   // (served by the character process)
 };
 
 namespace {
@@ -204,6 +207,7 @@ GrpcServices::GrpcServices(const Addresses& addresses, std::string token,
     stubs_->gateway = gatewayv1::GatewayService::NewStub(channel(addresses.gateway));
     stubs_->character = characterv1::CharacterService::NewStub(channel(addresses.character));
     stubs_->mesh = meshv1::MeshService::NewStub(channel(addresses.mesh));
+    stubs_->nodestate = nodestatev1::NodeStateService::NewStub(channel(addresses.character));
 }
 
 GrpcServices::~GrpcServices() = default;
@@ -334,6 +338,12 @@ CharacterResult GrpcServices::get_character(const std::string& id) {
     }
     for (const int64_t recipe : c.known_recipes()) r.character.known_recipes.push_back(recipe);
     for (const int64_t id : c.completed_ftues()) r.character.completed_ftues.push_back(id);
+    // Node citizenship: contributed by MrJambix in #19.
+    if (c.has_citizenship()) {
+        const characterv1::Citizenship& cz = c.citizenship();
+        r.character.citizenship = Citizenship{cz.node_guid(), cz.primary_character_id(), cz.joined_ms(), cz.dues_due_ms(), cz.renounce_cooldown_until_ms()};
+    }
+    for (const characterv1::NodeReputation& n : c.node_reputation()) r.character.node_reputation.push_back(NodeReputation{n.node_guid(), n.reputation(), n.last_decay_ms()});
     for (const auto& w : c.warehouse_items()) {
         WarehouseItem wi;
         wi.area = w.area();
@@ -438,7 +448,7 @@ CharacterResult GrpcServices::get_character(const std::string& id) {
         list_req.set_account_id(r.character.account_id);
         characterv1::ListCharactersResponse list_resp;
         if (stubs_->character->ListCharacters(&list_ctx, list_req, &list_resp).ok()) {
-            for (const auto& other : list_resp.characters()) r.character.account_characters.push_back({other.id(), other.name()});
+            for (const auto& other : list_resp.characters()) r.character.account_characters.push_back({other.id(), other.name(), other.level()});   // #19 (MrJambix)
         }
     }
     return r;
@@ -489,6 +499,28 @@ CallStatus GrpcServices::save_progress(const std::string& id, const Progress& pr
     }
     req.set_replace_completed_ftues(progress.replace_completed_ftues);
     for (const int64_t id : progress.completed_ftues) req.add_completed_ftues(id);
+    // Node citizenship: contributed by MrJambix in #19.
+    if (progress.replace_citizenship) {
+        req.set_replace_citizenship(true);
+        const Citizenship& cz = progress.citizenship;
+        if (cz.node_guid != 0 || cz.renounce_cooldown_until_ms != 0) {   // none: unset, and the row goes
+            auto* out = req.mutable_citizenship();
+            out->set_node_guid(cz.node_guid);
+            out->set_primary_character_id(cz.primary_character_id);
+            out->set_joined_ms(cz.joined_ms);
+            out->set_dues_due_ms(cz.dues_due_ms);
+            out->set_renounce_cooldown_until_ms(cz.renounce_cooldown_until_ms);
+        }
+    }
+    if (progress.replace_node_reputation) {
+        req.set_replace_node_reputation(true);
+        for (const NodeReputation& n : progress.node_reputation) {
+            auto* out = req.add_node_reputation();
+            out->set_node_guid(n.node_guid);
+            out->set_reputation(n.reputation);
+            out->set_last_decay_ms(n.last_decay_ms);
+        }
+    }
     req.set_replace_attunements(progress.replace_attunements);
     for (const int32_t n : progress.attunements) req.add_attunements(n);
     req.set_home_attunement(progress.home_attunement);
@@ -688,6 +720,416 @@ MarketSaveResult GrpcServices::save_inventory_and_listing(const std::string& cha
         r.already_saved = true;
     }
     if (r.status != CallStatus::Ok) r.reason = s.error_message();
+    return r;
+}
+
+namespace {
+
+/// The character's bags, wallet, processing jobs, known recipes and warehouse in a request that has the fields of SaveInventoryAndCitizenshipRequest (items, wallet,
+/// processing_jobs, known_recipes, warehouse_items).
+template <class Request>
+void set_bags(Request& req, const std::vector<InventoryItem>& items, const std::vector<WalletEntry>& wallet, const std::vector<ProcessingJob>& jobs,
+              const std::vector<int64_t>& known_recipes, const std::vector<WarehouseItem>& warehouse) {
+    for (const InventoryItem& it : items) set_item(req.add_items(), it);
+    for (const WalletEntry& e : wallet) {
+        auto* w = req.add_wallet();
+        w->set_currency_guid(e.currency_guid);
+        w->set_amount(e.amount);
+    }
+    for (const ProcessingJob& job : jobs) {
+        auto* j = req.add_processing_jobs();
+        j->set_job_guid(job.job_guid);
+        j->set_station_key(job.station_key);
+        j->set_recipe_guid(job.recipe_guid);
+        j->set_sub_recipe_guid(job.sub_recipe_guid);
+        j->set_quantity(job.quantity);
+        j->set_queued_at_ms(job.queued_at_ms);
+        j->set_started_at_ms(job.started_at_ms);
+        j->set_duration_ms(job.duration_ms);
+        j->set_client_txn(job.client_txn);
+        j->set_rating_xp(job.rating_xp);
+        j->set_rating_quantity(job.rating_quantity);
+        j->set_rating_rarity(job.rating_rarity);
+        for (const JobResource& res : job.resources) {
+            auto* r = j->add_resources();
+            r->set_record_id(res.record_id);
+            for (const JobRarity& ra : res.rarities) {
+                auto* rr = r->add_rarities();
+                rr->set_rarity(ra.rarity);
+                rr->set_count(ra.count);
+                rr->set_from_warehouse(ra.from_warehouse);
+            }
+        }
+    }
+    for (const int64_t recipe : known_recipes) req.add_known_recipes(recipe);
+    for (const WarehouseItem& w : warehouse) {
+        auto* p = req.add_warehouse_items();
+        p->set_area(w.area);
+        p->set_node_guid(w.node_guid);
+        p->set_container_guid(w.container_guid);
+        p->set_slot(w.item.slot);
+        p->set_item_record_id(w.item.item_record_id);
+        p->set_instance_guid(w.item.instance_guid);
+        p->set_quantity(w.item.quantity);
+        p->set_quality(w.item.quality);
+        p->set_durability(w.item.durability);
+        p->set_created_at_ms(w.item.created_at_ms);
+        if (w.item.persisted_health) p->set_persisted_health(*w.item.persisted_health);
+        if (w.item.persisted_mana) p->set_persisted_mana(*w.item.persisted_mana);
+        p->set_lock_expiration(w.item.lock_expiration);
+    }
+}
+
+void set_citizenship_of(characterv1::Citizenship* c, const Citizenship& citizenship) {
+    c->set_node_guid(citizenship.node_guid);
+    c->set_primary_character_id(citizenship.primary_character_id);
+    c->set_joined_ms(citizenship.joined_ms);
+    c->set_dues_due_ms(citizenship.dues_due_ms);
+    c->set_renounce_cooldown_until_ms(citizenship.renounce_cooldown_until_ms);
+}
+
+}  // namespace
+
+CitizenshipSaveResult GrpcServices::save_inventory_and_citizenship(const std::string& character_id, const std::vector<InventoryItem>& items, const std::vector<WalletEntry>& wallet,
+                                                                   const std::vector<ProcessingJob>& jobs, const std::vector<int64_t>& known_recipes,
+                                                                   const std::vector<WarehouseItem>& warehouse, const Citizenship& citizenship) {
+    grpc::ClientContext ctx;
+    prepare(ctx, save_timeout_);
+    characterv1::SaveInventoryAndCitizenshipRequest req;
+    req.set_character_id(character_id);
+    set_bags(req, items, wallet, jobs, known_recipes, warehouse);
+    set_citizenship_of(req.mutable_citizenship(), citizenship);
+    characterv1::SaveInventoryAndCitizenshipResponse resp;
+    CitizenshipSaveResult r;
+    const grpc::Status s = stubs_->character->SaveInventoryAndCitizenship(&ctx, req, &resp);
+    r.status = map_grpc_status(s);
+    if (r.status != CallStatus::Ok) r.reason = s.error_message();
+    return r;
+}
+
+// ---- the node state service (aoc.nodestate.v1, served by the character process): svc/node_state.h
+namespace {
+
+void set_person(nodestatev1::ElectionPerson* out, const NodePerson& p) {
+    out->set_account(p.account);
+    out->set_character_id(p.character_id);
+    out->set_name(p.name);
+    out->set_at_ms(p.at_ms);
+}
+
+NodePerson person_of(const nodestatev1::ElectionPerson& p) { return NodePerson{p.account(), p.character_id(), p.name(), p.at_ms()}; }
+
+/// A node as the SaveNode and ImportNodes requests carry it: every part but the citizens (the service reads those from the account citizenship).
+void set_node_state(nodestatev1::NodeState* out, const NodeState& s) {
+    out->set_node_guid(s.node);
+    out->set_version(s.version);
+    out->set_election_state(s.election_state);
+    out->set_phase_started_ms(s.phase_started_ms);
+    out->set_phase_ends_ms(s.phase_ends_ms);
+    out->set_first(s.first);
+    out->set_dues_disabled(s.dues_disabled);
+    out->set_dues_anchor_ms(s.dues_anchor_ms);
+    out->set_treasury(s.treasury);
+    out->set_stocked(s.stocked);
+    out->set_buy_order_serial(s.buy_order_serial);
+    out->set_next_upkeep_ms(s.next_upkeep_ms);
+    out->set_next_income_ms(s.next_income_ms);
+    set_person(out->mutable_mayor(), s.mayor);
+    out->set_mayor_message(s.mayor_message);
+    for (const NodePerson& c : s.candidates) set_person(out->add_candidates(), c);
+    for (const NodeBallot& b : s.ballots) {
+        auto* ballot = out->add_ballots();
+        set_person(ballot->mutable_voter(), b.voter);
+        for (const std::string& id : b.ranked) ballot->add_ranked(id);
+    }
+    for (const NodeTaxRate& t : s.taxes) {
+        auto* rate = out->add_taxes();
+        rate->set_tag(t.tag);
+        rate->set_percent(t.percent);
+        rate->set_flat(t.flat);
+    }
+    for (const NodeNewsRow& w : s.news) {
+        auto* row = out->add_news();
+        row->set_type(w.type);
+        row->set_at_ms(w.at_ms);
+        row->set_mayor(w.mayor);
+        row->set_plot(w.plot);
+        row->set_building(w.building);
+        row->set_commission(w.commission);
+        row->set_building_state(w.building_state);
+    }
+    for (const NodeStoreRow& r : s.stores) {
+        auto* row = out->add_stores();
+        row->set_item_record_id(r.item);
+        row->set_quantity(r.quantity);
+    }
+    for (const NodeBuyOrderRow& o : s.buy_orders) {
+        auto* order = out->add_buy_orders();
+        order->set_guid_a(o.guid[0]);
+        order->set_guid_b(o.guid[1]);
+        order->set_guid_c(o.guid[2]);
+        order->set_guid_d(o.guid[3]);
+        order->set_commodity(o.commodity);
+        order->set_recipe(o.recipe);
+        order->set_reward(o.reward);
+        order->set_created_ms(o.created_ms);
+        order->set_expires_ms(o.expires_ms);
+        order->set_contribution_limit(o.contribution_limit);
+        order->set_requested(o.requested);
+        order->set_fulfilled(o.fulfilled);
+        order->set_reward_quantity(o.reward_quantity);
+        order->set_node_cost(o.node_cost);
+        for (const NodeOrderMaterial& m : o.materials) {
+            auto* material = order->add_materials();
+            material->set_item_record_id(m.item);
+            material->set_quantity_per_unit(m.per_unit);
+        }
+        for (const NodeOrderGiven& g : o.given) {
+            auto* given = order->add_given();
+            given->set_character_id(g.character_id);
+            given->set_units(g.units);
+            given->set_since_ms(g.since_ms);
+        }
+    }
+    for (const NodePlotRow& p : s.plots) {
+        auto* plot = out->add_plots();
+        plot->set_plot(p.plot);
+        plot->set_building(p.building);
+        plot->set_state(p.state);
+        plot->set_phase_started_ms(p.phase_started_ms);
+        plot->set_phase_ends_ms(p.phase_ends_ms);
+        plot->set_complete_ms(p.complete_ms);
+        plot->set_built_ms(p.built_ms);
+        for (const NodeItemQty& q : p.given) {
+            auto* item = plot->add_given();
+            item->set_item(q.item);
+            item->set_quantity(q.quantity);
+        }
+        for (const int64_t rank : p.ranks) plot->add_ranks(rank);
+        plot->set_exp_state(p.exp_state);
+        plot->set_exp_type(p.exp_type);
+        plot->set_exp_rank(p.exp_rank);
+        plot->set_exp_started_ms(p.exp_started_ms);
+        plot->set_exp_ends_ms(p.exp_ends_ms);
+        for (const NodeItemQty& q : p.exp_given) {
+            auto* item = plot->add_exp_given();
+            item->set_item(q.item);
+            item->set_quantity(q.quantity);
+        }
+        for (const NodePlotVote& v : p.votes) {
+            auto* vote = plot->add_votes();
+            vote->set_account(v.account);
+            vote->set_yes(v.yes);
+        }
+    }
+}
+
+NodeState node_state_of(const nodestatev1::NodeState& n) {
+    NodeState s;
+    s.node = n.node_guid();
+    s.version = n.version();
+    s.election_state = n.election_state();
+    s.phase_started_ms = n.phase_started_ms();
+    s.phase_ends_ms = n.phase_ends_ms();
+    s.first = n.first();
+    s.dues_disabled = n.dues_disabled();
+    s.dues_anchor_ms = n.dues_anchor_ms();
+    s.treasury = n.treasury();
+    s.stocked = n.stocked();
+    s.buy_order_serial = n.buy_order_serial();
+    s.next_upkeep_ms = n.next_upkeep_ms();
+    s.next_income_ms = n.next_income_ms();
+    if (n.has_mayor()) s.mayor = person_of(n.mayor());
+    s.mayor_message = n.mayor_message();
+    for (const auto& c : n.candidates()) s.candidates.push_back(person_of(c));
+    for (const auto& b : n.ballots()) {
+        NodeBallot ballot;
+        ballot.voter = person_of(b.voter());
+        for (const std::string& id : b.ranked()) ballot.ranked.push_back(id);
+        s.ballots.push_back(std::move(ballot));
+    }
+    for (const auto& c : n.citizens()) s.citizens.push_back(person_of(c));
+    for (const auto& t : n.taxes()) s.taxes.push_back(NodeTaxRate{t.tag(), t.percent(), t.flat()});
+    for (const auto& w : n.news()) s.news.push_back(NodeNewsRow{w.type(), w.at_ms(), w.mayor(), w.plot(), w.building(), w.commission(), w.building_state()});
+    for (const auto& r : n.stores()) s.stores.push_back(NodeStoreRow{r.item_record_id(), r.quantity()});
+    for (const auto& o : n.buy_orders()) {
+        NodeBuyOrderRow row;
+        row.guid = {o.guid_a(), o.guid_b(), o.guid_c(), o.guid_d()};
+        row.commodity = o.commodity();
+        row.recipe = o.recipe();
+        row.reward = o.reward();
+        row.created_ms = o.created_ms();
+        row.expires_ms = o.expires_ms();
+        row.contribution_limit = o.contribution_limit();
+        row.requested = o.requested();
+        row.fulfilled = o.fulfilled();
+        row.reward_quantity = o.reward_quantity();
+        row.node_cost = o.node_cost();
+        for (const auto& m : o.materials()) row.materials.push_back(NodeOrderMaterial{m.item_record_id(), m.quantity_per_unit()});
+        for (const auto& g : o.given()) row.given.push_back(NodeOrderGiven{g.character_id(), g.units(), g.since_ms()});
+        s.buy_orders.push_back(std::move(row));
+    }
+    for (const auto& p : n.plots()) {
+        NodePlotRow row;
+        row.plot = p.plot();
+        row.building = p.building();
+        row.state = p.state();
+        row.phase_started_ms = p.phase_started_ms();
+        row.phase_ends_ms = p.phase_ends_ms();
+        row.complete_ms = p.complete_ms();
+        row.built_ms = p.built_ms();
+        for (const auto& q : p.given()) row.given.push_back(NodeItemQty{q.item(), q.quantity()});
+        for (const int64_t rank : p.ranks()) row.ranks.push_back(rank);
+        row.exp_state = p.exp_state();
+        row.exp_type = p.exp_type();
+        row.exp_rank = p.exp_rank();
+        row.exp_started_ms = p.exp_started_ms();
+        row.exp_ends_ms = p.exp_ends_ms();
+        for (const auto& q : p.exp_given()) row.exp_given.push_back(NodeItemQty{q.item(), q.quantity()});
+        for (const auto& v : p.votes()) row.votes.push_back(NodePlotVote{v.account(), v.yes()});
+        s.plots.push_back(std::move(row));
+    }
+    return s;
+}
+
+}  // namespace
+
+NodeLoadResult GrpcServices::load_nodes() {
+    grpc::ClientContext ctx;
+    prepare(ctx);
+    nodestatev1::LoadNodesRequest req;
+    nodestatev1::LoadNodesResponse resp;
+    NodeLoadResult r;
+    const grpc::Status s = stubs_->nodestate->LoadNodes(&ctx, req, &resp);
+    r.status = map_grpc_status(s);
+    if (r.status != CallStatus::Ok) {
+        r.reason = s.error_message();
+        return r;
+    }
+    for (const auto& n : resp.nodes()) r.nodes.push_back(node_state_of(n));
+    return r;
+}
+
+NodeVersionsResult GrpcServices::list_node_versions() {
+    grpc::ClientContext ctx;
+    prepare(ctx);
+    nodestatev1::ListNodeVersionsRequest req;
+    nodestatev1::ListNodeVersionsResponse resp;
+    NodeVersionsResult r;
+    const grpc::Status s = stubs_->nodestate->ListNodeVersions(&ctx, req, &resp);
+    r.status = map_grpc_status(s);
+    if (r.status != CallStatus::Ok) {
+        r.reason = s.error_message();
+        return r;
+    }
+    for (const auto& v : resp.nodes()) r.versions.emplace_back(v.node_guid(), v.version());
+    return r;
+}
+
+NodeSaveResult GrpcServices::save_node(int64_t node, int64_t expected_version, uint32_t parts, const NodeState& state) {
+    grpc::ClientContext ctx;
+    prepare(ctx, save_timeout_);
+    nodestatev1::SaveNodeRequest req;
+    req.set_node_guid(node);
+    req.set_expected_version(expected_version);
+    req.set_parts(parts);
+    set_node_state(req.mutable_state(), state);
+    req.mutable_state()->set_node_guid(node);
+    nodestatev1::SaveNodeResponse resp;
+    NodeSaveResult r;
+    const grpc::Status s = stubs_->nodestate->SaveNode(&ctx, req, &resp);
+    r.status = map_grpc_status(s);
+    if (r.status == CallStatus::Ok) {
+        r.new_version = resp.new_version();
+    } else {
+        r.reason = s.error_message();
+        r.stale = s.error_code() == grpc::StatusCode::FAILED_PRECONDITION;   // (the service answers it for a node at another version, and for nothing else)
+    }
+    return r;
+}
+
+NodeTreasuryResult GrpcServices::add_treasury(int64_t node, int64_t delta) {
+    grpc::ClientContext ctx;
+    prepare(ctx, save_timeout_);
+    nodestatev1::AddTreasuryRequest req;
+    req.set_node_guid(node);
+    req.set_delta(delta);
+    nodestatev1::AddTreasuryResponse resp;
+    NodeTreasuryResult r;
+    const grpc::Status s = stubs_->nodestate->AddTreasury(&ctx, req, &resp);
+    r.status = map_grpc_status(s);
+    if (r.status == CallStatus::Ok) {
+        r.new_version = resp.new_version();
+        r.treasury = resp.treasury();
+    } else {
+        r.reason = s.error_message();
+    }
+    return r;
+}
+
+NodeCoupledResult GrpcServices::save_inventory_and_node(const NodeCoupledRequest& request) {
+    grpc::ClientContext ctx;
+    prepare(ctx, save_timeout_);
+    characterv1::SaveInventoryAndNodeRequest req;
+    req.set_character_id(request.character_id);
+    req.set_action_key(request.action_key);
+    req.set_write_bags(request.write_bags);
+    if (request.write_bags) set_bags(req, request.items, request.wallet, request.jobs, request.known_recipes, request.warehouse);
+    if (request.set_citizenship) set_citizenship_of(req.mutable_citizenship(), request.citizenship);
+    if (request.node != 0) {
+        req.set_node_guid(request.node);
+        req.set_expected_version(request.expected_version);
+        req.set_parts(request.parts);
+        set_node_state(req.mutable_node_state(), request.state);
+        req.mutable_node_state()->set_node_guid(request.node);
+    }
+    if (request.treasury_node != 0) {
+        req.set_treasury_node_guid(request.treasury_node);
+        req.set_treasury_delta(request.treasury_delta);
+    }
+    if (request.set_reputation) {
+        auto* rep = req.mutable_reputation();
+        rep->set_node_guid(request.reputation.node_guid);
+        rep->set_reputation(request.reputation.reputation);
+        rep->set_last_decay_ms(request.reputation.last_decay_ms);
+    }
+    if (request.set_progress) {
+        auto* p = req.mutable_progress();
+        p->set_level(request.level);
+        p->set_leveling_type_guid(request.leveling_type_guid);
+        p->set_xp(request.xp);
+        p->set_debt(request.debt);
+    }
+    characterv1::SaveInventoryAndNodeResponse resp;
+    NodeCoupledResult r;
+    const grpc::Status s = stubs_->character->SaveInventoryAndNode(&ctx, req, &resp);
+    r.status = map_grpc_status(s);
+    if (r.status == CallStatus::Ok) {
+        r.duplicate = resp.duplicate();
+        r.treasury = resp.treasury();
+        for (const nodestatev1::NodeVersion& v : resp.versions()) r.versions.emplace_back(v.node_guid(), v.version());
+    } else {
+        r.reason = s.error_message();
+        r.stale = s.error_code() == grpc::StatusCode::FAILED_PRECONDITION;   // (a node at another version: the one answer the service gives that code for)
+    }
+    return r;
+}
+
+NodeImportResult GrpcServices::import_nodes(const std::vector<NodeState>& nodes) {
+    grpc::ClientContext ctx;
+    prepare(ctx);
+    nodestatev1::ImportNodesRequest req;
+    for (const NodeState& n : nodes) set_node_state(req.add_nodes(), n);
+    nodestatev1::ImportNodesResponse resp;
+    NodeImportResult r;
+    const grpc::Status s = stubs_->nodestate->ImportNodes(&ctx, req, &resp);
+    r.status = map_grpc_status(s);
+    if (r.status == CallStatus::Ok) {
+        r.imported = resp.imported();
+    } else {
+        r.reason = s.error_message();
+        r.not_empty = s.error_code() == grpc::StatusCode::ALREADY_EXISTS;
+    }
     return r;
 }
 

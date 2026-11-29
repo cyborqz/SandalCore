@@ -45,7 +45,8 @@ import (
 // 52 kept the quest each SubQuest objective starts, the Destiny window's six tracks (the destiny_track table), the ability tags and the must-be-in-combat flag of a UseAbility objective, and the tag query of a Kill objective
 // 53 added bad_word, the client's English bad-word list (the Marketplace's storefront descriptions)
 // 54 kept the filters of the gathering, skill and finished-quest objectives in the quest data (a harvest's professions, items and rarities, the leveling types of the skills that count, the quest flavors that count and whether the quests finished before count)
-const Version = "54"
+// 55 the nodes' citizenship, elections, stores, buy orders and buildings
+const Version = "55"
 
 // Options say what Build reads and writes.
 type Options struct {
@@ -229,6 +230,8 @@ var keep = map[string]bool{
 	"TaxDetailsRecordBase":                 true,
 	"NodeGlobalTaxTableRecordBase":         true,
 	"NodeToPlayerReputationTierRecordBase": true,
+	"NodeRewardRecordBase":                 true, // the node rewards (the mayoral commissions' rewards)   // #19 (MrJambix)
+	"NodeEffectRecordBase":                 true,
 	"CitizenshipNodeRecordBase":            true,
 	"CitizenshipGenericRecordBase":         true,
 	"QuantityScalarDefRecordBase":          true,

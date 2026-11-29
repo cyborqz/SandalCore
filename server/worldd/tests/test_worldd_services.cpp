@@ -10,6 +10,7 @@
 #include "aoc/character/v1/character.grpc.pb.h"
 #include "aoc/gateway/v1/gateway.grpc.pb.h"
 #include "aoc/mesh/v1/mesh.grpc.pb.h"
+#include "aoc/nodestate/v1/nodestate.grpc.pb.h"
 #include <grpcpp/grpcpp.h>
 #include <chrono>
 #include <cstdio>
@@ -21,6 +22,7 @@ using namespace aoc::worldd;
 namespace gatewayv1 = aoc::gateway::v1;
 namespace characterv1 = aoc::character::v1;
 namespace meshv1 = aoc::mesh::v1;
+namespace nodestatev1 = aoc::nodestate::v1;
 
 static int g_pass = 0, g_fail = 0;
 #define CHECK(cond, msg) do { \
@@ -213,6 +215,35 @@ struct Characters final : characterv1::CharacterService::Service {
         got_market_listing = req->listing().id();
         got_market_items = static_cast<size_t>(req->items_size());
         if (market_code != grpc::StatusCode::OK) return grpc::Status(market_code, "the listing's answer");
+        return grpc::Status::OK;
+    }
+    // Node citizenship: the answer of SaveInventoryAndCitizenship, and what the call carried
+    grpc::StatusCode citizenship_code = grpc::StatusCode::OK;
+    characterv1::SaveInventoryAndCitizenshipRequest got_citizenship_save;
+    int citizenship_calls = 0;
+    grpc::Status SaveInventoryAndCitizenship(grpc::ServerContext* ctx, const characterv1::SaveInventoryAndCitizenshipRequest* req,
+                                             characterv1::SaveInventoryAndCitizenshipResponse*) override {
+        auth = auth_of(ctx);
+        ++citizenship_calls;
+        got_citizenship_save = *req;
+        if (citizenship_code != grpc::StatusCode::OK) return grpc::Status(citizenship_code, "the citizenship's answer");
+        return grpc::Status::OK;
+    }
+    // Node actions that also hold the bags (step 4): the answer of SaveInventoryAndNode, and what the call carried
+    grpc::StatusCode node_code = grpc::StatusCode::OK;
+    characterv1::SaveInventoryAndNodeRequest got_node_save;
+    int node_calls = 0;
+    bool node_duplicate = false;
+    grpc::Status SaveInventoryAndNode(grpc::ServerContext* ctx, const characterv1::SaveInventoryAndNodeRequest* req, characterv1::SaveInventoryAndNodeResponse* resp) override {
+        auth = auth_of(ctx);
+        ++node_calls;
+        got_node_save = *req;
+        if (node_code != grpc::StatusCode::OK) return grpc::Status(node_code, "the node action's answer");
+        resp->set_duplicate(node_duplicate);
+        auto* v = resp->add_versions();
+        v->set_node_guid(req->node_guid());
+        v->set_version(9);
+        resp->set_treasury(1234);
         return grpc::Status::OK;
     }
     grpc::Status GetMails(grpc::ServerContext* ctx, const characterv1::GetMailsRequest* req, characterv1::GetMailsResponse* resp) override {
@@ -726,6 +757,344 @@ static void test_market_mapping(svc::GrpcServices& s, Characters& ch) {
     ch.market_code = grpc::StatusCode::OK;
 }
 
+/// Node citizenship: the bags and the account's citizenship go to the character service in ONE call, every part of the request as the caller made it; the answers map as the
+/// shared mapping does (a refusal keeps the service's words, so the player can be told why).
+static void test_citizenship_save_mapping(svc::GrpcServices& s, Characters& ch) {
+    std::printf("node citizenship save (bags and citizenship in one call)\n");
+    svc::InventoryItem kept;
+    kept.item_record_id = 6064631131688402948;
+    kept.instance_guid = "fedcba9876543210fedcba9876543210";
+    kept.quantity = 3;
+    kept.quality = 2;
+    kept.created_at_ms = 1780000000124;
+    svc::ProcessingJob job;
+    job.job_guid = "0123456789abcdef0123456789abcdef";
+    job.station_key = "0123456789abcdef";
+    job.recipe_guid = 6064630418886428338;
+    job.quantity = 2;
+    job.queued_at_ms = 1780000000000;
+    job.started_at_ms = 1780000000001;
+    job.duration_ms = 60000;
+    job.client_txn = "fedcba9876543210fedcba9876543210";
+    svc::WarehouseItem stored;
+    stored.area = "area";
+    stored.node_guid = 108646121231993;
+    stored.container_guid = 42;
+    stored.item.item_record_id = 6064631941172822016;
+    stored.item.instance_guid = "00112233445566778899aabbccddeeff";
+    stored.item.quantity = 5;
+    stored.item.quality = 1;
+    svc::Citizenship joined;
+    joined.node_guid = 108646121231993;
+    joined.primary_character_id = "bbec5c86eb101fe5f38c87f0fa22e7d0";
+    joined.joined_ms = 1790000000000;
+    joined.dues_due_ms = 1791209600000;
+    joined.renounce_cooldown_until_ms = 17;
+    const std::string who = "bbec5c86eb101fe5f38c87f0fa22e7d0";
+    const std::vector<svc::WalletEntry> purse = {{6064629132706054144ll, 500}};
+    const auto save = [&] { return s.save_inventory_and_citizenship(who, {kept}, purse, {job}, {7, 8}, {stored}, joined); };
+
+    ch.citizenship_calls = 0;
+    ch.citizenship_code = grpc::StatusCode::OK;
+    const svc::CitizenshipSaveResult ok = save();
+    const auto& got = ch.got_citizenship_save;
+    CHECK(ok.status == svc::CallStatus::Ok && ch.citizenship_calls == 1 && got.character_id() == who, "one call names the character and answers Ok");
+    CHECK(got.items_size() == 1 && got.items(0).instance_guid() == kept.instance_guid && got.items(0).quantity() == 3 && got.items(0).item_record_id() == kept.item_record_id,
+          "the bags go with it: the stack with its record, guid and quantity");
+    CHECK(got.wallet_size() == 1 && got.wallet(0).currency_guid() == purse[0].currency_guid && got.wallet(0).amount() == 500, "the purse goes with it");
+    CHECK(got.processing_jobs_size() == 1 && got.processing_jobs(0).job_guid() == job.job_guid && got.processing_jobs(0).quantity() == 2 && got.processing_jobs(0).duration_ms() == 60000 &&
+              got.known_recipes_size() == 2 && got.known_recipes(1) == 8 && got.warehouse_items_size() == 1 && got.warehouse_items(0).quantity() == 5 && got.warehouse_items(0).container_guid() == 42,
+          "so do the jobs, the known recipes and the warehouse");
+    CHECK(got.has_citizenship() && got.citizenship().node_guid() == joined.node_guid && got.citizenship().primary_character_id() == joined.primary_character_id &&
+              got.citizenship().joined_ms() == joined.joined_ms && got.citizenship().dues_due_ms() == joined.dues_due_ms && got.citizenship().renounce_cooldown_until_ms() == 17,
+          "and the citizenship, every field of it");
+    // an empty citizenship (a renouncement with no cooldown) is still sent, as a citizenship that removes the row
+    const svc::CitizenshipSaveResult empty = s.save_inventory_and_citizenship(who, {kept}, purse, {}, {}, {}, svc::Citizenship{});
+    CHECK(empty.status == svc::CallStatus::Ok && ch.got_citizenship_save.has_citizenship() && ch.got_citizenship_save.citizenship().node_guid() == 0, "an empty citizenship is sent, not left out");
+    ch.citizenship_code = grpc::StatusCode::INVALID_ARGUMENT;
+    const svc::CitizenshipSaveResult refused = save();
+    CHECK(refused.status == svc::CallStatus::Refused && refused.reason == "the citizenship's answer", "InvalidArgument is a refusal, with the service's words");
+    ch.citizenship_code = grpc::StatusCode::NOT_FOUND;
+    CHECK(save().status == svc::CallStatus::NotFound, "NotFound is NotFound");
+    ch.citizenship_code = grpc::StatusCode::UNAVAILABLE;
+    CHECK(save().status == svc::CallStatus::Unavailable, "Unavailable is Unavailable");
+    ch.citizenship_code = grpc::StatusCode::UNIMPLEMENTED;
+    CHECK(save().status == svc::CallStatus::Unsupported, "Unimplemented (a store that keeps no citizenship) is Unsupported");
+    ch.citizenship_code = grpc::StatusCode::INTERNAL;
+    CHECK(save().status == svc::CallStatus::Failed, "Internal is Failed");
+    ch.citizenship_code = grpc::StatusCode::OK;
+}
+
+/// An action that also holds the bags (a join, the dues, a renounce, a deposit, a delivery, a shop's tax): the bags, the citizenship, the node's parts, the treasury and the
+/// reputation row go in ONE call with the action's key, every part as the caller made it; the answers map so that the writer can tell a refusal, a stale node and an answer that
+/// did not come.
+static void test_node_action_mapping(svc::GrpcServices& s, Characters& ch) {
+    std::printf("node action save (bags, citizenship and node in one call)\n");
+    svc::NodeCoupledRequest req;
+    req.character_id = "bbec5c86eb101fe5f38c87f0fa22e7d0";
+    req.action_key = "bbec5c86eb101fe5f38c87f0fa22e7d0-join-1790000000000-1";
+    req.write_bags = true;
+    svc::InventoryItem kept;
+    kept.item_record_id = 6064631131688402948;
+    kept.instance_guid = "fedcba9876543210fedcba9876543210";
+    kept.quantity = 3;
+    kept.quality = 2;
+    req.items = {kept};
+    req.wallet = {{6064629132706054144ll, 500}};
+    req.known_recipes = {7, 8};
+    req.set_citizenship = true;
+    req.citizenship.node_guid = 108646121231993;
+    req.citizenship.primary_character_id = req.character_id;
+    req.citizenship.joined_ms = 1790000000000;
+    req.citizenship.dues_due_ms = 1791209600000;
+    req.node = 108646121231993;
+    req.expected_version = 4;
+    req.parts = svc::kNodeCore | svc::kNodePlots;
+    req.state.treasury = 777;
+    req.treasury_node = 108646121231993;
+    req.treasury_delta = 12;
+    req.set_reputation = true;
+    req.reputation = svc::NodeReputation{108646121231993, 666.0, 1790000000500};
+    req.set_progress = true;
+    req.level = 12;
+    req.leveling_type_guid = 108651085518458;
+    req.xp = 98765;
+    req.debt = 4;
+    ch.node_calls = 0;
+    ch.node_code = grpc::StatusCode::OK;
+    ch.node_duplicate = true;
+    const svc::NodeCoupledResult ok = s.save_inventory_and_node(req);
+    const auto& got = ch.got_node_save;
+    CHECK(ok.status == svc::CallStatus::Ok && ok.duplicate && ok.treasury == 1234 && ok.versions.size() == 1 && ok.versions[0].first == req.node && ok.versions[0].second == 9 && ch.node_calls == 1,
+          "Ok with the key's answer: duplicate, the versions the call named, the treasury");
+    CHECK(got.character_id() == req.character_id && got.action_key() == req.action_key && got.write_bags() && got.items_size() == 1 && got.items(0).instance_guid() == kept.instance_guid &&
+              got.wallet_size() == 1 && got.wallet(0).amount() == 500 && got.known_recipes_size() == 2,
+          "the character, the key and the bags go with it");
+    CHECK(got.has_citizenship() && got.citizenship().node_guid() == req.node && got.citizenship().dues_due_ms() == req.citizenship.dues_due_ms, "the citizenship goes with it");
+    CHECK(got.node_guid() == req.node && got.expected_version() == 4 && got.parts() == (svc::kNodeCore | svc::kNodePlots) && got.has_node_state() && got.node_state().treasury() == 777 &&
+              got.node_state().node_guid() == req.node,
+          "the node's save: the node, the version it was made from, the parts and the state");
+    CHECK(got.treasury_node_guid() == req.node && got.treasury_delta() == 12 && got.has_reputation() && got.reputation().node_guid() == req.node && got.reputation().reputation() == 666.0 &&
+              got.reputation().last_decay_ms() == 1790000000500,
+          "the treasury's delta and the reputation row go with it");
+    CHECK(got.has_progress() && got.progress().level() == 12 && got.progress().leveling_type_guid() == 108651085518458 && got.progress().xp() == 98765 && got.progress().debt() == 4,
+          "the level and the experience row of the action's reward go with it");
+    // a call with only some parts leaves the others out
+    svc::NodeCoupledRequest only;
+    only.character_id = req.character_id;
+    only.action_key = "k-1";
+    only.set_citizenship = true;
+    ch.node_duplicate = false;
+    CHECK(s.save_inventory_and_node(only).status == svc::CallStatus::Ok && !ch.got_node_save.write_bags() && ch.got_node_save.items_size() == 0 && ch.got_node_save.node_guid() == 0 &&
+              !ch.got_node_save.has_node_state() && ch.got_node_save.treasury_node_guid() == 0 && !ch.got_node_save.has_reputation() && !ch.got_node_save.has_progress() && ch.got_node_save.has_citizenship(),
+          "a call that names only the citizenship carries no bags, no node, no treasury, no reputation and no experience");
+    ch.node_code = grpc::StatusCode::INVALID_ARGUMENT;
+    const svc::NodeCoupledResult refused = s.save_inventory_and_node(req);
+    CHECK(refused.status == svc::CallStatus::Refused && refused.reason == "the node action's answer" && !refused.stale && !refused.ambiguous(), "InvalidArgument is a refusal, with the service's words, and settles it");
+    ch.node_code = grpc::StatusCode::NOT_FOUND;
+    CHECK(s.save_inventory_and_node(req).status == svc::CallStatus::NotFound && !s.save_inventory_and_node(req).ambiguous(), "NotFound is NotFound and settles it");
+    ch.node_code = grpc::StatusCode::FAILED_PRECONDITION;
+    const svc::NodeCoupledResult stale = s.save_inventory_and_node(req);
+    CHECK(stale.stale && !stale.ambiguous(), "FailedPrecondition is a node at another version: stale, and it settles it");
+    ch.node_code = grpc::StatusCode::UNAVAILABLE;
+    CHECK(s.save_inventory_and_node(req).status == svc::CallStatus::Unavailable && s.save_inventory_and_node(req).ambiguous(), "Unavailable did not answer: ask again with the same key");
+    ch.node_code = grpc::StatusCode::DEADLINE_EXCEEDED;
+    CHECK(s.save_inventory_and_node(req).ambiguous(), "a deadline that passed did not answer: ask again with the same key");
+    ch.node_code = grpc::StatusCode::INTERNAL;
+    CHECK(s.save_inventory_and_node(req).status == svc::CallStatus::Failed && s.save_inventory_and_node(req).ambiguous(), "Internal did not answer either");
+    ch.node_code = grpc::StatusCode::UNIMPLEMENTED;
+    CHECK(s.save_inventory_and_node(req).status == svc::CallStatus::Unsupported, "Unimplemented is Unsupported");
+    ch.node_code = grpc::StatusCode::OK;
+}
+
+struct NodeStates final : nodestatev1::NodeStateService::Service {
+    grpc::StatusCode code = grpc::StatusCode::OK;
+    std::string auth;
+    std::chrono::system_clock::time_point deadline;
+    int calls = 0;
+    nodestatev1::LoadNodesResponse to_load;
+    nodestatev1::ListNodeVersionsResponse to_versions;
+    nodestatev1::SaveNodeRequest got_save;
+    nodestatev1::AddTreasuryRequest got_treasury;
+    nodestatev1::ImportNodesRequest got_import;
+    grpc::Status note(grpc::ServerContext* ctx) {
+        ++calls;
+        auth = auth_of(ctx);
+        deadline = ctx->deadline();
+        return code == grpc::StatusCode::OK ? grpc::Status::OK : grpc::Status(code, "the node state's answer");
+    }
+    grpc::Status LoadNodes(grpc::ServerContext* ctx, const nodestatev1::LoadNodesRequest*, nodestatev1::LoadNodesResponse* resp) override {
+        const grpc::Status st = note(ctx);
+        if (st.ok()) *resp = to_load;
+        return st;
+    }
+    grpc::Status ListNodeVersions(grpc::ServerContext* ctx, const nodestatev1::ListNodeVersionsRequest*, nodestatev1::ListNodeVersionsResponse* resp) override {
+        const grpc::Status st = note(ctx);
+        if (st.ok()) *resp = to_versions;
+        return st;
+    }
+    grpc::Status SaveNode(grpc::ServerContext* ctx, const nodestatev1::SaveNodeRequest* req, nodestatev1::SaveNodeResponse* resp) override {
+        const grpc::Status st = note(ctx);
+        got_save = *req;
+        if (st.ok()) resp->set_new_version(req->expected_version() + 1);
+        return st;
+    }
+    grpc::Status AddTreasury(grpc::ServerContext* ctx, const nodestatev1::AddTreasuryRequest* req, nodestatev1::AddTreasuryResponse* resp) override {
+        const grpc::Status st = note(ctx);
+        got_treasury = *req;
+        if (st.ok()) {
+            resp->set_new_version(9);
+            resp->set_treasury(req->delta() * 10);
+        }
+        return st;
+    }
+    grpc::Status ImportNodes(grpc::ServerContext* ctx, const nodestatev1::ImportNodesRequest* req, nodestatev1::ImportNodesResponse* resp) override {
+        const grpc::Status st = note(ctx);
+        got_import = *req;
+        if (st.ok()) resp->set_imported(req->nodes_size());
+        return st;
+    }
+};
+
+/// A node with every field of the service's form at a value of its own (no two the same), so that a field sent or read in the wrong place shows.
+static svc::NodeState every_node_field() {
+    svc::NodeState n;
+    n.node = 108646121231993;
+    n.version = 7;
+    n.election_state = 3;
+    n.phase_started_ms = 11;
+    n.phase_ends_ms = 12;
+    n.first = true;
+    n.dues_disabled = true;
+    n.dues_anchor_ms = 13;
+    n.treasury = 14;
+    n.stocked = true;
+    n.buy_order_serial = 15;
+    n.next_upkeep_ms = 16;
+    n.next_income_ms = 17;
+    n.mayor = {18, "00000000000000000000000000000a01", "Mara", 19};
+    n.mayor_message = "hello";
+    n.candidates = {{21, "00000000000000000000000000000b01", "Bob", 22}, {23, "00000000000000000000000000000c01", "Cy", 24}};
+    n.ballots = {{{25, "00000000000000000000000000000c01", "Cy", 26}, {"00000000000000000000000000000b01", "00000000000000000000000000000a01"}}};
+    n.taxes = {{"NodeTax.X", 0.5f, 29}};
+    n.news = {{30, 31, "Mara", 32, 33, 34, 35}};
+    n.stores = {{36, 37}};
+    svc::NodeBuyOrderRow o;
+    o.guid = {38, 39, 40, 41};
+    o.commodity = 42;
+    o.recipe = 43;
+    o.reward = 44;
+    o.created_ms = 45;
+    o.expires_ms = 46;
+    o.contribution_limit = 47;
+    o.requested = 148;
+    o.fulfilled = 49;
+    o.reward_quantity = 50;
+    o.node_cost = 51;
+    o.materials = {{52, 53}, {54, 55}};
+    o.given = {{"00000000000000000000000000000b01", 56, 57}};
+    n.buy_orders = {o};
+    svc::NodePlotRow p;
+    p.plot = 58;
+    p.building = 59;
+    p.state = 3;
+    p.phase_started_ms = 60;
+    p.phase_ends_ms = 61;
+    p.complete_ms = 62;
+    p.built_ms = 63;
+    p.given = {{64, 65}};
+    p.ranks = {66, 67};
+    p.exp_state = 4;
+    p.exp_type = 1;
+    p.exp_rank = 68;
+    p.exp_started_ms = 69;
+    p.exp_ends_ms = 70;
+    p.exp_given = {{71, 72}};
+    p.votes = {{73, true}, {74, false}};
+    n.plots = {p};
+    return n;
+}
+
+/// The node state service (aoc.nodestate.v1, served by the character process): every field of a node goes out of worldd and comes back as itself, the calls carry the service
+/// token and their deadlines, and each gRPC answer is the status worldd treats it as (a stale save and an import into a database that holds nodes are told from the rest).
+static void test_node_state_mapping(svc::GrpcServices& s, NodeStates& ns) {
+    std::printf("node state (the nodes in Postgres)\n");
+    const svc::NodeState rich = every_node_field();
+    ns.calls = 0;
+    ns.code = grpc::StatusCode::OK;
+    const auto before = std::chrono::system_clock::now();
+    const svc::NodeSaveResult saved = s.save_node(rich.node, 7, svc::kNodeTaxes | svc::kNodeNews, rich);
+    const auto& r = ns.got_save;
+    CHECK(saved.status == svc::CallStatus::Ok && saved.new_version == 8 && !saved.stale && ns.calls == 1, "SaveNode answers the new version");
+    CHECK(r.node_guid() == rich.node && r.expected_version() == 7 && r.parts() == (svc::kNodeTaxes | svc::kNodeNews) && r.state().node_guid() == rich.node,
+          "the request names the node, the version it was made from and the parts");
+    CHECK(ns.auth == "Bearer " + kToken && ns.deadline > before && ns.deadline <= before + std::chrono::seconds(3), "the call carries the service token and a deadline");
+    const auto& st = r.state();
+    CHECK(st.version() == 7 && st.election_state() == 3 && st.phase_started_ms() == 11 && st.phase_ends_ms() == 12 && st.first() && st.dues_disabled() && st.dues_anchor_ms() == 13 &&
+              st.treasury() == 14 && st.stocked() && st.buy_order_serial() == 15 && st.next_upkeep_ms() == 16 && st.next_income_ms() == 17,
+          "the core's fields each go in their own field");
+    CHECK(st.mayor().account() == 18 && st.mayor().character_id() == "00000000000000000000000000000a01" && st.mayor().name() == "Mara" && st.mayor().at_ms() == 19 && st.mayor_message() == "hello" &&
+              st.candidates_size() == 2 && st.candidates(1).account() == 23 && st.candidates(1).at_ms() == 24 && st.ballots_size() == 1 && st.ballots(0).voter().account() == 25 &&
+              st.ballots(0).ranked_size() == 2 && st.ballots(0).ranked(1) == "00000000000000000000000000000a01" && st.citizens_size() == 0,
+          "the mayor, the candidates and the ballots do, and the citizens (the service's own) are not sent");
+    CHECK(st.taxes(0).tag() == "NodeTax.X" && st.taxes(0).percent() == 0.5f && st.taxes(0).flat() == 29 && st.news(0).type() == 30 && st.news(0).at_ms() == 31 && st.news(0).mayor() == "Mara" &&
+              st.news(0).plot() == 32 && st.news(0).building() == 33 && st.news(0).commission() == 34 && st.news(0).building_state() == 35 && st.stores(0).item_record_id() == 36 &&
+              st.stores(0).quantity() == 37,
+          "the taxes, the news and the stores do");
+    const auto& o = st.buy_orders(0);
+    CHECK(o.guid_a() == 38 && o.guid_b() == 39 && o.guid_c() == 40 && o.guid_d() == 41 && o.commodity() == 42 && o.recipe() == 43 && o.reward() == 44 && o.created_ms() == 45 && o.expires_ms() == 46 &&
+              o.contribution_limit() == 47 && o.requested() == 148 && o.fulfilled() == 49 && o.reward_quantity() == 50 && o.node_cost() == 51 && o.materials_size() == 2 &&
+              o.materials(1).item_record_id() == 54 && o.materials(1).quantity_per_unit() == 55 && o.given(0).character_id() == "00000000000000000000000000000b01" && o.given(0).units() == 56 &&
+              o.given(0).since_ms() == 57,
+          "a buy order's fields, its materials in order and its gifts do");
+    const auto& p = st.plots(0);
+    CHECK(p.plot() == 58 && p.building() == 59 && p.state() == 3 && p.phase_started_ms() == 60 && p.phase_ends_ms() == 61 && p.complete_ms() == 62 && p.built_ms() == 63 && p.given(0).item() == 64 &&
+              p.given(0).quantity() == 65 && p.ranks_size() == 2 && p.ranks(1) == 67 && p.exp_state() == 4 && p.exp_type() == 1 && p.exp_rank() == 68 && p.exp_started_ms() == 69 &&
+              p.exp_ends_ms() == 70 && p.exp_given(0).item() == 71 && p.exp_given(0).quantity() == 72 && p.votes_size() == 2 && p.votes(0).account() == 73 && p.votes(0).yes() && !p.votes(1).yes(),
+          "a plot's fields, its gifts, ranks and votes do");
+
+    // the whole node out through an import and back through a load is the node (the citizens come with the load only)
+    const svc::NodeImportResult imported = s.import_nodes({rich});
+    CHECK(imported.status == svc::CallStatus::Ok && imported.imported == 1 && !imported.not_empty && ns.got_import.nodes_size() == 1, "ImportNodes sends the nodes and answers how many");
+    nodestatev1::NodeState& back = *ns.to_load.add_nodes();
+    back = ns.got_import.nodes(0);
+    auto* citizen = back.add_citizens();
+    citizen->set_account(75);
+    citizen->set_character_id("00000000000000000000000000000d01");
+    citizen->set_name("Dee");
+    citizen->set_at_ms(76);
+    const svc::NodeLoadResult loaded = s.load_nodes();
+    svc::NodeState expected = rich;
+    expected.citizens = {{75, "00000000000000000000000000000d01", "Dee", 76}};
+    CHECK(loaded.status == svc::CallStatus::Ok && loaded.nodes.size() == 1 && loaded.nodes[0] == expected, "LoadNodes gives the node as it was sent, with its citizens");
+    ns.to_versions.add_nodes()->set_node_guid(5);
+    ns.to_versions.mutable_nodes(0)->set_version(6);
+    const svc::NodeVersionsResult versions = s.list_node_versions();
+    const std::pair<int64_t, int64_t> node_five_at_six(5, 6);
+    CHECK(versions.status == svc::CallStatus::Ok && versions.versions.size() == 1 && versions.versions[0] == node_five_at_six, "ListNodeVersions gives the node and its version");
+    const svc::NodeTreasuryResult treasury = s.add_treasury(5, -250);
+    CHECK(treasury.status == svc::CallStatus::Ok && treasury.new_version == 9 && treasury.treasury == -2500 && ns.got_treasury.node_guid() == 5 && ns.got_treasury.delta() == -250,
+          "AddTreasury sends the node and the delta and answers the version and the treasury");
+
+    // the statuses: FailedPrecondition is a stale save, AlreadyExists an import into a database that holds nodes, the rest as everywhere
+    ns.code = grpc::StatusCode::FAILED_PRECONDITION;
+    const svc::NodeSaveResult stale = s.save_node(rich.node, 7, svc::kNodeCore, rich);
+    CHECK(stale.status == svc::CallStatus::Failed && stale.stale && stale.reason == "the node state's answer", "FailedPrecondition is a stale save (and no other failure is)");
+    ns.code = grpc::StatusCode::ALREADY_EXISTS;
+    const svc::NodeImportResult not_empty = s.import_nodes({rich});
+    CHECK(not_empty.status == svc::CallStatus::Refused && not_empty.not_empty, "AlreadyExists is an import into a database that holds nodes");
+    ns.code = grpc::StatusCode::INVALID_ARGUMENT;
+    const svc::NodeSaveResult refused = s.save_node(rich.node, 7, svc::kNodeCore, rich);
+    CHECK(refused.status == svc::CallStatus::Refused && !refused.stale, "InvalidArgument is a refusal");
+    ns.code = grpc::StatusCode::NOT_FOUND;
+    CHECK(s.save_node(rich.node, 7, svc::kNodeCore, rich).status == svc::CallStatus::NotFound && s.add_treasury(5, 1).status == svc::CallStatus::NotFound, "NotFound is NotFound");
+    ns.code = grpc::StatusCode::UNAVAILABLE;
+    CHECK(s.load_nodes().status == svc::CallStatus::Unavailable && s.list_node_versions().status == svc::CallStatus::Unavailable, "Unavailable is Unavailable");
+    ns.code = grpc::StatusCode::UNIMPLEMENTED;
+    CHECK(s.load_nodes().status == svc::CallStatus::Unsupported, "Unimplemented (a character service that keeps no node state) is Unsupported");
+    ns.code = grpc::StatusCode::OK;
+}
+
 /// Mail (migration 0027): the unread count at the login comes with the character load (GetCharacter with the items).
 static void test_unread_mail_count_at_login(svc::GrpcServices& s, Characters& ch) {
     std::printf("mail unread count at login\n");
@@ -811,12 +1180,14 @@ int main() {
     Gateway gw;
     Characters ch;
     Mesh mesh;
+    NodeStates node_states;
     int port = 0;
     grpc::ServerBuilder b;
     b.AddListeningPort("127.0.0.1:0", grpc::InsecureServerCredentials(), &port);
     b.RegisterService(&gw);
     b.RegisterService(&ch);
     b.RegisterService(&mesh);
+    b.RegisterService(&node_states);
     auto server = b.BuildAndStart();
     CHECK(server && port > 0, "fake services listen");
     if (!server) return 1;
@@ -933,6 +1304,9 @@ int main() {
     test_mail_mapping(s, ch);
     test_mail_claim_mapping(s, ch);
     test_unread_mail_count_at_login(s, ch);
+    test_citizenship_save_mapping(s, ch);
+    test_node_action_mapping(s, ch);
+    test_node_state_mapping(s, node_states);
     test_market_mapping(s, ch);
     test_kept_effects_mapping(s, ch);
 

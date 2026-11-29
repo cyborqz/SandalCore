@@ -23,27 +23,29 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	CharacterService_CreateCharacter_FullMethodName          = "/aoc.character.v1.CharacterService/CreateCharacter"
-	CharacterService_ListCharacters_FullMethodName           = "/aoc.character.v1.CharacterService/ListCharacters"
-	CharacterService_GetCharacter_FullMethodName             = "/aoc.character.v1.CharacterService/GetCharacter"
-	CharacterService_GetCharacterByName_FullMethodName       = "/aoc.character.v1.CharacterService/GetCharacterByName"
-	CharacterService_SaveCharacterState_FullMethodName       = "/aoc.character.v1.CharacterService/SaveCharacterState"
-	CharacterService_DeleteCharacter_FullMethodName          = "/aoc.character.v1.CharacterService/DeleteCharacter"
-	CharacterService_SaveInventory_FullMethodName            = "/aoc.character.v1.CharacterService/SaveInventory"
-	CharacterService_SaveProgress_FullMethodName             = "/aoc.character.v1.CharacterService/SaveProgress"
-	CharacterService_SaveGuild_FullMethodName                = "/aoc.character.v1.CharacterService/SaveGuild"
-	CharacterService_SaveGuildCooldown_FullMethodName        = "/aoc.character.v1.CharacterService/SaveGuildCooldown"
-	CharacterService_GetMails_FullMethodName                 = "/aoc.character.v1.CharacterService/GetMails"
-	CharacterService_SaveMail_FullMethodName                 = "/aoc.character.v1.CharacterService/SaveMail"
-	CharacterService_CreateMail_FullMethodName               = "/aoc.character.v1.CharacterService/CreateMail"
-	CharacterService_ClaimMailItems_FullMethodName           = "/aoc.character.v1.CharacterService/ClaimMailItems"
-	CharacterService_SaveInventoryAndListing_FullMethodName  = "/aoc.character.v1.CharacterService/SaveInventoryAndListing"
-	CharacterService_ListMarketListings_FullMethodName       = "/aoc.character.v1.CharacterService/ListMarketListings"
-	CharacterService_BuyListing_FullMethodName               = "/aoc.character.v1.CharacterService/BuyListing"
-	CharacterService_RemoveListing_FullMethodName            = "/aoc.character.v1.CharacterService/RemoveListing"
-	CharacterService_ExpireListing_FullMethodName            = "/aoc.character.v1.CharacterService/ExpireListing"
-	CharacterService_CommitPlayerTrade_FullMethodName        = "/aoc.character.v1.CharacterService/CommitPlayerTrade"
-	CharacterService_SetStorefrontDescription_FullMethodName = "/aoc.character.v1.CharacterService/SetStorefrontDescription"
+	CharacterService_CreateCharacter_FullMethodName             = "/aoc.character.v1.CharacterService/CreateCharacter"
+	CharacterService_ListCharacters_FullMethodName              = "/aoc.character.v1.CharacterService/ListCharacters"
+	CharacterService_GetCharacter_FullMethodName                = "/aoc.character.v1.CharacterService/GetCharacter"
+	CharacterService_GetCharacterByName_FullMethodName          = "/aoc.character.v1.CharacterService/GetCharacterByName"
+	CharacterService_SaveCharacterState_FullMethodName          = "/aoc.character.v1.CharacterService/SaveCharacterState"
+	CharacterService_DeleteCharacter_FullMethodName             = "/aoc.character.v1.CharacterService/DeleteCharacter"
+	CharacterService_SaveInventory_FullMethodName               = "/aoc.character.v1.CharacterService/SaveInventory"
+	CharacterService_SaveProgress_FullMethodName                = "/aoc.character.v1.CharacterService/SaveProgress"
+	CharacterService_SaveGuild_FullMethodName                   = "/aoc.character.v1.CharacterService/SaveGuild"
+	CharacterService_SaveGuildCooldown_FullMethodName           = "/aoc.character.v1.CharacterService/SaveGuildCooldown"
+	CharacterService_GetMails_FullMethodName                    = "/aoc.character.v1.CharacterService/GetMails"
+	CharacterService_SaveMail_FullMethodName                    = "/aoc.character.v1.CharacterService/SaveMail"
+	CharacterService_CreateMail_FullMethodName                  = "/aoc.character.v1.CharacterService/CreateMail"
+	CharacterService_ClaimMailItems_FullMethodName              = "/aoc.character.v1.CharacterService/ClaimMailItems"
+	CharacterService_SaveInventoryAndListing_FullMethodName     = "/aoc.character.v1.CharacterService/SaveInventoryAndListing"
+	CharacterService_SaveInventoryAndCitizenship_FullMethodName = "/aoc.character.v1.CharacterService/SaveInventoryAndCitizenship"
+	CharacterService_SaveInventoryAndNode_FullMethodName        = "/aoc.character.v1.CharacterService/SaveInventoryAndNode"
+	CharacterService_ListMarketListings_FullMethodName          = "/aoc.character.v1.CharacterService/ListMarketListings"
+	CharacterService_BuyListing_FullMethodName                  = "/aoc.character.v1.CharacterService/BuyListing"
+	CharacterService_RemoveListing_FullMethodName               = "/aoc.character.v1.CharacterService/RemoveListing"
+	CharacterService_ExpireListing_FullMethodName               = "/aoc.character.v1.CharacterService/ExpireListing"
+	CharacterService_CommitPlayerTrade_FullMethodName           = "/aoc.character.v1.CharacterService/CommitPlayerTrade"
+	CharacterService_SetStorefrontDescription_FullMethodName    = "/aoc.character.v1.CharacterService/SetStorefrontDescription"
 )
 
 // CharacterServiceClient is the client API for CharacterService service.
@@ -119,6 +121,18 @@ type CharacterServiceClient interface {
 	// listing, in ONE transaction. The listed units leave the bags and the listing is stored together or not at all. InvalidArgument, with nothing changed, for a
 	// bag or a listing the store's rules refuse (a save of no items included); NotFound for an unknown character.
 	SaveInventoryAndListing(ctx context.Context, in *SaveInventoryAndListingRequest, opts ...grpc.CallOption) (*SaveInventoryAndListingResponse, error)
+	// Node citizenship: writes the character's whole bags, wallet, processing jobs, known recipes and warehouse exactly as SaveInventory does, AND makes the citizenship of the
+	// character's account exactly the one given (an empty one removes it), in ONE transaction. The Tax Receipts a join or the dues take leave the bags and the citizenship
+	// row is written together or not at all. InvalidArgument, with nothing changed, for a bag or a citizenship the store's rules refuse (a save of no items included);
+	// NotFound for an unknown character.
+	SaveInventoryAndCitizenship(ctx context.Context, in *SaveInventoryAndCitizenshipRequest, opts ...grpc.CallOption) (*SaveInventoryAndCitizenshipResponse, error)
+	// Step 4 of the nodes in Postgres: ONE transaction that holds a character's bags AND the node's side of an action that moves items or money (a join, the dues, a renounce,
+	// a deposit to a construction, a delivery to a buy order, a shop's tax). Whatever the request names is written, all of it or none: the bags (write_bags), the account's
+	// citizenship, a SaveNode of one node (node_guid, expected_version, parts, node_state: SaveNode's own rules, a stale version is FailedPrecondition and rolls everything
+	// back), an AddTreasury, and one node reputation row of the character. `action_key` makes the call idempotent: a key the character has used already answers Ok with
+	// duplicate = true and writes nothing (a caller whose answer was lost asks again with the same key, and neither gives the action twice nor loses it). InvalidArgument, with
+	// nothing changed, for what the rules refuse (a save of no items when write_bags included); NotFound for an unknown character or node; FailedPrecondition for a stale node.
+	SaveInventoryAndNode(ctx context.Context, in *SaveInventoryAndNodeRequest, opts ...grpc.CallOption) (*SaveInventoryAndNodeResponse, error)
 	// Marketplace: every listed row of the world with its seller's name, oldest first by issue time. A world with no listing has none.
 	ListMarketListings(ctx context.Context, in *ListMarketListingsRequest, opts ...grpc.CallOption) (*ListMarketListingsResponse, error)
 	// Marketplace (migration 0031): a purchase, a removal and an expiry, each ONE transaction (see the messages).
@@ -290,6 +304,26 @@ func (c *characterServiceClient) SaveInventoryAndListing(ctx context.Context, in
 	return out, nil
 }
 
+func (c *characterServiceClient) SaveInventoryAndCitizenship(ctx context.Context, in *SaveInventoryAndCitizenshipRequest, opts ...grpc.CallOption) (*SaveInventoryAndCitizenshipResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SaveInventoryAndCitizenshipResponse)
+	err := c.cc.Invoke(ctx, CharacterService_SaveInventoryAndCitizenship_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *characterServiceClient) SaveInventoryAndNode(ctx context.Context, in *SaveInventoryAndNodeRequest, opts ...grpc.CallOption) (*SaveInventoryAndNodeResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SaveInventoryAndNodeResponse)
+	err := c.cc.Invoke(ctx, CharacterService_SaveInventoryAndNode_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *characterServiceClient) ListMarketListings(ctx context.Context, in *ListMarketListingsRequest, opts ...grpc.CallOption) (*ListMarketListingsResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(ListMarketListingsResponse)
@@ -423,6 +457,18 @@ type CharacterServiceServer interface {
 	// listing, in ONE transaction. The listed units leave the bags and the listing is stored together or not at all. InvalidArgument, with nothing changed, for a
 	// bag or a listing the store's rules refuse (a save of no items included); NotFound for an unknown character.
 	SaveInventoryAndListing(context.Context, *SaveInventoryAndListingRequest) (*SaveInventoryAndListingResponse, error)
+	// Node citizenship: writes the character's whole bags, wallet, processing jobs, known recipes and warehouse exactly as SaveInventory does, AND makes the citizenship of the
+	// character's account exactly the one given (an empty one removes it), in ONE transaction. The Tax Receipts a join or the dues take leave the bags and the citizenship
+	// row is written together or not at all. InvalidArgument, with nothing changed, for a bag or a citizenship the store's rules refuse (a save of no items included);
+	// NotFound for an unknown character.
+	SaveInventoryAndCitizenship(context.Context, *SaveInventoryAndCitizenshipRequest) (*SaveInventoryAndCitizenshipResponse, error)
+	// Step 4 of the nodes in Postgres: ONE transaction that holds a character's bags AND the node's side of an action that moves items or money (a join, the dues, a renounce,
+	// a deposit to a construction, a delivery to a buy order, a shop's tax). Whatever the request names is written, all of it or none: the bags (write_bags), the account's
+	// citizenship, a SaveNode of one node (node_guid, expected_version, parts, node_state: SaveNode's own rules, a stale version is FailedPrecondition and rolls everything
+	// back), an AddTreasury, and one node reputation row of the character. `action_key` makes the call idempotent: a key the character has used already answers Ok with
+	// duplicate = true and writes nothing (a caller whose answer was lost asks again with the same key, and neither gives the action twice nor loses it). InvalidArgument, with
+	// nothing changed, for what the rules refuse (a save of no items when write_bags included); NotFound for an unknown character or node; FailedPrecondition for a stale node.
+	SaveInventoryAndNode(context.Context, *SaveInventoryAndNodeRequest) (*SaveInventoryAndNodeResponse, error)
 	// Marketplace: every listed row of the world with its seller's name, oldest first by issue time. A world with no listing has none.
 	ListMarketListings(context.Context, *ListMarketListingsRequest) (*ListMarketListingsResponse, error)
 	// Marketplace (migration 0031): a purchase, a removal and an expiry, each ONE transaction (see the messages).
@@ -488,6 +534,12 @@ func (UnimplementedCharacterServiceServer) ClaimMailItems(context.Context, *Clai
 }
 func (UnimplementedCharacterServiceServer) SaveInventoryAndListing(context.Context, *SaveInventoryAndListingRequest) (*SaveInventoryAndListingResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method SaveInventoryAndListing not implemented")
+}
+func (UnimplementedCharacterServiceServer) SaveInventoryAndCitizenship(context.Context, *SaveInventoryAndCitizenshipRequest) (*SaveInventoryAndCitizenshipResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method SaveInventoryAndCitizenship not implemented")
+}
+func (UnimplementedCharacterServiceServer) SaveInventoryAndNode(context.Context, *SaveInventoryAndNodeRequest) (*SaveInventoryAndNodeResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method SaveInventoryAndNode not implemented")
 }
 func (UnimplementedCharacterServiceServer) ListMarketListings(context.Context, *ListMarketListingsRequest) (*ListMarketListingsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListMarketListings not implemented")
@@ -798,6 +850,42 @@ func _CharacterService_SaveInventoryAndListing_Handler(srv interface{}, ctx cont
 	return interceptor(ctx, in, info, handler)
 }
 
+func _CharacterService_SaveInventoryAndCitizenship_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SaveInventoryAndCitizenshipRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CharacterServiceServer).SaveInventoryAndCitizenship(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: CharacterService_SaveInventoryAndCitizenship_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CharacterServiceServer).SaveInventoryAndCitizenship(ctx, req.(*SaveInventoryAndCitizenshipRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _CharacterService_SaveInventoryAndNode_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SaveInventoryAndNodeRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CharacterServiceServer).SaveInventoryAndNode(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: CharacterService_SaveInventoryAndNode_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CharacterServiceServer).SaveInventoryAndNode(ctx, req.(*SaveInventoryAndNodeRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _CharacterService_ListMarketListings_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(ListMarketListingsRequest)
 	if err := dec(in); err != nil {
@@ -972,6 +1060,14 @@ var CharacterService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "SaveInventoryAndListing",
 			Handler:    _CharacterService_SaveInventoryAndListing_Handler,
+		},
+		{
+			MethodName: "SaveInventoryAndCitizenship",
+			Handler:    _CharacterService_SaveInventoryAndCitizenship_Handler,
+		},
+		{
+			MethodName: "SaveInventoryAndNode",
+			Handler:    _CharacterService_SaveInventoryAndNode_Handler,
 		},
 		{
 			MethodName: "ListMarketListings",

@@ -14,17 +14,17 @@ import (
 func TestRealEffectControl(t *testing.T) {
 	db := builtDB(t)
 	// one control row per effect, and the counts of the game's data (compare_source 78 of the 132 enemy-applied effects, 1,059 of all 1,361; 1,147 of all 1,521 since
-	// ability_names.tsv names the attacks of every creature family, from PR #10 by MrJambix, whose effects bring one more crowd-control and 4 more fragility records)
+	// ability_names.tsv names the attacks of every creature family, from PR #10 by MrJambix, whose effects bring one more crowd-control and 4 more fragility records; the node boons' effects come into the tables: 1,528 -> 1,709 effects, compare_source 1,153 -> 1,331, recalc_on_tick 13 -> 14)
 	for _, c := range []struct {
 		what  string
 		query string
 		want  int64
 	}{
-		{"effects", `SELECT count(*) FROM ab_effect`, 1528},
-		{"control rows", `SELECT count(*) FROM ab_effect_control`, 1528},
+		{"effects", `SELECT count(*) FROM ab_effect`, 1709},
+		{"control rows", `SELECT count(*) FROM ab_effect_control`, 1709},
 		{"effects without a control row", `SELECT count(*) FROM ab_effect e WHERE NOT EXISTS (SELECT 1 FROM ab_effect_control c WHERE c.effect_guid = e.guid)`, 0},
-		{"effects that compare sources", `SELECT count(*) FROM ab_effect_control WHERE compare_source = 1`, 1153},
-		{"effects that recalculate their tick hits", `SELECT count(*) FROM ab_effect_control WHERE recalc_on_tick = 1`, 13},
+		{"effects that compare sources", `SELECT count(*) FROM ab_effect_control WHERE compare_source = 1`, 1331},
+		{"effects that recalculate their tick hits", `SELECT count(*) FROM ab_effect_control WHERE recalc_on_tick = 1`, 14},
 		{"effects that lose stacks as their time runs out", `SELECT count(*) FROM ab_effect_control WHERE stacks_lost_on_elapse = 1`, 21},
 		{"effects with a stack-loss amount", `SELECT count(*) FROM ab_effect_control WHERE stacks_lost_expr <> 0`, 46},
 		{"effects with an extension amount", `SELECT count(*) FROM ab_effect_control WHERE extension_expr <> 0`, 30},

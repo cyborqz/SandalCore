@@ -51,6 +51,14 @@ type Progress struct {
 	// Social, step 6: with ReplaceIgnoredNames the players and the guilds the character ignores become exactly IgnoredNames, each list in its order (ignored_names.go); without it they are left alone.
 	ReplaceIgnoredNames bool
 	IgnoredNames        IgnoredNames
+	// Node citizenship: contributed by MrJambix in #19.
+	// Node citizenship: with ReplaceCitizenship the citizenship of the character's account becomes exactly Citizenship (citizenship.go; an empty one removes it); without it it
+	// is left alone.
+	ReplaceCitizenship bool
+	Citizenship        Citizenship
+	// Node reputation: with ReplaceNodeReputation the character's reputations with the nodes become exactly NodeReputation (node_reputation.go); without it they are left alone.
+	ReplaceNodeReputation bool
+	NodeReputation        []NodeReputation
 	// Social, step 7: with ReplaceFriends the character's friends become exactly Friends, in this order, and with ReplaceFriendRequests its pending requests become exactly FriendRequests
 	// (friends.go); without one of them that list is left alone.
 	ReplaceFriends        bool
@@ -122,6 +130,21 @@ func (p Progress) Validate() error {
 		}
 	} else if len(p.CompletedFTUEs) > 0 {
 		return fmt.Errorf("%w: completed tutorials are given without replace_completed_ftues", ErrInvalid)
+	}
+	// Node citizenship: contributed by MrJambix in #19.
+	if p.ReplaceCitizenship {
+		if err := ValidateCitizenship(p.Citizenship); err != nil {
+			return err
+		}
+	} else if p.Citizenship != (Citizenship{}) {
+		return fmt.Errorf("%w: a citizenship is given without replace_citizenship", ErrInvalid)
+	}
+	if p.ReplaceNodeReputation {
+		if err := ValidateNodeReputations(p.NodeReputation); err != nil {
+			return err
+		}
+	} else if len(p.NodeReputation) > 0 {
+		return fmt.Errorf("%w: node reputations are given without replace_node_reputation", ErrInvalid)
 	}
 	if p.ReplaceAttunements {
 		if err := ValidateAttunements(p.Attunements); err != nil {
@@ -204,6 +227,14 @@ func (s *Store) Experience(ctx context.Context, characterID string) ([]Experienc
 	return out, nil
 }
 
+// writeExperience makes the character's row of e's leveling type exactly e, in tx (the row is made when the character had none).
+func writeExperience(ctx context.Context, tx pgx.Tx, characterID string, e Experience) error {
+	_, err := tx.Exec(ctx, `INSERT INTO character_experience (character_id, leveling_type_guid, xp, debt) VALUES ($1, $2, $3, $4)
+		ON CONFLICT (character_id, leveling_type_guid) DO UPDATE SET xp = EXCLUDED.xp, debt = EXCLUDED.debt, updated_at = now()`,
+		characterID, e.LevelingTypeGuid, e.XP, e.Debt)
+	return err
+}
+
 // SaveProgress writes the level, the class (with its name and archetype id) and the experience rows in one transaction
 // under the character's row lock (the latest save wins; worldd is the only writer while a character plays). ErrNotFound for
 // an unknown character; ErrInvalid, with nothing changed, for a progress Validate refuses.
@@ -249,9 +280,7 @@ func (s *Store) SaveProgress(ctx context.Context, characterID string, p Progress
 		return Character{}, invalidData(err)
 	}
 	for _, e := range p.Experience {
-		if _, err := tx.Exec(ctx, `INSERT INTO character_experience (character_id, leveling_type_guid, xp, debt) VALUES ($1, $2, $3, $4)
-			ON CONFLICT (character_id, leveling_type_guid) DO UPDATE SET xp = EXCLUDED.xp, debt = EXCLUDED.debt, updated_at = now()`,
-			characterID, e.LevelingTypeGuid, e.XP, e.Debt); err != nil {
+		if err := writeExperience(ctx, tx, characterID, e); err != nil {
 			return Character{}, itemsError(err)
 		}
 	}
@@ -281,6 +310,17 @@ func (s *Store) SaveProgress(ctx context.Context, characterID string, p Progress
 	if p.ReplaceIgnoredNames {
 		if err := replaceIgnoredNames(ctx, tx, characterID, p.IgnoredNames); err != nil {
 			return Character{}, itemsError(err)
+		}
+	}
+	// Node citizenship: contributed by MrJambix in #19.
+	if p.ReplaceCitizenship {
+		if err := replaceCitizenship(ctx, tx, characterID, p.Citizenship); err != nil {
+			return Character{}, err
+		}
+	}
+	if p.ReplaceNodeReputation {
+		if err := replaceNodeReputations(ctx, tx, characterID, p.NodeReputation); err != nil {
+			return Character{}, err
 		}
 	}
 	if p.ReplaceFriends {

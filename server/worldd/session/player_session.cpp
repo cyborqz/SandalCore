@@ -153,6 +153,7 @@ bool PlayerSession::allocate_channels(const Connection& conn) {
 PlayerSession::~PlayerSession() {
     finished_ = true;   // (a session dropped without finish() is over too: the reverse index below must not leave it looking online)
     close_mail("the session is destroyed");   // (a mail job's answer is dropped: it never writes into a session that is gone)
+    node_end();   // (a change of a node in flight is applied by the world and its answer dropped)
     market_end("the session is destroyed");   // (a listing's save in flight goes to the world, with the bags: see finish())
     drop_held_chat_lines();   // ... and the tells it held while loading are dropped, not delivered
     leave_friends("the session is destroyed");
@@ -201,11 +202,18 @@ std::unique_ptr<PlayerSession> PlayerSession::join(Connection& conn, PlayerWorld
     }
     // Nodes 1, stage 2: the GameState's node maps at the join, and OwnerInfo's list of the account's characters.  The registry's version is read BEFORE the maps are made: a
     // change that lands in between is sent again by run_nodes at the first tick (harmless: the arrays then differ in nothing).
-    uint64_t nodes_version = 0;
+    // Node citizenship: contributed by MrJambix in #19.
+    uint64_t nodes_version = 0, election_version = 0;
+    // node citizenship: the account's (what this worldd changed since it started is newer than what the login read)
+    const svc::Citizenship citizenship = world.account_citizenship(character.account_id) ? *world.account_citizenship(character.account_id)
+                                                                                            : character.citizenship.value_or(svc::Citizenship{});
+    built.setup->citizen_node = citizenship.node_guid;
     if (world.gamestate_mode() == bootstrap::GameStateMode::Tier3) {
         if (world.city_nodes() && world.node_wire()) {
             nodes_version = world.city_nodes()->version();
-            built.setup->nodes = world.node_wire()->maps(*world.city_nodes());
+            // Mayoral elections: contributed by MrJambix in #19.
+            election_version = world.elections() ? world.elections()->version() : 0;
+            built.setup->nodes = world.node_wire()->maps(*world.city_nodes(), world.elections());
         }
         std::string own = character.id;
         for (char& c : own) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
@@ -215,6 +223,9 @@ std::unique_ptr<PlayerSession> PlayerSession::join(Connection& conn, PlayerWorld
             n.guid_hex = other.id;
             for (char& c : n.guid_hex) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
             n.name = other.name;
+            // Node citizenship: contributed by MrJambix in #19.
+            n.level = other.level;
+            n.citizen_node = citizenship.node_guid;   // citizenship is the account's
             listed_self = listed_self || n.guid_hex == own;
             built.setup->account_characters.push_back(std::move(n));
         }
@@ -222,6 +233,7 @@ std::unique_ptr<PlayerSession> PlayerSession::join(Connection& conn, PlayerWorld
             bootstrap::AccountCharacterNode n;
             n.guid_hex = own;
             n.name = built.setup->name;
+            n.citizen_node = citizenship.node_guid;   // #19 (MrJambix)
             built.setup->account_characters.insert(built.setup->account_characters.begin(), std::move(n));
         }
     }
@@ -236,6 +248,10 @@ std::unique_ptr<PlayerSession> PlayerSession::join(Connection& conn, PlayerWorld
                           world.ability_rules(), std::move(*built.inventory), world.item_catalog(), std::move(built.character_stats), &world,
                           character.class_id, built.progress));
     p->wallet_ = purse;
+    // Node reputation: contributed by MrJambix in #19.
+    p->account_id_ = character.account_id;
+    p->citizenship_ = citizenship;
+    p->init_node_reputation(character);   // node reputation (migration 0022): decayed to now, the purse's old reputation moved to the citizen node
     p->jobs_ = character.processing_jobs;   // crafting, step 1: the jobs run on the wall clock, whether the character was logged in or not
     for (const svc::ProcessingJob& j : p->jobs_) p->job_seen_[j.job_guid] = crafting::status_at(j, wall_ms());   // (step 2: a window opened now shows them so; the changes after are sent)
     p->sync_active_stations(wall_ms());
@@ -263,6 +279,7 @@ std::unique_ptr<PlayerSession> PlayerSession::join(Connection& conn, PlayerWorld
     p->weapon_ = std::move(built.weapon);   // weapon XP: the totals of the weapon lines (the join already lists the ones with XP)
     if (p->stats_ && p->professions_.valid()) p->stats_->set_profession_levels(p->professions_.levels_by_name());
     p->node_maps_version_ = nodes_version;
+    p->node_maps_election_version_ = election_version;   // (the join's maps carry the mayors and citizens of then)   // #19 (MrJambix)
     // the purchase reply's delay (a probe of the D1 draft's bar animation): the default is retail's, the variable changes it
     if (const char* env = std::getenv("AOC_PURCHASE_REPLY_DELAY_MS")) {
         char* end = nullptr;
@@ -667,10 +684,22 @@ void PlayerSession::finish(const char* why) {
     if (progress_changed_) hand_over_progress(why);
     // a listing's save still in flight held the bag save above: the world finishes it and writes the bags this session ends with
     market_end(why);
+    // the same for a node action's save in flight (it held the bag save above too): the world takes its answer, undoes the action in the bags when the store did not take it, writes
+    // them, and the next log-in waits for all of it (PlayerWorld::character_writes_pending)
+    node_end();
 }
 
 void PlayerSession::hand_over_progress(const char* why) {
     if (!sink_) return;
+    if (coupled_hold_progress_save(why)) return;   // (an action's save that holds the level and the experience is in flight: the save waits for its answer)
+    coupled_progress_held_ = false;
+    sink_->save_progress(character_id_, build_progress());
+    ++progress_handed_over_;
+    spdlog::info("[session] {}: saving the progress (level {}, class {}, Adventuring {} XP, debt {}) ({})", name(), progress_.level, class_id_, progress_.xp,
+                 progress_.debt, why);
+}
+
+svc::Progress PlayerSession::build_progress() {
     svc::Progress p;
     p.level = progress_.level;
     p.class_id = class_id_;
@@ -704,6 +733,17 @@ void PlayerSession::hand_over_progress(const char* why) {
     for (const int n : attunements_.discovered) p.attunements.push_back(n);
     p.home_attunement = attunements_.home;
     p.home_last_used_ms = attunements_.home_last_used_ms;
+    // Node citizenship: contributed by MrJambix in #19.
+    if (citizenship_changed_) {   // node citizenship: the account's, once this session changed it (a session that did not leaves what another may have saved)
+        p.replace_citizenship = true;
+        p.citizenship = citizenship_;
+    }
+    if (node_rep_changed_) {   // node reputation (migration 0022): the whole list, once this session changed it
+        p.replace_node_reputation = true;
+        for (const auto& [node, r] : node_rep_) {
+            if (r.reputation != 0) p.node_reputation.push_back({node, r.reputation, r.last_decay_ms});
+        }
+    }
     // PvP: contributed by MrJambix in #23.
     if (pvp_changed_) {   // PvP (migration 0025): the corruption and blight, once this session changed them
         p.replace_pvp = true;
@@ -719,15 +759,13 @@ void PlayerSession::hand_over_progress(const char* why) {
     p.friends = friends_;
     p.replace_friend_requests = true;
     p.friend_requests = friend_requests_;
-    sink_->save_progress(character_id_, std::move(p));
-    ++progress_handed_over_;
-    spdlog::info("[session] {}: saving the progress (level {}, class {}, Adventuring {} XP, debt {}) ({})", name(), progress_.level, class_id_, progress_.xp,
-                 progress_.debt, why);
+    return p;
 }
 
 void PlayerSession::hand_over_inventory(const char* why, bool periodic) {
     if (trade_defers_hand_over(why, periodic)) return;   // (a player trade commit in flight or undecided must never be overwritten by pre-trade bags)
     if (sink_ && market_hold_bag_save(why)) return;   // (a listing's save in flight writes these bags: the save waits for its answer and inventory_dirty_ stays set)
+    if (sink_ && coupled_hold_bag_save(why)) return;   // (so does an action's save of the bags and the node: step 4 of the nodes in Postgres)
     if (mail_defers_hand_over(why, periodic)) return;   // (a claim in flight stores these bags: the save waits for its answer; otherwise this clears inventory_dirty_)
     if (!sink_) return;
     std::vector<svc::InventoryItem> items = inventory_.items();

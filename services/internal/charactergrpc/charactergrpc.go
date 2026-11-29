@@ -17,9 +17,12 @@ import (
 	"google.golang.org/grpc/status"
 
 	characterv1 "aocrop/services/gen/aoc/character/v1"
+	nodestatev1 "aocrop/services/gen/aoc/nodestate/v1"
 	"aocrop/services/internal/character"
 	"aocrop/services/internal/chardef"
 	"aocrop/services/internal/customization"
+	"aocrop/services/internal/nodestate"
+	"aocrop/services/internal/nodestategrpc"
 )
 
 // Store is the part of character.Store the service uses.
@@ -69,6 +72,23 @@ type FTUEStore interface {
 }
 
 var _ FTUEStore = (*character.Store)(nil)
+
+// Node citizenship: contributed by MrJambix in #19.
+// CitizenshipStore is the part of character.Store that keeps an account's node citizenship (migration 0020). A store without it keeps none: GetCharacter sends none and a save
+// that replaces it is refused.
+type CitizenshipStore interface {
+	Citizenship(ctx context.Context, id string) (character.Citizenship, bool, error)
+}
+
+var _ CitizenshipStore = (*character.Store)(nil)
+
+// NodeReputationStore is the part of character.Store that keeps a character's node reputations (migration 0033). A store without it keeps none: GetCharacter sends none and a save
+// that replaces them is refused.
+type NodeReputationStore interface {
+	NodeReputations(ctx context.Context, id string) ([]character.NodeReputation, error)
+}
+
+var _ NodeReputationStore = (*character.Store)(nil)
 
 // PvP: contributed by MrJambix in #23.
 // PvPStore is the part of character.Store that keeps a character's corruption and blight (migration 0025). A store without it keeps none: GetCharacter sends none and a save that
@@ -149,6 +169,22 @@ type MarketStore interface {
 }
 
 var _ MarketStore = (*character.Store)(nil)
+
+// CitizenshipSaveStore is the part of character.Store that writes the bags and the account's citizenship in one transaction (a join, the dues). A store without it refuses the call.
+type CitizenshipSaveStore interface {
+	SaveInventoryAndCitizenship(ctx context.Context, id string, items []character.Item, wallet []character.WalletEntry, jobs []character.ProcessingJob,
+		known []int64, warehouse []character.WarehouseItem, c character.Citizenship) error
+}
+
+var _ CitizenshipSaveStore = (*character.Store)(nil)
+
+// NodeSaveStore is the part of character.Store that writes the bags and a node's side of an action (a join, the dues, a renounce, a deposit, a delivery, a shop's tax) in one
+// transaction, once per action key. A store without it refuses the call.
+type NodeSaveStore interface {
+	SaveInventoryAndNode(ctx context.Context, r character.NodeSave) (character.NodeSaveResult, error)
+}
+
+var _ NodeSaveStore = (*character.Store)(nil)
 
 // MailMoneyStore is the part of character.Store that takes a mail's money into the purse with the claim (migration 0031). A store without it refuses a claim of money.
 type MailMoneyStore interface {
@@ -383,6 +419,26 @@ func (s *Server) GetCharacter(ctx context.Context, r *characterv1.GetCharacterRe
 			}
 			out.CompletedFtues = done
 		}
+		// Node citizenship: contributed by MrJambix in #19.
+		if cs, ok := s.store.(CitizenshipStore); ok {
+			cit, has, err := cs.Citizenship(ctx, c.ID)
+			if err != nil {
+				return nil, toStatus(ctx, err)
+			}
+			if has {
+				out.Citizenship = &characterv1.Citizenship{NodeGuid: cit.NodeGUID, PrimaryCharacterId: cit.PrimaryCharacterID, JoinedMs: cit.JoinedMs,
+					DuesDueMs: cit.DuesDueMs, RenounceCooldownUntilMs: cit.RenounceCooldownUntilMs}
+			}
+		}
+		if rs, ok := s.store.(NodeReputationStore); ok {
+			reps, err := rs.NodeReputations(ctx, c.ID)
+			if err != nil {
+				return nil, toStatus(ctx, err)
+			}
+			for _, r := range reps {
+				out.NodeReputation = append(out.NodeReputation, &characterv1.NodeReputation{NodeGuid: r.NodeGUID, Reputation: r.Reputation, LastDecayMs: r.LastDecayMs})
+			}
+		}
 		// PvP: contributed by MrJambix in #23.
 		if ps, ok := s.store.(PvPStore); ok {
 			pvp, err := ps.PvPState(ctx, c.ID)
@@ -482,6 +538,30 @@ func (s *Server) SaveProgress(ctx context.Context, r *characterv1.SaveProgressRe
 		ReplaceIgnoredNames: r.GetReplaceIgnoredNames(), IgnoredNames: character.IgnoredNames{Characters: r.GetIgnoredCharacterNames(), Guilds: r.GetIgnoredGuildNames()},
 		ReplaceFriends: r.GetReplaceFriends(), Friends: fromProtoFriends(r.GetFriends()),
 		ReplaceFriendRequests: r.GetReplaceFriendRequests(), FriendRequests: fromProtoFriendRequests(r.GetFriendRequests())}
+	// Node citizenship: contributed by MrJambix in #19.
+	if r.GetReplaceCitizenship() {
+		if _, ok := s.store.(CitizenshipStore); !ok {
+			return nil, status.Error(codes.FailedPrecondition, "this character store keeps no citizenship")
+		}
+		p.ReplaceCitizenship = true
+		if c := r.GetCitizenship(); c != nil {
+			p.Citizenship = character.Citizenship{NodeGUID: c.GetNodeGuid(), PrimaryCharacterID: c.GetPrimaryCharacterId(), JoinedMs: c.GetJoinedMs(), DuesDueMs: c.GetDuesDueMs(),
+				RenounceCooldownUntilMs: c.GetRenounceCooldownUntilMs()}
+		}
+	} else if r.GetCitizenship() != nil {
+		return nil, status.Error(codes.InvalidArgument, "a citizenship is given without replace_citizenship")
+	}
+	if r.GetReplaceNodeReputation() {
+		if _, ok := s.store.(NodeReputationStore); !ok {
+			return nil, status.Error(codes.FailedPrecondition, "this character store keeps no node reputation")
+		}
+		p.ReplaceNodeReputation = true
+		for _, n := range r.GetNodeReputation() {
+			p.NodeReputation = append(p.NodeReputation, character.NodeReputation{NodeGUID: n.GetNodeGuid(), Reputation: n.GetReputation(), LastDecayMs: n.GetLastDecayMs()})
+		}
+	} else if len(r.GetNodeReputation()) > 0 {
+		return nil, status.Error(codes.InvalidArgument, "node reputations are given without replace_node_reputation")
+	}
 	// PvP: contributed by MrJambix in #23.
 	if r.GetReplacePvp() {
 		if _, ok := s.store.(PvPStore); !ok {
@@ -743,6 +823,98 @@ func (s *Server) SaveInventoryAndListing(ctx context.Context, r *characterv1.Sav
 		return nil, toStatus(ctx, err)
 	}
 	return &characterv1.SaveInventoryAndListingResponse{}, nil
+}
+
+// SaveInventoryAndCitizenship writes the character's bags, wallet, jobs, recipes and warehouse AND the account's citizenship in one transaction. NotFound for an unknown
+// character; InvalidArgument, with nothing changed, for a bag or a citizenship the rules refuse, or for no citizenship given.
+func (s *Server) SaveInventoryAndCitizenship(ctx context.Context, r *characterv1.SaveInventoryAndCitizenshipRequest) (*characterv1.SaveInventoryAndCitizenshipResponse, error) {
+	cs, ok := s.store.(CitizenshipSaveStore)
+	if !ok {
+		return nil, status.Error(codes.Unimplemented, "this character store keeps no node citizenship")
+	}
+	if r.GetCitizenship() == nil {
+		return nil, status.Error(codes.InvalidArgument, "no citizenship is given")
+	}
+	items := make([]character.Item, 0, len(r.GetItems()))
+	for i, it := range r.GetItems() {
+		item, err := fromProtoItem(it)
+		if err != nil {
+			return nil, status.Errorf(codes.InvalidArgument, "item %d: %s", i, err)
+		}
+		items = append(items, item)
+	}
+	wallet := make([]character.WalletEntry, 0, len(r.GetWallet()))
+	for _, e := range r.GetWallet() {
+		wallet = append(wallet, character.WalletEntry{CurrencyGuid: e.GetCurrencyGuid(), Amount: e.GetAmount()})
+	}
+	stored := make([]character.WarehouseItem, 0, len(r.GetWarehouseItems()))
+	for _, w := range r.GetWarehouseItems() {
+		stored = append(stored, fromProtoWarehouse(w))
+	}
+	c := r.GetCitizenship()
+	citizenship := character.Citizenship{NodeGUID: c.GetNodeGuid(), PrimaryCharacterID: c.GetPrimaryCharacterId(), JoinedMs: c.GetJoinedMs(), DuesDueMs: c.GetDuesDueMs(),
+		RenounceCooldownUntilMs: c.GetRenounceCooldownUntilMs()}
+	if err := cs.SaveInventoryAndCitizenship(ctx, r.GetCharacterId(), items, wallet, fromProtoJobs(r.GetProcessingJobs()), r.GetKnownRecipes(), stored, citizenship); err != nil {
+		return nil, toStatus(ctx, err)
+	}
+	return &characterv1.SaveInventoryAndCitizenshipResponse{}, nil
+}
+
+// SaveInventoryAndNode does one action of a character with a node in one transaction: the bags (when write_bags is set), the account's citizenship, a node save, a treasury
+// change, a node reputation row and the character's level and one experience row (progress), each only when the request names it, once per action key (a key the character used
+// in the last 7 days answers Ok with duplicate set and writes nothing). InvalidArgument, with nothing changed, for what the rules refuse; NotFound for an unknown character or node; FailedPrecondition, with nothing changed, for a
+// node at another version than expected_version (the message says the version it has).
+func (s *Server) SaveInventoryAndNode(ctx context.Context, r *characterv1.SaveInventoryAndNodeRequest) (*characterv1.SaveInventoryAndNodeResponse, error) {
+	ns, ok := s.store.(NodeSaveStore)
+	if !ok {
+		return nil, status.Error(codes.Unimplemented, "this character store keeps no node actions")
+	}
+	req := character.NodeSave{
+		CharacterID: r.GetCharacterId(), ActionKey: r.GetActionKey(), WriteBags: r.GetWriteBags(), ProcessingJobs: fromProtoJobs(r.GetProcessingJobs()), KnownRecipes: r.GetKnownRecipes(),
+		ExpectedVersion: r.GetExpectedVersion(), Parts: nodestate.Parts(r.GetParts()), TreasuryNode: r.GetTreasuryNodeGuid(), TreasuryDelta: r.GetTreasuryDelta(),
+	}
+	for i, it := range r.GetItems() {
+		item, err := fromProtoItem(it)
+		if err != nil {
+			return nil, status.Errorf(codes.InvalidArgument, "item %d: %s", i, err)
+		}
+		req.Items = append(req.Items, item)
+	}
+	for _, e := range r.GetWallet() {
+		req.Wallet = append(req.Wallet, character.WalletEntry{CurrencyGuid: e.GetCurrencyGuid(), Amount: e.GetAmount()})
+	}
+	for _, w := range r.GetWarehouseItems() {
+		req.Warehouse = append(req.Warehouse, fromProtoWarehouse(w))
+	}
+	if c := r.GetCitizenship(); c != nil {
+		req.Citizenship = &character.Citizenship{NodeGUID: c.GetNodeGuid(), PrimaryCharacterID: c.GetPrimaryCharacterId(), JoinedMs: c.GetJoinedMs(), DuesDueMs: c.GetDuesDueMs(),
+			RenounceCooldownUntilMs: c.GetRenounceCooldownUntilMs()}
+	}
+	switch state := r.GetNodeState(); {
+	case r.GetNodeGuid() != 0 && state == nil:
+		return nil, status.Error(codes.InvalidArgument, "a node save carries no state")
+	case r.GetNodeGuid() != 0 && state.GetNodeGuid() != r.GetNodeGuid():
+		return nil, status.Errorf(codes.InvalidArgument, "the save is for node %d and its state is of node %d", r.GetNodeGuid(), state.GetNodeGuid())
+	case r.GetNodeGuid() != 0:
+		req.Node = nodestategrpc.FromProto(state)
+	case state != nil || r.GetParts() != 0 || r.GetExpectedVersion() != 0:
+		return nil, status.Error(codes.InvalidArgument, "a node state, parts or an expected version are given and no node")
+	}
+	if rep := r.GetReputation(); rep != nil {
+		req.Reputation = &character.NodeReputation{NodeGUID: rep.GetNodeGuid(), Reputation: rep.GetReputation(), LastDecayMs: rep.GetLastDecayMs()}
+	}
+	if p := r.GetProgress(); p != nil {
+		req.Progress = &character.NodeActionXP{Level: p.GetLevel(), LevelingTypeGuid: p.GetLevelingTypeGuid(), XP: p.GetXp(), Debt: p.GetDebt()}
+	}
+	res, err := ns.SaveInventoryAndNode(ctx, req)
+	if err != nil {
+		return nil, nodeSaveStatus(ctx, err)
+	}
+	out := &characterv1.SaveInventoryAndNodeResponse{Duplicate: res.Duplicate, Treasury: res.Treasury}
+	for _, v := range res.Versions {
+		out.Versions = append(out.Versions, &nodestatev1.NodeVersion{NodeGuid: v.Node, Version: v.Version})
+	}
+	return out, nil
 }
 
 // ListMarketListings returns every listed listing of the world with its seller's name, oldest first (migration 0030), and the rate of every node that has one (0031).
@@ -1161,6 +1333,20 @@ func toStatus(ctx context.Context, err error) error {
 	m, _ := grpc.Method(ctx) // empty when the handler is called without a server
 	slog.Error("character store failed", "method", m, "err", err)
 	return status.Error(codes.Internal, "character store failed")
+}
+
+// nodeSaveStatus maps what SaveInventoryAndNode returns: a node at another version is FailedPrecondition (its message says the version the node has), a node or a treasury
+// change the rules refuse is InvalidArgument and a node with no row is NotFound; the rest is the character store's (toStatus).
+func nodeSaveStatus(ctx context.Context, err error) error {
+	switch {
+	case errors.Is(err, nodestate.ErrStale):
+		return status.Error(codes.FailedPrecondition, err.Error())
+	case errors.Is(err, nodestate.ErrInvalid):
+		return status.Error(codes.InvalidArgument, err.Error())
+	case errors.Is(err, nodestate.ErrNotFound):
+		return status.Error(codes.NotFound, err.Error())
+	}
+	return toStatus(ctx, err)
 }
 
 func toProto(c character.Character) *characterv1.Character {

@@ -410,10 +410,17 @@ name (`Joeva`). A node has a level (0 Wilderness, 1 Crossroads, 2 Encampment, 3 
   change in the order it was made. Each message has a `seq`; the first change after the snapshot has the snapshot's `seq + 1` and each next one the one before + 1, so a
   reader sees no gap and no repeat. A reader that falls 1,024 changes behind is cut off with `Aborted` (watch again: the snapshot is the whole state); the service's
   shutdown ends the streams with `Unavailable`.
-- Controls: `SetNodeLevel(node, level, disable_vassalship)` (0..4; `InvalidArgument` outside; it changes the level only; the flag is the client's GM flag
-  `bDisableVassalshipSystem` and, with no vassal rules in Nodes 1, only travels with the change event), `AddNodeExperience(node, amount)` (stores the XP and moves the
-  progress toward the next threshold; **no automatic level-up**: the level changes only by `SetNodeLevel`; a negative amount may not take the total below 0),
-  `AdvanceClock(seconds)`, `SetClockSpeed(factor)` and `ApplySeed(force, seed_json)`.
+- Controls: `SetNodeLevel(node, level, disable_vassalship)` (0..4; `InvalidArgument` outside; with leveling on it also brings the XP to the level's threshold; the flag is
+  the client's GM flag `bDisableVassalshipSystem` and only travels with the change event), `AddNodeExperience(node, amount)` (stores the XP and moves the progress toward
+  the next threshold; a negative amount may not take the total below 0), `AdvanceClock(seconds)`, `SetClockSpeed(factor)` and `ApplySeed(force, seed_json)`.
+
+**Leveling (Nodes 2, `internal/citynode/leveling.go`).** A node whose XP reaches its next threshold gets a countdown (`Node.level_up_at_ms`, a `LEVEL_UP_PENDING` change;
+`--level-up-countdown`, 5 s: the client's toast) and then the level (`LEVEL_UP`), one at a time, unless it is a Town or a vassal whose lord's VassalshipDef allows no more
+vassals of the new level (a Village lord one Encampment, a Town lord two Encampments and two Villages): a node held back keeps no XP past the next threshold, a Town one span
+past its own. The atrophy: every minute each node loses `--atrophy-per-hour` (0.01) of its level's span per hour (`ATROPHY` when the percent moves), and the level
+(`LEVEL_DOWN`) once it is more than `--delevel-grace` (0.25) of the span below under its threshold. `--level-up=false` and `--atrophy-per-hour 0` give the Nodes 1 behaviour.
+At the start (and after a seed) a node below its level's threshold is brought to it. worldd sends the players' XP (`--node-exp-rate`, 100: the base XP they earn in a
+node's zone times it) every 10 s. `config/rates.json` lists `node_exp_rate`, `node_atrophy_per_hour` and `node_delevel_grace` for these flags.
 
 **The node clock** = real time x speed + offset (unix seconds; `city_node_clock`). `AdvanceClock` (1 second to 100 years) grows the offset: a GM's skip. `SetClockSpeed`
 (0.001 to 100,000; 1 is real time) is the test servers' speed knob; node time does not jump when the speed changes (the offset is recomputed, to the second). Retail's timers
@@ -598,6 +605,19 @@ DELETE FROM schema_migrations WHERE version = 19;
 COMMIT;
 ```
 
+**Rolling back migration 0020.** Migration 0020 (node citizenship) adds one table, `account_citizenship`, and writes to nothing else. worldd saves an account's
+citizenship with the progress of the character that acts (`SaveProgress` with `replace_citizenship`) and reads it at the join (`GetCharacter`, `citizenship`). Rolling it
+back makes every account a non-citizen again and loses the renounce cooldowns, and nothing else (the Tax Vouchers paid stay spent); stop worldd first, or its progress saves
+fail until it runs a build without citizenship.
+
+```sql
+-- rollback of migration 0020 (node citizenship)
+BEGIN;
+DROP TABLE account_citizenship;
+DELETE FROM schema_migrations WHERE version = 20;
+COMMIT;
+```
+
 **Rolling back migration 0021.** Migration 0021 (social, step 6, "the ignore list") adds ONE table, `character_ignored_names` (the players and the guilds a character ignores, one row each with its kind and its place in the character's list of that kind); it writes nowhere else, backfills nothing and touches no existing table or column. worldd loads a character's lists at login, hands them to the game client, which hides the chat lines of every name on them by itself, and saves them with the progress (`SaveProgress` with `replace_ignored_names`). The rollback drops the table with whatever it holds: every ignored name is forgotten (a player ignores them again with the ignore command). The characters, their items, their progress, their jobs, their tutorials, their places and their quests are untouched, and the migration applies again. Stop the character service and worldd first, and start the ones from before 0021 afterwards: the character service of 0021 reads the table at every login.
 
 ```sql
@@ -677,6 +697,18 @@ DELETE FROM schema_migrations WHERE version = 31;
 COMMIT;
 ```
 
+**Rolling back migration 0033.** Migration 0033 (node reputation) adds one table, `character_node_reputation`, and writes to nothing else. worldd saves a character's
+reputations with the nodes with the progress of that character (`SaveProgress` with `replace_node_reputation`) and reads them at the join (`GetCharacter`, `node_reputation`).
+Rolling it back loses every character's node reputation and nothing else; stop worldd first, or its progress saves fail until it runs a build without node reputation.
+
+```sql
+-- rollback of migration 0033 (node reputation)
+BEGIN;
+DROP TABLE character_node_reputation;
+DELETE FROM schema_migrations WHERE version = 33;
+COMMIT;
+```
+
 **Rolling back migration 0034.** Migration 0034 (Marketplace storefront descriptions) adds TWO tables and writes nowhere else: `market_storefronts` (the description a seller gave his storefront at one Marketplace: the node, the seller, the text of 1 to 50 characters; a storefront with no row shows the default "<name>'s Storefront") and `node_market_headers` (how many times a node's storefront pages changed; the page version a client holds is the game's own 1843 plus this count). It backfills nothing and touches no existing table or column. The character service's `SetStorefrontDescription` writes the text and raises the node's count in one transaction, and `ListMarketListings` sends both tables' rows to worldd when it starts. The rollback drops the two tables with whatever they hold: every seller's description is forgotten (every storefront shows its default text again) and every node's count starts from 0 (a client that holds a higher version asks again only after it reconnects). No listing, mail or purchase is touched. Stop the character service and worldd first.
 
 ```sql
@@ -688,6 +720,41 @@ DELETE FROM schema_migrations WHERE version = 34;
 COMMIT;
 ```
 
+**The node state (migrations 0035, 0036 and 0037).** The state of a city node beside its level (the citynode service's) is kept in Postgres and served by the character process on its own gRPC address as `aoc.nodestate.v1.NodeStateService` (`internal/nodestate` is the store, `internal/nodestategrpc` the service). It holds, per node: the election (its state, times and first-election mark), the mayor and the mayor's message, the candidates and the ranked ballots, the dues schedule and switch, the treasury, the stocking mark, the mayor's taxes, the notification feed (the newest 32), the stores, the buy orders with their materials and what each character gave, the order serial, the upkeep and income times, and the service buildings' plots with their gifts, expansions and votes. A node's citizens are not stored again: they are the rows of `account_citizenship` (migration 0020) with that node. Each node has a `version` that is 1 when its row is made and goes up by 1 with every change; `SaveNode` names the version it was made from (`expected_version`, 0 to make the node) and the parts of the node it replaces (a bit set: 1 core, 2 taxes, 4 stores, 8 news, 16 candidates, 32 ballots, 64 orders, 128 plots), and a node at another version is `FailedPrecondition` with nothing written. `LoadNodes` reads every node in one snapshot, `ListNodeVersions` the versions (for a world server that polls for another one's change), `AddTreasury` moves the treasury by a delta with no version check (it never goes below 0), and `ImportNodes` writes the nodes of a file an older worldd kept (`dist/services/elections.json`) in one transaction and is refused (`AlreadyExists`) unless the database holds no node: worldd imports that file once and never reads or writes it again. Migration 0035 adds `node_state`, `node_candidate`, `node_ballot`, `node_tax`, `node_news` and `node_store`, 0036 adds `node_buy_order`, `node_buy_order_material` and `node_buy_order_given`, and 0037 adds `node_plot`; all of them only add tables, and none references a character or an account (a person is kept by value).
+
+**Rolling back migrations 0035, 0036 and 0037.** Migration 0037 (node plots) adds one table, `node_plot`, and writes nowhere else; 0036 (node buy orders) adds three, `node_buy_order`, `node_buy_order_material` and `node_buy_order_given`; 0035 (node state) adds six, `node_state` and the five tables of its parts. The later migrations' tables reference `node_state`, so roll the migrations back in the order 0037, 0036, 0035, each only after the one above it. Rolling one back loses what its tables hold (the plots, the buy orders, or every node's election, mayor, treasury, stores, taxes and news) and nothing else; stop worldd first, or it starts without its nodes (it refuses node features while the service cannot give them) until it runs a build that keeps them in a file.
+
+```sql
+-- rollback of migration 0037 (node plots)
+BEGIN;
+DROP TABLE node_plot;
+DELETE FROM schema_migrations WHERE version = 37;
+COMMIT;
+```
+
+```sql
+-- rollback of migration 0036 (node buy orders)
+BEGIN;
+DROP TABLE node_buy_order_given;
+DROP TABLE node_buy_order_material;
+DROP TABLE node_buy_order;
+DELETE FROM schema_migrations WHERE version = 36;
+COMMIT;
+```
+
+```sql
+-- rollback of migration 0035 (node state)
+BEGIN;
+DROP TABLE node_store;
+DROP TABLE node_news;
+DROP TABLE node_tax;
+DROP TABLE node_ballot;
+DROP TABLE node_candidate;
+DROP TABLE node_state;
+DELETE FROM schema_migrations WHERE version = 35;
+COMMIT;
+```
+
 **Rolling back migration 0038.** Migration 0038 (buffs that stay through a logout) adds ONE table, `character_effects` (the food, drink, elixir and scroll buffs, and the other effects the game's data marks as kept, that a character still had on when its player left: one row per buff, with its stacks, when it ends, how long it lasts in all, when its next tick was due, its numbers at the item's quality and the item it came from); it writes nowhere else, backfills nothing and touches no existing table or column. worldd reads a character's kept buffs with the character at the login (`GetCharacter`) and saves them with the items, in the same call and the same transaction (`SaveInventory` with `replace_effects`). The rollback drops the table with whatever it holds: every kept buff is forgotten (the character logs in without it). The characters, their items and everything else they own are untouched, and the migration applies again. Stop the character service and worldd first, and start the ones from before 0038 afterwards: the character service of 0038 reads the table at every login, and the worldd of 0038 saves the buffs with the bags.
 
 ```sql
@@ -695,6 +762,18 @@ COMMIT;
 BEGIN;
 DROP TABLE character_effects;
 DELETE FROM schema_migrations WHERE version = 38;
+COMMIT;
+```
+
+**Node actions (migration 0039).** An action of a character that moves items or money with a node (a join, the dues, a renounce, a deposit to a construction, a delivery to a buy order, a shop's tax) is stored by `CharacterService.SaveInventoryAndNode` in ONE transaction. It takes the character's row lock, then writes what the request names, in this order: the bags (when `write_bags` is set, exactly as `SaveInventoryAndCitizenship` writes them; a save of no items is refused), the account's citizenship, one node save (`node_guid`, `expected_version`, `parts` and `node_state`, under the rules of `SaveNode`), a treasury change (`treasury_node_guid` and `treasury_delta`, above 0, no version check) and one node reputation row of the character (a reputation of 0 keeps no row). All of it is written or none of it: a node at another version is `FailedPrecondition` (the message says the version it has) and the bags, the citizenship and the key stay as they were; `InvalidArgument` for what the rules refuse; `NotFound` for an unknown character or a node with no row. Each call carries an `action_key` (1 to 64 of `A-Z a-z 0-9 . _ : -`, one per action) that is written to `node_action_done` in the same transaction. A key the character used in the last 7 days answers Ok with `duplicate` set, the versions the nodes have now and the treasury, and writes nothing, so a caller whose answer was lost asks again with the same key and neither gives the action twice nor loses it; a refused call leaves no key behind, and another character's key is another key. Each call also removes up to 100 keys older than 7 days. Migration 0039 adds `node_action_done` (character id, key, time) and an index on its time; it only adds, references nothing, and writes nowhere else.
+
+**Rolling back migration 0039.** Migration 0039 adds one table, `node_action_done`, and writes nowhere else. Rolling it back loses the keys of the last 7 days and nothing else; stop worldd first, or its actions with a node fail until it runs a build that does not use this call.
+
+```sql
+-- rollback of migration 0039 (node actions done)
+BEGIN;
+DROP TABLE node_action_done;
+DELETE FROM schema_migrations WHERE version = 39;
 COMMIT;
 ```
 
