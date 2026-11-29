@@ -1273,8 +1273,7 @@ std::optional<Send> PlayerBootstrap::storage_payload(StorageKind kind, Role targ
 
 // ---- plan B2: the items' events and the pawn's visible gear --------------------------------------------------------------------
 
-std::optional<Send> PlayerBootstrap::build_item_events(std::span<const ItemEvent> events, const repl::RpcRequest* first, const repl::RpcRequest* last, const repl::RpcRequest* middle,
-                                                       size_t middle_at) {
+std::optional<Send> PlayerBootstrap::build_item_events(std::span<const ItemEvent> events, const repl::RpcRequest* first, const repl::RpcRequest* last) {
     if (!ok_ || events.empty() || events.size() > kMaxEventsPerChain) return std::nullopt;
     const schema::RpcSchema* rpc = pc_.obj.schema->rpc("ClientReceiveStorageEvent");
     if (!rpc) return std::nullopt;
@@ -1282,9 +1281,7 @@ std::optional<Send> PlayerBootstrap::build_item_events(std::span<const ItemEvent
     std::vector<repl::RpcRequest> calls;
     calls.reserve(events.size() + 1);
     if (first) calls.push_back(*first);
-    size_t number = 0;
     for (const ItemEvent& e : events) {
-        if (middle && number++ == middle_at) calls.push_back(*middle);
         if (e.type != repl::StorageEventType::Add && e.type != repl::StorageEventType::Remove) return std::nullopt;
         if (!e.item.has_item || e.slot < 0) return std::nullopt;
         repl::ItemStorageEvent ev;
@@ -1304,9 +1301,8 @@ std::optional<Send> PlayerBootstrap::build_item_events(std::span<const ItemEvent
         call.params = std::move(*params);
         calls.push_back(std::move(call));
     }
-    if (middle && middle_at >= events.size()) calls.push_back(*middle);
     if (last) calls.push_back(*last);
-    return rpcs(Role::PlayerController, (first || middle) ? "purchase answer" : last ? "sale answer" : "ClientReceiveStorageEvent", calls);
+    return rpcs(Role::PlayerController, first ? "purchase answer" : last ? "sale answer" : "ClientReceiveStorageEvent", calls);
 }
 // ~ CoA & C Y B ~
 
@@ -1768,18 +1764,6 @@ std::optional<Send> PlayerBootstrap::sale_answer(int64_t currency_tier, int64_t 
     auto send = build_item_events(events, nullptr, &*callout);
     if (!send) return std::nullopt;
     remember(events);
-    return send;
-}
-
-std::optional<Send> PlayerBootstrap::item_payment_answer(int64_t currency_tier, int64_t delta, std::span<const ItemEvent> paid, std::span<const ItemEvent> bought) {
-    if (!ok_ || !second_state_added_) return std::nullopt;
-    const auto callout = currency_callout_call(*pc_.obj.schema, currency_tier, delta);
-    if (!callout) return std::nullopt;
-    std::vector<ItemEvent> all(paid.begin(), paid.end());
-    all.insert(all.end(), bought.begin(), bought.end());
-    auto send = build_item_events(all, nullptr, nullptr, &*callout, paid.size());
-    if (!send) return std::nullopt;
-    remember(all);
     return send;
 }
 

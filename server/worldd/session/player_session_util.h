@@ -143,6 +143,38 @@ inline void give_fresh_guids(const items::Inventory& bags, std::vector<svc::Inve
     }
 }
 
+/// How long after the Remove events of a payment the callout and the Add events follow.  The original game sends the Removes first and the callout with the Adds as a second send 19 to 28 ms later, so the
+/// client has taken what leaves before it is given the change and the goods.  The shop's Glint payment and the crafts (the trade crate) send their answers this way.
+inline constexpr std::chrono::milliseconds kAddsAfterRemoves{40};
+
+/// What a Glint payment did, for the log: the kinds it took and gave back, then every event it sent, in order ("Remove Dim Glint x2 of 8 at Resource0/3": the item, how many left, of the stack as it was, then the
+/// storage and the slot).  `removes` are the Remove events of the Glint stacks, `adds` the Add events that follow them (the change and the goods).
+inline std::string glint_payment_line(const content::ContentDb* db, const items::GlintPayment& pay, const std::vector<bootstrap::ItemEvent>& removes, const std::vector<bootstrap::ItemEvent>& adds) {
+    const auto name_of = [db](int64_t record) {
+        std::string error;
+        const auto rec = db ? db->item(record, error) : std::nullopt;
+        return rec ? (rec->display_name.empty() ? rec->name : rec->display_name) : "#" + std::to_string(record);
+    };
+    const auto kinds_of = [&name_of](const std::vector<items::CurrencyLine>& lines) {
+        std::string out;
+        for (const items::CurrencyLine& line : lines) out += (out.empty() ? "" : ", ") + std::to_string(line.quantity) + " " + name_of(line.item);
+        return out.empty() ? std::string("nothing") : out;
+    };
+    constexpr const char* kStorages[] = {"Backpack", "Equipment", "Quest", "Resource0", "Resource1", "Resource2"};
+    std::string events;
+    for (const std::vector<bootstrap::ItemEvent>* list : {&removes, &adds}) {
+        for (const bootstrap::ItemEvent& e : *list) {
+            const int32_t of = static_cast<int32_t>(e.item.quantity);
+            const int32_t n = e.count > 0 ? e.count : of;
+            const size_t storage = static_cast<size_t>(e.storage);
+            events += std::string(events.empty() ? "" : ", ") + (e.type == repl::StorageEventType::Add ? "Add " : "Remove ") + name_of(static_cast<int64_t>(e.item.record_id)) + " x" + std::to_string(n) +
+                      (e.type != repl::StorageEventType::Add && n < of ? " of " + std::to_string(of) : std::string()) + " at " + (storage < std::size(kStorages) ? kStorages[storage] : "?") + "/" +
+                      std::to_string(e.slot);
+        }
+    }
+    return "took " + kinds_of(pay.take) + ", gave back " + kinds_of(pay.change) + "; events sent: " + events;
+}
+
 }  // namespace session_util
 using namespace session_util;
 

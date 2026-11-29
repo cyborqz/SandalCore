@@ -340,14 +340,18 @@ void PlayerSession::buy_from_town_shop(Connection& conn, const repl::VendorPurch
     ++items_applied_;
     ++vendor_purchases_;
     if (in_glint) {
-        // the retail answer to a purchase paid in items: the Remove of the Glint stack(s) (no toast), the callout in the Glint tier (no Currencies change), then the Add of the goods
-        std::vector<bootstrap::ItemEvent> paid_events = item_events_for(paid);
+        // the answer to a purchase paid in items, as the original game sends it: the Remove of the Glint stack(s) (no toast) in a send of their own, then kAddsAfterRemoves later the callout in the Glint tier
+        // (no Currencies change) with the Add of the change and of the goods
+        const std::vector<bootstrap::ItemEvent> paid_events = item_events_for(paid);
         std::vector<bootstrap::ItemEvent> bought = item_events_for(outcome);
         add_item_toasts(bought, /*removals=*/false);
         const int64_t glint_delta = -quote.total;
-        queue("purchase answer", [paid_events, bought, glint_delta](bootstrap::PlayerBootstrap& pb) { return pb.item_payment_answer(items::kGlintTier, glint_delta, paid_events, bought); }, conn, /*must_build=*/true);
+        queue_later("ClientReceiveStorageEvent", [paid_events](bootstrap::PlayerBootstrap& pb) { return pb.item_events(paid_events); }, conn, now, /*must_build=*/true);
+        queue_later("purchase answer", [bought, glint_delta](bootstrap::PlayerBootstrap& pb) { return pb.purchase_answer(items::kGlintTier, glint_delta, bought); }, conn, now + kAddsAfterRemoves,
+                    /*must_build=*/true);
         spdlog::log(level_for(vendor_logged_), "[session] {}: bought {} line(s) at the shop for {} Dull Glint (taken {}, given back {}): {} + {} storage event(s)", name(), quote.lines.size(), quote.total,
                     glint_plan.taken, glint_plan.returned, paid.events.size(), outcome.events.size());
+        spdlog::info("[session] {}: Glint payment of {} at the shop: {}", name(), quote.total, glint_payment_line(db, glint_plan, paid_events, bought));
         quest_made(conn, "Purchase", bought_stacks, now);
         return;
     }

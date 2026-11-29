@@ -244,8 +244,6 @@ void PlayerSession::on_start_craft(Connection& conn, const repl::ClientRpc& rpc,
 
 namespace {
 
-constexpr std::chrono::milliseconds kQuickTickAfterRemoves{40};   // the product's tick follows the Remove events by this (the Remove events go first)
-
 /// Whether the rarity of a crate follows the materials it was made of: a trade crate's does (the original's recorded Market crate, made of Common stacks, is Common; its recorded Citizen crate, made of three Common stacks and a
 /// certificate of quality 51, is Uncommon at quality 6, the first quality of its band), a construction crate's does not (4 of 4 recorded are quality 0, from Common and from Uncommon materials alike, and the crate
 /// is worth the same at every rarity).
@@ -466,6 +464,7 @@ bool PlayerSession::complete_quick_make(Connection& conn, Clock::time_point now)
     }
     const int64_t before = wallet_.copper();
     items::Outcome glint_paid;     // the Glint stacks that pay a price in Glint (the Remove events of the answer)
+    items::GlintPayment glint_plan;   // what the payment in Glint took and gave back (for the log)
     items::Outcome glint_change;   // the Glint that comes back as change (its Add events come before the product's, so the product's Add stays the last)
     if (plan.cost > 0) {   // (checked by the plan: none of them can be short)
         if (plan.currency == items::kGlintTier) {
@@ -476,6 +475,7 @@ bool PlayerSession::complete_quick_make(Connection& conn, Clock::time_point now)
                 wallet_ = kept_purse;
                 return fail(pay.refusal);
             }
+            glint_plan = pay;
             glint_paid = items::take_glint(inventory_, pay);
             if (!glint_paid.ok) {
                 inventory_ = kept_bags;
@@ -676,8 +676,8 @@ bool PlayerSession::complete_quick_make(Connection& conn, Clock::time_point now)
     std::vector<repl::SkillOnActionbar> skill_updates;
     if (leveled) finish_level_up(xp, false, now, rank_effects, skill_updates);
 
-    // 5. what the client is told, in the order the game does it: the Remove events of the materials; then in one tick the money callout and the product's Add events (the last one carries the
-    // id of the start, which ends the client's craft); then the purse and the experience
+    // 5. what the client is told, in the order the game does it: the Remove events of the materials and of the Glint that pays a price in Glint (each in chains of their own, none with an Add); then, a few tens of
+    // ms later in one tick, the money callout and the product's Add events (the Glint change first; the last Add carries the id of the start, which ends the client's craft); then the purse and the experience
     std::vector<bootstrap::ItemEvent> removes = item_events_for(taken);
     for (bootstrap::ItemEvent& e : removes) e.instigated = true;   // (the character's own guid, as the game names it for a craft)
     add_item_toasts(removes, /*removals=*/true);
@@ -695,38 +695,27 @@ bool PlayerSession::complete_quick_make(Connection& conn, Clock::time_point now)
     }
     const int64_t delta = -plan.cost;
     const int64_t tier = plan.currency;
-    // a price in Glint: its Remove events come before the callout, with no toast; the answer holds the last of them (a send holds kMaxEventsPerChain events, the crate's Add among them), the ones
-    // before are sent ahead in chains of their own
-    std::vector<bootstrap::ItemEvent> glint_removes = item_events_for(glint_paid), glint_ahead;
-    if (!glint_removes.empty()) {
-        const size_t first_adds = std::min(adds.size(), bootstrap::kMaxEventsPerChain);
-        const size_t room = bootstrap::kMaxEventsPerChain > first_adds ? bootstrap::kMaxEventsPerChain - first_adds : 0;
-        if (glint_removes.size() > room) {
-            glint_ahead.assign(glint_removes.begin(), glint_removes.end() - static_cast<std::ptrdiff_t>(room));
-            glint_removes.erase(glint_removes.begin(), glint_removes.end() - static_cast<std::ptrdiff_t>(room));
+    const std::vector<bootstrap::ItemEvent> glint_removes = item_events_for(glint_paid);   // (no toast, no instigator: a price in Glint is shown by its callout)
+    const std::vector<bootstrap::ItemEvent>* const remove_lists[] = {&removes, &glint_removes};
+    for (const std::vector<bootstrap::ItemEvent>* list : remove_lists) {
+        for (size_t at_event = 0; at_event < list->size(); at_event += bootstrap::kMaxEventsPerChain) {
+            const std::vector<bootstrap::ItemEvent> part(list->begin() + static_cast<std::ptrdiff_t>(at_event),
+                                                         list->begin() + static_cast<std::ptrdiff_t>(std::min(list->size(), at_event + bootstrap::kMaxEventsPerChain)));
+            queue_later("ClientReceiveStorageEvent", [part](bootstrap::PlayerBootstrap& pb) { return pb.item_events(part); }, conn, now, /*must_build=*/true);
         }
     }
-    for (size_t at_event = 0; at_event < removes.size(); at_event += bootstrap::kMaxEventsPerChain) {
-        const std::vector<bootstrap::ItemEvent> part(removes.begin() + static_cast<std::ptrdiff_t>(at_event),
-                                                     removes.begin() + static_cast<std::ptrdiff_t>(std::min(removes.size(), at_event + bootstrap::kMaxEventsPerChain)));
-        queue_later("ClientReceiveStorageEvent", [part](bootstrap::PlayerBootstrap& pb) { return pb.item_events(part); }, conn, now, /*must_build=*/true);
-    }
-    const Clock::time_point tick = now + kQuickTickAfterRemoves;
-    for (size_t at_event = 0; at_event < glint_ahead.size(); at_event += bootstrap::kMaxEventsPerChain) {
-        const std::vector<bootstrap::ItemEvent> part(glint_ahead.begin() + static_cast<std::ptrdiff_t>(at_event),
-                                                     glint_ahead.begin() + static_cast<std::ptrdiff_t>(std::min(glint_ahead.size(), at_event + bootstrap::kMaxEventsPerChain)));
-        queue_later("ClientReceiveStorageEvent", [part](bootstrap::PlayerBootstrap& pb) { return pb.item_events(part); }, conn, tick, /*must_build=*/true);
-    }
+    const Clock::time_point tick = now + kAddsAfterRemoves;
     for (size_t at_event = 0; at_event < adds.size(); at_event += bootstrap::kMaxEventsPerChain) {
         const std::vector<bootstrap::ItemEvent> part(adds.begin() + static_cast<std::ptrdiff_t>(at_event),
                                                      adds.begin() + static_cast<std::ptrdiff_t>(std::min(adds.size(), at_event + bootstrap::kMaxEventsPerChain)));
         if (at_event == 0) {
-            queue_later("craft made", [tier, delta, part, glint_removes](bootstrap::PlayerBootstrap& pb) {
-                return tier == items::kGlintTier ? pb.item_payment_answer(tier, delta, glint_removes, part) : pb.purchase_answer(tier, delta, part);
-            }, conn, tick, /*must_build=*/true);
+            queue_later("craft made", [tier, delta, part](bootstrap::PlayerBootstrap& pb) { return pb.purchase_answer(tier, delta, part); }, conn, tick, /*must_build=*/true);
         } else {
             queue_later("craft items", [part](bootstrap::PlayerBootstrap& pb) { return pb.item_events(part); }, conn, tick, /*must_build=*/true);
         }
+    }
+    if (glint_plan.ok) {
+        spdlog::info("[session] {}: Glint payment of {} for {} at {}: {}", name(), plan.cost, recipe.name, station_name, glint_payment_line(db, glint_plan, glint_removes, adds));
     }
     pb_.set_currency(items::kCopperCurrency, wallet_.copper());
     pb_.set_currency(items::kNodeCurrency, wallet_.balance(items::kNodeCurrency));

@@ -581,9 +581,6 @@ public:
     /// The vendors milestone, step 1: a sale's answer in one chain, in the retail order: the ClientReceiveStorageEvent calls of `events` first, then
     /// ClientShowCurrencyCallout(currency tier, signed delta).  What the storages hold follows the events.
     std::optional<Send> sale_answer(int64_t currency_tier, int64_t delta, std::span<const ItemEvent> events);
-    /// A purchase paid in items (Glint) in one chain, in the retail order: the Remove events of `paid` (the stacks the payment took from), ClientShowCurrencyCallout(currency tier, signed
-    /// delta), then the Add events of `bought`.  No Currencies change goes with it.  What the storages hold follows the events.
-    std::optional<Send> item_payment_answer(int64_t currency_tier, int64_t delta, std::span<const ItemEvent> paid, std::span<const ItemEvent> bought);
     /// A repair's answer in one chain, in the retail order: ClientUpdateItemDurability for the item in `storage` slot `slot` (its new durability), then
     /// ClientShowCurrencyCallout(currency tier, signed delta).  nullopt for a slot that holds no item.
     std::optional<Send> repair_answer(ItemStorage storage, int32_t slot, float durability, int64_t currency_tier, int64_t delta);
@@ -1143,9 +1140,7 @@ private:
     /// puts them back, checkpoint() forgets them, so a reply step that is not a node update copies no array
     std::optional<repl::FastArrays> node_maps_before_;
     const emit::FIntrepidNetworkGUID& item_storage_guid(ItemStorage storage) const;
-    /// `middle` (when given) is the call placed before the event number `middle_at`.
-    std::optional<Send> build_item_events(std::span<const ItemEvent> events, const repl::RpcRequest* first = nullptr, const repl::RpcRequest* last = nullptr, const repl::RpcRequest* middle = nullptr,
-                                          size_t middle_at = 0);
+    std::optional<Send> build_item_events(std::span<const ItemEvent> events, const repl::RpcRequest* first = nullptr, const repl::RpcRequest* last = nullptr);
     /// The ClientRecieveBatchedStorageEvents call of `events` (crafting, step 2); nullopt when an event does not build.
     std::optional<repl::RpcRequest> batched_events_call(std::span<const ItemEvent> events);
     /// What the client was told is what the payloads show from now on: the events applied to items_ (a Remove of part of a stack leaves the rest).
