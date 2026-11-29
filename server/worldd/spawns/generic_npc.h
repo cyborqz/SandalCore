@@ -51,7 +51,7 @@
 //  Citizen Commodities vendor) opens were recorded on crate buyers: every other NPC made from either Blueprint (the market's and the town hall's vendors, the plain citizens) would offer to buy
 //  crates too.  `without_crate_sale` gives such an NPC the same open with the interactable of a plain conversation, unless the data names the very component the open was recorded from.
 //
-//  Humanoids that fight.  A hostile humanoid whose fights are built (fighting_humanoid: the bandit raiders, captains, arsonists, archers and healers) is made like any person, but with the ability component of a recorded
+//  Humanoids that fight.  A hostile humanoid whose fights are built (fighting_humanoid: the bandit raiders, captains, arsonists, archers and healers, and the cultists) is made like any person, but with the ability component of a recorded
 //  guard: a villager's ability component carries no list of records, so the client would have no record of the abilities the creature is told to play, and a guard's does.  The guard's list is
 //  replaced by the abilities of the Blueprint's own state tree (GenericConfig::abilities_of), which is what the game's server lists; nothing else of the guard's open is taken (its emotes and
 //  targets are the guard's own).
@@ -132,7 +132,7 @@ const char* verdict_name(Verdict v);
 /// The leaf of an archetype path or class name: "Wolf" of ".../Wolf.Default__Wolf_C", of "Wolf_C" and of "Wolf" alike.
 std::string blueprint_leaf(const std::string& archetype_or_class);
 
-/// Whether the Blueprint is a hostile humanoid whose fights are built: the bandit raiders, captains, arsonists, archers and healers.  They are dressed (spawns/npc_looks.h) and opened with the ability component of a recorded
+/// Whether the Blueprint is a hostile humanoid whose fights are built: the bandit raiders, captains, arsonists, archers and healers, and the cultists of Samias Hope, Carphin and Daragal.  They are dressed (spawns/npc_looks.h) and opened with the ability component of a recorded
 /// guard, whose list of records holds the abilities of their own state tree; every other hostile humanoid stays out of the world until its fights are built.
 bool fighting_humanoid(const std::string& archetype_or_class);
 

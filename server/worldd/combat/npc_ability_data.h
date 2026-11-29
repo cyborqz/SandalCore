@@ -41,6 +41,7 @@
 #pragma once
 
 #include "combat/bite_area.h"
+#include "combat/rich_curve.h"
 
 #include <algorithm>
 #include <charconv>
@@ -91,7 +92,7 @@ struct PickRule {
 struct CondAtom {
     enum class Kind : uint8_t {
         True, False, In, Out, CentreIn, CentreOut, Angle, Cooldown, Random, HealthUnder, HealthNotUnder, FightTime, FightRoll, TreeTime, Sees, NotSees,
-        HasEffect, NotHasEffect, TargetHasEffect, TargetNotHasEffect, Pick
+        HasEffect, NotHasEffect, TargetHasEffect, TargetNotHasEffect, Pick, MissingHealthChance
     };
     enum Op : int { Eq, Ne, Lt, Le, Gt, Ge };
     Kind        kind = Kind::True;
@@ -101,6 +102,7 @@ struct CondAtom {
     double      chance = 0, low = 0, high = 0;   // FightRoll: with this chance the number is a fresh one between `low` and `high`
     int64_t     effect = 0;  // HasEffect and its kin: the effect record the condition asks about
     PickRule    pick;        // Pick: the selector the condition is (a task's target pick)
+    std::vector<RichCurveKey> curve;   // MissingHealthChance: the tree's own curve of the chance by the share of health the creature has lost (`value` is the health share at or below which it always holds)
 };
 
 /// A condition with how it joins the ones before it: `operand` 'c' (the first of a list), 'a' (and) or 'o' (or), and `delta` the brackets it opens before itself (> 0) or closes after itself (< 0).
@@ -182,6 +184,13 @@ inline bool eval_atom(const CondAtom& a, const CondContext& c) {
         case K::NotHasEffect: return c.preview || !c.has_effect || !c.has_effect(a.effect);
         case K::TargetHasEffect: return c.preview || !c.has_target || !c.target_has_effect || c.target_has_effect(a.effect);
         case K::TargetNotHasEffect: return c.preview || !c.has_target || !c.target_has_effect || !c.target_has_effect(a.effect);
+        case K::MissingHealthChance: {
+            // the game's STC_IncreasedRandomChanceForMissingHealth: it always holds when the threshold is 1 or more, or the creature's health is at or below the threshold; otherwise it holds with the
+            // chance its curve gives for the share of health the creature has lost (a fresh number, not above the curve's value).  Nothing is rolled while the first two decide.
+            if (c.preview) return true;
+            if (!(a.value < 1.0) || !(c.health_fraction > a.value)) return true;
+            return !c.roll || c.roll() <= eval_rich_curve(a.curve, 1.0 - c.health_fraction);
+        }
         case K::Pick: {
             // the tree's selector is a target condition like the others: no standing-ready answer, and no candidate means the state is not entered
             if (c.preview) return true;
@@ -1084,6 +1093,19 @@ private:
                     if (name == "pick") {
                         if (!parse_pick(atom.substr(open + 1, atom.size() - open - 2), t.atom.pick)) return false;
                         t.atom.kind = K::Pick;
+                    } else if (name == "mhc") {
+                        // mhc(THRESHOLD,N, then N keys of TIME,VALUE,INTERP,ARRIVE,LEAVE,ARRIVE_WEIGHT,LEAVE_WEIGHT,WEIGHT_MODE): the interpolation 0 linear, 1 constant, 2 cubic; the weight mode 0 none, 1 arrive, 2 leave, 3 both
+                        size_t count = 0;
+                        if (args.size() < 2 || !number(args[0], t.atom.value) || !number(args[1], count) || count == 0 || count > 256 || args.size() != 2 + 8 * count) return false;
+                        for (size_t k = 0; k < count; ++k) {
+                            RichCurveKey key;
+                            const size_t at = 2 + 8 * k;
+                            if (!number(args[at], key.time) || !number(args[at + 1], key.value) || !number(args[at + 2], key.interp) || !number(args[at + 3], key.arrive) || !number(args[at + 4], key.leave) ||
+                                !number(args[at + 5], key.arrive_weight) || !number(args[at + 6], key.leave_weight) || !number(args[at + 7], key.weight_mode)) return false;
+                            if (key.interp < 0 || key.interp > 2 || key.weight_mode < 0 || key.weight_mode > 3 || (k > 0 && !(key.time > t.atom.curve.back().time))) return false;
+                            t.atom.curve.push_back(key);
+                        }
+                        t.atom.kind = K::MissingHealthChance;
                     } else if (name == "cd") {
                         if (args.size() != 1) return false;
                         t.atom.kind = K::Cooldown;

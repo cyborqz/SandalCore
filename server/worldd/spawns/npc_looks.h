@@ -32,8 +32,8 @@
 //  pose is the recording's and goes.  Quest givers, whose state tree only idles, stand where they are put (npc/area_npcs.h, load_standing_archetypes).
 //
 //  Who is dressed.  A humanoid Blueprint (master mesh) that is not hostile to players (its starting alignments, against the player's, by the combat tables) and whose look
-//  resolves to a record with a shared info and an outfit.  The hostile ones are dressed only where their fights are built (the bandit raiders, captains, arsonists, archers and healers, fighting_humanoid in
-//  spawns/generic_npc.h); the other bandits and the cultists stay out of the world until theirs are.
+//  resolves to a record with a shared info and an outfit.  The hostile ones are dressed only where their fights are built (the bandit raiders, captains, arsonists, archers and healers and the cultists, fighting_humanoid in
+//  spawns/generic_npc.h); the other bandits and cultists stay out of the world until theirs are.
 // ============================================================================
 #pragma once
 

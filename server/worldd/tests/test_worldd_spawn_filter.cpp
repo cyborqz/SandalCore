@@ -26,6 +26,7 @@
 #include "spawns/spawn_filter.h"
 #include "npc_appearance_key.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -569,6 +570,123 @@ static void test_camps(const content::ContentDb& db, const spawns::CapturedData&
     }
 }
 
+/// The cultists of the served area (the Riverlands), on the real data and as the world dresses people.  The data places cultist humanoids there in many Blueprints; the world lists as built (fighting_humanoid)
+/// the ones whose tree has fights to play.  Two placed Blueprints have none (a quest's cultist and a quest's mage: their trees list no ability), so they stay out of the world, and the kinds
+/// no served area places (the second star, the rare of the second star, the mini-boss, the Demagogue of a node the area does not hold) stay off the list.  The census is for the noon and the dead of
+/// night (a night-only point is a point too).
+static void test_cultists(const content::ContentDb& db, const spawns::CapturedData& captured, const npc::MotionTable& table, const std::string& motion_path) {
+    std::printf("the cultists of the Riverlands\n");
+    std::string error;
+    const auto data = db.population_data(error);
+    if (!data) {
+        std::printf("  [FAIL] population_data: %s\n", error.c_str());
+        g_fail++;
+        return;
+    }
+    const auto combat_rows = db.combat_rows(error);
+    if (!combat_rows) {
+        std::printf("  [FAIL] the combat tables: %s\n", error.c_str());
+        g_fail++;
+        return;
+    }
+    const auto looks = spawns::NpcLooks::load(std::filesystem::path(motion_path).parent_path().string(), &table, &*combat_rows, &captured, error);
+    if (!looks) {
+        std::printf("  [FAIL] the people's looks: %s\n", error.c_str());
+        g_fail++;
+        return;
+    }
+    spawns::GenericNpcs generic(captured, &table, spawns::GenericConfig{});
+    spawns::TemplateSource templates{&captured, &generic, looks.get()};
+    const spawns::AreaConfig area = spawns::AreaConfig::riverlands();
+
+    // the cultists of the data: the humanoid Blueprints of the cultists' folder and every humanoid named for a cult (the hound and the golem of the Samias Hope cult are creatures)
+    std::set<std::string> cultists;
+    for (const auto& [guid, a] : data->assets) {
+        const std::string leaf = spawns::blueprint_leaf(a.archetype_path);
+        const auto m = table.find(a.archetype_path);
+        if (m && m->appearance_dependent() && (leaf.find("Cult") != std::string::npos || a.archetype_path.find("/Cultists/") != std::string::npos)) cultists.insert(leaf);
+    }
+
+    std::map<std::string, size_t> placed, held;                    // by Blueprint, the most points of one of the two hours
+    std::map<std::string, std::map<std::string, size_t>> in_zone;  // placed, by the zone of influence's name
+    std::map<std::string, std::map<std::string, size_t>> dropped;  // the points the filter drops for another reason, by Blueprint and reason (both hours added)
+    for (const double hour : {12.0, 2.0}) {
+        SpawnContext ctx;
+        ctx.hour = hour;
+        ctx.looks_ok = [&looks](const content::NpcAssetRow& a) { return looks->can_dress(a); };
+        SpawnFilter filter(ctx, &table);
+        spawns::PopulationStats st;
+        const auto spawned = spawns::select_data_spawns(*data, templates, area, st, &filter);
+        std::map<std::string, size_t> now_placed, now_held;
+        for (const spawns::DataSpawn& s : spawned) {
+            const std::string leaf = spawns::blueprint_leaf(s.asset->archetype_path);
+            if (!cultists.count(leaf)) continue;
+            ++now_placed[leaf];
+            const char* zone = area.zoi_name_at(s.x, s.y);
+            ++in_zone[leaf][zone ? zone : "(no zone)"];
+        }
+        for (const auto& [why, by_leaf] : st.filtered_by_blueprint) {
+            for (const auto& [raw, n] : by_leaf) {
+                const std::string leaf = spawns::blueprint_leaf(raw);
+                if (!cultists.count(leaf)) continue;
+                if (why == Why::Appearance) now_held[leaf] += n;
+                if (why != Why::NotWorldMap && why != Why::Gated) dropped[leaf][spawns::why_name(why)] += n;
+            }
+        }
+        std::string line, hold_line;
+        for (const auto& [leaf, n] : now_placed) line += (line.empty() ? "" : ", ") + leaf + " " + std::to_string(n);
+        for (const auto& [leaf, n] : now_held) hold_line += (hold_line.empty() ? "" : ", ") + leaf + " " + std::to_string(n);
+        std::printf("    hour %.0f: cultist points the Riverlands spawn: %s\n", hour, line.empty() ? "(none)" : line.c_str());
+        std::printf("    hour %.0f: cultist points the filter holds back for want of a look or of their fights: %s\n", hour, hold_line.empty() ? "(none)" : hold_line.c_str());
+        for (const auto& [leaf, n] : now_placed) placed[leaf] = std::max(placed[leaf], n);
+        for (const auto& [leaf, n] : now_held) held[leaf] = std::max(held[leaf], n);
+    }
+    for (const auto& [leaf, zones] : in_zone) {
+        std::string line;
+        for (const auto& [zone, n] : zones) line += (line.empty() ? "" : ", ") + zone + " " + std::to_string(n);
+        std::printf("    %s stands in: %s\n", leaf.c_str(), line.c_str());
+    }
+    for (const auto& [leaf, reasons] : dropped) {
+        std::string line;
+        for (const auto& [reason, n] : reasons) line += (line.empty() ? "" : ", ") + reason + " " + std::to_string(n);
+        std::printf("    %s is dropped by the filter, the two hours added: %s\n", leaf.c_str(), line.c_str());
+    }
+
+    // the cultists the Riverlands place and the ones whose trees have fights to play
+    const std::set<std::string> built = {"Cultist", "Cultist2", "Cultist_Mage_RareSpawn_BanishedSeekerHammond", "Cultist_Mage_RareSpawn_BloodmageTriune_1", "Cultist_Mage_RareSpawn_BloodmageTriune_2",
+                                         "Cultist_Mage_RareSpawn_BloodmageTriune_3", "Cultist_Mage_RareSpawn_HierophantAmari", "Cultist_Quest_Spawn_PanethosSightedInitiate",
+                                         "Cultist_RareSpawn_PanethosSightedInitiate", "Cultist_RareSpawn_UncleanHands", "RVR_SPH_Cultist_ST"};
+    const std::set<std::string> no_fights = {"Cultist_NoReward", "CSQ_CultistMage_Base_Child_LadyBanewood"};   // placed, but their trees list no ability: they stay out
+    char text[512];
+    for (const std::string& leaf : built) {
+        const size_t n = std::max(placed.count(leaf) ? placed[leaf] : size_t(0), held.count(leaf) ? held[leaf] : size_t(0));
+        std::snprintf(text, sizeof text, "%s is a cultist the Riverlands place (%zu points)", leaf.c_str(), n);
+        CHECK(n > 0, text);
+        std::snprintf(text, sizeof text, "%s is a name the world lists as one whose fights are built", leaf.c_str());
+        CHECK(spawns::fighting_humanoid(leaf), text);
+        std::snprintf(text, sizeof text, "no point of %s is held back for want of a look (%zu)", leaf.c_str(), held.count(leaf) ? held[leaf] : size_t(0));
+        CHECK(!held.count(leaf) && placed.count(leaf), text);
+    }
+    for (const std::string& leaf : no_fights) {
+        const size_t n = std::max(placed.count(leaf) ? placed[leaf] : size_t(0), held.count(leaf) ? held[leaf] : size_t(0));
+        std::snprintf(text, sizeof text, "%s is placed (%zu points) but has no fights to play: it stays out of the world", leaf.c_str(), n);
+        CHECK(n > 0 && !spawns::fighting_humanoid(leaf) && !placed.count(leaf), text);
+    }
+    // every cultist Blueprint of the data is either one of the two lists above or a kind no served area places, which stays off the world's list
+    size_t strays = 0;
+    std::string stray_names;
+    for (const std::string& leaf : cultists) {
+        const bool served = placed.count(leaf) || held.count(leaf);
+        if (built.count(leaf) || no_fights.count(leaf)) continue;
+        if (served || spawns::fighting_humanoid(leaf)) {
+            ++strays;
+            stray_names += (stray_names.empty() ? "" : ", ") + leaf + (served ? " (served)" : " (listed)");
+        }
+    }
+    std::snprintf(text, sizeof text, "a cultist Blueprint that no served area places is not listed, and no other is placed (%zu%s%s%s)", strays, strays ? ": " : "", stray_names.c_str(), "");
+    CHECK(strays == 0, text);
+}
+
 int main() {
     test_conditions();
     test_points();
@@ -597,6 +715,7 @@ int main() {
         test_answer_key(table);
         test_real_area(*db, *captured, table);
         test_camps(*db, *captured, table, motion_path);
+        test_cultists(*db, *captured, table, motion_path);
     }
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;

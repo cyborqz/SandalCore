@@ -5,6 +5,7 @@ using System.Globalization;
 using System.Text.RegularExpressions;
 using CUE4Parse.UE4.Assets.Exports;
 using CUE4Parse.UE4.Assets.Objects;
+using CUE4Parse.UE4.Objects.Engine.Curves;
 using CUE4Parse.UE4.Objects.UObject;
 using Mapc;
 
@@ -27,6 +28,9 @@ namespace NpcAbilities;
 ///   fc(OP,V)         the seconds since the creature's fight began compare as OP (eq ne lt le gt ge) to V
 ///   fcr(OP,B,P,L,H,N) the same against a number the creature rolls once when its fight begins (the tree's variable N): B, or with the chance P a fresh number between L and H
 ///   tt(OP,V)         the seconds the creature's tree has been running (since the creature came into the world, not since its fight began) compare as OP to V
+///   mhc(T,N,K...)    the tree's STC_IncreasedRandomChanceForMissingHealth: it holds when the creature's health share is at or below T (or T is 1 or more), else with the chance the tree's own curve gives for
+///                    the share of health lost (a fresh number not above it).  The curve is N keys, each 8 numbers: TIME,VALUE,INTERP (0 linear, 1 constant, 2 cubic),ARRIVE,LEAVE tangent,ARRIVE,LEAVE weight,
+///                    WEIGHT mode (0 none, 1 arrive, 2 leave, 3 both); the game's weighted two-key evaluation (combat/rich_curve.h)
 ///   eff(G) / neff(G) the creature carries the effect record G / does not (its own effects: the ones its abilities put on it and its Blueprint's from spawn)
 ///   teff(G) / tneff(G) the same about its primary target (a player's effects, or another creature's)
 ///   los / nlos       the creature sees its target / does not
@@ -348,6 +352,7 @@ public static partial class Reader
     }
 
     static string Num(double v) => v.ToString("R", CultureInfo.InvariantCulture);
+    static string Float(float v) => v.ToString("R", CultureInfo.InvariantCulture);
 
     static Atom Constant(bool value) => new Atom { Text = value ? "T" : "F", Constant = value ? "T" : "F" };
     static Atom Unsaid(string why) => new Atom { Text = "?" + Escape(why), Unknown = true };
@@ -458,6 +463,31 @@ public static partial class Reader
                 string op = counted.Groups[1].Value switch { ">" => "gt", ">=" => "ge", "<" => "lt", "<=" => "le", "==" => "eq", "!=" => "ne", _ => "" };
                 if (op.Length == 0) return Unsaid(cls + "(operator)");
                 return Constant(Compare(op, 0, Parsed(counted.Groups[2])));
+            }
+            case "STC_IncreasedRandomChanceForMissingHealth_C":
+            {
+                // the Blueprint condition's own test (its ReceiveTestCondition): the creature's health share, a threshold (HealthThresholdForMaxChance: the class default unless the tree sets it) at or
+                // below which it always holds, else a roll against the tree's HealthCurve at the share lost.  Every value is the tree's own; one that cannot be read leaves the task held.
+                if (obj == null) return Unsaid(cls);
+                if (!binds.TryGetValue("Target", out var whose) || !IsSelf(whose)) return Unsaid(cls + "(other creature)");
+                if (binds.ContainsKey("HealthCurve")) return Unsaid(cls + "(curve)");
+                double? threshold;
+                if (binds.ContainsKey("HealthThresholdForMaxChance")) threshold = Setting(obj, str, binds, prm, "HealthThresholdForMaxChance");
+                else threshold = Lv.TryProp<double>(obj, "HealthThresholdForMaxChance", out var own) ? own : null;
+                if (threshold == null) return Unsaid(cls + "(threshold)");
+                if (!Lv.TryProp<FPackageIndex>(obj, "HealthCurve", out var curveRef) || curveRef == null || curveRef.IsNull) return Unsaid(cls + "(curve)");
+                var curveObject = Lv.Resolve(curveRef);
+                if (curveObject == null || !curveObject.TryGetValue(out FRichCurve curve, "FloatCurve") || curve == null || curve.Keys.Length == 0) return Unsaid(cls + "(curve)");
+                if (curve.PreInfinityExtrap != ERichCurveExtrapolation.RCCE_Constant || curve.PostInfinityExtrap != ERichCurveExtrapolation.RCCE_Constant) return Unsaid(cls + "(curve extrapolation)");
+                var keyText = new List<string>();
+                double lastTime = double.NegativeInfinity;
+                foreach (var k in curve.Keys)
+                {
+                    if (!(k.Time > lastTime) || k.InterpMode == ERichCurveInterpMode.RCIM_None) return Unsaid(cls + "(curve keys)");
+                    lastTime = k.Time;
+                    keyText.Add(string.Join(",", Float(k.Time), Float(k.Value), ((int)k.InterpMode).ToString(CultureInfo.InvariantCulture), Float(k.ArriveTangent), Float(k.LeaveTangent), Float(k.ArriveTangentWeight), Float(k.LeaveTangentWeight), ((int)k.TangentWeightMode).ToString(CultureInfo.InvariantCulture)));
+                }
+                return new Atom { Text = "mhc(" + Num(threshold.Value) + "," + curve.Keys.Length.ToString(CultureInfo.InvariantCulture) + "," + string.Join(",", keyText) + ")" };
             }
             case "STC_Random_C":
             {

@@ -137,8 +137,8 @@ bool load_edited_tables(combat::NpcAbilityData& tables, const std::string& arche
 
 // The Fire Bomb, end to end on the real rows: a Flame Shaman 15 m from a player who stands still throws it from the start and again every 20 s or more (the owner's floor; the fight runs 110 s so five
 // bombs fit); each bomb flies for about 3 s and lands on the player (the carrier and its ground-trace child), and the fire it opens is one actor of the ground at the place the bomb fell, for 6 s, that
-// burns the player in it each second.  The first bomb is thrown where the shaman stands: 15 m is inside its reach (between two bombs it walks up to melee for its Bludgeon: the world walks a creature up to
-// the nearest-reaching attack that is ready, and its tree's own follow-up stops at 16 m).
+// burns the player in it each second.  The first bomb is thrown where the shaman stands: 15 m is inside its reach (between two bombs it stays where it is: its tree's own follow-up closes in only to 16 m, and 15 m is inside
+// it, so it does not walk up to swing its staff; camps-s6-caster-moves).
 void test_a_flame_shaman_throws_its_fire_bomb_and_leaves_fire_where_it_falls(Fixture& f) {
     std::printf("a Flame Shaman 15 m from a standing player throws its Fire Bomb, the bomb lands and its fire stands on the ground at the player's place and burns him\n");
     combat::NpcAbilityData tables;
@@ -213,7 +213,7 @@ void test_a_flame_shaman_throws_its_fire_bomb_and_leaves_fire_where_it_falls(Fix
             }(),
             "the fire's tick puts the patch's own burn on him");
         const world::WorldActor* c = fight.field.w.registry.find(fight.caster);
-        GOB(std::hypot(first_throw_x, first_throw_y) < 1.0, "the first bomb is thrown where the shaman stands: 15 m is inside its reach (between two bombs it walks up to melee: nearest %.1f m from the player)", nearest_to_player / 100.0);
+        GOB(std::hypot(first_throw_x, first_throw_y) < 1.0, "the first bomb is thrown where the shaman stands: 15 m is inside its reach (between two bombs it stays at its 16 m: nearest %.1f m from the player)", nearest_to_player / 100.0);
         GOB(c != nullptr, "the shaman is still in the world at the end");
     }
     {
@@ -541,7 +541,7 @@ void test_the_goblin_shamans_throw_a_bomb_no_sooner_than_20_seconds_after_the_la
         GOB(fight.ready, "the world makes the %s's creature with a player %s from it", c.name, c.where);
         if (!fight.ready) return;
         std::set<uint64_t> opened;
-        double nearest = 1e9;   // how near the creature came to the player (cm): between two bombs it walks up to melee for its own swing, as its tree says
+        double nearest = 1e9;   // how near the creature came to the player (cm): between two bombs it follows its target only to its tree's 16 m
         fight.run(130.0, [&](double) {
             for (const uint64_t id : zone_actors_of(fight.field.w.registry, c.zone)) opened.insert(id);
             if (const world::WorldActor* shaman = fight.field.w.registry.find(fight.caster)) nearest = std::min(nearest, std::hypot(shaman->x - c.px, shaman->y));

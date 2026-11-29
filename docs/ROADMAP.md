@@ -3,7 +3,7 @@
 > [!NOTE]
 > This roadmap reflects the ongoing development progress of SandalCore. SandalCore is a work in progress, not a final product. Features and milestones evolve continuously as the protocol is worked out and the server emulation advances.
 
-**Last updated:** 29 November 2026
+**Last updated:** 30 November 2026
 
 ---
 
@@ -52,7 +52,7 @@ Phases 1-5 (the network protocol, login, entering the world, stats and mounts) a
 - Burning mobs: the Burning debuff takes a fire number from a mob every second for 8 seconds (up to 24), shows the fire and the Burning icon, follows it home after a reset and ends with its death or the burner's leaving.
 - Debuffs on mobs: the bleeds (Bleeding, Hemorrhage), the poisons and the stat debuffs of a hit take effect on a mob. Bleeds and poisons take Health at their ticks (one Bleeding debuff for each attacker, a poison's stacks make its ticks bigger), Shaken and Volatile make a mob take more physical and magical damage, Demoralized makes it hit softer and Blinded makes it miss more.
 - Server speed with many players: a fixed-rate server tick, the players' views of the world taking turns, cheaper updates, one update built for all the players who see the same mob in the same state, the players' views worked out on several processor cores, and move answers at the original server's pace. In a load test with simulated players that walk, the server held its 30 updates a second with about twice as many of them as before.
-- Mob attack animations for the other families: the undead, Minotaurs, constructs, spiders, cultists and the rest of the Beast, Humanoid and Monster families play their own attack animations, as the goblins and bandits do.
+- Mob attack animations for the other families: the undead, Minotaurs, constructs, spiders and the rest of the Beast, Humanoid and Monster families play their own attack animations, as the goblins, bandits and cultists do.
 - Slowed mobs: a slow or snare on a mob (the Mage's Chilled, the Ranger's and Fighter's Snared, the Tank's Grapple, mud and webs) puts it at its speed times one minus the strongest snare on it, at once, in a chase, a wander and on the walk home, and the mob's crowd control state tells the game client so; the debuff ends with its time, the mob's death or the leaving of the player who put it on, and a mob's own attack leap is not slowed.
 - Held mobs: a root, a freeze, a stun, a trip or a sleep that a player's or a Summoner pet's hit puts on a mob (the Ranger's Air Strike on a slowed mob, the Mage's Cone of Cold on a chilled one, the Cleric's Condemn and the Rogue's Kick among them) stops it where it stands in every way it walks, a root lets it turn, a stun, a trip and a sleep also start no attack and drop the attack it had begun, its own attack leap is not cut by a root or a freeze, and the mob's crowd control state tells the game client the flags and the stun or trip animation in the update of the effect.
 - Mobs keep chasing and turning during the attacks that the game's data says do not stop them: they chase outside the part of the attack that the animation carries them, and while it carries them they do not walk. A Rotate To keeps turning them through the carry, and so does the Minotaur's axe swing, the one attack without a Rotate To that the recordings show turning; every other such attack keeps the facing it began the carry with. A mob stands still for a moment when such an attack begins, then chases on. The bandit raiders' whirlwind walks at 0.45 of the creature's run speed and the Goblin Flayer's spin at 1.6, as the game's own trees do (the Flayer's not yet confirmed in the game); the Pitchfire raiders' whirlwind still holds them standing. A root, a freeze, a stun, a trip or a sleep still stops the mob walking.
@@ -112,7 +112,7 @@ Phases 1-5 (the network protocol, login, entering the world, stats and mounts) a
 - Stacks: paying with change.
 - Storage: buying more room, tab jobs, crates and guild storage.
 - Embersprings: the map markers, the respawn effect, and the siege, war and corruption respawns.
-- NPCs: face variety for the people whose records randomize their face (they take one of a small set of recorded faces), names for rare mobs, and the other hostile humanoids (the bandit archers and healers, and the cultists).
+- NPCs: face variety for the people whose records randomize their face (they take one of a small set of recorded faces), names for rare mobs, and the other hostile humanoids.
 - Mobs: the remaining mob families' own fights and abilities (the Goblin Flame Shamans' fire bombs and the arsonists' fire spray, stream and ring among them), smooth movement for goblins and bandits while their attack animations play, damage matched to retail, and flying mobs.
 - Abilities: the bars of Deliverance (a held cast) and Disengage follow the game's recorded timeline.
 - The walking map: walls, fences, water and holes.
