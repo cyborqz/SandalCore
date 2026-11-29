@@ -101,7 +101,7 @@ func (s *Store) SaveInventoryAndListing(ctx context.Context, characterID string,
 	if err := checkInventoryParts(items, wallet, true, jobs, true, known, true, warehouse, true); err != nil {
 		return err
 	}
-	return s.saveInventory(ctx, characterID, items, wallet, jobs, true, known, true, warehouse, true, &listing)
+	return s.saveInventory(ctx, characterID, items, wallet, jobs, true, known, true, warehouse, true, &listing, nil, false)
 }
 
 // MarketListings reads every listed row with its seller's name, oldest first by issue time with the id breaking a tie. The read is one transaction, one

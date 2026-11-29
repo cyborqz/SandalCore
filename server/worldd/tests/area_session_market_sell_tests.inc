@@ -880,6 +880,7 @@ struct MarketSaveSink : RecordingSink {
     std::vector<std::vector<svc::WalletEntry>> save_wallets;
     std::vector<std::string> order;                // "listing" for a listing's save and "bag" for an ordinary bag save, in the order the sink was asked
     std::vector<std::vector<svc::WalletEntry>> bag_wallets;   // the purse of each ordinary bag save
+    std::vector<std::vector<svc::SavedEffect>> bag_effects;   // buffs that stay through a logout: the kept effects of each bag save that named them (the seven-argument call), in order
     std::vector<svc::Mail>  mails;                 // the mails the character waits for
     bool                    hold_claim = false;    // a mail claim's bag save waits here until release_claim()
     bool                    claim_started = false;
@@ -957,6 +958,14 @@ struct MarketSaveSink : RecordingSink {
             bag_wallets.push_back(wallet);
         }
         PositionSink::save_inventory(id, std::move(items), std::move(wallet), std::move(jobs), std::move(known), std::move(warehouse));
+    }
+    void save_inventory(const std::string& id, std::vector<svc::InventoryItem> items, std::vector<svc::WalletEntry> wallet, std::vector<svc::ProcessingJob> jobs,
+                        std::vector<int64_t> known, std::vector<svc::WarehouseItem> warehouse, std::vector<svc::SavedEffect> effects) override {
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            bag_effects.push_back(std::move(effects));
+        }
+        save_inventory(id, std::move(items), std::move(wallet), std::move(jobs), std::move(known), std::move(warehouse));
     }
     svc::MailsResult load_mails(const std::string&) override {
         svc::MailsResult result;
@@ -1763,6 +1772,95 @@ static void test_marketplace_logout_during_a_refused_save_gives_back() {
     CHECK(h.fx.world->market_listings()->count(seller) == 0, "the world holds no listing");
 }
 
+/// A buff the character keeps (the Constitution scroll's, an hour left on the system clock): the session holds it, and the service does not hold it yet (it was put on after the last
+/// save that carried the buffs), so only a write that carries it stores it.
+static svc::SavedEffect market_kept_buff() {
+    svc::SavedEffect e;
+    e.effect_guid = 6064630560632275141ll;
+    e.stacks = 1;
+    e.end_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count() + 3'600'000;
+    e.duration_ms = 10'800'000;
+    e.mods = {{109183598614140ll, 26.0}};
+    e.item_record_id = 6064630417664311553ll;
+    e.item_quality = 1;
+    return e;
+}
+
+#include "shared_world_data.h"
+
+/// The effects of the real content.db (AOC_CONTENT_DB, else the working tree's file): the small fixture's ability pipeline has no effect catalog, so it puts back none of a login's kept
+/// buffs.  A test gives its world this catalog (before the session's first tick), and the pipeline puts the buff back as it does in the game.  Null when there is no such file.
+static const abilities::Catalog* market_effect_catalog() {
+    const char* env = std::getenv("AOC_CONTENT_DB");
+    const std::string path = env && *env ? std::string(env) : std::string("dist/content/content.db");
+    if (!std::filesystem::exists(path)) return nullptr;
+    shared_world::Entry& entry = shared_world::get(path);
+    return entry.data ? entry.data->ability_catalog() : nullptr;
+}
+
+/// Whether `rows` are exactly the one buff `want`, as a session writes it (the end may differ by the time a pipeline took to put it back).
+static bool market_same_kept_buff(const std::vector<svc::SavedEffect>& rows, const svc::SavedEffect& want) {
+    return rows.size() == 1 && rows[0].effect_guid == want.effect_guid && rows[0].stacks == want.stacks && rows[0].duration_ms == want.duration_ms && rows[0].mods == want.mods &&
+           std::llabs(rows[0].end_ms - want.end_ms) < 60'000;
+}
+
+/// Whether the session has the buff on: the pipeline holds it, or the login's rows that wait for the pipeline hold it.
+static bool market_session_keeps_buff(const PlayerSession& s, int64_t effect) {
+    if (s.pipeline() && s.effects_restored()) {
+        for (const AbilityPipeline::KeptEffect& k : s.pipeline()->kept_effects()) {
+            if (k.effect == effect) return true;
+        }
+        return false;
+    }
+    for (const svc::SavedEffect& e : s.loaded_effects()) {
+        if (e.effect_guid == effect) return true;
+    }
+    return false;
+}
+
+/// A logout while the listing's save is in flight: the bags the world writes afterwards carry the kept buffs, whether the store kept the listing or refused it, and a new session has them.
+static void test_marketplace_logout_during_a_save_writes_the_kept_buffs_with_the_bags() {
+    std::printf("the Marketplace: a seller who logs out while a save is in flight has the kept buffs written with the final bag, and a new session has the buff\n");
+    const abilities::Catalog* catalog = market_effect_catalog();
+    CHECK(catalog != nullptr, "the real content.db's effects are there");
+    if (!catalog) return;
+    for (const bool accepted : {true, false}) {
+        MarketSaveSink sink;
+        sink.hold = true;
+        if (!accepted) {
+            sink.answer = svc::CallStatus::Refused;
+            sink.reason = "the store refused it";
+        }
+        const svc::SavedEffect buff = market_kept_buff();
+        svc::Character record = cyb_record();
+        record.effects = {buff};
+        MarketHarness h(record, &sink);
+        h.fx.world->set_ability_catalog(catalog);
+        std::string guid;
+        int64_t purse = 0;
+        repl::GuidValue seller;
+        if (!list_destroy_and_log_out(h, sink, 1, guid, purse, seller)) {
+            sink.release();
+            return;
+        }
+        const size_t bags_before = sink.inventories.size();
+        sink.release();
+        CHECK(step_world_until(h, [&] { return sink.inventories.size() > bags_before; }, 3000), "the final bag is written once the save is answered");
+        svc::Character next = cyb_record();
+        {
+            std::lock_guard<std::mutex> lock(sink.mu);
+            CHECK(sink.bag_effects.size() == 1 && market_same_kept_buff(sink.bag_effects.back(), buff),
+                  "the final bag is the seven-argument call: it names the kept buffs, the scroll's row, so the service stores them with the bags");
+            next.effects = sink.bag_effects.empty() ? std::vector<svc::SavedEffect>() : sink.bag_effects.back();
+        }
+        if (!sink.inventories.empty()) next.items = sink.inventories.back();
+        MarketPeer again(h, next);
+        again.play();
+        CHECK(market_session_keeps_buff(*again.s, buff.effect_guid), "a new session of the seller has the buff");
+        again.s->finish("the client left");
+    }
+}
+
 /// A logout while the save is being tried again: the world finishes it, and the listing is made.
 static void test_marketplace_logout_during_an_unclear_save_finishes_it() {
     std::printf("the Marketplace: a seller who logs out while an unclear save is tried again still has the listing\n");
@@ -2330,6 +2428,7 @@ AOC_REGISTER_TEST(test_marketplace_unclear_save_is_tried_again);
 AOC_REGISTER_TEST(test_marketplace_unclear_then_refused_gives_back);
 AOC_REGISTER_TEST(test_marketplace_undecided_save_is_logged_at_stop);
 AOC_REGISTER_TEST(test_marketplace_logout_during_a_save_keeps_the_listing);
+AOC_REGISTER_TEST(test_marketplace_logout_during_a_save_writes_the_kept_buffs_with_the_bags);
 AOC_REGISTER_TEST(test_marketplace_logout_during_a_refused_save_gives_back);
 AOC_REGISTER_TEST(test_marketplace_logout_during_an_unclear_save_finishes_it);
 AOC_REGISTER_TEST(test_marketplace_failed_read_is_tried_again);

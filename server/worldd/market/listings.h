@@ -126,6 +126,7 @@ struct BagSnapshot {
     std::vector<svc::ProcessingJob>  jobs;
     std::vector<int64_t>             recipes;
     std::vector<svc::WarehouseItem>  warehouse;
+    std::vector<svc::SavedEffect>    effects;   // the kept buffs the character ends with (buffs that stay through a logout): written with the bags of a session that ended
 };
 
 /// One step whose save is not decided yet, as a session keeps it: the save's ticket, the listing and, for a listing's save, the stack before the units left it, how many left and

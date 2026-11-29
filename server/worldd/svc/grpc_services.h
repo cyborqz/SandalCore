@@ -51,6 +51,8 @@ public:
                               const std::vector<int64_t>& known_recipes) override;
     CallStatus save_inventory(const std::string& id, const std::vector<InventoryItem>& items, const std::vector<WalletEntry>& wallet, const std::vector<ProcessingJob>& jobs,
                               const std::vector<int64_t>& known_recipes, const std::vector<WarehouseItem>& warehouse) override;
+    CallStatus save_inventory(const std::string& id, const std::vector<InventoryItem>& items, const std::vector<WalletEntry>& wallet, const std::vector<ProcessingJob>& jobs,
+                              const std::vector<int64_t>& known_recipes, const std::vector<WarehouseItem>& warehouse, const std::vector<SavedEffect>& effects) override;
     CallStatus save_progress(const std::string& id, const Progress& progress) override;
     /// Social, step 9: SaveGuild / SaveGuildCooldown (migration 0026).
     CallStatus save_guild(const Guild& guild) override;
@@ -83,7 +85,7 @@ public:
 private:
     struct Stubs;
     CallStatus save_inventory(const std::string& id, const std::vector<InventoryItem>& items, const std::vector<WalletEntry>& wallet, bool with_wallet, const std::vector<ProcessingJob>* jobs = nullptr,
-                              const std::vector<int64_t>* known_recipes = nullptr, const std::vector<WarehouseItem>* warehouse = nullptr);
+                              const std::vector<int64_t>* known_recipes = nullptr, const std::vector<WarehouseItem>* warehouse = nullptr, const std::vector<SavedEffect>* effects = nullptr);
     void prepare(grpc::ClientContext& ctx, std::chrono::milliseconds timeout) const;
     void prepare(grpc::ClientContext& ctx) const { prepare(ctx, timeout_); }
 

@@ -169,6 +169,29 @@ message Character {
   // Mail (migration 0027): how many of the character's live mails are unread (no delete bit and no read bit), with the items (include_items), for the social
   // component's unread count at the login. A character with no mail has 0.
   int32 unread_mail_count = 40;
+  // Buffs that stay through a logout (migration 0038): the effects the character had on when its player left, in the order they were saved, with the items (include_items).
+  // The ones whose end has passed are sent too; worldd drops them at the login. A character with none has none.
+  repeated SavedEffect effects = 41;
+}
+
+// One buff a character keeps through a logout (migration 0038): an effect the game's data marks as kept (food, drink, elixir, scroll ...) that was still running when its player left.
+// It runs on the wall clock: end_ms is when it ends, so it runs down while the player is away, and duration_ms is how long it lasts in all (the length the client's bar shows).
+message SavedEffect {
+  int64 effect_guid = 1; // the design database's effect record, 1 or more
+  int32 stacks = 2; // 1 to 4096
+  int64 end_ms = 3; // Unix milliseconds on the server's wall clock, above 0
+  int64 duration_ms = 4; // 1 to 10^10
+  optional int64 next_tick_ms = 5; // how long after the save the next tick was due, 0 to 86,400,000; unset: the effect does not tick
+  repeated EffectMod mods = 6; // the stat mods of ONE stack, as the session worked them out at the item's quality; at most 64
+  int64 item_record_id = 7; // the item the buff came from (its stat block is read by the ticks); 0: none
+  int32 item_quality = 8; // that item's quality, 1 to 200; 0: none
+  bool pvp_force = 9; // the force flag the action that put the effect on carried
+}
+
+// One stat mod of one stack of a kept effect: the stat's record guid and the number the session worked out.
+message EffectMod {
+  int64 stat_guid = 1; // 1 or more
+  double value = 2; // finite
 }
 
 // A character's PvP state between sessions (migration 0025): the Corruption stat (GameStatProfile.CorruptionId, every client is told it) and Corruption_Blight
@@ -456,6 +479,11 @@ message SaveInventoryRequest {
   // that is on another item of the character, or a place used twice.
   bool replace_warehouse = 20;
   repeated WarehouseItem warehouse_items = 21;
+  // Buffs that stay through a logout (migration 0038): with replace_effects the character's kept effects become exactly `effects` (an empty list removes them all), in the same
+  // transaction as the items (an item used and the buff it gave are stored together or not at all); without it they are left alone. InvalidArgument, with nothing changed, for an
+  // effect that breaks the rules (effects.go says which) or more than 256.
+  bool replace_effects = 22;
+  repeated SavedEffect effects = 23;
 }
 
 message SaveInventoryResponse {

@@ -37,3 +37,4 @@
 #include "destiny_tasks_session_tests.inc"
 #include "destiny_rewards_tests.inc"
 #include "destiny_task_claims_tests.inc"
+#include "area_session_kept_effects_tests.inc"

@@ -111,7 +111,7 @@ void PlayerSession::tick_after(Clock::time_point now, const TickPlan& plan) {
     if (now - last_save_ < save_interval_) return;
     last_save_ = now;
     if (position_changed(/*with_yaw=*/false)) hand_over("periodic save", /*periodic=*/true);
-    if (inventory_dirty_) hand_over_inventory("periodic save", /*periodic=*/true);
+    if (inventory_dirty_ || effects_unsaved()) hand_over_inventory("periodic save", /*periodic=*/true);
 }
 
 }  // namespace aoc::worldd

@@ -49,7 +49,7 @@ func before34(t *testing.T) *pgxpool.Pool {
 // schemaWithoutStorefronts lists every column, constraint, index and table but the ones of 0034: what 0034 must not change.
 func schemaWithoutStorefronts(t *testing.T, pool *pgxpool.Pool) []string {
 	t.Helper()
-	const skip = `('market_storefronts', 'node_market_headers')`
+	const skip = `('market_storefronts', 'node_market_headers', 'character_effects')`
 	var out []string
 	for _, q := range []string{
 		`SELECT table_name || '.' || column_name || ' ' || data_type || ' ' || is_nullable || ' ' || coalesce(column_default, '-') FROM information_schema.columns

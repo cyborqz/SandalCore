@@ -47,6 +47,7 @@ target_sources(worldd_core PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/session/player_emotes.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/session/player_interact.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/session/player_items.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/session/player_kept_effects.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/session/player_mounts.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/session/player_move_ack.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/session/player_movement.cpp

@@ -71,6 +71,27 @@ static svc::Mail test_mail_mail(const std::string& id, const char* sender, const
     return mail;
 }
 
+/// Whether `rows` are exactly the one buff `want`, as a session writes it: the same record, stacks, length and mods, and an end within a minute of the one it was loaded with (a
+/// session whose pipeline put the buff back counts the end from its own clock).
+static bool test_same_kept_buff(const std::vector<svc::SavedEffect>& rows, const svc::SavedEffect& want) {
+    return rows.size() == 1 && rows[0].effect_guid == want.effect_guid && rows[0].stacks == want.stacks && rows[0].duration_ms == want.duration_ms && rows[0].mods == want.mods &&
+           std::llabs(rows[0].end_ms - want.end_ms) < 60'000;
+}
+
+/// Whether the session has the buff on: the pipeline holds it, or the login's rows that wait for the pipeline hold it.
+static bool test_session_keeps_buff(const PlayerSession& s, int64_t effect) {
+    if (s.pipeline() && s.effects_restored()) {
+        for (const AbilityPipeline::KeptEffect& k : s.pipeline()->kept_effects()) {
+            if (k.effect == effect) return true;
+        }
+        return false;
+    }
+    for (const svc::SavedEffect& e : s.loaded_effects()) {
+        if (e.effect_guid == effect) return true;
+    }
+    return false;
+}
+
 static svc::Character test_mail_record(const char* name, const std::array<uint32_t, 4>& words, int32_t unread) {
     svc::Character character = party_record(name, words);
     character.unread_mail_count = unread;
@@ -96,6 +117,8 @@ struct TestMailStore : PositionSink {
     std::vector<int64_t>            bag_recipes;
     std::vector<svc::WarehouseItem> bag_warehouse;
     std::vector<std::vector<svc::InventoryItem>> saved_bags;   // every bag a hand-over gave the saver (save_inventory), oldest first
+    std::vector<std::optional<std::vector<svc::SavedEffect>>> saved_effects;   // buffs that stay through a logout: the kept effects each of those hand-overs carried (none: the call named none), oldest first
+    std::vector<svc::SavedEffect>   bag_effects;   // ... and the ones the store holds from the last hand-over that carried them
     std::vector<svc::MailClaim>     last_claims;
     std::vector<std::string>        ops;        // "load", "claim", "mail <id>", "create", in call order
     svc::NewMail                    last_created;
@@ -262,13 +285,24 @@ struct TestMailStore : PositionSink {
     }
 
     /// A hand-over of the bags (what the periodic save, the logout and the other saves give the saver): it is the bags the store holds from then on.
-    void save_inventory(const std::string&, std::vector<svc::InventoryItem> items, std::vector<svc::WalletEntry> wallet, std::vector<svc::ProcessingJob> jobs,
+    void save_inventory(const std::string& id, std::vector<svc::InventoryItem> items, std::vector<svc::WalletEntry> wallet, std::vector<svc::ProcessingJob> jobs,
                         std::vector<int64_t> known_recipes, std::vector<svc::WarehouseItem> warehouse) override {
+        hand_over(id, std::move(items), std::move(wallet), std::move(jobs), std::move(known_recipes), std::move(warehouse), nullptr);
+    }
+    /// Buffs that stay through a logout: the same hand-over with the kept effects, which become the ones the store holds.
+    void save_inventory(const std::string& id, std::vector<svc::InventoryItem> items, std::vector<svc::WalletEntry> wallet, std::vector<svc::ProcessingJob> jobs,
+                        std::vector<int64_t> known_recipes, std::vector<svc::WarehouseItem> warehouse, std::vector<svc::SavedEffect> effects) override {
+        hand_over(id, std::move(items), std::move(wallet), std::move(jobs), std::move(known_recipes), std::move(warehouse), &effects);
+    }
+    void hand_over(const std::string&, std::vector<svc::InventoryItem> items, std::vector<svc::WalletEntry> wallet, std::vector<svc::ProcessingJob> jobs,
+                   std::vector<int64_t> known_recipes, std::vector<svc::WarehouseItem> warehouse, const std::vector<svc::SavedEffect>* effects) {
         if (on_save) on_save();
         if (save_delay_ms > 0) std::this_thread::sleep_for(std::chrono::milliseconds(save_delay_ms.load()));   // (a slow save: a log-in that does not wait for it reads the old bags)
         std::lock_guard<std::mutex> lock(store_mu);
         ++handovers;
         saved_bags.push_back(items);
+        saved_effects.push_back(effects ? std::optional<std::vector<svc::SavedEffect>>(*effects) : std::nullopt);
+        if (effects) bag_effects = *effects;
         bag_items = std::move(items);
         bag_wallet = std::move(wallet);
         bag_jobs = std::move(jobs);

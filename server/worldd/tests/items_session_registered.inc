@@ -15,3 +15,4 @@
 #include "items_session_destiny_tasks_tests.inc"
 #include "items_session_destiny_rewards_tests.inc"
 #include "items_session_destiny_task_claims_tests.inc"
+#include "items_session_kept_buffs_tests.inc"

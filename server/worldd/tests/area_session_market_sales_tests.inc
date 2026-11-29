@@ -758,6 +758,62 @@ static void test_market_logout_during_a_removal() {
     CHECK(cached_quantity(h, listing) == -1, "the listing left the window");
 }
 
+/// A buff the character keeps (the Constitution scroll's, an hour left on the system clock).  The session holds it and the database does not (it was put on after the last save that
+/// carried the buffs): the purchase and the removal write the bags and leave the buffs alone, so the bags the world writes for a session that left must carry them.
+static svc::SavedEffect sales_kept_buff() {
+    svc::SavedEffect e;
+    e.effect_guid = 6064630560632275141ll;
+    e.stacks = 1;
+    e.end_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count() + 3'600'000;
+    e.duration_ms = 10'800'000;
+    e.mods = {{109183598614140ll, 26.0}};
+    e.item_record_id = 6064630417664311553ll;
+    e.item_quality = 1;
+    return e;
+}
+
+/// A buyer or a seller who leaves while a step is in flight: the bags the world writes when the step is answered carry the kept buffs, in the same call, and a relog has the buff.
+/// A purchase that was stored, a purchase that was refused (the bags are the ones set aside for that case), and a removal that was stored.
+static void test_market_logout_during_a_step_writes_the_kept_buffs_with_the_bags() {
+    std::printf("the Marketplace: a buyer or seller who leaves during a purchase or a removal has the kept buffs written with the bags the world saves, and a relog has the buff\n");
+    const abilities::Catalog* catalog = market_effect_catalog();
+    CHECK(catalog != nullptr, "the real content.db's effects are there");
+    if (!catalog) return;
+    for (const int scene : {0, 1, 2}) {   // 0: a purchase that is stored, 1: a purchase that is refused, 2: a removal that is stored
+        MarketDb db;
+        const svc::Character record = buyer_record();
+        const svc::SavedEffect buff = sales_kept_buff();
+        db.store_character(record);   // (the database holds the character with no buff)
+        svc::Character session = record;
+        session.effects = {buff};   // (the session holds one)
+        const std::string listing = scene == 2 ? db.seed_listing(record.id, "cyb", kNode, fi::kPotion, 8, kUnitPrice) : db.seed_listing(kSeller, "Brannoc", kNode, fi::kPotion, 10, kUnitPrice);
+        if (scene == 2) db.hold_remove = true;
+        else db.hold_buy = true;
+        MarketHarness h(session, &db);
+        h.fx.world->set_ability_catalog(catalog);
+        ready_to_trade(h);
+        const repl::GuidValue market = ::aoc::worldd::market::marketplace_guid(kNode);
+        h.client_sends({h.client.actor(h.pc_ch, scene == 2 ? removal_request(market, guid_of_hex(listing)) : purchase_request(market, guid_of_hex(listing), 4), true)});
+        CHECK(db.wait_started(3000), "the step reached the database");
+        if (scene == 1) {
+            std::lock_guard<std::mutex> lock(db.mu);
+            db.rows[0].status = market_db::kRemoved;   // the seller took it off meanwhile: the purchase is refused
+        }
+        h.s->finish("the client left");
+        h.s.reset();
+        CHECK(db.buffs_of(record.id).empty(), "the database holds no buff while the step is in flight");
+        db.release_all();
+        CHECK(tick_world_until(h, [&] { return !h.fx.world->character_writes_pending(record.id); }, 5000), "the world finished the step and wrote the bags");
+        CHECK(market_same_kept_buff(db.buffs_of(record.id), buff), "the database holds the scroll's row: it was written with the bags");
+        CHECK(db.units_of(record.id, fi::kPotion) == (scene == 0 ? 5 + 4 : scene == 1 ? 5 : 5 + 8), "and the bags are the ones the step's answer decided, in the same call");
+        MarketPeer again(h, db.stored_character(record));
+        again.play();
+        CHECK(market_session_keeps_buff(*again.s, buff.effect_guid), "the relog has the buff");
+        again.s->finish("the client left");
+        again.s.reset();
+    }
+}
+
 /// The world goes down in the middle of a purchase (its answer lost): what the database holds is all of it or none of it, and a world that starts again reads it.
 static void test_market_restart_in_the_middle_of_a_purchase() {
     std::printf("the Marketplace: a restart in the middle of a purchase commits all or nothing\n");
@@ -1199,6 +1255,7 @@ AOC_REGISTER_TEST(test_market_removal_while_a_purchase_is_in_flight);
 AOC_REGISTER_TEST(test_market_lost_answer_is_asked_again);
 AOC_REGISTER_TEST(test_market_logout_during_a_purchase);
 AOC_REGISTER_TEST(test_market_logout_during_a_removal);
+AOC_REGISTER_TEST(test_market_logout_during_a_step_writes_the_kept_buffs_with_the_bags);
 AOC_REGISTER_TEST(test_market_restart_in_the_middle_of_a_purchase);
 AOC_REGISTER_TEST(test_market_expiry_mails_the_stack_back);
 AOC_REGISTER_TEST(test_market_the_seller_takes_the_money_by_mail);

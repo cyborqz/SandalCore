@@ -188,6 +188,18 @@ struct Characters final : characterv1::CharacterService::Service {
     int32_t reply_claimed = 0;
     bool reply_replayed = false;
     int claim_calls = 0;
+    // Buffs that stay through a logout (migration 0038): the SaveInventory call as the service received it, its answer, and the kept effects GetCharacter answers with
+    grpc::StatusCode inventory_code = grpc::StatusCode::OK;
+    characterv1::SaveInventoryRequest got_inventory;
+    int inventory_calls = 0;
+    std::vector<svc::SavedEffect> reply_effects;
+    grpc::Status SaveInventory(grpc::ServerContext* ctx, const characterv1::SaveInventoryRequest* req, characterv1::SaveInventoryResponse*) override {
+        auth = auth_of(ctx);
+        ++inventory_calls;
+        got_inventory = *req;
+        if (inventory_code != grpc::StatusCode::OK) return grpc::Status(inventory_code, "the bags are refused");
+        return grpc::Status::OK;
+    }
     // Marketplace (migration 0030): the answer of SaveInventoryAndListing, and what the call carried
     grpc::StatusCode market_code = grpc::StatusCode::OK;
     std::string got_market_character, got_market_listing;
@@ -336,6 +348,22 @@ struct Characters final : characterv1::CharacterService::Service {
             c->mutable_position()->set_yaw(90.0f);
         }
         c->set_unread_mail_count(reply_unread_mail_count);
+        for (const svc::SavedEffect& e : reply_effects) {
+            auto* x = c->add_effects();
+            x->set_effect_guid(e.effect_guid);
+            x->set_stacks(e.stacks);
+            x->set_end_ms(e.end_ms);
+            x->set_duration_ms(e.duration_ms);
+            if (e.next_tick_ms) x->set_next_tick_ms(*e.next_tick_ms);
+            for (const svc::SavedEffectMod& m : e.mods) {
+                auto* mod = x->add_mods();
+                mod->set_stat_guid(m.stat_guid);
+                mod->set_value(m.value);
+            }
+            x->set_item_record_id(e.item_record_id);
+            x->set_item_quality(e.item_quality);
+            x->set_pvp_force(e.pvp_force);
+        }
         return grpc::Status::OK;
     }
 };
@@ -708,6 +736,77 @@ static void test_unread_mail_count_at_login(svc::GrpcServices& s, Characters& ch
     CHECK(s.get_character("char-a").character.unread_mail_count == 0, "a character with no unread mail carries 0");
 }
 
+/// Buffs that stay through a logout (migration 0038): the kept effects ride in the one SaveInventory call with the bags (replaced whole, in the same transaction), the other calls
+/// that write the bags carry none, and GetCharacter brings them back with every field.
+static void test_kept_effects_mapping(svc::GrpcServices& s, Characters& ch) {
+    std::printf("kept effects (migration 0038)\n");
+    svc::InventoryItem bag;
+    bag.container = svc::ItemContainer::Backpack;
+    bag.slot = 4;
+    bag.item_record_id = 7001;
+    bag.instance_guid = "0123456789abcdef0123456789abcdef";
+    bag.quantity = 3;
+    bag.quality = 4;
+    bag.created_at_ms = 1'700'000'000'000ll;
+    svc::SavedEffect scroll;
+    scroll.effect_guid = 6064630560632275141ll;
+    scroll.stacks = 1;
+    scroll.end_ms = 1'800'000'900'000ll;
+    scroll.duration_ms = 10'800'000;
+    scroll.mods = {{109183598614140ll, 26.0}, {108986356618873ll, 0.1}};
+    scroll.item_record_id = 6064630417664311553ll;
+    scroll.item_quality = 1;
+    svc::SavedEffect drink;
+    drink.effect_guid = 6064632587121328241ll;
+    drink.stacks = 2;
+    drink.end_ms = 1'800'000'600'000ll;
+    drink.duration_ms = 3'600'000;
+    drink.next_tick_ms = 0;   // a tick due at once is not "no tick"
+    drink.mods = {{6064629302956786184ll, 296.0}};
+    drink.item_record_id = 6064632586725298067ll;
+    drink.item_quality = 6;
+    drink.pvp_force = true;
+    ch.inventory_calls = 0;
+    ch.auth.clear();
+    const std::vector<svc::WarehouseItem> stored;
+    CHECK(s.save_inventory("char-a", {bag}, {{1, 40}}, {}, {11}, stored, {scroll, drink}) == svc::CallStatus::Ok && ch.inventory_calls == 1 && ch.auth == "Bearer " + kToken,
+          "save_inventory with the kept effects is one call, with the token, and answers Ok");
+    const characterv1::SaveInventoryRequest& got = ch.got_inventory;
+    CHECK(got.id() == "char-a" && got.items_size() == 1 && got.replace_wallet() && got.replace_known_recipes() && got.replace_warehouse() && got.replace_effects() && got.effects_size() == 2,
+          "it carries the character, the bags, and the kept effects with their replace flag, in the same request");
+    if (got.effects_size() == 2) {
+        const auto& a = got.effects(0);
+        const auto& b = got.effects(1);
+        CHECK(a.effect_guid() == scroll.effect_guid && a.stacks() == 1 && a.end_ms() == scroll.end_ms && a.duration_ms() == 10'800'000 && !a.has_next_tick_ms() && a.mods_size() == 2 &&
+                  a.mods(0).stat_guid() == 109183598614140ll && a.mods(0).value() == 26.0 && a.mods(1).value() == 0.1 && a.item_record_id() == scroll.item_record_id && a.item_quality() == 1 &&
+                  !a.pvp_force(),
+              "the scroll's row: the record, the stacks, the end and the length, no tick, the two mods exactly, the item and its quality");
+        CHECK(b.effect_guid() == drink.effect_guid && b.stacks() == 2 && b.has_next_tick_ms() && b.next_tick_ms() == 0 && b.mods_size() == 1 && b.mods(0).value() == 296.0 &&
+                  b.item_quality() == 6 && b.pvp_force(),
+              "the drink's row: a tick due at once is carried as 0, not left out, and the pvp flag goes");
+    }
+    CHECK(s.save_inventory("char-a", {bag}, {{1, 40}}, {}, {11}, stored, {}) == svc::CallStatus::Ok && ch.got_inventory.replace_effects() && ch.got_inventory.effects_size() == 0,
+          "an empty list is sent with the flag (it removes the character's rows: the buffs ended)");
+    CHECK(s.save_inventory("char-a", {bag}, {{1, 40}}, {}, {11}, stored) == svc::CallStatus::Ok && !ch.got_inventory.replace_effects() && ch.got_inventory.effects_size() == 0,
+          "the call without the effects leaves them alone (no flag)");
+    ch.inventory_code = grpc::StatusCode::INVALID_ARGUMENT;
+    CHECK(s.save_inventory("char-a", {bag}, {{1, 40}}, {}, {11}, stored, {scroll}) == svc::CallStatus::Refused, "a refusal of the bags or the effects is a refusal");
+    ch.inventory_code = grpc::StatusCode::UNIMPLEMENTED;
+    CHECK(s.save_inventory("char-a", {bag}, {{1, 40}}, {}, {11}, stored, {scroll}) == svc::CallStatus::Unsupported, "a store that keeps no effects is Unsupported");
+    ch.inventory_code = grpc::StatusCode::OK;
+    // the claim and the Marketplace save write the bags and leave the effects alone
+    ch.claim_code = grpc::StatusCode::OK;
+    s.claim_mail_items("char-a", {{"11111111222222223333333344444444", bag.instance_guid}}, {bag}, {{1, 40}}, {}, {}, {});
+    CHECK(!ch.got_claim.inventory().replace_effects() && ch.got_claim.inventory().effects_size() == 0, "a mail claim carries no kept effect and no flag");
+    // the load
+    ch.reply_effects = {scroll, drink};
+    const auto loaded = s.get_character("char-a");
+    CHECK(loaded.status == svc::CallStatus::Ok && loaded.character.effects.size() == 2 && loaded.character.effects[0] == scroll && loaded.character.effects[1] == drink,
+          "GetCharacter maps the kept effects back, every field, in order (a tick of 0 stays 0, and none stays none)");
+    ch.reply_effects.clear();
+    CHECK(s.get_character("char-a").character.effects.empty(), "a character with none carries none");
+}
+
 int main() {
     Gateway gw;
     Characters ch;
@@ -835,6 +934,7 @@ int main() {
     test_mail_claim_mapping(s, ch);
     test_unread_mail_count_at_login(s, ch);
     test_market_mapping(s, ch);
+    test_kept_effects_mapping(s, ch);
 
     std::printf("save_position (plan A6)\n");
     ch.auth.clear();

@@ -173,6 +173,7 @@ AbilityRuntime* PlayerSession::ability_runtime(Clock::time_point now) {
                     return after - *health;
                 });
             sync_ability_values();
+            restore_kept_effects(now);   // buffs that stay through a logout: the first ability update carries them
             if (npc_world_ && npc_world_->combat()) {
                 combat_side_ = std::make_shared<CombatSide>(*this);
                 // the runtime's clock is the session's (0 at the join); the combat world's and the aftermath's is the server's world time: the port
@@ -767,11 +768,19 @@ std::shared_ptr<const ItemCast> PlayerSession::consumable_cast(int64_t ability, 
     if (item->quantity - reserved < 1) return nullptr;
     std::string error;
     if (db->consumable_ability(item->item_record_id, error) != ability) return nullptr;
+    auto cast = item_cast_of(item->item_record_id, ability, item->quality);
+    cast->container = static_cast<int>(*container);
+    cast->slot = slot;
+    cast->instance_guid = item->instance_guid;
+    return cast;
+}
+
+std::shared_ptr<ItemCast> PlayerSession::item_cast_of(int64_t record, int64_t ability, int quality) const {
     auto cast = std::make_shared<ItemCast>();
-    cast->record = item->item_record_id;
+    cast->record = record;
     cast->ability = ability;
-    cast->quality = item->quality;
-    cast->stats = stats_->item_stats(item->item_record_id, item->quality);
+    cast->quality = quality;
+    cast->stats = stats_->item_stats(record, quality);
     for (const ConsumableStatFix& fix : kConsumableStatFixes) {   // #22 (war-drayv)
         if (fix.item != cast->record) continue;   // #22 (war-drayv)
         double value = 0;   // #22 (war-drayv)
@@ -794,9 +803,6 @@ std::shared_ptr<const ItemCast> PlayerSession::consumable_cast(int64_t ability, 
         if (!had_read) cast->stats.push_back({fix.read_stat, value});   // #22 (war-drayv)
         if (fix.read_stat != fix.target_stat) cast->effect_stat_remap[fix.read_stat] = fix.target_stat;   // #22 (war-drayv)
     }   // #22 (war-drayv)
-    cast->container = static_cast<int>(*container);
-    cast->slot = slot;
-    cast->instance_guid = item->instance_guid;
     return cast;
 }
 

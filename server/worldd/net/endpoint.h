@@ -176,6 +176,7 @@ private:
         std::string character_name;
         std::unique_ptr<PlayerSession> player;   // after Join, with EndpointConfig::players
         bool carried_items_differ = false;       // it took over a playing session's inventory and that differs from the record's (plan B2)
+        bool carried_effects_differ = false;     // ... and so do the kept effects (buffs that stay through a logout) it took over from that session, which the record's rows do not match
         bool logged_in = false;
         bool closing = false;
         Clock::time_point close_by{};

@@ -107,6 +107,10 @@ struct TradeBeforeSnapshot {
     std::vector<svc::ProcessingJob> jobs;
     std::vector<int64_t>            known_recipes;
     std::vector<svc::WarehouseItem> warehouse;
+    /// Buffs that stay through a logout: the character's kept effects as they were at the confirm, and whether a write of the bags has to carry them (the service may hold rows that
+    /// differ).  A side whose session ended during the commit has them written with its bags, because nothing else does: the commit leaves the effects as they are.
+    std::vector<svc::SavedEffect>   effects;
+    bool                            save_effects = false;
 };
 
 struct TradeCommitWire {

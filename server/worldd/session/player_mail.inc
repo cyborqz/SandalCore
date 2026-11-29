@@ -1311,6 +1311,7 @@ bool PlayerSession::mail_settle_on_finish() {
         orphan.jobs = jobs_;
         orphan.recipes = taught_;
         orphan.warehouse = wh_storage_.rows();
+        orphan.effects = effects_for_save();   // (buffs that stay through a logout: the session is gone when the worker saves the bags, so they go with them)
         if (!world_->orphan_mail_claim(std::move(orphan))) {
             // answered while this was made ready: the answer is taken on the next pass
             mail_pending_.push_front(std::move(job));

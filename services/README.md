@@ -688,6 +688,16 @@ DELETE FROM schema_migrations WHERE version = 34;
 COMMIT;
 ```
 
+**Rolling back migration 0038.** Migration 0038 (buffs that stay through a logout) adds ONE table, `character_effects` (the food, drink, elixir and scroll buffs, and the other effects the game's data marks as kept, that a character still had on when its player left: one row per buff, with its stacks, when it ends, how long it lasts in all, when its next tick was due, its numbers at the item's quality and the item it came from); it writes nowhere else, backfills nothing and touches no existing table or column. worldd reads a character's kept buffs with the character at the login (`GetCharacter`) and saves them with the items, in the same call and the same transaction (`SaveInventory` with `replace_effects`). The rollback drops the table with whatever it holds: every kept buff is forgotten (the character logs in without it). The characters, their items and everything else they own are untouched, and the migration applies again. Stop the character service and worldd first, and start the ones from before 0038 afterwards: the character service of 0038 reads the table at every login, and the worldd of 0038 saves the buffs with the bags.
+
+```sql
+-- rollback of migration 0038 (kept effects)
+BEGIN;
+DROP TABLE character_effects;
+DELETE FROM schema_migrations WHERE version = 38;
+COMMIT;
+```
+
 **The quest service (quests, slice 1).** `quests` listens on gRPC `127.0.0.1:50058` (`AOC_QUESTS_GRPC_ADDR`) and serves `QuestService`: `LoadLog` and `SaveLog` (a character's whole log: the quests it took,
 the ones it finished and its quest variables, replaced in one transaction), and `QueueCommand` / `TakeCommands` (the inbox of GM commands for a character). `questctl give|finish|fail|abandon <character> <quest>`,
 `questctl clear <character> [quest]`, `questctl set-var <character> <name> <value>` and `questctl log <character>` call it; a quest is named by its record id or its design name, a character by its id or

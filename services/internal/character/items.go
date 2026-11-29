@@ -231,14 +231,15 @@ func (s *Store) Inventory(ctx context.Context, characterID string) ([]Item, erro
 // (not in part 1 of the complete character), so an empty save is a bug in the caller, and it would erase the character's
 // kit.
 func (s *Store) SaveInventory(ctx context.Context, characterID string, items []Item) error {
-	return s.saveInventory(ctx, characterID, items, nil, nil, false, nil, false, nil, false, nil)
+	return s.saveInventory(ctx, characterID, items, nil, nil, false, nil, false, nil, false, nil, nil, false)
 }
 
 // saveInventory is SaveInventory and, when wallet is not nil, the wallet's entries stored in the same transaction (SaveInventoryAndWallet) and, when replaceJobs, the character's
-// processing jobs made exactly jobs (SaveInventoryAll) and, when replaceWarehouse, the character's warehouse made exactly warehouse (SaveInventoryEverything). When listing
-// is not nil, the listing is inserted in the same transaction after the bags (SaveInventoryAndListing).
+// processing jobs made exactly jobs (SaveInventoryAll) and, when replaceWarehouse, the character's warehouse made exactly warehouse (SaveInventoryEverything) and, when
+// replaceEffects, the character's kept effects made exactly effects (SaveInventoryAndEffects). When listing is not nil, the listing is inserted in the same transaction after the
+// bags (SaveInventoryAndListing).
 func (s *Store) saveInventory(ctx context.Context, characterID string, items []Item, wallet []WalletEntry, jobs []ProcessingJob, replaceJobs bool, known []int64, replaceKnown bool,
-	warehouse []WarehouseItem, replaceWarehouse bool, listing *MarketListing) error {
+	warehouse []WarehouseItem, replaceWarehouse bool, listing *MarketListing, effects []SavedEffect, replaceEffects bool) error {
 	if !idPattern.MatchString(characterID) {
 		return ErrNotFound
 	}
@@ -271,6 +272,11 @@ func (s *Store) saveInventory(ctx context.Context, characterID string, items []I
 	}
 	if err := writeInventory(ctx, tx, characterID, items, wallet, jobs, replaceJobs, known, replaceKnown, warehouse, replaceWarehouse); err != nil {
 		return err
+	}
+	if replaceEffects {
+		if err := replaceEffectRows(ctx, tx, characterID, effects); err != nil {
+			return err
+		}
 	}
 	if listing != nil {
 		if err := insertMarketListing(ctx, tx, characterID, *listing); err != nil {

@@ -759,10 +759,16 @@ void TradeBook::settle_commits() {
 
         if (answer.status == svc::CallStatus::Ok) {
             auto apply_side = [&](const PlayerGuid& who, uint64_t pawn, bool disconnected,
-                                  const PlayerGuid& other, const TradeSidePlan& plan) {
-                if (disconnected) return;
+                                  const PlayerGuid& other, const TradeSidePlan& plan, const TradeBeforeSnapshot& before) {
                 const auto it = players_.find(who);
-                if (it == players_.end() || it->second.pawn != pawn || !it->second.peer) return;
+                if (disconnected || it == players_.end() || it->second.pawn != pawn || !it->second.peer) {
+                    // The session ended during the commit: the commit wrote its bags, and the kept buffs it ended with are written with the same bags (the commit leaves them as they were).
+                    if (before.save_effects && sink_) {
+                        sink_->save_inventory(plan.persist.character_id, plan.persist.items, plan.persist.wallet, plan.persist.jobs, plan.persist.known_recipes,
+                                              plan.persist.warehouse, before.effects);
+                    }
+                    return;
+                }
                 it->second.peer->apply_committed_trade(plan);
 
                 TradeNotice done;
@@ -777,8 +783,8 @@ void TradeBook::settle_commits() {
                 done.commit_wire.net_copper_delta = plan.net_copper_delta;
                 notify(who, std::move(done));
             };
-            apply_side(tr.a, tr.pawn_a, tr.disconnected_a, tr.b, tr.plan_a);
-            apply_side(tr.b, tr.pawn_b, tr.disconnected_b, tr.a, tr.plan_b);
+            apply_side(tr.a, tr.pawn_a, tr.disconnected_a, tr.b, tr.plan_a, tr.before_a);
+            apply_side(tr.b, tr.pawn_b, tr.disconnected_b, tr.a, tr.plan_b, tr.before_b);
             spdlog::info("[trade] commit {} ({} <-> {}) succeeded{}", tr.trade_id, char_a, char_b,
                          answer.replayed ? " (replayed)" : "");
         } else if (answer.undecided) {
@@ -803,9 +809,9 @@ void TradeBook::settle_commits() {
                     closed.status = static_cast<uint8_t>(repl::TradeStatus::Failure);
                     notify(who, std::move(closed));
                     it->second.peer->on_trade_commit_aborted();
-                } else if (before.inventory_changed && sink_) {
+                } else if ((before.inventory_changed || before.save_effects) && sink_) {
                     sink_->save_inventory(before.character_id, before.items, before.wallet,
-                                          before.jobs, before.known_recipes, before.warehouse);
+                                          before.jobs, before.known_recipes, before.warehouse, before.effects);
                 }
             };
             abort_side(tr.a, tr.pawn_a, tr.disconnected_a, tr.b, tr.before_a);

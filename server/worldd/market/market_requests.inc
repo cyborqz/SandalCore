@@ -331,6 +331,7 @@ void PlayerSession::market_end(const char* why) {
             job.without.jobs = jobs_;
             job.without.recipes = taught_;
             job.without.warehouse = wh_storage_.rows();
+            job.without.effects = effects_for_save();
         }
         over.listings.push_back(job);
     }
@@ -339,6 +340,7 @@ void PlayerSession::market_end(const char* why) {
     over.bags.jobs = jobs_;
     over.bags.recipes = taught_;
     over.bags.warehouse = wh_storage_.rows();
+    over.bags.effects = effects_for_save();   // (buffs that stay through a logout: the session is gone when the world writes the bags, so they go with them)
     spdlog::info("[market] {}: the session ends with {} listing save(s) in flight ({}): the world takes their answers and writes the bags", name(), market_pending_.size(), why);
     market_pending_.clear();
     market_stacks_in_flight_.clear();

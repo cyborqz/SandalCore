@@ -836,7 +836,8 @@ private:
             }
         }
         if (sink_) {
-            sink_->save_inventory(orphan.character_id, std::move(bags.items), std::move(bags.wallet), std::move(bags.jobs), std::move(bags.recipes), std::move(bags.warehouse));
+            sink_->save_inventory(orphan.character_id, std::move(bags.items), std::move(bags.wallet), std::move(bags.jobs), std::move(bags.recipes), std::move(bags.warehouse),
+                                  std::move(bags.effects));
         }
     }
 

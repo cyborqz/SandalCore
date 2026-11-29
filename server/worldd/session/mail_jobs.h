@@ -75,6 +75,7 @@ struct OrphanClaim {
     std::vector<svc::ProcessingJob> jobs;
     std::vector<int64_t>            recipes;
     std::vector<svc::WarehouseItem> warehouse;
+    std::vector<svc::SavedEffect>   effects;         // the kept buffs the character ends with (a claim leaves them as they were: the worker stores them with the bags it saves)
 };
 
 /// One worker thread for a world's mail calls (session/mail_jobs.inc).

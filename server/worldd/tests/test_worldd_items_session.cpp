@@ -224,8 +224,14 @@ struct RecordingSink : PositionSink {
     std::vector<svc::Position> positions;
     std::vector<Saved> inventories;
     std::vector<std::pair<std::string, svc::Progress>> progress;   // plan D1
+    std::vector<std::vector<svc::SavedEffect>> effects_saved;      // buffs that stay through a logout: the kept effects each hand-over carried, in order (one for each entry of `inventories` that came with them)
     void save(const std::string&, const svc::Position& p) override { positions.push_back(p); }
     void save_inventory(const std::string& id, std::vector<svc::InventoryItem> items) override { inventories.push_back({id, std::move(items)}); }
+    void save_inventory(const std::string& id, std::vector<svc::InventoryItem> items, std::vector<svc::WalletEntry>, std::vector<svc::ProcessingJob>, std::vector<int64_t>,
+                        std::vector<svc::WarehouseItem>, std::vector<svc::SavedEffect> effects) override {
+        effects_saved.push_back(std::move(effects));
+        save_inventory(id, std::move(items));
+    }
     void save_progress(const std::string& id, svc::Progress p) override { progress.emplace_back(id, std::move(p)); }
 };
 
@@ -313,8 +319,12 @@ struct Mirror {
     struct EffectSeen {
         int64_t guid = 0;
         float   duration = 0;
+        double  start = 0;    // the item's StartTime on the effects' clock
+        float   tick = 0;     // its TickTime
+        int64_t stacks = 0;   // its CurrentStacks
     };
     std::map<int32_t, EffectSeen> effect_items;
+    std::vector<size_t> effect_chains;   // the index of the chain of each CurrentEffects update that added or changed an item
     std::vector<repl::SkillOnActionbar> skill_updates;
     std::vector<repl::ActionbarPayload> bar_payloads;
     std::map<std::pair<int, int>, repl::ActionbarUseData> bar;
@@ -523,10 +533,14 @@ struct Mirror {
                     effect_items.erase(id);
                     sequence.push_back("E-");
                 }
+                if (!f.delta.changed.empty()) effect_chains.push_back(chain);
                 for (const auto& c : f.delta.changed) {
                     EffectSeen e;
                     if (const auto g = c.values.values.find(2); g != c.values.values.end() && g->second.get_if<int64_t>()) e.guid = *g->second.get_if<int64_t>();
+                    if (const auto st = c.values.values.find(3); st != c.values.values.end() && st->second.get_if<double>()) e.start = *st->second.get_if<double>();
                     if (const auto dur = c.values.values.find(4); dur != c.values.values.end() && dur->second.get_if<float>()) e.duration = *dur->second.get_if<float>();
+                    if (const auto tk = c.values.values.find(5); tk != c.values.values.end() && tk->second.get_if<float>()) e.tick = *tk->second.get_if<float>();
+                    if (const auto sk = c.values.values.find(6); sk != c.values.values.end() && sk->second.get_if<int64_t>()) e.stacks = *sk->second.get_if<int64_t>();
                     effect_items[c.id] = e;
                     sequence.push_back("E+");
                 }
@@ -661,11 +675,15 @@ struct Harness {
     size_t mirrored = 0;                // chains of `got` the mirror has absorbed
 // C-Y-B with C-O-A
 
-    explicit Harness(svc::Character record = cyb_record(), bool with_sink = true, bool real_db = false, const char* real_path = nullptr, const std::function<void(PlayerWorld&)>& prepare = {})
+    /// `prepare`: runs on the world before the session joins (the Destiny tasks' tests give the world its quests first).
+    /// `world_time_shift`: the world's clock reads this many seconds more at the join (a world that started earlier or later than the test's t0: a server that was restarted).
+    /// `settle_now` false: the harness does not run the join's steps (no tick has come: the session has no ability pipeline yet).
+    explicit Harness(svc::Character record = cyb_record(), bool with_sink = true, bool real_db = false, const char* real_path = nullptr, const std::function<void(PlayerWorld&)>& prepare = {},
+                     double world_time_shift = 0, bool settle_now = true)
         : fx(real_db, real_path) {
         if (with_sink) fx.world->set_position_sink(&sink);
         if (prepare) prepare(*fx.world);   // (the Destiny tasks' tests give the world its quests before the session joins)
-        s = PlayerSession::join(conn, *fx.world, record, identity(), world_time_at(t), error);
+        s = PlayerSession::join(conn, *fx.world, record, identity(), world_time_at(t) + world_time_shift, error);
         if (!s) {
             std::printf("  [FAIL] the session does not join: %s\n", error.c_str());
             std::exit(2);
@@ -688,7 +706,7 @@ struct Harness {
             };
         }
         mirror.appearance_class = app ? app->obj.schema : nullptr;
-        settle();
+        if (settle_now) settle();
     }
     void flush() {
         for (auto& pkt : conn.flush(t)) {
@@ -1573,6 +1591,31 @@ struct FakeCharacters : svc::CharacterApi {
     size_t inventory_call_count() { std::lock_guard<std::mutex> l(mu); return inventory_calls; }
     size_t position_call_count() { std::lock_guard<std::mutex> l(mu); return position_calls; }
     std::vector<Inv> saved_inventories() { std::lock_guard<std::mutex> l(mu); return inventories; }
+    /// Buffs that stay through a logout: the SaveInventory calls that named the kept effects and were answered Ok (the rows became exactly `rows`), with the index in `inventories` of the
+    /// items saved with them; and what the service holds of each character after them.
+    struct EffectWrite {
+        std::string id;
+        std::vector<svc::SavedEffect> rows;
+        size_t inventory_no = 0;
+    };
+    std::vector<EffectWrite> effect_writes;
+    std::map<std::string, std::vector<svc::SavedEffect>> effect_rows;
+    svc::CallStatus save_inventory(const std::string& id, const std::vector<svc::InventoryItem>& items, const std::vector<svc::WalletEntry>& wallet, const std::vector<svc::ProcessingJob>& jobs,
+                                   const std::vector<int64_t>& recipes, const std::vector<svc::WarehouseItem>& warehouse, const std::vector<svc::SavedEffect>& effects) override {
+        const svc::CallStatus status = svc::CharacterApi::save_inventory(id, items, wallet, jobs, recipes, warehouse);   // (the items, through the scripted answers above)
+        if (status == svc::CallStatus::Ok) {
+            std::lock_guard<std::mutex> l(mu);
+            effect_rows[id] = effects;
+            effect_writes.push_back({id, effects, inventories.size() - 1});
+        }
+        return status;
+    }
+    std::vector<EffectWrite> effect_writes_copy() { std::lock_guard<std::mutex> l(mu); return effect_writes; }
+    std::vector<svc::SavedEffect> effect_rows_of(const std::string& id) {
+        std::lock_guard<std::mutex> l(mu);
+        const auto it = effect_rows.find(id);
+        return it == effect_rows.end() ? std::vector<svc::SavedEffect>{} : it->second;
+    }
 };
 
 static svc::Position pos_of(double x) { return {x, 0, 0, 0}; }
@@ -1780,7 +1823,7 @@ struct Endpoints {
     std::unique_ptr<CharacterSaver> saver;
     EndpointConfig cfg;
     std::unique_ptr<Rig> rig;
-    Endpoints() {
+    explicit Endpoints(bool real = false, const char* real_path = nullptr) : fx(real, real_path) {
         saver = std::make_unique<CharacterSaver>(api, quick());
         fx.world->set_position_sink(saver.get());
         cfg.players = fx.world.get();

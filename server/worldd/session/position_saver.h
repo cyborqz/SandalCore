@@ -76,6 +76,13 @@ public:
         (void)warehouse;
         save_inventory(character_id, std::move(items), std::move(wallet), std::move(jobs), std::move(known_recipes));
     }
+    /// Buffs that stay through a logout (migration 0038): the same with the character's kept effects (they become exactly `effects`; stored in the same call, so in the same transaction as
+    /// the items).  A sink that does not keep them saves the rest.
+    virtual void save_inventory(const std::string& character_id, std::vector<svc::InventoryItem> items, std::vector<svc::WalletEntry> wallet, std::vector<svc::ProcessingJob> jobs,
+                                std::vector<int64_t> known_recipes, std::vector<svc::WarehouseItem> warehouse, std::vector<svc::SavedEffect> effects) {
+        (void)effects;
+        save_inventory(character_id, std::move(items), std::move(wallet), std::move(jobs), std::move(known_recipes), std::move(warehouse));
+    }
     /// Plan D1: queues the character's progress (SaveProgress: level, class, XP rows). Never blocks on the network.
     virtual void save_progress(const std::string& character_id, svc::Progress progress) {
         (void)character_id;
@@ -270,6 +277,8 @@ public:
                         std::vector<int64_t> known_recipes) override;
     void save_inventory(const std::string& character_id, std::vector<svc::InventoryItem> items, std::vector<svc::WalletEntry> wallet, std::vector<svc::ProcessingJob> jobs,
                         std::vector<int64_t> known_recipes, std::vector<svc::WarehouseItem> warehouse) override;
+    void save_inventory(const std::string& character_id, std::vector<svc::InventoryItem> items, std::vector<svc::WalletEntry> wallet, std::vector<svc::ProcessingJob> jobs,
+                        std::vector<int64_t> known_recipes, std::vector<svc::WarehouseItem> warehouse, std::vector<svc::SavedEffect> effects) override;
     void save_progress(const std::string& character_id, svc::Progress progress) override;
     /// Social, step 9: a whole-guild save and a character's cooldown, queued behind the character saves (each guild's latest save wins).
     void save_guild(const svc::Guild& guild) override;
@@ -339,6 +348,7 @@ private:
         std::optional<std::vector<svc::ProcessingJob>> jobs;        // crafting, step 1: saved in the inventory's call when set
         std::optional<std::vector<int64_t>>            known_recipes;   // crafting, step 3: saved in the inventory's call when set
         std::optional<std::vector<svc::WarehouseItem>> warehouse;       // storage, step 0: saved in the inventory's call when set
+        std::optional<std::vector<svc::SavedEffect>>   effects;         // buffs that stay through a logout (migration 0038): saved in the inventory's call when set
         std::optional<svc::Progress>                   progress;   // plan D1: saved between the position and the inventory
         /// Social, step 9: a whole guild (the entry's key starts with kGuildKey) or a character's cooldown (kGuildCooldownKey), saved after the inventory.
         std::optional<svc::Guild>                      guild;
@@ -357,7 +367,7 @@ private:
     bool claim_two_inventory_writes(const std::string& a, const std::string& b);
     void save_inventory_entry(const std::string& character_id, std::vector<svc::InventoryItem> items, std::optional<std::vector<svc::WalletEntry>> wallet,
                               std::optional<std::vector<svc::ProcessingJob>> jobs = std::nullopt, std::optional<std::vector<int64_t>> known_recipes = std::nullopt,
-                              std::optional<std::vector<svc::WarehouseItem>> warehouse = std::nullopt);
+                              std::optional<std::vector<svc::WarehouseItem>> warehouse = std::nullopt, std::optional<std::vector<svc::SavedEffect>> effects = std::nullopt);
 
     svc::CharacterApi&   api_;
     const Config         config_;

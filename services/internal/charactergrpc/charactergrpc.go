@@ -89,6 +89,16 @@ type WarehouseStore interface {
 
 var _ WarehouseStore = (*character.Store)(nil)
 
+// EffectStore is the part of character.Store that keeps the buffs a character keeps through a logout (migration 0038). A store without it keeps none: GetCharacter sends none and a save
+// that replaces them is refused.
+type EffectStore interface {
+	Effects(ctx context.Context, id string) ([]character.SavedEffect, error)
+	SaveInventoryAndEffects(ctx context.Context, id string, items []character.Item, wallet []character.WalletEntry, replaceWallet bool, jobs []character.ProcessingJob, replaceJobs bool,
+		known []int64, replaceKnown bool, warehouse []character.WarehouseItem, replaceWarehouse bool, effects []character.SavedEffect) error
+}
+
+var _ EffectStore = (*character.Store)(nil)
+
 // AttunementStore is the part of character.Store that keeps the places a character discovered and its home (Embersprings). A store without it keeps none: GetCharacter sends none.
 type AttunementStore interface {
 	Attunements(ctx context.Context, id string) (character.Attunements, error)
@@ -389,6 +399,14 @@ func (s *Server) GetCharacter(ctx context.Context, r *characterv1.GetCharacterRe
 				return nil, toStatus(ctx, err)
 			}
 			out.WarehouseItems = toProtoWarehouse(stored)
+		}
+		// Buffs that stay through a logout (migration 0038): the effects the character had on when it left; the ones that ended meanwhile are worldd's to drop.
+		if es, ok := s.store.(EffectStore); ok {
+			kept, err := es.Effects(ctx, c.ID)
+			if err != nil {
+				return nil, toStatus(ctx, err)
+			}
+			out.Effects = toProtoEffects(kept)
 		}
 		if as, ok := s.store.(AttunementStore); ok {
 			a, err := as.Attunements(ctx, c.ID)
@@ -1023,6 +1041,25 @@ func (s *Server) SaveInventory(ctx context.Context, r *characterv1.SaveInventory
 		}
 		items = append(items, item)
 	}
+	if r.GetReplaceEffects() {
+		es, ok := s.store.(EffectStore)
+		if !ok {
+			return nil, status.Error(codes.Unimplemented, "this character store keeps no effects")
+		}
+		wallet := make([]character.WalletEntry, 0, len(r.GetWallet()))
+		for _, e := range r.GetWallet() {
+			wallet = append(wallet, character.WalletEntry{CurrencyGuid: e.GetCurrencyGuid(), Amount: e.GetAmount()})
+		}
+		stored := make([]character.WarehouseItem, 0, len(r.GetWarehouseItems()))
+		for _, w := range r.GetWarehouseItems() {
+			stored = append(stored, fromProtoWarehouse(w))
+		}
+		if err := es.SaveInventoryAndEffects(ctx, r.GetId(), items, wallet, r.GetReplaceWallet(), fromProtoJobs(r.GetProcessingJobs()), r.GetReplaceProcessingJobs(), r.GetKnownRecipes(),
+			r.GetReplaceKnownRecipes(), stored, r.GetReplaceWarehouse(), fromProtoEffects(r.GetEffects())); err != nil {
+			return nil, toStatus(ctx, err)
+		}
+		return &characterv1.SaveInventoryResponse{Saved: int32(len(items))}, nil
+	}
 	if r.GetReplaceWarehouse() {
 		ws, ok := s.store.(WarehouseStore)
 		if !ok {
@@ -1299,6 +1336,37 @@ func fromProtoWarehouse(p *characterv1.WarehouseItem) character.WarehouseItem {
 			CreatedAt: time.UnixMilli(p.GetCreatedAtMs()), PersistedHealth: p.PersistedHealth, PersistedMana: p.PersistedMana, LockExpiration: p.GetLockExpiration(),
 		},
 	}
+}
+
+// toProtoEffects is the kept effects as GetCharacter sends them.
+func toProtoEffects(effects []character.SavedEffect) []*characterv1.SavedEffect {
+	if len(effects) == 0 {
+		return nil
+	}
+	out := make([]*characterv1.SavedEffect, 0, len(effects))
+	for _, e := range effects {
+		p := &characterv1.SavedEffect{EffectGuid: e.EffectGUID, Stacks: e.Stacks, EndMs: e.EndAt.UnixMilli(), DurationMs: e.DurationMs, NextTickMs: e.NextTickMs,
+			ItemRecordId: e.ItemRecordID, ItemQuality: e.ItemQuality, PvpForce: e.PvPForce}
+		for _, m := range e.Mods {
+			p.Mods = append(p.Mods, &characterv1.EffectMod{StatGuid: m.Stat, Value: m.Value})
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+// fromProtoEffects is the kept effects as the store takes them (the store checks them).
+func fromProtoEffects(effects []*characterv1.SavedEffect) []character.SavedEffect {
+	out := make([]character.SavedEffect, 0, len(effects))
+	for _, p := range effects {
+		e := character.SavedEffect{EffectGUID: p.GetEffectGuid(), Stacks: p.GetStacks(), EndAt: time.UnixMilli(p.GetEndMs()).UTC(), DurationMs: p.GetDurationMs(), NextTickMs: p.NextTickMs,
+			ItemRecordID: p.GetItemRecordId(), ItemQuality: p.GetItemQuality(), PvPForce: p.GetPvpForce()}
+		for _, m := range p.GetMods() {
+			e.Mods = append(e.Mods, character.EffectMod{Stat: m.GetStatGuid(), Value: m.GetValue()})
+		}
+		out = append(out, e)
+	}
+	return out
 }
 
 // Market (migration 0030): a listing as the two calls send and take it.

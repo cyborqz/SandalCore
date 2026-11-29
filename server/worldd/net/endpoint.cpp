@@ -262,6 +262,12 @@ void Endpoint::on_login_result(Session& s, LoginResult result, Clock::time_point
                     const auto record_items = items::Inventory::from_items(result.character.items, unused);
                     s.carried_items_differ = !record_items || !(*record_items == old->inventory());
                     result.character.items = old->inventory().items();
+                    // the same goes for the buffs that stay through a logout: a scroll used since the read is gone from the carried bags, and the record's rows (none) would be the last word on
+                    // its buff.  The old session's set (what its final save carried) is the character's; when it differs from the record's, the new session writes it at its end even if nothing
+                    // changes, as it does the bags, because the old session's final save is all that holds it in the database and the saver may lose it.
+                    std::vector<svc::SavedEffect> kept = old->kept_effects_to_carry();
+                    s.carried_effects_differ = !(kept == result.character.effects);
+                    result.character.effects = std::move(kept);
                     // the same goes for the ignore lists and the friends (social, steps 6 and 7): the record's are as old as the login's read, the old session's are the character's.
                     result.character.ignored_character_names = old->ignored_character_names();
                     result.character.ignored_guild_names = old->ignored_guild_names();
@@ -332,6 +338,7 @@ void Endpoint::start_player(Session& s, Clock::time_point now) {
     bootstrap::SetupRefusal refusal = bootstrap::SetupRefusal::None;
     s.player = PlayerSession::join(s.connection, *cfg_.players, login->character, identity, seconds(now), error, &refusal);
     if (s.player && s.carried_items_differ) s.player->inventory_may_be_unsaved();
+    if (s.player && s.carried_effects_differ) s.player->kept_effects_may_be_unsaved();
     if (!s.player) {
         spdlog::error("[endpoint] character {} ({}) cannot join the world: {}", s.character_name, s.request.character_id, error);
         // The player's text: the one refusal a player can do something about (pick another character) is named.

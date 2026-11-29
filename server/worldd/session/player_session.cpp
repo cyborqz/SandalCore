@@ -244,6 +244,7 @@ std::unique_ptr<PlayerSession> PlayerSession::join(Connection& conn, PlayerWorld
     if (!p->completed_ftues_.empty()) spdlog::info("[session] {}: {} finished tutorial(s) on the character's list, sent with the join", p->pb_.setup().name, p->completed_ftues_.size());
     p->wh_storage_.load(character.warehouse_items);   // storage clerks, step 0: what the character keeps in the warehouse (the base chunk gets its component below, the tabs at the first open of their town)
     p->init_attunements(character);   // Embersprings: the places the character discovered, its home and the last use of it, sent with the join
+    p->saved_effects_ = character.effects;   // buffs that stay through a logout: the pipeline puts them back at its start, the first ability update shows them
     p->taught_ = character.known_recipes;   // crafting, step 3: the recipes a game master taught the character (the others are known to the client by their own flag)
     if (!p->taught_.empty() && !p->pb_.set_known_recipes(p->taught_)) {
         spdlog::warn("[session] {}: the {} recipes the character was taught do not fit the player's state: the client is not told of them", p->pb_.setup().name, p->taught_.size());
@@ -660,7 +661,8 @@ void PlayerSession::finish(const char* why) {
     saved_ = loaded_;
     if (handed_over_ > 0 || position_changed(/*with_yaw=*/true)) hand_over(why, /*periodic=*/false);
     // the inventory, too, if it changed at all: what an earlier hand-over gave the saver may have been lost, and the latest wins; a mail claim or player trade commit in flight is settled first
-    if (!trade_commit_pending() && !trade_undecided_ && !mail_settle_on_finish() && inventory_changed_) hand_over_inventory(why, /*periodic=*/false);
+    // (the kept buffs, too, whenever the service may hold some: the saver cannot say that an earlier hand-over was given up, and a trade commit or a claim drops a queued one)
+    if (!trade_commit_pending() && !trade_undecided_ && !mail_settle_on_finish() && (inventory_changed_ || effects_unsaved() || effects_to_settle())) hand_over_inventory(why, /*periodic=*/false);
     // and the progress (plan D1): handed over at once when it changed, and once more here for the same reason
     if (progress_changed_) hand_over_progress(why);
     // a listing's save still in flight held the bag save above: the world finishes it and writes the bags this session ends with
@@ -730,8 +732,13 @@ void PlayerSession::hand_over_inventory(const char* why, bool periodic) {
     if (!sink_) return;
     std::vector<svc::InventoryItem> items = inventory_.items();
     const size_t n = items.size();
-    sink_->save_inventory(character_id_, std::move(items), wallet_.entries(), jobs_, taught_, wh_storage_.rows());
+    std::vector<svc::SavedEffect> kept = effects_for_save();   // (buffs that stay through a logout: stored with the items, in the same transaction)
+    const size_t kept_n = kept.size();
+    sink_->save_inventory(character_id_, std::move(items), wallet_.entries(), jobs_, taught_, wh_storage_.rows(), std::move(kept));
+    if (pipeline_ && effects_restored_) effects_saved_sig_ = pipeline_->kept_signature();
+    if (kept_n > 0) effects_stored_ = true;
     ++inventories_handed_over_;
+    if (kept_n > 0) spdlog::debug("[session] {}: {} kept buff(s) go with the inventory", name(), kept_n);
     spdlog::log(periodic ? level_for(item_periodic_logged_) : spdlog::level::info, "[session] {}: saving the inventory ({} items) ({})", name(), n, why);
 }
 
@@ -1032,7 +1039,10 @@ void PlayerSession::end_of_datagram(Connection& conn) {
     if (send(conn, *fix) == Outcome::Sent) ++corrections_;
 }
 
-int64_t PlayerSession::wall_ms() { return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count(); }
+int64_t PlayerSession::wall_ms() {
+    if (wall_clock_for_test) return wall_clock_for_test();
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+}
 
 double PlayerSession::sync_now(Clock::time_point now) { return bootstrap::effect_clock(pb_.setup().world_time + session_seconds(now)); }
 

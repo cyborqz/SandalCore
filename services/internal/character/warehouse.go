@@ -207,5 +207,5 @@ func (s *Store) SaveInventoryEverything(ctx context.Context, characterID string,
 	if !replaceWarehouse {
 		warehouse = nil
 	}
-	return s.saveInventory(ctx, characterID, items, wallet, jobs, replaceJobs, known, replaceKnown, warehouse, replaceWarehouse, nil)
+	return s.saveInventory(ctx, characterID, items, wallet, jobs, replaceJobs, known, replaceKnown, warehouse, replaceWarehouse, nil, nil, false)
 }

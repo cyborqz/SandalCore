@@ -351,6 +351,19 @@ CharacterResult GrpcServices::get_character(const std::string& id) {
         wi.item.lock_expiration = w.lock_expiration();
         r.character.warehouse_items.push_back(std::move(wi));
     }
+    for (const auto& e : c.effects()) {
+        SavedEffect effect;
+        effect.effect_guid = e.effect_guid();
+        effect.stacks = e.stacks();
+        effect.end_ms = e.end_ms();
+        effect.duration_ms = e.duration_ms();
+        if (e.has_next_tick_ms()) effect.next_tick_ms = e.next_tick_ms();
+        for (const auto& m : e.mods()) effect.mods.push_back({m.stat_guid(), m.value()});
+        effect.item_record_id = e.item_record_id();
+        effect.item_quality = e.item_quality();
+        effect.pvp_force = e.pvp_force();
+        r.character.effects.push_back(std::move(effect));
+    }
     for (const int32_t n : c.attunements()) r.character.attunements.push_back(n);
     r.character.home_attunement = c.home_attunement();
     r.character.home_last_used_ms = c.home_last_used_ms();
@@ -731,11 +744,37 @@ CallStatus GrpcServices::save_inventory(const std::string& id, const std::vector
     return save_inventory(id, items, wallet, /*with_wallet=*/true, &jobs, &known_recipes, &warehouse);
 }
 
+CallStatus GrpcServices::save_inventory(const std::string& id, const std::vector<InventoryItem>& items, const std::vector<WalletEntry>& wallet, const std::vector<ProcessingJob>& jobs,
+                                        const std::vector<int64_t>& known_recipes, const std::vector<WarehouseItem>& warehouse, const std::vector<SavedEffect>& effects) {
+    return save_inventory(id, items, wallet, /*with_wallet=*/true, &jobs, &known_recipes, &warehouse, &effects);
+}
+
 namespace {
 
-/// What SaveInventory and ClaimMailItems both send of the bags: the items and, when given, the wallet, the processing jobs, the known recipes and the warehouse, each replaced whole.
+/// What SaveInventory and ClaimMailItems both send of the bags: the items and, when given, the wallet, the processing jobs, the known recipes, the warehouse and the kept effects (only
+/// SaveInventory gives these: a claim or a Marketplace step leaves them as they are), each replaced whole.
 void fill_inventory_request(characterv1::SaveInventoryRequest& req, const std::vector<InventoryItem>& items, const std::vector<WalletEntry>& wallet, bool with_wallet,
-                            const std::vector<ProcessingJob>* jobs, const std::vector<int64_t>* known_recipes, const std::vector<WarehouseItem>* warehouse) {
+                            const std::vector<ProcessingJob>* jobs, const std::vector<int64_t>* known_recipes, const std::vector<WarehouseItem>* warehouse,
+                            const std::vector<SavedEffect>* effects = nullptr) {
+    if (effects) {
+        req.set_replace_effects(true);
+        for (const SavedEffect& e : *effects) {
+            auto* p = req.add_effects();
+            p->set_effect_guid(e.effect_guid);
+            p->set_stacks(e.stacks);
+            p->set_end_ms(e.end_ms);
+            p->set_duration_ms(e.duration_ms);
+            if (e.next_tick_ms) p->set_next_tick_ms(*e.next_tick_ms);
+            for (const SavedEffectMod& m : e.mods) {
+                auto* mod = p->add_mods();
+                mod->set_stat_guid(m.stat_guid);
+                mod->set_value(m.value);
+            }
+            p->set_item_record_id(e.item_record_id);
+            p->set_item_quality(e.item_quality);
+            p->set_pvp_force(e.pvp_force);
+        }
+    }
     if (warehouse) {
         req.set_replace_warehouse(true);
         for (const WarehouseItem& w : *warehouse) {
@@ -821,12 +860,12 @@ void fill_inventory_request(characterv1::SaveInventoryRequest& req, const std::v
 }  // namespace
 
 CallStatus GrpcServices::save_inventory(const std::string& id, const std::vector<InventoryItem>& items, const std::vector<WalletEntry>& wallet, bool with_wallet, const std::vector<ProcessingJob>* jobs,
-                                        const std::vector<int64_t>* known_recipes, const std::vector<WarehouseItem>* warehouse) {
+                                        const std::vector<int64_t>* known_recipes, const std::vector<WarehouseItem>* warehouse, const std::vector<SavedEffect>* effects) {
     grpc::ClientContext ctx;
     prepare(ctx, save_timeout_);
     characterv1::SaveInventoryRequest req;
     req.set_id(id);
-    fill_inventory_request(req, items, wallet, with_wallet, jobs, known_recipes, warehouse);
+    fill_inventory_request(req, items, wallet, with_wallet, jobs, known_recipes, warehouse, effects);
     characterv1::SaveInventoryResponse resp;
     return map_grpc_status(stubs_->character->SaveInventory(&ctx, req, &resp));
 }

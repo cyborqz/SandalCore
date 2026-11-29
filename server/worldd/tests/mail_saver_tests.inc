@@ -41,6 +41,7 @@ struct MailSaverApi : FriendStoreApi {
     std::vector<std::vector<svc::MailClaim>>     claim_calls;
     std::vector<size_t>                          claim_wallet_sizes, claim_job_counts, claim_recipe_counts, claim_warehouse_counts;
     size_t                                       claimed_replayed = 0;
+    std::vector<std::vector<svc::SavedEffect>>   effect_writes;   // buffs that stay through a logout: the kept effects of each inventory write that carried them, in order
 
     svc::CallStatus record_inventory(const std::string& character_id, const std::vector<svc::InventoryItem>& items, bool six_argument) {
         {
@@ -144,6 +145,21 @@ struct MailSaverApi : FriendStoreApi {
         (void)warehouse;
         return record_inventory(character_id, items, true);
     }
+
+    svc::CallStatus save_inventory(const std::string& character_id, const std::vector<svc::InventoryItem>& items, const std::vector<svc::WalletEntry>& wallet,
+                                   const std::vector<svc::ProcessingJob>& jobs, const std::vector<int64_t>& known_recipes, const std::vector<svc::WarehouseItem>& warehouse,
+                                   const std::vector<svc::SavedEffect>& effects) override {
+        (void)wallet;
+        (void)jobs;
+        (void)known_recipes;
+        (void)warehouse;
+        const svc::CallStatus status = record_inventory(character_id, items, true);   // (the held write waits in here: the effects are recorded with the items they came with)
+        if (status == svc::CallStatus::Ok) {
+            std::lock_guard<std::mutex> lock(mail_mu);
+            effect_writes.push_back(effects);
+        }
+        return status;
+    }
 };
 
 /// The log-in tests' gateway and character service: the character answers with the bags the service wrote last.
@@ -170,6 +186,7 @@ struct SaverLoginCharacters : svc::CharacterApi {
         result.character.name = "mailer";
         std::lock_guard<std::mutex> lock(api.mail_mu);
         if (!api.inventory_writes.empty()) result.character.items = api.inventory_writes.back();
+        if (!api.effect_writes.empty()) result.character.effects = api.effect_writes.back();
         return result;
     }
     svc::CallStatus save_position(const std::string&, const svc::Position&) override { return svc::CallStatus::Ok; }

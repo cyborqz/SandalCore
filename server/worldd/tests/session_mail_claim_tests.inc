@@ -34,11 +34,13 @@ static size_t test_claim_rows_with(const PlayerSession& s, const std::string& gu
 }
 
 /// Joins the character; `carried` are the bags a login takes over from the session it replaces (the endpoint's carry), else the record has none.
-static bool test_claim_join(PartyWorld& w, size_t who, TestMailStore& store, const char* name, uint32_t guid_word, const std::vector<svc::InventoryItem>* carried = nullptr) {
+static bool test_claim_join(PartyWorld& w, size_t who, TestMailStore& store, const char* name, uint32_t guid_word, const std::vector<svc::InventoryItem>* carried = nullptr,
+                            const std::vector<svc::SavedEffect>* kept = nullptr) {
     w.fx.world->set_position_sink(&store);
     w.fx.world->set_mail_job_config(MailJobs::Config{std::chrono::milliseconds(1), std::chrono::milliseconds(4)});
     svc::Character character = test_mail_record(name, {guid_word, 0, 0, 1}, 1);
     if (carried) character.items = *carried;
+    if (kept) character.effects = *kept;   // buffs that stay through a logout: what the character kept when it left
     return w.enter(who, character, identity());
 }
 
@@ -1025,6 +1027,80 @@ static void test_mail_logout_during_a_claim_saves_the_bags_the_answer_decides() 
     }
 }
 
+/// A buff the character keeps (the Constitution scroll's, an hour left on the wall clock of the test): the session holds it, and the service does not hold it yet (it was put on after
+/// the last save that carried the buffs, so only a write that carries them stores it).
+static svc::SavedEffect test_claim_kept_buff() {
+    svc::SavedEffect e;
+    e.effect_guid = 6064630560632275141ll;
+    e.stacks = 1;
+    e.end_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count() + 3'600'000;
+    e.duration_ms = 10'800'000;
+    e.mods = {{109183598614140ll, 26.0}};
+    e.item_record_id = 6064630417664311553ll;
+    e.item_quality = 1;
+    return e;
+}
+
+/// The effects of the real content.db (AOC_CONTENT_DB, else the working tree's file): the small fixture's ability pipeline has no effect catalog, so it puts back none of a login's kept
+/// buffs.  A test gives its world this catalog (before the session's first tick), and the pipeline puts the buff back as it does in the game.  Null when there is no such file.
+static const abilities::Catalog* test_claim_effect_catalog() {
+    const char* env = std::getenv("AOC_CONTENT_DB");
+    const std::string path = env && *env ? std::string(env) : std::string("dist/content/content.db");
+    if (!std::filesystem::exists(path)) return nullptr;
+    shared_world::Entry& entry = shared_world::get(path);
+    return entry.data ? entry.data->ability_catalog() : nullptr;
+}
+
+static void test_mail_logout_during_a_claim_saves_the_kept_buffs_with_the_bags() {
+    std::printf("a logout during a claim: the worker saves the kept buffs in the same call as the bags the answer decides, and a new session has the buff\n");
+    std::fflush(stdout);
+    const abilities::Catalog* catalog = test_claim_effect_catalog();
+    CHECK(catalog != nullptr, "the real content.db's effects are there");
+    if (!catalog) return;
+    for (const bool stored : {true, false}) {
+        TestMailStore store;
+        const ClaimCase c(store, stored ? 91 : 92, stored ? 7501 : 7502);
+        const svc::SavedEffect buff = test_claim_kept_buff();
+        const std::vector<svc::SavedEffect> kept{buff};
+        PartyWorld w;
+        w.fx.world->set_ability_catalog(catalog);
+        if (!test_claim_join(w, 0, store, "mailer", stored ? 0x4d61 : 0x4d62, nullptr, &kept)) {
+            CHECK(false, "the character joins");
+            return;
+        }
+        CHECK(test_session_keeps_buff(*w[0].s, buff.effect_guid), "(the session holds the buff the login loaded)");
+        CHECK(test_mail_fetch(w, 0), "ServerFetchMail is sent");
+        w.settle();
+        if (!stored) store.claim_script = {{svc::CallStatus::Refused, false}};
+        store.block(2);
+        CHECK(test_mail_claim(w, 0, c.id, 0, true), "the claim is sent");
+        CHECK(test_mail_wait_for(store.claims, 1), "the worker has the claim at the store");
+        const size_t handovers = store.handovers;
+        w[0].s->finish("the player logs out");
+        CHECK(store.handovers == handovers, "the end of the session saves no bags next to the claim");
+        store.release();
+        CHECK(test_mail_wait_for(store.handovers, handovers + 1), "the worker saves the bags when the claim is answered");
+        svc::Character next = test_mail_record("mailer", {stored ? 0x4d61u : 0x4d62u, 0, 0, 1}, 0);
+        {
+            std::lock_guard<std::mutex> lock(store.store_mu);
+            CHECK(!store.saved_effects.empty() && store.saved_effects.back().has_value() && test_same_kept_buff(*store.saved_effects.back(), buff),
+                  "that save names the kept buffs (the seven-argument call): the scroll's row is stored with the bags, not left to the next save");
+            CHECK(test_same_kept_buff(store.bag_effects, buff), "the store holds the scroll's row");
+            size_t rows = 0;
+            for (const svc::InventoryItem& item : store.saved_bags.back()) rows += item.instance_guid == c.item ? 1 : 0;
+            CHECK(rows == (stored ? 1u : 0u), stored ? "the same call stores the bags with the item (the claim was stored)" : "the same call stores the bags without the item (the claim was refused)");
+            next.items = store.bag_items;
+            next.effects = store.bag_effects;
+        }
+        // a new session of the character reads the bags and the buffs the store holds
+        PartyWorld again;
+        again.fx.world->set_ability_catalog(catalog);
+        again.fx.world->set_position_sink(&store);
+        CHECK(again.enter(0, next, identity()), "the new session joins");
+        CHECK(test_session_keeps_buff(*again[0].s, buff.effect_guid), "and it holds the buff");
+    }
+}
+
 static void test_mail_a_logout_before_the_worker_took_the_claim_cancels_it() {
     std::printf("a logout while the claim waits in the worker's queue cancels it: nothing is stored and the saved bags have no item\n");
     std::fflush(stdout);
@@ -1074,4 +1150,5 @@ AOC_REGISTER_TEST(test_mail_a_claim_settled_at_logout_stays_open_until_its_bags_
 AOC_REGISTER_TEST(test_mail_an_unanswered_claim_is_warned_about_at_most_once_in_the_interval);
 AOC_REGISTER_TEST(test_mail_worker_asks_again_at_a_growing_capped_pace_and_serves_other_characters);
 AOC_REGISTER_TEST(test_mail_logout_during_a_claim_saves_the_bags_the_answer_decides);
+AOC_REGISTER_TEST(test_mail_logout_during_a_claim_saves_the_kept_buffs_with_the_bags);
 AOC_REGISTER_TEST(test_mail_a_logout_before_the_worker_took_the_claim_cancels_it);

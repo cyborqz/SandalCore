@@ -503,10 +503,26 @@ public:
     size_t stat_updates_failed() const { return stat_updates_failed_; }
     bool   inventory_changed() const { return inventory_changed_; }
     bool   inventory_dirty() const { return inventory_dirty_; }
+    /// A test's clock for the wall time the session reads (Unix milliseconds): the kept buffs, the crafting jobs and the stations count on it.  Unset (always, in the game): the system
+    /// clock.  A test sets it before the sessions that use it start and clears it after.
+    static inline std::function<int64_t()> wall_clock_for_test;
+    /// The kept effects (buffs that stay through a logout) the login loaded and the pipeline has not put back yet, and whether it has.
+    const std::vector<svc::SavedEffect>& loaded_effects() const { return saved_effects_; }
+    bool   effects_restored() const { return effects_restored_; }
     /// The inventory this session started from came from a session that a second login replaced, and it differs from what the character
     /// record held: the old session's final save is all that holds it in the database, and the saver may have lost it. Marks the inventory
     /// as changed this session, so finish() hands it over once more (the latest save wins, so one more is harmless).
     void   inventory_may_be_unsaved() { inventory_changed_ = true; }
+    /// The kept effects (buffs that stay through a logout) this session holds now: the set that its final save carried.  The endpoint gives it to the session that takes over from this one,
+    /// whose login read the character's record before the session's last save of it.
+    std::vector<svc::SavedEffect> kept_effects_to_carry() const { return effects_for_save(); }
+    /// The session started from kept effects that a second login took over from a session that was still in the world, and they differ from the record's: that session's final save is all that
+    /// holds them in the database, and the saver may have lost it.  Marks the bags as changed this session, so that finish() hands them over once more with the kept effects (as
+    /// inventory_may_be_unsaved does), and the service as holding rows this session has the last word on (the old session's set may be empty where the record's was not).
+    void   kept_effects_may_be_unsaved() {
+        inventory_changed_ = true;
+        effects_stored_ = true;
+    }
     size_t item_requests_applied() const { return items_applied_; }
     size_t item_requests_refused() const { return items_refused_; }
     size_t inventories_handed_over() const { return inventories_handed_over_; }
@@ -1212,8 +1228,24 @@ private:
     void refuse_item_request(Connection& conn, const char* what, const std::string& why, Clock::time_point now);
     /// The client is told what is where in the bags, as at the join (under the resync budget).
     void resync_storage(Connection& conn, Clock::time_point now);
-    /// Hands the whole inventory to the sink (saved on a worker thread); `why` is for the log.
+    /// Hands the whole inventory to the sink (saved on a worker thread); `why` is for the log.  The kept effects go with it, in the same call.
     void hand_over_inventory(const char* why, bool periodic);
+    // ---- buffs that stay through a logout (migration 0038; session/player_kept_effects.cpp) ----------------------------------------------------------------------
+    /// The effects the character keeps, as the save carries them: the pipeline's kept effects with their end on the wall clock, or, until the pipeline has put the login's back, the
+    /// ones the login loaded that have not ended.
+    std::vector<svc::SavedEffect> effects_for_save() const;
+    /// Whether the kept effects changed since the last hand-over that carried them (an effect put on, taken off, refreshed, stacked or ended).
+    bool effects_unsaved() const;
+    /// Whether the character service may hold kept-effect rows that the session's last word on them has to replace: the pipeline holds a kept effect now, or the login loaded rows or
+    /// a hand-over listed some earlier in this session.  The saver gives no answer per character, so a hand-over that was dropped or given up cannot be told from one that landed:
+    /// the session's end (and a trade commit, which drops a queued save) carries the effects whenever this holds.  False for a character that never held one: it writes nothing more.
+    bool effects_to_settle() const;
+    /// The pipeline's start: puts back the buffs the login loaded, the ones that have not ended, as one change that the first ability update carries.  The ones that ended while the
+    /// player was away are dropped without a message.
+    void restore_kept_effects(Clock::time_point now);
+    /// The item whose stat block an effect's hits read, for a record at a quality: the stat block's values and the modelled stat gaps (what consumable_cast casts with, and what a kept
+    /// effect's ticks read after the login).
+    std::shared_ptr<ItemCast> item_cast_of(int64_t record, int64_t ability, int quality) const;
     void on_client_load(Connection& conn, Clock::time_point now);
     // ---- plan E1 ----
     void on_interact(Connection& conn, const protocol::repl::ClientRpc& rpc, Clock::time_point now);
@@ -1687,6 +1719,10 @@ private:
     bool   claim_unreadable_logged_ = false;
     crafting::QuickMake quick_;                       // crafting, step 3: the craft that runs
     std::vector<int64_t> taught_;                     // the recipes the character was taught, in the order they were taught (saved with the inventory)
+    std::vector<svc::SavedEffect> saved_effects_;     // buffs that stay through a logout: what the character kept when it left, as the login loaded it (the pipeline puts it back at its start)
+    bool                          effects_restored_ = false;   // ... and the pipeline did: from then on the save carries the pipeline's kept effects
+    std::optional<uint64_t>       effects_saved_sig_;          // AbilityPipeline::kept_signature() at the last hand-over that carried them (none: the next save carries them)
+    bool                          effects_stored_ = false;     // the service may hold kept rows of this character: the login loaded some, or a hand-over listed some (kept for the session: a later save that listed none may have been dropped)
     std::vector<int64_t> completed_ftues_;            // missing systems, step 0: the tutorials the client reported finished, in the order they came (saved with the progress)
     size_t ftue_calls_ = 0, ftue_repeats_ = 0, ftue_ignored_ = 0, ftue_ignored_logged_ = 0, ftue_logged_ = 0, ftue_refused_logged_ = 0;
     bool   ftue_unreadable_logged_ = false;

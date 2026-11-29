@@ -702,6 +702,30 @@ public:
     int    stacks_of(int64_t effect_guid) const;
     /// The instance of an effect record: its end time on the pipeline's clock (infinity for an infinite one); nullopt when it is not on.
     std::optional<double> effect_end(int64_t effect_guid) const;
+
+    // ---- buffs that stay through a logout (migration 0038) --------------------------------------------------------------------------------------------
+    /// One effect the character keeps through a logout, with its times as seconds from the pipeline's clock now, never as a number of that clock (it restarts with the world).
+    /// An effect is kept when the data marks it persists_relog, it has an end still ahead, and the character's own action put it on (a creature's or another player's hit, a
+    /// looping ability's and a lingering zone's effects end with their cause).
+    struct KeptEffect {
+        int64_t                         effect = 0;       // the record
+        int                             stacks = 1;
+        double                          remaining = 0;    // seconds from now to its end
+        double                          duration = 0;     // how long it lasts in all (the length the client's bar shows)
+        std::optional<double>           next_tick;        // seconds from now to its next tick (none: it does not tick)
+        std::vector<stats::EffectMod>   mods;             // one stack's values, as they were worked out
+        std::shared_ptr<const ItemCast> item;             // the item whose stat block its ticks read (none: no item cast it)
+        bool                            pvp_force = false;
+    };
+    /// The kept effects now, in the order they were put on.
+    std::vector<KeptEffect> kept_effects() const;
+    /// A number that changes whenever the set kept_effects() lists changes in what is saved of it (an effect put on, taken off, refreshed or stacked, or ended), and at no other time
+    /// (a tick, or the clock running on, leaves it).  The session compares it with the one it last saved.
+    uint64_t kept_signature() const;
+    /// Puts the effects back on the character as one change (an event): the end counts from now, the start is the end minus the full duration, the stacks and the mods are
+    /// as saved (the mods are not worked out again), and the ticks go on from the saved offset.  Their Apply hits do not run.  An effect the catalog lacks, or that the data no longer marks
+    /// persists_relog, or that has no time left, is left out.  The stats are worked out once.  Returns how many were put back.
+    size_t restore_effects(std::vector<KeptEffect> kept);
     size_t cooldowns_running() const { return groups_.size(); }
     /// Ends every cooldown running now (a GM's clear-cooldowns): each group's abilities leave the pawn's Cooldowns with the next update. Returns how many groups were running.
     size_t clear_cooldowns(double now);
@@ -1266,6 +1290,8 @@ void   step_multi_hit(Cast& cast, double t);
     bool   end_effect(int64_t effect_guid, double now, const char* note = "damage took the stealth off");
     void   restore_stacks(bootstrap::AbilityChange& c, const abilities::EffectDef& def, int stacks, double t);   // stacks a cost took go back on (the instance keeps its time; one that has gone comes back whole)
     bootstrap::EffectItem effect_item(const EffectInst& e) const;
+    /// Whether the effect is one kept_effects() lists.
+    bool keeps(const EffectInst& e) const;
     void   run_effect_hits(bootstrap::AbilityChange& c, const EffectInst& e, const char* const* phases, size_t n, double t);
     void   step_loop(Cast& cast, double t);
     /// The zones of a cast's ability, spawned at its cost step; the caster's overlap hits are applied by the caller with `zone_owner_` set.

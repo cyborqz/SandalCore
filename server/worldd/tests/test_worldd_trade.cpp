@@ -203,6 +203,7 @@ struct RecordingSink : PositionSink {
     std::vector<SavedInv>                                               inventories;
     std::vector<std::pair<std::string, svc::Progress>>                  progress;
     std::vector<svc::CommitTradeRequest>                                commits;
+    std::vector<std::pair<std::string, std::vector<svc::SavedEffect>>>  effect_saves;   // buffs that stay through a logout: (character, kept effects) of each SaveInventory that named them
     std::function<svc::CommitTradeResult(const svc::CommitTradeRequest&)> on_commit;
     std::function<svc::MailsResult(const std::string&)>                 on_load_mails;
     std::function<svc::MailClaimResult(const std::string&)>             on_claim_mail;
@@ -218,6 +219,12 @@ struct RecordingSink : PositionSink {
     void save_inventory(const std::string& id, std::vector<svc::InventoryItem> items, std::vector<svc::WalletEntry> wallet,
                         std::vector<svc::ProcessingJob>, std::vector<int64_t>, std::vector<svc::WarehouseItem>) override {
         std::lock_guard<std::mutex> lk(mu);
+        inventories.push_back({id, std::move(items), std::move(wallet)});
+    }
+    void save_inventory(const std::string& id, std::vector<svc::InventoryItem> items, std::vector<svc::WalletEntry> wallet,
+                        std::vector<svc::ProcessingJob>, std::vector<int64_t>, std::vector<svc::WarehouseItem>, std::vector<svc::SavedEffect> effects) override {
+        std::lock_guard<std::mutex> lk(mu);
+        effect_saves.emplace_back(id, std::move(effects));
         inventories.push_back({id, std::move(items), std::move(wallet)});
     }
     void save_progress(const std::string& id, svc::Progress p) override {
@@ -272,6 +279,7 @@ struct RecordingSink : PositionSink {
         std::lock_guard<std::mutex> lk(mu);
         positions.clear();
         inventories.clear();
+        effect_saves.clear();
         progress.clear();
         commits.clear();
     }
@@ -2409,6 +2417,113 @@ static void trade_logout_and_relog_barrier_ok_and_refused() {
 AOC_REGISTER_TEST(trade_logout_and_relog_barrier_ok_and_refused);
 
 // ============================================================================
+//  15c. Buffs that stay through a logout: a session that ends during a commit has its kept buffs written with its bags
+// ============================================================================
+static int64_t system_now_ms() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+}
+
+/// A buff the character keeps: the Constitution scroll's (+26 Constitution, 10,800 s) or the Herbalism elixir's (+458 Herbalism ratings, 3,600 s), with `left_ms` left on the system clock.
+static constexpr int64_t kConstitutionEffect = 6064630560632275141ll, kConstitutionStat = 109183598614140ll;
+static constexpr int64_t kHerbalismEffect = 6064632320007733315ll, kHerbalismStat = 6064629302956589530ll;
+static svc::SavedEffect kept_buff_row(int64_t effect, int64_t left_ms) {
+    svc::SavedEffect e;
+    e.effect_guid = effect;
+    e.stacks = 1;
+    e.end_ms = system_now_ms() + left_ms;
+    e.duration_ms = effect == kConstitutionEffect ? 10'800'000 : 3'600'000;
+    e.mods = {{effect == kConstitutionEffect ? kConstitutionStat : kHerbalismStat, effect == kConstitutionEffect ? 26.0 : 458.0}};
+    return e;
+}
+
+static const svc::SavedEffect* kept_row_of(const std::vector<svc::SavedEffect>& rows, int64_t effect) {
+    for (const svc::SavedEffect& r : rows) {
+        if (r.effect_guid == effect) return &r;
+    }
+    return nullptr;
+}
+
+/// The one row as the session writes it: the same buff (the record, the stacks, the mods, the length).  The session's pipeline counts the time left on its own clock, which the tests run
+/// faster than the wall clock (up to three 65 s jumps), so the end it writes is at most 5 minutes before the one that was loaded, and not after it.
+static bool is_the_buff(const std::vector<svc::SavedEffect>& rows, const svc::SavedEffect& want) {
+    const svc::SavedEffect* got = kept_row_of(rows, want.effect_guid);
+    return rows.size() == 1 && got && got->stacks == want.stacks && got->duration_ms == want.duration_ms && got->mods == want.mods && got->end_ms <= want.end_ms + 60'000 &&
+           got->end_ms >= want.end_ms - 300'000;
+}
+
+static void trade_logout_during_a_commit_writes_the_kept_buffs_with_the_bags() {
+    std::printf("15c. logout during a commit: the kept buffs are written with the bags of the side that left (a commit that is stored, and one that is refused)\n");
+    for (const bool commit_ok : {true, false}) {
+        TradeWorldFixture fx;
+        svc::Character rec = make_trader(kAliceId, "Alice", 0, 0, 0, 5000, default_trader_items(100));
+        const svc::SavedEffect buff = kept_buff_row(kConstitutionEffect, 7'200'000);
+        rec.effects = {buff};
+        TradeClient a(*fx.world, rec, fx.t, fx.now_sec(), 0);
+        TradeClient b(*fx.world, make_trader(kBobId, "Bob", 200, 0, 0, 5000, default_trader_items(200)), fx.t, fx.now_sec(), 1);
+        fx.settle_join_and_phase_in({&a, &b});
+        CHECK(a.s->effects_restored() && a.s->pipeline() && a.s->pipeline()->kept_effects().size() == 1, "(Alice holds the buff the login loaded: the pipeline put it back)");
+        const auto tg = open_active_trade(fx, a, b);
+        CHECK(tg.has_value(), "(the trade opened)");
+        if (!tg) continue;
+        repl::TradeOffer oa;
+        oa.money = repl::trade_money_container(1000);
+        oa.version = 1;
+        a.send_update_items(*tg, oa, fx.t);
+        fx.settle({&a, &b}, 4);
+        a.send_transaction(b.guid(), *tg, static_cast<uint8_t>(repl::TradeTransactionRequest::LockTrade), fx.t);
+        b.send_transaction(a.guid(), *tg, static_cast<uint8_t>(repl::TradeTransactionRequest::LockTrade), fx.t);
+        fx.settle({&a, &b}, 4);
+        fx.t += milliseconds(2500);
+        std::mutex mu;
+        std::condition_variable cv;
+        bool entered = false, release = false;
+        fx.sink.on_commit = [&](const svc::CommitTradeRequest&) {
+            std::unique_lock<std::mutex> lk(mu);
+            entered = true;
+            cv.notify_all();
+            cv.wait(lk, [&] { return release; });
+            return commit_ok ? svc::CommitTradeResult{svc::CallStatus::Ok, false, {}} : svc::CommitTradeResult{svc::CallStatus::Refused, false, "simulated refusal"};
+        };
+        a.send_transaction(b.guid(), *tg, static_cast<uint8_t>(repl::TradeTransactionRequest::FinalizeTrade), fx.t);
+        b.send_transaction(a.guid(), *tg, static_cast<uint8_t>(repl::TradeTransactionRequest::FinalizeTrade), fx.t);
+        fx.settle({&a, &b}, 4);
+        {
+            std::unique_lock<std::mutex> lk(mu);
+            cv.wait_for(lk, seconds(2), [&] { return entered; });
+        }
+        a.s->finish("disconnect during the commit");   // (the logout of Alice: the commit is in flight, so her session writes no bags)
+        CHECK(fx.sink.inv_count() == 0 && fx.sink.effect_saves.empty(), "the end of the session writes nothing next to the commit");
+        {
+            std::lock_guard<std::mutex> lk(mu);
+            release = true;
+        }
+        cv.notify_all();
+        const bool done = fx.wait_until([&] {
+            return !fx.world->character_writes_pending(kAliceId) && !fx.world->character_writes_pending(kBobId) && !b.mirror.closes.empty();
+        }, {&b});
+        CHECK(done, "the commit settled and the relog barrier cleared");
+        std::lock_guard<std::mutex> lk(fx.sink.mu);
+        size_t alice_effect_saves = 0, alice_bag_saves = 0;
+        const std::vector<svc::SavedEffect>* alice_rows = nullptr;
+        const RecordingSink::SavedInv* alice_bags = nullptr;
+        for (const auto& s : fx.sink.effect_saves) {
+            if (s.first != kAliceId) continue;
+            ++alice_effect_saves;
+            alice_rows = &s.second;
+        }
+        for (const auto& s : fx.sink.inventories) {
+            if (s.id != kAliceId) continue;
+            ++alice_bag_saves;
+            alice_bags = &s;
+        }
+        CHECK(alice_effect_saves == 1 && alice_rows && is_the_buff(*alice_rows, buff), "Alice's kept buff is written: one SaveInventory names it, with the scroll's row as it was");
+        CHECK(alice_bag_saves == 1 && alice_bags && !alice_bags->wallet.empty() && alice_bags->wallet[0].amount == (commit_ok ? 4000 : 5000),
+              commit_ok ? "and it is the same save as her bags after the swap (she paid the 1,000)" : "and it is the same save as her bags before the trade (nothing was paid)");
+    }
+}
+AOC_REGISTER_TEST(trade_logout_during_a_commit_writes_the_kept_buffs_with_the_bags);
+
+// ============================================================================
 //  16. Retry, idempotent replay, non-HOL queue & retry-exhaustion fail-closed
 // ============================================================================
 static void trade_retry_idempotency_non_hol_and_fail_closed() {
@@ -2562,6 +2677,10 @@ struct FakeTradeCharacterApi : svc::CharacterApi {
     std::vector<SavedInv> saved_inventories;
     std::vector<svc::CommitTradeRequest> commit_calls;
     svc::CommitTradeResult commit_result{svc::CallStatus::Refused, false, "simulated refusal"};
+    // Buffs that stay through a logout: the kept buffs the service holds of the characters of the test (a save that names them replaces them whole; the commit leaves them alone)
+    std::vector<svc::SavedEffect> effect_rows;
+    int effect_saves = 0;           // the saves that named the kept buffs and were stored
+    int refuse_effect_saves = 0;    // the next n saves that name the kept buffs are refused: the saver gives them up
 
     svc::CharacterResult get_character(const std::string&) override { return {}; }
     svc::CallStatus save_position(const std::string&, const svc::Position&) override { return svc::CallStatus::Ok; }
@@ -2583,6 +2702,21 @@ struct FakeTradeCharacterApi : svc::CharacterApi {
             saved_inventories.push_back({id, items, wallet});
         }
         return svc::CallStatus::Ok;
+    }
+
+    svc::CallStatus save_inventory(const std::string& id, const std::vector<svc::InventoryItem>& items, const std::vector<svc::WalletEntry>& wallet,
+                                   const std::vector<svc::ProcessingJob>& jobs, const std::vector<int64_t>& recipes, const std::vector<svc::WarehouseItem>& warehouse,
+                                   const std::vector<svc::SavedEffect>& effects) override {
+        {
+            std::lock_guard<std::mutex> lk(mu);
+            if (refuse_effect_saves > 0) {
+                --refuse_effect_saves;
+                return svc::CallStatus::Refused;
+            }
+            effect_rows = effects;
+            ++effect_saves;
+        }
+        return save_inventory(id, items, wallet, jobs, recipes, warehouse);
     }
 
     svc::CommitTradeResult commit_player_trade(const svc::CommitTradeRequest& req) override {
@@ -2825,6 +2959,126 @@ static void trade_csprng_guids_death_during_commit_and_saver_abort_requeue() {
     }
 }
 AOC_REGISTER_TEST(trade_csprng_guids_death_during_commit_and_saver_abort_requeue);
+
+// ============================================================================
+//  17d. Buffs that stay through a logout: a commit that drops a queued save leaves no stale row, and a save the saver gave up is sent again at the logout
+// ============================================================================
+static void advance_sessions(TradeWorldFixture& fx, TradeClient& a, TradeClient& b, int jumps) {
+    for (int i = 0; i < jumps; ++i) {
+        fx.t += seconds(65);   // (past the 60 s save interval)
+        a.tick(fx.t);
+        b.tick(fx.t);
+        fx.settle({&a, &b}, 2);
+    }
+}
+
+static void trade_a_commit_that_drops_the_save_removing_the_last_kept_buff_leaves_no_stale_row() {
+    std::printf("17d. a commit drops the queued save that removes the last kept buff: the next save writes no row, and the next login has no buff\n");
+    FakeTradeCharacterApi api;
+    api.block_save_id = kCarolId;
+    api.commit_result = svc::CommitTradeResult{svc::CallStatus::Ok, false, {}};
+    const svc::SavedEffect elixir = kept_buff_row(kHerbalismEffect, 100'000);   // ends 100 s after the login: the character's last kept buff
+    api.effect_rows = {elixir};                                                 // (the service holds it: the login loaded it)
+    CharacterSaver::Config saver_cfg;
+    saver_cfg.max_queued = 64;
+    saver_cfg.max_attempts = 2;
+    saver_cfg.retry_delay = milliseconds(10);
+    saver_cfg.destructor_wait = milliseconds(2000);
+    CharacterSaver saver(api, saver_cfg);
+    TradeWorldFixture fx;
+    fx.world->set_position_sink(&saver);
+    svc::Character rec = make_trader(kAliceId, "Alice", 0, 0, 0, 5000, default_trader_items(100));
+    rec.effects = {elixir};
+    TradeClient a(*fx.world, rec, fx.t, fx.now_sec(), 0);
+    TradeClient b(*fx.world, make_trader(kBobId, "Bob", 200, 0, 0, 5000, default_trader_items(200)), fx.t, fx.now_sec(), 1);
+    fx.settle_join_and_phase_in({&a, &b});
+    CHECK(a.s->effects_restored() && a.s->pipeline() && a.s->pipeline()->kept_effects().size() == 1, "(Alice holds the buff the login loaded)");
+    // hold the saver's worker on another character, so Alice's periodic save stays queued
+    saver.save_inventory(kCarolId, {}, {}, {}, {}, {});
+    {
+        std::unique_lock<std::mutex> lk(api.mu);
+        api.cv.wait_for(lk, seconds(2), [&] { return api.block_save_entered; });
+    }
+    CHECK(api.block_save_entered, "(the saver's worker is held on an unrelated save)");
+    advance_sessions(fx, a, b, 3);   // the elixir ends at 100 s: the periodic save that comes after it carries no kept buff, and waits in the queue
+    CHECK(a.s->pipeline()->kept_effects().empty() && saver.character_busy(kAliceId), "the elixir ended and the periodic save that removes it is queued");
+    const auto tg = open_active_trade(fx, a, b);
+    CHECK(tg.has_value(), "(the trade opened)");
+    if (tg) {
+        repl::TradeOffer oa;
+        oa.money = repl::trade_money_container(250);
+        oa.version = 1;
+        a.send_update_items(*tg, oa, fx.t);
+        fx.settle({&a, &b}, 4);
+        a.send_transaction(b.guid(), *tg, static_cast<uint8_t>(repl::TradeTransactionRequest::LockTrade), fx.t);
+        b.send_transaction(a.guid(), *tg, static_cast<uint8_t>(repl::TradeTransactionRequest::LockTrade), fx.t);
+        fx.settle({&a, &b}, 4);
+        fx.t += milliseconds(2500);
+        a.mirror.clear_events();
+        b.mirror.clear_events();
+        a.send_transaction(b.guid(), *tg, static_cast<uint8_t>(repl::TradeTransactionRequest::FinalizeTrade), fx.t);
+        b.send_transaction(a.guid(), *tg, static_cast<uint8_t>(repl::TradeTransactionRequest::FinalizeTrade), fx.t);
+        const bool closed = fx.wait_until([&] { return !a.mirror.closes.empty() && !b.mirror.closes.empty() && !fx.world->trade_saving(kAliceId); }, {&a, &b});
+        CHECK(closed && a.mirror.closes[0].status == 1, "the trade is committed while Alice is online");
+        {
+            std::lock_guard<std::mutex> lk(api.mu);
+            api.block_save_release = true;
+        }
+        api.cv.notify_all();
+        CHECK(saver.flush(seconds(3)), "(the saver flushed)");
+        {
+            std::lock_guard<std::mutex> lk(api.mu);
+            CHECK(api.effect_rows.size() == 1, "the commit dropped the queued save: the service still holds the elixir's row");
+        }
+        a.s->finish("logout after the trade");
+        CHECK(saver.flush(seconds(3)), "(the saver flushed the logout)");
+        std::lock_guard<std::mutex> lk(api.mu);
+        CHECK(api.effect_rows.empty(), "the end of the session writes the true set, which is none: the row is gone, and the next login has no buff");
+    }
+    std::lock_guard<std::mutex> lk(api.mu);
+    api.block_save_release = true;
+    api.cv.notify_all();
+}
+AOC_REGISTER_TEST(trade_a_commit_that_drops_the_save_removing_the_last_kept_buff_leaves_no_stale_row);
+
+static void trade_a_given_up_save_of_the_kept_buffs_is_sent_again_at_the_logout() {
+    std::printf("17e. the saver gives up a save that carried the kept buffs: the end of the session sends them again\n");
+    FakeTradeCharacterApi api;
+    const svc::SavedEffect elixir = kept_buff_row(kHerbalismEffect, 100'000);       // ends 100 s after the login
+    const svc::SavedEffect scroll = kept_buff_row(kConstitutionEffect, 7'200'000);   // two hours left: still on at the logout
+    api.effect_rows = {elixir, scroll};   // (the service holds both: the login loaded them)
+    api.refuse_effect_saves = 1000;       // every save that names the kept buffs is refused until the logout: the saver gives each one up
+    CharacterSaver::Config saver_cfg;
+    saver_cfg.max_queued = 64;
+    saver_cfg.max_attempts = 2;
+    saver_cfg.retry_delay = milliseconds(10);
+    saver_cfg.destructor_wait = milliseconds(2000);
+    CharacterSaver saver(api, saver_cfg);
+    TradeWorldFixture fx;
+    fx.world->set_position_sink(&saver);
+    // (a bag with nothing in it that the login moves: the session starts with no change to its bags)
+    std::vector<svc::InventoryItem> clean_bag = default_trader_items(100);
+    clean_bag.resize(2);
+    svc::Character rec = make_trader(kAliceId, "Alice", 0, 0, 0, 5000, std::move(clean_bag));
+    rec.effects = {elixir, scroll};
+    TradeClient a(*fx.world, rec, fx.t, fx.now_sec(), 0);
+    TradeClient b(*fx.world, make_trader(kBobId, "Bob", 200, 0, 0, 5000, default_trader_items(200)), fx.t, fx.now_sec(), 1);
+    fx.settle_join_and_phase_in({&a, &b});
+    CHECK(a.s->effects_restored() && a.s->pipeline() && a.s->pipeline()->kept_effects().size() == 2, "(Alice holds the two buffs the login loaded)");
+    advance_sessions(fx, a, b, 3);   // the elixir ends at 100 s: the periodic save carries the scroll alone, and the service refuses it
+    CHECK(saver.flush(seconds(3)), "(the saver flushed)");
+    {
+        std::lock_guard<std::mutex> lk(api.mu);
+        CHECK(api.effect_saves == 0 && api.effect_rows.size() == 2 && saver.failed() >= 1, "the periodic saves were given up: the service still holds both rows (the elixir's ended one too)");
+        api.refuse_effect_saves = 0;   // (the service is back for the logout)
+    }
+    CHECK(a.s->pipeline()->kept_effects().size() == 1 && !a.s->inventory_changed(), "Alice holds the scroll's buff, and no bag changed: nothing but the buffs tells the session to save");
+    a.s->finish("logout");
+    CHECK(saver.flush(seconds(3)), "(the saver flushed the logout)");
+    std::lock_guard<std::mutex> lk(api.mu);
+    CHECK(api.effect_saves == 1 && is_the_buff(api.effect_rows, scroll), "the end of the session sent the kept buffs again: the service holds the scroll's row, and the elixir's is gone");
+}
+AOC_REGISTER_TEST(trade_a_given_up_save_of_the_kept_buffs_is_sent_again_at_the_logout);
 
 int main() {
     std::setvbuf(stdout, nullptr, _IONBF, 0);

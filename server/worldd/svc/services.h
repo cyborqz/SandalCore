@@ -82,6 +82,31 @@ struct WarehouseItem {
     bool operator==(const WarehouseItem&) const = default;
 };
 
+/// Buffs that stay through a logout (migration 0038): one stat mod of ONE stack of a kept effect (aoc.character.v1.EffectMod): the stat's record guid and the number the session worked
+/// out at the item's quality.
+struct SavedEffectMod {
+    int64_t stat_guid = 0;
+    double  value = 0;
+    bool operator==(const SavedEffectMod&) const = default;
+};
+
+/// Buffs that stay through a logout (migration 0038): one buff a character keeps (aoc.character.v1.SavedEffect): an effect the game's data marks as kept (food, drink, elixir, scroll
+/// ...) that was still running when its player left.  It runs on the wall clock: `end_ms` is when it ends (Unix milliseconds), so it runs down while the player is away, and
+/// `duration_ms` is how long it lasts in all (the length the client's bar shows).  `next_tick_ms` is how long after the save its next tick was due (none: it does not tick).
+/// `item_record_id` and `item_quality` name the item it came from (0: none), so the ticks that come after the login read the item's stat block as before.
+struct SavedEffect {
+    int64_t                     effect_guid = 0;
+    int32_t                     stacks = 1;
+    int64_t                     end_ms = 0;
+    int64_t                     duration_ms = 0;
+    std::optional<int64_t>      next_tick_ms;
+    std::vector<SavedEffectMod> mods;
+    int64_t                     item_record_id = 0;
+    int32_t                     item_quality = 0;
+    bool                        pvp_force = false;
+    bool operator==(const SavedEffect&) const = default;
+};
+
 /// The vendors milestone, step 0: one currency of a character's wallet (aoc.character.v1.WalletEntry): the BASE currency def's Guid (Copper, Node currency) and the balance in that
 /// unit (copper for money).
 struct WalletEntry {
@@ -600,6 +625,9 @@ struct Character {
     std::optional<SavedQuestLog> quest_log;
     /// Storage clerks, step 0: the items the character keeps in the warehouse (with the items).  A service of an older version sends none.
     std::vector<WarehouseItem> warehouse_items;
+    /// Buffs that stay through a logout (migration 0038): the effects the character had on when it left, in the order they were saved (with the items).  The ones whose end has passed are
+    /// sent too: the session drops them.  A service of an older version sends none.
+    std::vector<SavedEffect> effects;
     /// Nodes 1, stage 2: the characters of the same account (id, name), this one included, for OwnerInfo.CharactersNodeData.  Empty when the list is not known
     /// (a service that does not answer ListCharacters, a fake): the join lists this character alone.
     std::vector<AccountCharacter> account_characters;
@@ -754,6 +782,13 @@ public:
                                       const std::vector<int64_t>& known_recipes, const std::vector<WarehouseItem>& warehouse) {
         (void)warehouse;
         return save_inventory(id, items, wallet, jobs, known_recipes);
+    }
+    /// Buffs that stay through a logout (migration 0038): the same that also stores the character's kept effects (they become exactly `effects`; an empty list removes them), in the
+    /// same transaction as the items.  A fake that does not care saves the rest.
+    virtual CallStatus save_inventory(const std::string& id, const std::vector<InventoryItem>& items, const std::vector<WalletEntry>& wallet, const std::vector<ProcessingJob>& jobs,
+                                      const std::vector<int64_t>& known_recipes, const std::vector<WarehouseItem>& warehouse, const std::vector<SavedEffect>& effects) {
+        (void)effects;
+        return save_inventory(id, items, wallet, jobs, known_recipes, warehouse);
     }
     /// Plan D1: SaveProgress: the level, the class and the XP rows, in one transaction (the latest save wins). Refused: a level
     /// outside 1-25, a class outside 1-8, a leveling type of 0, a negative XP or debt; NotFound: no such character.

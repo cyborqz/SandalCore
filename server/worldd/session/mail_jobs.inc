@@ -247,7 +247,7 @@ void MailJobs::run() {
                 const bool stored = answer.claim.status == svc::CallStatus::Ok;
                 if (sink) {
                     const std::vector<svc::WalletEntry>& purse = (!stored && left.has_wallet_without) ? left.wallet_without : left.wallet;
-                    sink->save_inventory(left.character_id, stored ? left.items_with : left.items_without, purse, left.jobs, left.recipes, left.warehouse);
+                    sink->save_inventory(left.character_id, stored ? left.items_with : left.items_without, purse, left.jobs, left.recipes, left.warehouse, left.effects);
                 }
                 open_claims_.erase(job.ticket);
             }

@@ -23,6 +23,7 @@
 #include "test_registry.h"
 #include "session/summoner_pets.h"
 #include "ability_rig.h"
+#include "bootstrap/constants.h"
 
 #include <cmath>
 #include <cstring>

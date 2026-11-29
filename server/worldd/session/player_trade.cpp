@@ -362,6 +362,8 @@ trade::TradeBeforeSnapshot PlayerSession::capture_before_trade_snapshot() const 
     snap.jobs = jobs_;
     snap.known_recipes = taught_;
     snap.warehouse = wh_storage_.rows();
+    snap.effects = effects_for_save();   // (a session that ends during the commit hands the world these with its bags: nothing else writes them then)
+    snap.save_effects = effects_unsaved() || effects_to_settle();
     return snap;
 }
 
@@ -371,6 +373,9 @@ void PlayerSession::apply_committed_trade(const trade::TradeSidePlan& plan) {
     inventory_dirty_ = false;
     inventory_changed_ = false;
     trade_bag_held_ = false;
+    // (the commit wrote the bags without the kept effects, and dropped a queued save that may have carried them, or the removal of the last one: a character whose service may hold
+    // rows has the true set carried again by the next save, an empty one too.  One that never held a kept effect writes nothing more: a clean trade is followed by no save of the bags.)
+    if (effects_to_settle()) effects_saved_sig_.reset();
     ++items_applied_;
 }
 

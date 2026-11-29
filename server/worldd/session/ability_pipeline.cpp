@@ -20,6 +20,7 @@
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -1358,6 +1359,82 @@ std::optional<double> AbilityPipeline::effect_end(int64_t effect_guid) const {
         if (e.def->row.guid == effect_guid) return e.end;
     }
     return std::nullopt;
+}
+
+bool AbilityPipeline::keeps(const EffectInst& e) const {
+    return e.def->row.persists_relog && std::isfinite(e.end) && e.end > now_ && !e.by_creature && e.from_player == 0 && e.owner == 0 && e.zone == 0;
+}
+
+std::vector<AbilityPipeline::KeptEffect> AbilityPipeline::kept_effects() const {
+    std::vector<KeptEffect> out;
+    for (const EffectInst& e : effects_) {
+        if (!keeps(e)) continue;
+        KeptEffect k;
+        k.effect = e.def->row.guid;
+        k.stacks = e.stacks;
+        k.remaining = e.end - now_;
+        k.duration = e.end - e.start;
+        if (std::isfinite(e.next_tick)) k.next_tick = std::max(0.0, e.next_tick - now_);
+        k.mods = e.mods;
+        k.item = e.item;
+        k.pvp_force = e.pvp_force;
+        out.push_back(std::move(k));
+    }
+    return out;
+}
+
+uint64_t AbilityPipeline::kept_signature() const {
+    uint64_t h = 1469598103934665603ull;   // FNV-1a
+    const auto mix = [&h](uint64_t v) {
+        for (int i = 0; i < 8; ++i) {
+            h ^= (v >> (8 * i)) & 0xFF;
+            h *= 1099511628211ull;
+        }
+    };
+    for (const EffectInst& e : effects_) {
+        if (!keeps(e)) continue;
+        mix(static_cast<uint64_t>(e.key));
+        mix(static_cast<uint64_t>(e.def->row.guid));
+        mix(static_cast<uint64_t>(e.stacks));
+        mix(std::bit_cast<uint64_t>(e.start));
+        mix(std::bit_cast<uint64_t>(e.end));
+        mix(e.pvp_force ? 1 : 0);
+        for (const stats::EffectMod& m : e.mods) {
+            mix(static_cast<uint64_t>(m.stat));
+            mix(std::bit_cast<uint64_t>(m.value));
+        }
+        mix(0xFFFF);   // the end of one effect's numbers
+    }
+    return h;
+}
+
+size_t AbilityPipeline::restore_effects(std::vector<KeptEffect> kept) {
+    if (!catalog_) return 0;
+    AbilityChange c;
+    size_t restored = 0;
+    for (KeptEffect& k : kept) {
+        const EffectDef* def = catalog_->effect(k.effect);
+        if (!def || !def->row.persists_relog || !std::isfinite(k.remaining) || !(k.remaining > 0) || !std::isfinite(k.duration) || !(k.duration > 0) || effects_.size() >= kMaxEffects) continue;
+        EffectInst e;
+        e.key = a7_.allocate_effect_id();
+        e.def = def;
+        e.stacks = std::max(1, k.stacks);
+        e.end = now_ + std::min(k.remaining, k.duration);   // (a clock that went backwards must not give a buff more than its own length)
+        e.start = e.end - k.duration;
+        const double period = def->row.tick_timer;
+        e.next_tick = period > 0 ? now_ + (k.next_tick ? std::clamp(*k.next_tick, 0.0, period) : period) : kInf;
+        e.mods = std::move(k.mods);
+        e.pvp_force = k.pvp_force;
+        e.item = std::move(k.item);
+        effects_.push_back(std::move(e));
+        c.effects_added.push_back(effect_item(effects_.back()));
+        ++restored;
+    }
+    if (restored == 0) return 0;
+    sync_engine_effects();
+    recompute(c);
+    emit({std::move(c), std::nullopt, now_, "the buffs kept through the logout are put back"});
+    return restored;
 }
 
 bootstrap::EffectItem AbilityPipeline::effect_item(const EffectInst& e) const {

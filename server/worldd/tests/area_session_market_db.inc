@@ -48,6 +48,7 @@ struct MarketDb : RecordingSink {
     std::vector<market_db::Row>     rows;
     std::map<std::string, std::vector<svc::InventoryItem>> bags;     // the stored bags of each character
     std::map<std::string, std::vector<svc::WalletEntry>>   purses;   // ... and the purse
+    std::map<std::string, std::vector<svc::SavedEffect>>   kept_buffs;   // ... and the buffs it keeps (buffs that stay through a logout): only a bag save that names them sets them, as the service does
     std::vector<market_db::MailRow> mails;
     std::map<int64_t, float>   rates;        // the node's stored rate (none: 0.5)
     std::map<int64_t, int64_t> collected;    // the tax each node has taken in
@@ -166,12 +167,18 @@ struct MarketDb : RecordingSink {
         std::lock_guard<std::mutex> lock(mu);
         if (bags.count(base.id) != 0) base.items = bags[base.id];
         if (purses.count(base.id) != 0) base.wallet = purses[base.id];
+        if (kept_buffs.count(base.id) != 0) base.effects = kept_buffs[base.id];
         return base;
     }
     void store_character(const svc::Character& c) {
         std::lock_guard<std::mutex> lock(mu);
         bags[c.id] = c.items;
         purses[c.id] = c.wallet;
+        kept_buffs[c.id] = c.effects;
+    }
+    std::vector<svc::SavedEffect> buffs_of(const std::string& id) {
+        std::lock_guard<std::mutex> lock(mu);
+        return kept_buffs[id];
     }
     bool wait_started(int milliseconds) {
         std::unique_lock<std::mutex> lock(mu);
@@ -284,6 +291,15 @@ struct MarketDb : RecordingSink {
         }
         RecordingSink::save_inventory(id, std::move(items), std::move(wallet), std::move(jobs), std::move(known));
         (void)warehouse;
+    }
+    /// Buffs that stay through a logout: the same bag save with the character's kept buffs, stored with the bags.
+    void save_inventory(const std::string& id, std::vector<svc::InventoryItem> items, std::vector<svc::WalletEntry> wallet, std::vector<svc::ProcessingJob> jobs,
+                        std::vector<int64_t> known, std::vector<svc::WarehouseItem> warehouse, std::vector<svc::SavedEffect> effects) override {
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            kept_buffs[id] = std::move(effects);
+        }
+        save_inventory(id, std::move(items), std::move(wallet), std::move(jobs), std::move(known), std::move(warehouse));
     }
 
     svc::BuyResult buy_listing_now(const svc::BuyRequest& r) override {
