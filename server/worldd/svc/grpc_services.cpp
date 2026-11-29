@@ -28,6 +28,27 @@ struct GrpcServices::Stubs {
 
 namespace {
 
+/// A row of the warehouse list as the character service takes it: an item with its place, or (container_only) a bought container with no item.
+void fill_warehouse_row(characterv1::WarehouseItem& p, const WarehouseItem& w) {
+    p.set_area(w.area);
+    p.set_node_guid(w.node_guid);
+    p.set_container_guid(w.container_guid);
+    if (w.container_only) {
+        p.set_container_only(true);
+        return;
+    }
+    p.set_slot(w.item.slot);
+    p.set_item_record_id(w.item.item_record_id);
+    p.set_instance_guid(w.item.instance_guid);
+    p.set_quantity(w.item.quantity);
+    p.set_quality(w.item.quality);
+    p.set_durability(w.item.durability);
+    p.set_created_at_ms(w.item.created_at_ms);
+    if (w.item.persisted_health) p.set_persisted_health(*w.item.persisted_health);
+    if (w.item.persisted_mana) p.set_persisted_mana(*w.item.persisted_mana);
+    p.set_lock_expiration(w.item.lock_expiration);
+}
+
 std::shared_ptr<grpc::Channel> channel(const std::string& address) {
     grpc::ChannelArguments args;
     // Come back quickly after a service restarts (gRPC's default backoff
@@ -361,6 +382,13 @@ CharacterResult GrpcServices::get_character(const std::string& id) {
         wi.item.lock_expiration = w.lock_expiration();
         r.character.warehouse_items.push_back(std::move(wi));
     }
+    for (const auto& w : c.warehouse_containers()) {
+        WarehouseContainer bought;
+        bought.area = w.area();
+        bought.node_guid = w.node_guid();
+        bought.container_guid = w.container_guid();
+        r.character.warehouse_containers.push_back(std::move(bought));
+    }
     for (const auto& e : c.effects()) {
         SavedEffect effect;
         effect.effect_guid = e.effect_guid();
@@ -692,22 +720,7 @@ MarketSaveResult GrpcServices::save_inventory_and_listing(const std::string& cha
         }
     }
     for (const int64_t recipe : known_recipes) req.add_known_recipes(recipe);
-    for (const WarehouseItem& w : warehouse) {
-        auto* p = req.add_warehouse_items();
-        p->set_area(w.area);
-        p->set_node_guid(w.node_guid);
-        p->set_container_guid(w.container_guid);
-        p->set_slot(w.item.slot);
-        p->set_item_record_id(w.item.item_record_id);
-        p->set_instance_guid(w.item.instance_guid);
-        p->set_quantity(w.item.quantity);
-        p->set_quality(w.item.quality);
-        p->set_durability(w.item.durability);
-        p->set_created_at_ms(w.item.created_at_ms);
-        if (w.item.persisted_health) p->set_persisted_health(*w.item.persisted_health);
-        if (w.item.persisted_mana) p->set_persisted_mana(*w.item.persisted_mana);
-        p->set_lock_expiration(w.item.lock_expiration);
-    }
+    for (const WarehouseItem& w : warehouse) fill_warehouse_row(*req.add_warehouse_items(), w);
     set_market_listing(req.mutable_listing(), listing);
     characterv1::SaveInventoryAndListingResponse resp;
     MarketSaveResult r;
@@ -762,22 +775,7 @@ void set_bags(Request& req, const std::vector<InventoryItem>& items, const std::
         }
     }
     for (const int64_t recipe : known_recipes) req.add_known_recipes(recipe);
-    for (const WarehouseItem& w : warehouse) {
-        auto* p = req.add_warehouse_items();
-        p->set_area(w.area);
-        p->set_node_guid(w.node_guid);
-        p->set_container_guid(w.container_guid);
-        p->set_slot(w.item.slot);
-        p->set_item_record_id(w.item.item_record_id);
-        p->set_instance_guid(w.item.instance_guid);
-        p->set_quantity(w.item.quantity);
-        p->set_quality(w.item.quality);
-        p->set_durability(w.item.durability);
-        p->set_created_at_ms(w.item.created_at_ms);
-        if (w.item.persisted_health) p->set_persisted_health(*w.item.persisted_health);
-        if (w.item.persisted_mana) p->set_persisted_mana(*w.item.persisted_mana);
-        p->set_lock_expiration(w.item.lock_expiration);
-    }
+    for (const WarehouseItem& w : warehouse) fill_warehouse_row(*req.add_warehouse_items(), w);
 }
 
 void set_citizenship_of(characterv1::Citizenship* c, const Citizenship& citizenship) {
@@ -1219,22 +1217,7 @@ void fill_inventory_request(characterv1::SaveInventoryRequest& req, const std::v
     }
     if (warehouse) {
         req.set_replace_warehouse(true);
-        for (const WarehouseItem& w : *warehouse) {
-            auto* p = req.add_warehouse_items();
-            p->set_area(w.area);
-            p->set_node_guid(w.node_guid);
-            p->set_container_guid(w.container_guid);
-            p->set_slot(w.item.slot);
-            p->set_item_record_id(w.item.item_record_id);
-            p->set_instance_guid(w.item.instance_guid);
-            p->set_quantity(w.item.quantity);
-            p->set_quality(w.item.quality);
-            p->set_durability(w.item.durability);
-            p->set_created_at_ms(w.item.created_at_ms);
-            if (w.item.persisted_health) p->set_persisted_health(*w.item.persisted_health);
-            if (w.item.persisted_mana) p->set_persisted_mana(*w.item.persisted_mana);
-            p->set_lock_expiration(w.item.lock_expiration);
-        }
+        for (const WarehouseItem& w : *warehouse) fill_warehouse_row(*req.add_warehouse_items(), w);
     }
     if (known_recipes) {
         req.set_replace_known_recipes(true);

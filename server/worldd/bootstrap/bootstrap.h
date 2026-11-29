@@ -678,6 +678,8 @@ public:
     std::optional<Send> open_warehouse_window(int64_t node, uint8_t access_config);
     /// ClientReceiveWarehouseSummary(Summary) on the PlayerController (reliable).
     std::optional<Send> warehouse_summary(const repl::WarehouseSummary& summary);
+    /// ClientReportWarehouseError(EWarehouseError) on the pawn (reliable): why a storage purchase was refused (5 not enough currency, 1 already owned ...).
+    std::optional<Send> warehouse_error(uint8_t error);
     /// ClientReceiveStoragePayload on the pawn for a container the caller describes (a warehouse container): `data.target` names its component, the rest is what the container holds.
     /// No export goes with it: the component is a dynamic subobject the client has.
     std::optional<Send> container_payload(const repl::StoragePayload& data);

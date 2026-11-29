@@ -12,7 +12,8 @@
 //    * the material tabs (area Materials): one set for each town.  The free base tab ("BaseStorage") is a grid of 8 x 16 cells, laid out like a material bag: an item takes inv_w x inv_h
 //      cells and its slot is the row-major index of its top-left cell.  It holds materials (and Glint, which is one), never anything else.
 //    * the cargo tab (area Cargo): one for each town of the Village level and up, a grid of 6 x 8.  It holds crates, and no crate exists yet, so nothing goes in.
-//  What a character owns is the free ones; buying more is the next step.
+//  What a character owns is the free ones and the item chunks it bought (Book::buy_chunk).  A bought chunk is the character's in every town, 8 slots after the base chunk, listed in the order it was
+//  bought; the Gold of a chunk comes out of the purse (1 Gold is 10,000 copper) and the character's list of bought chunks is saved with the purse and the items.
 //
 //  A move.  The window asks the server to move a stack between a bag (the item bag or a material bag) and a warehouse container, or inside one container.  The server moves the whole
 //  stack to an empty place or splits part of it there, joins a stack onto a stack it passes the joining rule with (the target keeps its guid and quality), or swaps two whole stacks.  What is
@@ -61,6 +62,44 @@ inline std::optional<Area> area_of(const std::string& name) {
     if (name == "Cargo") return Area::Cargo;
     return std::nullopt;
 }
+
+/// EWarehouseError, the numbers APlayerCharacter::ClientReportWarehouseError carries (the client's texts: 0 unknown, 1 storage already owned, 2 warehouse not found, 3 container is empty, 4 container
+/// is not empty, 5 not enough currency, 6 invalid purchase location, 7 invalid price, 8 maximum tabs purchased, 9 successful, 10 database error).
+enum class WarehouseError : uint8_t {
+    General = 0,
+    AlreadyOwned = 1,
+    NoContainerFound = 2,
+    ContainerEmpty = 3,
+    ContainerNotEmpty = 4,
+    InsufficientCurrency = 5,
+    InvalidLocation = 6,
+    InvalidPrice = 7,
+    MaxSlotsExceeded = 8,
+    Success = 9,
+    DatabaseError = 10,
+};
+
+inline const char* warehouse_error_name(WarehouseError e) {
+    switch (e) {
+        case WarehouseError::General: return "General";
+        case WarehouseError::AlreadyOwned: return "AlreadyOwned";
+        case WarehouseError::NoContainerFound: return "NoContainerFound";
+        case WarehouseError::ContainerEmpty: return "ContainerEmpty";
+        case WarehouseError::ContainerNotEmpty: return "ContainerNotEmpty";
+        case WarehouseError::InsufficientCurrency: return "InsufficientCurrency";
+        case WarehouseError::InvalidLocation: return "InvalidLocation";
+        case WarehouseError::InvalidPrice: return "InvalidPrice";
+        case WarehouseError::MaxSlotsExceeded: return "MaxSlotsExceeded";
+        case WarehouseError::Success: return "Success";
+        case WarehouseError::DatabaseError: return "DatabaseError";
+    }
+    return "?";
+}
+
+/// The design database's money currencies a container's price may name: Gold and Copper (the Money tier's kinds), and how many copper one Gold is (1 Gold = 100 Silver = 10,000 Copper).
+inline constexpr int64_t kGoldCurrency = 6064628901272551424ll;
+inline constexpr int64_t kCopperCurrencyRecord = 6064629132706054144ll;
+inline constexpr int64_t kCopperPerGold = 10'000;
 
 /// A container of a character's warehouse: its kind, the town (0 for an item chunk) and the record of the chunk or tab.
 struct Key {
@@ -199,9 +238,10 @@ public:
         return s;
     }
 
-    /// The containers a character has in a town's warehouse: the free base chunk, the free base tab and, where its requirement holds, the free cargo tab.  Empty for a town that has no
-    /// warehouse.  (Buying more is the next step; what a character owns is the first of each def that costs nothing.)
-    std::vector<Spec> owned(int64_t node_guid, const Facts& facts) const {
+    /// The containers a character has in a town's warehouse: the free base chunk, then the item chunks it bought (`bought_chunks`, the record of each in the order bought: the same in every
+    /// town), the free base tab and, where its requirement holds, the free cargo tab.  Empty for a town that has no warehouse.  (Buying tabs is the next step; what a character owns of them
+    /// is the first of each def that costs nothing.)
+    std::vector<Spec> owned(int64_t node_guid, const Facts& facts, const std::vector<int64_t>& bought_chunks = {}) const {
         std::vector<Spec> out;
         const content::WarehouseData::Node* n = node(node_guid);
         if (!n) return out;
@@ -215,6 +255,9 @@ public:
                 out.push_back(s);
                 break;   // the first free one: the character's base chunk
             }
+        }
+        for (const int64_t guid : bought_chunks) {
+            if (const auto s = chunk_spec(guid)) out.push_back(*s);
         }
         const auto first_free_tab = [&](int64_t def, Area area) {
             const auto d = d_.defs.find(def);
@@ -237,6 +280,80 @@ public:
         first_free_tab(n->resource_def, Area::Materials);
         first_free_tab(n->crate_def, Area::Cargo);
         return out;
+    }
+
+    /// The container of an item chunk record (its slots), the same in every town; nullopt for a record that is no item chunk of the data.
+    std::optional<Spec> chunk_spec(int64_t guid) const {
+        const auto c = d_.chunks.find(guid);
+        if (c == d_.chunks.end()) return std::nullopt;
+        Spec s;
+        s.key = Key{Area::Items, 0, guid};
+        s.slots = c->second.size;
+        return s;
+    }
+
+    /// What buy_chunk decided.  `error` is nullopt when the chunk may be bought: `spec` is the new container and `copper` its price out of the purse.  Else `error` is the number the client's
+    /// storage error carries and `why` says in words what was wrong (for the log).
+    struct ChunkPurchase {
+        std::optional<WarehouseError> error;
+        std::string                   why;
+        Spec                          spec;
+        int64_t                       copper = 0;
+        std::vector<std::string>      prices;   // the price as the data states it ("5 Gold"), for the log
+    };
+
+    /// Judges the purchase of the item chunk `record` in the window of `node_guid` as a whole: the record is a chunk of this town's chunk def, the character does not own it, its requirement holds in
+    /// this town, it is the next row the client's Upgrade button walks to (the first row, in the summary's order, that is available and not owned), and its price is money the purse pays (Gold at
+    /// 10,000 copper, or Copper).  Whether the purse holds the price is the caller's to say (error InsufficientCurrency).  `bought_chunks` are the records the character bought.
+    ChunkPurchase buy_chunk(int64_t node_guid, const Facts& facts, int64_t record, const std::vector<int64_t>& bought_chunks) const {
+        ChunkPurchase r;
+        const auto refuse = [&](WarehouseError e, std::string why) {
+            r.error = e;
+            r.why = std::move(why);
+            return r;
+        };
+        const content::WarehouseData::Node* n = node(node_guid);
+        if (!n) return refuse(WarehouseError::InvalidLocation, "the town has no warehouse");
+        const auto def = d_.chunk_defs.find(n->chunks_def);
+        if (def == d_.chunk_defs.end() || std::find(def->second.begin(), def->second.end(), record) == def->second.end() || !d_.chunks.count(record)) {
+            return refuse(WarehouseError::NoContainerFound, "record " + std::to_string(record) + " is no item chunk of this town's chunks");
+        }
+        const std::vector<Spec> have = owned(node_guid, facts, bought_chunks);
+        const auto is_owned = [&](int64_t guid) {
+            for (const Spec& s : have) {
+                if (s.key.area == Area::Items && s.key.record == guid) return true;
+            }
+            return false;
+        };
+        if (is_owned(record)) return refuse(WarehouseError::AlreadyOwned, "the character has this chunk already");
+        // the rows the client could still buy, in the summary's order: available and not owned
+        int64_t next = 0;
+        for (const int64_t guid : def->second) {
+            const auto c = d_.chunks.find(guid);
+            if (c == d_.chunks.end() || is_owned(guid) || !holds(c->second.requirement, facts)) continue;
+            next = guid;
+            break;
+        }
+        const content::WarehouseChunkRow& row = d_.chunks.at(record);
+        if (!holds(row.requirement, facts)) {
+            return next == 0 ? refuse(WarehouseError::MaxSlotsExceeded, "nothing more can be bought here: every chunk this town sells is owned")
+                             : refuse(WarehouseError::InvalidLocation, "the requirement of this chunk does not hold in this town");
+        }
+        if (next != record) return refuse(WarehouseError::General, "chunk " + std::to_string(next) + " comes first: the chunks are bought in the summary's order");
+        int64_t copper = 0;
+        for (const content::WarehouseCostRow& cost : row.costs) {
+            const auto amount = cost_amount(cost, facts);
+            const int64_t unit = cost.currency == kGoldCurrency ? kCopperPerGold : cost.currency == kCopperCurrencyRecord ? 1 : 0;
+            if (!amount || unit == 0 || !(*amount >= 0.0) || *amount != std::floor(*amount) || *amount > 1e9) {
+                return refuse(WarehouseError::InvalidPrice, "a price of currency " + std::to_string(cost.currency) + " is not money the purse pays");
+            }
+            copper += static_cast<int64_t>(*amount) * unit;
+            r.prices.push_back(std::to_string(static_cast<int64_t>(*amount)) + (unit == kCopperPerGold ? " Gold" : " Copper"));
+        }
+        r.spec.key = Key{Area::Items, 0, record};
+        r.spec.slots = row.size;
+        r.copper = copper;
+        return r;
     }
 
     /// The character's base item chunk, the same in every town: the first free chunk of a town's chunk def (the item chunks do not depend on the town, so any town gives it).  It is made
@@ -277,14 +394,44 @@ public:
         items_.clear();
         for (const svc::WarehouseItem& w : rows) {
             const auto area = area_of(w.area);
-            if (!area) continue;
+            if (!area || w.container_only) continue;
             items_[{Key{*area, w.node_guid, w.container_guid}, w.item.slot}] = w.item;
         }
     }
 
+    /// Loads the containers the character bought, in the order they were saved (a container of an area this build does not know is kept: it is saved back as it was).
+    void load_bought(const std::vector<svc::WarehouseContainer>& saved) {
+        bought_.clear();
+        for (const svc::WarehouseContainer& c : saved) {
+            const auto area = area_of(c.area);
+            if (!area) continue;
+            const Key key{*area, c.node_guid, c.container_guid};
+            if (!has_bought(key)) bought_.push_back(key);
+        }
+    }
+    /// The containers the character bought, in the order bought.
+    const std::vector<Key>& bought() const { return bought_; }
+    bool has_bought(const Key& key) const { return std::find(bought_.begin(), bought_.end(), key) != bought_.end(); }
+    /// The records of the item chunks the character bought, in the order bought (the same in every town).
+    std::vector<int64_t> bought_chunks() const {
+        std::vector<int64_t> out;
+        for (const Key& k : bought_) {
+            if (k.area == Area::Items) out.push_back(k.record);
+        }
+        return out;
+    }
+    /// Records a bought container (false, and nothing changes, when it is bought already).
+    bool add_bought(const Key& key) {
+        if (has_bought(key)) return false;
+        bought_.push_back(key);
+        return true;
+    }
+
+    /// What every save of the warehouse carries: the items by place, then the bought containers as rows that hold no item (the character service stores them in the same transaction as the items,
+    /// whichever call carries the rows).
     std::vector<svc::WarehouseItem> rows() const {
         std::vector<svc::WarehouseItem> out;
-        out.reserve(items_.size());
+        out.reserve(items_.size() + bought_.size());
         for (const auto& [place, item] : items_) {
             svc::WarehouseItem w;
             w.area = area_name(place.first.area);
@@ -293,6 +440,14 @@ public:
             w.item = item;
             w.item.container = svc::ItemContainer::Backpack;
             w.item.slot = place.second;
+            out.push_back(std::move(w));
+        }
+        for (const Key& k : bought_) {
+            svc::WarehouseItem w;
+            w.area = area_name(k.area);
+            w.node_guid = k.node;
+            w.container_guid = k.record;
+            w.container_only = true;
             out.push_back(std::move(w));
         }
         return out;
@@ -324,6 +479,7 @@ public:
 
 private:
     std::map<std::pair<Key, int>, svc::InventoryItem> items_;
+    std::vector<Key>                                  bought_;   // the containers the character bought, in the order bought
 };
 
 // ---- a move ------------------------------------------------------------------------------------------------------------------------------------------------------

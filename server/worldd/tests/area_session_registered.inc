@@ -47,3 +47,4 @@
 #include "area_session_node_currency_cap_tests.inc"
 #include "area_session_node_ended_tests.inc"
 #include "area_session_node_guards_tests.inc"
+#include "area_session_storage_chunks_tests.inc"

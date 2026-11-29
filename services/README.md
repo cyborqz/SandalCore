@@ -777,6 +777,16 @@ DELETE FROM schema_migrations WHERE version = 39;
 COMMIT;
 ```
 
+**Rolling back migration 0040.** Migration 0040 (buying more room at a storage clerk) adds ONE table, `character_warehouse_containers` (the item chunks, material tabs and cargo tabs a character bought beyond the free base ones: one row each, with the place it holds in the list); it writes nowhere else, backfills nothing and touches no existing table or column. worldd reads a character's bought containers with the character at the login (`GetCharacter`) and saves them with the warehouse items, as rows of the warehouse list that hold no item (`container_only`): every call that replaces the warehouse (`SaveInventory`, the Marketplace steps, a mail claim, a player trade) stores them in the same transaction as the purse and the items. The rollback drops the table with whatever it holds: every bought chunk is forgotten (the character logs in with its free base storage; the items it kept in a bought chunk stay in `character_warehouse_items`, unreachable until the chunk is bought again, and the Gold it paid is not given back). The characters, their items and everything else they own are untouched, and the migration applies again. Stop the character service and worldd first, and start the ones from before 0040 afterwards: the character service of 0040 reads the table at every login, and the worldd of 0040 saves the containers with the bags.
+
+```sql
+-- rollback of migration 0040 (bought warehouse containers)
+BEGIN;
+DROP TABLE character_warehouse_containers;
+DELETE FROM schema_migrations WHERE version = 40;
+COMMIT;
+```
+
 **The quest service (quests, slice 1).** `quests` listens on gRPC `127.0.0.1:50058` (`AOC_QUESTS_GRPC_ADDR`) and serves `QuestService`: `LoadLog` and `SaveLog` (a character's whole log: the quests it took,
 the ones it finished and its quest variables, replaced in one transaction), and `QueueCommand` / `TakeCommands` (the inbox of GM commands for a character). `questctl give|finish|fail|abandon <character> <quest>`,
 `questctl clear <character> [quest]`, `questctl set-var <character> <name> <value>` and `questctl log <character>` call it; a quest is named by its record id or its design name, a character by its id or

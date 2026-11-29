@@ -784,8 +784,16 @@ public:
         }
         return first ? first->comp.guid : protocol::emit::FIntrepidNetworkGUID{};
     }
+    /// The guid of the pawn's component of one container (zero when the connection has made none).
+    protocol::emit::FIntrepidNetworkGUID warehouse_guid(const warehouse::Key& key) const {
+        for (const WhComponent& w : wh_components_) {
+            if (w.key == key) return w.comp.guid;
+        }
+        return protocol::emit::FIntrepidNetworkGUID{};
+    }
     size_t   warehouse_opens() const { return wh_opens_; }
     size_t   warehouse_moves() const { return wh_moves_; }
+    size_t   warehouse_purchases() const { return wh_purchases_; }
     size_t   warehouse_refused() const { return wh_refused_; }
     const warehouse::Storage& warehouse_storage() const { return wh_storage_; }
 
@@ -1046,6 +1054,12 @@ private:
     void send_dialogue_later(Connection& conn, Clock::time_point now);
     /// ServerRequestWarehouseSummary, ServerFetchWarehouse, ServerVisitWarehouse.
     void on_warehouse_request(Connection& conn, const protocol::repl::ClientRpc& rpc, Clock::time_point now);
+    /// ServerPurchaseWarehouseStorageItemChunk: the window's Upgrade button.  Judged whole; bought (the chunk's component and OwnerInfo's list, the purse, the callout, one save with the purse) or
+    /// refused with ClientReportWarehouseError and the summary and the open containers' data sent again, nothing taken.
+    void on_warehouse_purchase_chunk(Connection& conn, const protocol::repl::ClientRpc& rpc, Clock::time_point now);
+    void refuse_chunk_purchase(Connection& conn, int64_t record, warehouse::WarehouseError error, const std::string& why, int64_t price_copper, Clock::time_point now);
+    /// Gives the pawn a listed item chunk component for `spec` unless the connection has one (false then).  Not sent: the caller queues the update.
+    bool add_chunk_component(const warehouse::Spec& spec);
     /// ServerCloseWarehouse.
     void on_warehouse_close(Connection& conn);
     void close_warehouse(Connection& conn, const char* why);
@@ -1708,7 +1722,7 @@ private:
     uint8_t                        wh_access_ = 0;             // the StorageAccessConfig the window opened with
     std::vector<WhComponent>       wh_components_;             // the pawn's warehouse components of this connection, with their guids
     RequestBudget                  wh_budget_{kVendorBurst, kVendorInterval};
-    size_t wh_opens_ = 0, wh_moves_ = 0, wh_refused_ = 0, wh_logged_ = 0, wh_refused_logged_ = 0, wh_unreadable_logged_ = 0;
+    size_t wh_opens_ = 0, wh_moves_ = 0, wh_purchases_ = 0, wh_refused_ = 0, wh_logged_ = 0, wh_refused_logged_ = 0, wh_unreadable_logged_ = 0;
     size_t vendor_opens_ = 0, vendor_purchases_ = 0, vendor_refused_ = 0, interact_ignored_ = 0, vendor_logged_ = 0, interact_logged_ = 0;
     size_t station_opens_ = 0, station_logged_ = 0, station_ignored_logged_ = 0;   // crafting, step 0: windows opened, log lines said
     std::vector<svc::ProcessingJob> jobs_;            // crafting, step 1: the character's processing jobs, in the order they were queued (saved with the inventory)

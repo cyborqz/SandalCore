@@ -2268,6 +2268,18 @@ std::optional<Send> PlayerBootstrap::warehouse_summary(const repl::WarehouseSumm
     return rpcs(Role::PlayerController, "ClientReceiveWarehouseSummary", std::span<const repl::RpcRequest>(&call, 1));
 }
 
+std::optional<Send> PlayerBootstrap::warehouse_error(uint8_t error) {
+    if (!ok_ || !second_state_added_) return std::nullopt;
+    const schema::RpcSchema* rpc = pawn_.obj.schema->rpc("ClientReportWarehouseError");
+    if (!rpc) return std::nullopt;
+    auto params = repl::warehouse_error_params(*rpc, error);
+    if (!params) return std::nullopt;
+    repl::RpcRequest call;
+    call.rpc = "ClientReportWarehouseError";
+    call.params = std::move(*params);
+    return rpcs(Role::Pawn, "ClientReportWarehouseError", std::span<const repl::RpcRequest>(&call, 1));
+}
+
 std::optional<Send> PlayerBootstrap::container_payload(const repl::StoragePayload& data) {
     if (!ok_ || !second_state_added_) return std::nullopt;
     const schema::ClassSchema& cls = *pawn_.obj.schema;

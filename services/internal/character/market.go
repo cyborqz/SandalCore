@@ -94,7 +94,7 @@ func (s *Store) SaveInventoryAndListing(ctx context.Context, characterID string,
 		}
 	}
 	for _, w := range warehouse {
-		if w.InstanceGUID == listing.Item.InstanceGUID {
+		if !w.ContainerOnly && w.InstanceGUID == listing.Item.InstanceGUID {
 			return fmt.Errorf("%w: the listed stack %s is in the warehouse", ErrInvalid, w.InstanceGUID)
 		}
 	}

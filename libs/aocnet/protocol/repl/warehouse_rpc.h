@@ -13,7 +13,11 @@
 //      ClientReceiveWarehouseSummary(Summary)
 //          the answer to a summary request: the two defs the node names (material tabs, cargo tab) and, in the defs' order, every item chunk, material tab and cargo tab with
 //          whether the player may buy it and what it costs (warehouse_codec.h)
+//    server, on the pawn
+//      ClientReportWarehouseError(WarehouseError)
+//          a purchase the server refused: EWarehouseError's number (1 storage already owned, 5 not enough currency, 6 invalid purchase location, 8 maximum tabs purchased ...)
 //    client, on the PlayerController
+//      ServerPurchaseWarehouseStorageItemChunk(WarehouseStorageItemChunkGuid)   buys the item chunk of that record (the one int64 and nothing else: the window names the town)
 //      ServerRequestWarehouseSummary(WarehouseId)        the window wants the summary (sent twice when it opens)
 //      ServerVisitWarehouse(WarehouseId, StorageAccessConfig)   a window opened from another place (the caravan master's); a storage clerk's window never sends it
 //    client, on the pawn
@@ -163,6 +167,22 @@ inline std::optional<WarehouseSummary> parse_warehouse_summary(const RpcCall& ca
         return std::nullopt;
     }
     return s;
+}
+
+/// ClientReportWarehouseError's parameters (an EWarehouseError number). nullopt when `rpc` is not that RPC or the value is refused.
+inline std::optional<RpcParams> warehouse_error_params(const schema::RpcSchema& rpc, uint8_t error) {
+    if (!rpc.name || std::string_view(rpc.name) != "ClientReportWarehouseError") return std::nullopt;
+    RpcParams params;
+    if (!set_rpc_param(rpc, params, "WarehouseError", Value::u64(error))) return std::nullopt;
+    return params;
+}
+
+/// ServerPurchaseWarehouseStorageItemChunk's one parameter: the record of the chunk to buy.  nullopt for another RPC, an undecoded call or a record that is not positive.
+inline std::optional<int64_t> parse_purchase_item_chunk(const RpcCall& call) {
+    if (!warehouse_detail::call_is(call, "ServerPurchaseWarehouseStorageItemChunk")) return std::nullopt;
+    const auto record = rpcf::int_or(rpcf::value_of(*call.rpc, call.params, "WarehouseStorageItemChunkGuid"), 0);
+    if (!record || *record <= 0) return std::nullopt;
+    return *record;
 }
 
 /// What the client's four warehouse calls carry: the id, and (ServerVisitWarehouse, ServerFetchWarehouse) the access config and (ServerFetchWarehouse) the kind of storage.

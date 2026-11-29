@@ -808,6 +808,17 @@ static void test_citizenship_save_mapping(svc::GrpcServices& s, Characters& ch) 
     CHECK(got.has_citizenship() && got.citizenship().node_guid() == joined.node_guid && got.citizenship().primary_character_id() == joined.primary_character_id &&
               got.citizenship().joined_ms() == joined.joined_ms && got.citizenship().dues_due_ms() == joined.dues_due_ms && got.citizenship().renounce_cooldown_until_ms() == 17,
           "and the citizenship, every field of it");
+    // a storage container the character bought goes with the warehouse as a row that holds no item: the character service stores it in the same transaction as the purse
+    svc::WarehouseItem chunk;
+    chunk.area = "Items";
+    chunk.container_guid = 6064631901618372609;
+    chunk.container_only = true;
+    const svc::CitizenshipSaveResult with_chunk = s.save_inventory_and_citizenship(who, {kept}, purse, {job}, {7, 8}, {stored, chunk}, joined);
+    const auto& rows = ch.got_citizenship_save;
+    CHECK(with_chunk.status == svc::CallStatus::Ok && rows.warehouse_items_size() == 2 && !rows.warehouse_items(0).container_only() && rows.warehouse_items(0).quantity() == 5 &&
+              rows.warehouse_items(1).container_only() && rows.warehouse_items(1).area() == "Items" && rows.warehouse_items(1).node_guid() == 0 &&
+              rows.warehouse_items(1).container_guid() == chunk.container_guid && rows.warehouse_items(1).instance_guid().empty() && rows.warehouse_items(1).quantity() == 0,
+          "a bought storage container goes with it as a row that holds no item, and the item row beside it is as it was");
     // an empty citizenship (a renouncement with no cooldown) is still sent, as a citizenship that removes the row
     const svc::CitizenshipSaveResult empty = s.save_inventory_and_citizenship(who, {kept}, purse, {}, {}, {}, svc::Citizenship{});
     CHECK(empty.status == svc::CallStatus::Ok && ch.got_citizenship_save.has_citizenship() && ch.got_citizenship_save.citizenship().node_guid() == 0, "an empty citizenship is sent, not left out");
@@ -879,6 +890,17 @@ static void test_node_action_mapping(svc::GrpcServices& s, Characters& ch) {
           "the treasury's delta and the reputation row go with it");
     CHECK(got.has_progress() && got.progress().level() == 12 && got.progress().leveling_type_guid() == 108651085518458 && got.progress().xp() == 98765 && got.progress().debt() == 4,
           "the level and the experience row of the action's reward go with it");
+    // a storage container the character bought goes with the bags as a row that holds no item
+    svc::NodeCoupledRequest boxed = req;
+    svc::WarehouseItem chunk;
+    chunk.area = "Items";
+    chunk.container_guid = 6064631901618372609;
+    chunk.container_only = true;
+    boxed.warehouse = {chunk};
+    CHECK(s.save_inventory_and_node(boxed).status == svc::CallStatus::Ok && ch.got_node_save.warehouse_items_size() == 1 && ch.got_node_save.warehouse_items(0).container_only() &&
+              ch.got_node_save.warehouse_items(0).area() == "Items" && ch.got_node_save.warehouse_items(0).container_guid() == chunk.container_guid &&
+              ch.got_node_save.warehouse_items(0).instance_guid().empty() && ch.got_node_save.warehouse_items(0).quantity() == 0,
+          "a bought storage container goes with the bags of a node action as a row that holds no item");
     // a call with only some parts leaves the others out
     svc::NodeCoupledRequest only;
     only.character_id = req.character_id;

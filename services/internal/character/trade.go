@@ -83,6 +83,9 @@ func collectSideInstanceGUIDs(side TradeSide) map[string]struct{} {
 	}
 	if side.Bags.ReplaceWarehouse {
 		for _, w := range side.Bags.Warehouse {
+			if w.ContainerOnly {
+				continue // a bought container holds no item: it has no instance guid
+			}
 			guids[w.InstanceGUID] = struct{}{}
 		}
 	}

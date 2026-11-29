@@ -79,7 +79,20 @@ struct WarehouseItem {
     int64_t       node_guid = 0;
     int64_t       container_guid = 0;
     InventoryItem item;
+    /// Storage clerks, buying more room (migration 0040): a row that names a bought container and holds no item (`area`, `node_guid` and `container_guid` are the container; `item` is not used).
+    /// The character service stores these rows in the character's bought containers, in the order given, in the same transaction as the items and the purse of every save that carries the
+    /// warehouse.
+    bool          container_only = false;
     bool operator==(const WarehouseItem&) const = default;
+};
+
+/// Storage clerks, buying more room (migration 0040): one warehouse container the character bought (aoc.character.v1.WarehouseContainer).  `area` is "Items" (an item chunk, the same in every
+/// town: node 0), "Materials" or "Cargo" (a tab of the town `node_guid`); `container_guid` the chunk's or the tab's record.  The free base chunk and the free base tab are never listed.
+struct WarehouseContainer {
+    std::string area;
+    int64_t     node_guid = 0;
+    int64_t     container_guid = 0;
+    bool operator==(const WarehouseContainer&) const = default;
 };
 
 /// Buffs that stay through a logout (migration 0038): one stat mod of ONE stack of a kept effect (aoc.character.v1.EffectMod): the stat's record guid and the number the session worked
@@ -657,6 +670,9 @@ struct Character {
     /// Buffs that stay through a logout (migration 0038): the effects the character had on when it left, in the order they were saved (with the items).  The ones whose end has passed are
     /// sent too: the session drops them.  A service of an older version sends none.
     std::vector<SavedEffect> effects;
+    /// Storage clerks, buying more room (migration 0040): the warehouse containers the character bought, in the order they were saved (with the items).  A service of an older version
+    /// sends none.
+    std::vector<WarehouseContainer> warehouse_containers;
     /// Nodes 1, stage 2: the characters of the same account (id, name), this one included, for OwnerInfo.CharactersNodeData.  Empty when the list is not known
     /// (a service that does not answer ListCharacters, a fake): the join lists this character alone.
     std::vector<AccountCharacter> account_characters;

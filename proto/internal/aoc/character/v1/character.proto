@@ -192,6 +192,9 @@ message Character {
   // Buffs that stay through a logout (migration 0038): the effects the character had on when its player left, in the order they were saved, with the items (include_items).
   // The ones whose end has passed are sent too; worldd drops them at the login. A character with none has none.
   repeated SavedEffect effects = 41;
+  // Storage clerks, buying more room (migration 0040): the warehouse containers the character bought, in the order they were saved in, with the items (include_items). The free base chunk and
+  // the free base tab are not listed. A character that bought nothing has none.
+  repeated WarehouseContainer warehouse_containers = 42;
 }
 
 // One buff a character keeps through a logout (migration 0038): an effect the game's data marks as kept (food, drink, elixir, scroll ...) that was still running when its player left.
@@ -315,6 +318,18 @@ message WarehouseItem {
   optional float persisted_health = 11;
   optional float persisted_mana = 12;
   int64 lock_expiration = 13; // Unix seconds; 0 or a past time: none
+  // Storage clerks, buying more room (migration 0040): a row of a save that names a bought container and holds no item (area, node_guid and container_guid say which; the other fields are not
+  // used). A save that replaces the warehouse stores these rows, in the order given, in the character's bought containers, in the same transaction as the items and the wallet, whichever call
+  // carries it (SaveInventory, the Marketplace's, a mail claim's, a player trade's). GetCharacter never sends such a row in warehouse_items: it sends warehouse_containers.
+  bool container_only = 14;
+}
+
+// One warehouse container a character bought (storage clerks, migration 0040). area is "Items" (an item chunk, the same in every town: node_guid 0, container_guid the
+// WarehouseStorageItemChunk record), "Materials" (a material tab of the town node_guid, container_guid the WarehouseStorageMaterialTab record) or "Cargo" (a cargo tab, the same keys).
+message WarehouseContainer {
+  string area = 1;
+  int64 node_guid = 2;
+  int64 container_guid = 3;
 }
 
 // One processing job of a character (crafting, step 1, migration 0013): a batch of a recipe started at a station. Times are Unix milliseconds on the server's wall clock, so a job runs

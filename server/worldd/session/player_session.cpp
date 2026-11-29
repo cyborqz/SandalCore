@@ -258,6 +258,7 @@ std::unique_ptr<PlayerSession> PlayerSession::join(Connection& conn, PlayerWorld
     p->completed_ftues_ = std::move(finished);
     p->init_quests(world, character);   // quests: the saved log becomes the quest component's arrays, sent with the join
     if (!p->completed_ftues_.empty()) spdlog::info("[session] {}: {} finished tutorial(s) on the character's list, sent with the join", p->pb_.setup().name, p->completed_ftues_.size());
+    p->wh_storage_.load_bought(character.warehouse_containers);   // storage clerks, buying more room: the item chunks the character bought are listed with the base chunk below
     p->wh_storage_.load(character.warehouse_items);   // storage clerks, step 0: what the character keeps in the warehouse (the base chunk gets its component below, the tabs at the first open of their town)
     p->init_attunements(character);   // Embersprings: the places the character discovered, its home and the last use of it, sent with the join
     p->saved_effects_ = character.effects;   // buffs that stay through a logout: the pipeline puts them back at its start, the first ability update shows them

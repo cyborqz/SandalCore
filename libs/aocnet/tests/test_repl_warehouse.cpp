@@ -262,6 +262,38 @@ void test_schema() {
     crowded.costs.resize(kMaxWarehouseCosts + 1);
     CHECK(!warehouse_entry_fits(crowded), "an entry of too many costs does not fit");
 
+    // buying an item chunk: the call carries the record and nothing else; a refusal is the pawn's ClientReportWarehouseError with an EWarehouseError number
+    std::printf("-- the purchase call and the error\n");
+    const schema::RpcSchema& buy = rpc_of("AoCPlayerControllerBP_C", "ServerPurchaseWarehouseStorageItemChunk");
+    CHECK(rpc_command(buy, "WarehouseStorageItemChunkGuid") != nullptr, "the purchase call has the chunk's record");
+    {
+        RpcParams p;
+        CHECK(set_rpc_param(buy, p, "WarehouseStorageItemChunkGuid", Value::i64(6064631901618372609LL)), "the record is set");
+        RpcCall call;
+        call.rpc = &buy; call.params = p; call.decoded = true;
+        const auto record = parse_purchase_item_chunk(call);
+        CHECK(record && *record == 6064631901618372609LL, "the purchase call reads back its record");
+        call.decoded = false;
+        CHECK(!parse_purchase_item_chunk(call), "an undecoded call is not read");
+        RpcParams none;
+        RpcCall empty;
+        empty.rpc = &buy; empty.params = none; empty.decoded = true;
+        CHECK(!parse_purchase_item_chunk(empty), "a call with no record (0) is not a purchase");
+        RpcCall other;
+        other.rpc = &rpc_of("AoCPlayerControllerBP_C", "ServerRequestWarehouseSummary"); other.params = p; other.decoded = true;
+        CHECK(!parse_purchase_item_chunk(other), "another call is not read as a purchase");
+    }
+    const schema::RpcSchema& report = rpc_of("PlayerPawn_C", "ClientReportWarehouseError");
+    CHECK(rpc_command(report, "WarehouseError") != nullptr, "the pawn's error call has the error");
+    for (const uint8_t error : {0, 1, 2, 5, 6, 7, 8, 9, 10}) {
+        const auto params = warehouse_error_params(report, error);
+        BunchWriter w;
+        bool failed = false;
+        const size_t bits = params ? write_rpc_params(report, *params, w, {}, &failed) : 0;
+        CHECK(params && bits > 0 && !failed, (std::string("the error ") + std::to_string(error) + " writes").c_str());
+    }
+    CHECK(!warehouse_error_params(buy, 5), "the error's parameters are only for its own RPC");
+
     // the two container classes (generated from the client's class layout) and the owner's lists that name them
     std::printf("-- the generated schemas\n");
     const schema::ClassSchema* tab = schema::gen::find_class_schema("UWarehouseResourceStorageComponent");

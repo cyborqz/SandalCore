@@ -35,10 +35,16 @@ type WarehouseItem struct {
 	ContainerGUID int64  // the chunk's (Items) or the tab's (Materials, Cargo) record guid
 	Slot          int32  // the index in a chunk, or the row-major index of the item's top-left cell in a tab
 	Item                 // the instance (its Container and Slot are not used)
+	// ContainerOnly marks a row that names a bought container and holds no item: Area, NodeGUID and ContainerGUID are the container and the rest is not used. A save that replaces the
+	// warehouse stores these rows in character_warehouse_containers (in the order given) and the others in character_warehouse_items.
+	ContainerOnly bool
 }
 
 // Validate says what is wrong with the item: the constraints of the table, checked where the message can say which.
 func (w WarehouseItem) Validate() error {
+	if w.ContainerOnly {
+		return w.Container().Validate()
+	}
 	switch {
 	case w.Area != WarehouseItems && w.Area != WarehouseMaterials && w.Area != WarehouseCargo:
 		return fmt.Errorf("%w: warehouse area %q is not Items, Materials or Cargo", ErrInvalid, w.Area)
@@ -58,6 +64,11 @@ func (w WarehouseItem) Validate() error {
 	return it.Validate()
 }
 
+// Container is the bought container a ContainerOnly row names.
+func (w WarehouseItem) Container() WarehouseContainer {
+	return WarehouseContainer{Area: w.Area, NodeGUID: w.NodeGUID, ContainerGUID: w.ContainerGUID}
+}
+
 // ValidateWarehouseItems checks every item, that no two share a place or an instance guid, and that none shares a guid with `bag` (the character's other items): one instance is one item.
 func ValidateWarehouseItems(items []WarehouseItem, bag []Item) error {
 	if len(items) > MaxWarehouseItems {
@@ -68,9 +79,14 @@ func ValidateWarehouseItems(items []WarehouseItem, bag []Item) error {
 		guids[b.InstanceGUID] = true
 	}
 	places := make(map[string]bool, len(items))
+	var bought []WarehouseContainer
 	for i, w := range items {
 		if err := w.Validate(); err != nil {
 			return fmt.Errorf("warehouse item %d: %w", i, err)
+		}
+		if w.ContainerOnly {
+			bought = append(bought, w.Container())
+			continue
 		}
 		key := fmt.Sprintf("%s/%d/%d/%d", w.Area, w.NodeGUID, w.ContainerGUID, w.Slot)
 		if places[key] {
@@ -82,7 +98,7 @@ func ValidateWarehouseItems(items []WarehouseItem, bag []Item) error {
 		}
 		guids[w.InstanceGUID] = true
 	}
-	return nil
+	return ValidateWarehouseContainers(bought)
 }
 
 // SortWarehouseItems puts items in the order WarehouseItems returns them: by area (Items, Materials, Cargo), town, container and slot.
@@ -140,8 +156,21 @@ func (s *Store) WarehouseItems(ctx context.Context, characterID string) ([]Wareh
 	return out, nil
 }
 
-// replaceWarehouseItems makes the character's warehouse exactly items in tx.
-func replaceWarehouseItems(ctx context.Context, tx pgx.Tx, characterID string, items []WarehouseItem) error {
+// replaceWarehouseItems makes the character's warehouse exactly rows in tx: its items and its bought containers.
+func replaceWarehouseItems(ctx context.Context, tx pgx.Tx, characterID string, rows []WarehouseItem) error {
+	// the rows that name a bought container go to their own table, in the order given; the others are items
+	var items []WarehouseItem
+	var bought []WarehouseContainer
+	for _, w := range rows {
+		if w.ContainerOnly {
+			bought = append(bought, w.Container())
+		} else {
+			items = append(items, w)
+		}
+	}
+	if err := replaceWarehouseContainers(ctx, tx, characterID, bought); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(ctx, `DELETE FROM character_warehouse_items WHERE character_id = $1`, characterID); err != nil {
 		return err
 	}

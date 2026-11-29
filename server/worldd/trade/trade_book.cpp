@@ -33,6 +33,7 @@ bool plans_disjoint_guids(const TradeSidePlan& a, const TradeSidePlan& b) {
         if (!guids_a.insert(it.instance_guid).second) return false;
     }
     for (const svc::WarehouseItem& w : a.persist.warehouse) {
+        if (w.container_only) continue;   // (a bought container holds no item: it has no instance guid)
         if (!guids_a.insert(w.item.instance_guid).second) return false;
     }
     std::set<std::string> guids_b;
@@ -41,6 +42,7 @@ bool plans_disjoint_guids(const TradeSidePlan& a, const TradeSidePlan& b) {
         if (!guids_b.insert(it.instance_guid).second) return false;
     }
     for (const svc::WarehouseItem& w : b.persist.warehouse) {
+        if (w.container_only) continue;
         if (guids_a.count(w.item.instance_guid) != 0) return false;
         if (!guids_b.insert(w.item.instance_guid).second) return false;
     }

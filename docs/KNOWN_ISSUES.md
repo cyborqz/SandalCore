@@ -2,7 +2,7 @@
 
 This document lists the known issues of the current SandalCore main in one place: what happens, a workaround when there is one, and the status. What is still to be built is in [ROADMAP.md](ROADMAP.md), under "Achieved and left".
 
-**Last updated:** 29 November 2026
+**Last updated:** 30 November 2026
 
 ---
 
@@ -113,6 +113,7 @@ This document lists the known issues of the current SandalCore main in one place
 | **Bandits / Healers** | A bandit healer does not yet walk to the ally it heals: the game's data walks it to 10 m of that ally before it heals, and it heals from where it stands. | None. | Open. |
 | **Mobs / Steps back** | A mob's step back whose speed multiplier is not 1 is not played: the goblin warriors' (20 times its pace for 0.2 s), the Frost Spider's (1.5 times, 2 s) and a few more. How the game's step-back task uses that number is not in its data, so those mobs keep their follow and do not step back. A step back that waits for a cooldown its tree starts (the Minotaur Hunter's, 10 s) is taken once, then not until the cooldown is over. | None. | Open: to be seen in the game. |
 | **Recipes / Citizen vendor** | The Town Hall's type vendor (Joeva's and Halcyon's stand today) opens the citizen vendor's window. A citizen of the node buys the node's 3 Scribe enchanting scroll recipe items there (Second Chance at Joeva, Divine Protection at Halcyon) with node currency: 480, 1,280 and 2,080 and the node's goods tax, which the buyer pays and no treasury gets. A player who is no citizen sees the citizen tabs locked and can buy only the node's commodity certificate at 8. A recipe item drops from a mob or is bought from a vendor; nothing else gives one. Winstead's and New Aela's Town Halls do not stand yet, so the Indestructable and Frugality recipe items have no seller. | A game master gives node currency with `worldctl run give-node-currency character=<name> amount=<number>`. | Next: more ways to earn node currency (a crate given to a construction pays 11 today). |
+| **Items / Storage clerk** | The Upgrade button of the item storage buys the next 8-slot chunk for Gold, in the order the window lists them: the Level 3 General chunk (5 Gold) in a Village and up, the Level 4 General chunk (10 Gold) in a Town and up, then 15 and 20 Gold in a City and a Metropolis. The chunks are the character's in every town. The Citizen chunks (1, 5, 10 and 15 Gold) are sold to a citizen of the clerk's town whose rank there is high enough: a Commoner buys the 1 Gold one, before the General one of the same level, a Liege also the 5 Gold one, and the Noble and Aristocrat ones need a City and a Metropolis. A chunk is paid in Gold from the purse (1 Gold is 10,000 copper); a price in any other currency is refused. A refused purchase tells the window with the game's storage error (1 already owned, 5 not enough currency, 6 invalid purchase location, 8 nothing more to buy) and sends the summary and the open containers again. The material tabs and the cargo tab cannot be bought, and a bought tab cannot be given a gathering job yet: the window's buttons for them do nothing. The error 0 is also used for a chunk asked for out of the window's order, which the window itself never sends. | None. | Open. |
 
 ---
 

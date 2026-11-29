@@ -68,21 +68,31 @@ namespace wire = ::aoc::protocol::wire;
 using bootstrap::Role;
 using protocol::emit::FIntrepidNetworkGUID;
 
-void PlayerSession::list_item_chunk(Connection& conn) {
-    const warehouse::Book* book = world_ ? world_->warehouses() : nullptr;
-    const std::optional<warehouse::Spec> spec = book ? book->base_chunk() : std::nullopt;
-    if (!spec) return;
+bool PlayerSession::add_chunk_component(const warehouse::Spec& spec) {
     for (const WhComponent& w : wh_components_) {
-        if (w.key == spec->key) return;   // (made already)
+        if (w.key == spec.key) return false;   // (made already)
     }
     WhComponent made;
-    made.key = spec->key;
-    made.spec = *spec;
+    made.key = spec.key;
+    made.spec = spec;
     made.comp.kind = bootstrap::WarehouseComponent::Kind::ItemChunk;
     made.comp.guid = world_->mint_guid();
-    made.comp.record = spec->key.record;
+    made.comp.record = spec.key.record;
     made.comp.listed = true;
     wh_components_.push_back(std::move(made));
+    return true;
+}
+
+void PlayerSession::list_item_chunk(Connection& conn) {
+    const warehouse::Book* book = world_ ? world_->warehouses() : nullptr;
+    const std::optional<warehouse::Spec> base = book ? book->base_chunk() : std::nullopt;
+    if (!base) return;
+    // the base chunk, then the chunks the character bought, in the order it bought them
+    bool added = add_chunk_component(*base);
+    for (const int64_t record : wh_storage_.bought_chunks()) {
+        if (const auto spec = book->chunk_spec(record)) added = add_chunk_component(*spec) || added;
+    }
+    if (!added) return;
     std::vector<bootstrap::WarehouseComponent> comps;
     for (const WhComponent& w : wh_components_) comps.push_back(w.comp);
     queue("the item chunk", [comps](bootstrap::PlayerBootstrap& pb) -> std::optional<bootstrap::Send> {
@@ -117,7 +127,7 @@ bool PlayerSession::open_warehouse(Connection& conn, const world::WorldActor& np
     // Node citizenship: contributed by MrJambix in #19.
     facts.citizen_node = pb_.setup().citizen_node;
     facts.reputation_rank = reputation_rank_at(town->guid);
-    std::vector<warehouse::Spec> specs = book->owned(town->guid, facts);
+    std::vector<warehouse::Spec> specs = book->owned(town->guid, facts, wh_storage_.bought_chunks());
     // the containers the access config allows: 1 the item chunks, 2 the town's materials, 4 its cargo
     specs.erase(std::remove_if(specs.begin(), specs.end(),
                                [&](const warehouse::Spec& s) {
@@ -239,6 +249,117 @@ void PlayerSession::close_warehouse(Connection& conn, const char* why) {
 }
 
 void PlayerSession::on_warehouse_close(Connection& conn) { close_warehouse(conn, "the client closed the window"); }
+
+void PlayerSession::refuse_chunk_purchase(Connection& conn, int64_t record, warehouse::WarehouseError error, const std::string& why, int64_t price_copper, Clock::time_point now) {
+    ++wh_refused_;
+    spdlog::log(level_for(wh_refused_logged_), "[session] {}: the purchase of storage chunk {} is refused with {} ({}): price {} copper, purse {} copper, nothing taken", name(), record,
+                warehouse::warehouse_error_name(error), why, price_copper, wallet_.copper());
+    const uint8_t code = static_cast<uint8_t>(error);
+    queue("ClientReportWarehouseError", [code](bootstrap::PlayerBootstrap& pb) { return pb.warehouse_error(code); }, conn, /*must_build=*/true);
+    // the window is told what is where again: the summary, then the data of the containers it has open (a refusal repeated over and over gets that a few times, then only the error)
+    if (!wh_open_ || !resync_budget_.take(now) || !room_for(1 + wh_window_.specs.size())) return;
+    const warehouse::Book* book = world_ ? world_->warehouses() : nullptr;
+    const world::CityNodes* nodes = world_ ? world_->city_nodes() : nullptr;
+    if (book && nodes) {
+        warehouse::Facts facts;
+        facts.node = wh_window_.node;
+        facts.level = nodes->level_of(wh_window_.node);
+        // Node citizenship: contributed by MrJambix in #19.
+        facts.citizen_node = pb_.setup().citizen_node;
+        facts.reputation_rank = reputation_rank_at(wh_window_.node);
+        if (const auto summary = book->summary(wh_window_.node, facts)) {
+            const repl::WarehouseSummary s = *summary;
+            queue("ClientReceiveWarehouseSummary", [s](bootstrap::PlayerBootstrap& pb) { return pb.warehouse_summary(s); }, conn, /*must_build=*/true);
+        }
+    }
+    for (const warehouse::Spec& s : wh_window_.specs) {
+        for (const WhComponent& w : wh_components_) {
+            if (!(w.key == s.key)) continue;
+            repl::StoragePayload data = warehouse::payload_of(s, wh_storage_);
+            data.target = w.comp.guid;
+            queue("ClientReceiveStoragePayload", [data](bootstrap::PlayerBootstrap& pb) { return pb.container_payload(data); }, conn);
+        }
+    }
+}
+
+void PlayerSession::on_warehouse_purchase_chunk(Connection& conn, const repl::ClientRpc& rpc, Clock::time_point now) {
+    const auto record = repl::parse_purchase_item_chunk(rpc.call);
+    if (!record) {
+        if (wh_unreadable_logged_++ == 0) {
+            spdlog::warn("[session] {}: a ServerPurchaseWarehouseStorageItemChunk does not read ({} parameter bits): ignored (further ones are not logged)", name(), rpc.call.param_bits);
+        }
+        return;
+    }
+    if (!within_budget(wh_budget_, "ServerPurchaseWarehouseStorageItemChunk", now) || !room_for(6)) return;
+    using warehouse::WarehouseError;
+    // the purchase takes the Gold from the purse and adds the chunk to the character's list, and one save writes both with the bags.  A call of a node's store that is out (a join, the dues, a
+    // crate, a taxed purchase) and a player trade's commit (this session's, or one the world still saves for the character after a session that ended left it) each write the same bags and
+    // purse in a call of their own, from the copy they were made from: a purchase made now would be written under that call or over it, and were the call refused its undo would take the
+    // purchase back too.  Nothing is taken; the player is told why, with the line the other waits use (the node's first, as node_job and the shops tell them)
+    if (node_bags_in_flight()) {
+        say(conn, "Your last change to the node is still being saved. Try again in a moment.", now);
+        return refuse_chunk_purchase(conn, *record, WarehouseError::General, "a node action is writing this character's bags: the purchase waits (try again in a moment)", 0, now);
+    }
+    if (trade_commit_pending() || (world_ && world_->trade_saving(character_id_))) {
+        say(conn, "Your bags are being saved for something else. Try again in a moment.", now);
+        return refuse_chunk_purchase(conn, *record, WarehouseError::General, "a player trade is saving this character's bags: the purchase waits (try again in a moment)", 0, now);
+    }
+    // the window of a clerk that is still within reach: the call names a chunk and no town, so the window's town is where it is bought
+    const world::WorldActor* clerk = wh_open_ && registry_ ? registry_->find(wh_clerk_) : nullptr;
+    if (!wh_open_) return refuse_chunk_purchase(conn, *record, WarehouseError::InvalidLocation, "no storage window is open", 0, now);
+    if (!clerk) return refuse_chunk_purchase(conn, *record, WarehouseError::InvalidLocation, "the clerk is gone", 0, now);
+    {
+        const GoodPosition at = checker_.good();
+        const double dx = clerk->x - at.x, dy = clerk->y - at.y, dz = clerk->z - at.z;
+        if (dx * dx + dy * dy + dz * dz >= vendor::kShopRangeCm * vendor::kShopRangeCm) {
+            return refuse_chunk_purchase(conn, *record, WarehouseError::InvalidLocation, "the clerk is not within reach", 0, now);
+        }
+    }
+    if ((wh_access_ & repl::kAccessGlobalItems) == 0) return refuse_chunk_purchase(conn, *record, WarehouseError::InvalidLocation, "the window does not show the item chunks", 0, now);
+    const warehouse::Book* book = world_ ? world_->warehouses() : nullptr;
+    const world::CityNodes* nodes = world_ ? world_->city_nodes() : nullptr;
+    if (!book || !nodes) return refuse_chunk_purchase(conn, *record, WarehouseError::InvalidLocation, "worldd has no warehouse data", 0, now);
+    warehouse::Facts facts;
+    facts.node = wh_window_.node;
+    facts.level = nodes->level_of(wh_window_.node);
+    // Node citizenship: contributed by MrJambix in #19.
+    facts.citizen_node = pb_.setup().citizen_node;
+    facts.reputation_rank = reputation_rank_at(wh_window_.node);
+    const warehouse::Book::ChunkPurchase deal = book->buy_chunk(wh_window_.node, facts, *record, wh_storage_.bought_chunks());
+    if (deal.error) return refuse_chunk_purchase(conn, *record, *deal.error, deal.why, deal.copper, now);
+    if (!wallet_.can_pay(deal.copper)) {
+        return refuse_chunk_purchase(conn, *record, WarehouseError::InsufficientCurrency, "the purse holds " + std::to_string(wallet_.copper()) + " copper", deal.copper, now);
+    }
+    // bought: the purse, the chunk and its component change together, and one save carries the purse with the new list of chunks (the character service stores both in one transaction)
+    const int64_t before = wallet_.copper();
+    wallet_.pay(deal.copper);   // checked above: it cannot be short
+    wh_storage_.add_bought(deal.spec.key);
+    add_chunk_component(deal.spec);
+    if (!wh_window_.find(deal.spec.key)) wh_window_.specs.push_back(deal.spec);
+    for (WhComponent& w : wh_components_) {
+        if (w.key == deal.spec.key) w.spec = deal.spec;
+    }
+    inventory_dirty_ = true;
+    inventory_changed_ = true;
+    pb_.set_currency(items::kCopperCurrency, wallet_.copper());
+    std::vector<bootstrap::WarehouseComponent> comps;
+    for (const WhComponent& w : wh_components_) comps.push_back(w.comp);
+    // retail's answer: the callout, then one pawn update with the new component, OwnerInfo's list of item containers and the purse (the client then asks for the chunk's data and the summary itself)
+    if (deal.copper > 0) {
+        const int64_t shown = -deal.copper;
+        queue("ClientShowCurrencyCallout", [shown](bootstrap::PlayerBootstrap& pb) { return pb.currency_callout(items::kMoneyTier, shown); }, conn, /*must_build=*/true);
+    }
+    queue("the bought chunk", [comps](bootstrap::PlayerBootstrap& pb) -> std::optional<bootstrap::Send> {
+        if (!pb.set_warehouse_components(comps)) return std::nullopt;
+        return pb.warehouse_update();
+    }, conn, /*must_build=*/true);
+    ++wh_purchases_;
+    std::string price;
+    for (const std::string& p : deal.prices) price += (price.empty() ? "" : " + ") + p;
+    spdlog::info("[session] {}: bought storage chunk {} ({} slots) for {} = {} copper: purse {} -> {} copper, saved with the chunk list", name(), *record, deal.spec.slots,
+                 price.empty() ? "nothing" : price, deal.copper, before, wallet_.copper());
+    hand_over_inventory("a storage chunk was bought", /*periodic=*/false);
+}
 
 void PlayerSession::run_warehouse(Connection& conn, Clock::time_point /*now*/) {
     if (!wh_open_) return;
@@ -453,6 +574,7 @@ bool PlayerSession::warehouse_event(Connection& conn, const repl::ItemStorageEve
 void PlayerSession::register_warehouse_rpcs(RpcTable& t) {
     t.add(RpcScope::PlayerController, "ServerRequestWarehouseSummary", [](PlayerSession& s, const RpcContext& c) { s.on_warehouse_request(c.conn, c.rpc, c.now); });
     t.add(RpcScope::PlayerController, "ServerVisitWarehouse", [](PlayerSession& s, const RpcContext& c) { s.on_warehouse_request(c.conn, c.rpc, c.now); });
+    t.add(RpcScope::PlayerController, "ServerPurchaseWarehouseStorageItemChunk", [](PlayerSession& s, const RpcContext& c) { s.on_warehouse_purchase_chunk(c.conn, c.rpc, c.now); });
     t.add(RpcScope::PlayerController, "ServerCloseWarehouse", [](PlayerSession& s, const RpcContext& c) { s.on_warehouse_close(c.conn); });
     t.add(RpcScope::Pawn, "ServerFetchWarehouse", [](PlayerSession& s, const RpcContext& c) { s.on_warehouse_request(c.conn, c.rpc, c.now); });
 }
