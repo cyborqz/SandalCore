@@ -971,7 +971,7 @@ bool CombatWorld::line_clear(const Vec3& from, const Vec3& to) const {
     return nav_->line_of_sight(p, q);
 }
 
-bool CombatWorld::hit_reaches(const Npc& n, const Fighter& body, const BiteArea& area, bool is_target) const {
+bool CombatWorld::hit_reaches(const Npc& n, const Fighter& body, const BiteArea& area, bool is_target, const Pending* cast) const {
     const world::WorldActor* w = registry_.find(n.actor_id);
     if (!w) return false;
     const Vec3 at = body.position();
@@ -982,8 +982,12 @@ bool CombatWorld::hit_reaches(const Npc& n, const Fighter& body, const BiteArea&
     s.tx = at.x;
     s.ty = at.y;
     s.tradius = body.radius_cm();
+    // the volumes of the AoE origin are swept where the cast stored its place (its target's position when the montage's snapshot notify fell due); a cast that stored none sweeps them at the creature itself
+    s.aoe_x = cast && cast->has_place ? cast->place_x : w->x;
+    s.aoe_y = cast && cast->has_place ? cast->place_y : w->y;
     const Vec3 from{w->x, w->y, w->z};
-    return hit_lands(area, s, is_target, [this, from, at]() { return line_clear(from, at); });
+    const Vec3 place{s.aoe_x, s.aoe_y, cast && cast->has_place ? cast->place_z : w->z};   // (a sphere of the AoE origin is seen into from its own place)
+    return hit_lands(area, s, is_target, [this, from, at]() { return line_clear(from, at); }, [this, place, at]() { return line_clear(place, at); });
 }
 
 uint64_t CombatWorld::aimed_at(const Npc& n, const BiteArea& area, uint64_t cast_target, bool by_pick) {
@@ -1375,11 +1379,27 @@ void CombatWorld::start_attack(Npc& n, uint64_t target, double now, const Attack
         p.end_at = now + plan.seconds;
         queue_windows(plan, p, now);
         queue_branch(plan, p);
+        // The hit volumes of the AoE origin are swept where the cast stores its place: its target's position at the montage's snapshot notify (a creature's cast has no other way to name one), kept with the
+        // attack under way.  A montage with no such notify stores none, and its volumes are swept at the creature's own place when the hit falls due.
+        bool needs_place = std::any_of(p.timed_areas.begin(), p.timed_areas.end(), [](const BiteArea& a) { return a.has_aoe_volume(); });
+        for (const Pending::PendingWindow& w : p.windows) needs_place = needs_place || w.area.has_aoe_volume();
+        for (const Pending::PendingBranch& b : p.branch) needs_place = needs_place || b.area.has_aoe_volume();
+        if (needs_place && !plan.montage->snapshots.empty()) {
+            p.snapshot_at = now + std::max(0.0, plan.montage->snapshots.front() / plan.montage->rate_scale);
+            if (p.snapshot_at <= now + 1e-3) {   // (a notify at the montage's first instant, as the tables write it: the target stands where it stood when the cast began)
+                p.snapshot_done = true;
+                p.has_place = port && port->fighter().alive();
+                p.place_x = at.x;
+                p.place_y = at.y;
+                p.place_z = at.z;
+            }
+        }
         p.due = p.end_at;
         if (!p.timed_hits.empty()) p.due = std::min(p.due, p.timed_hits.front().first);
         if (!p.timed_fires.empty()) p.due = std::min(p.due, p.timed_fires.front().first);
         if (!p.windows.empty()) p.due = std::min(p.due, p.windows.front().start);
         if (p.branch_watch) p.due = std::min(p.due, now);   // (the creature's root motion is looked at on every tick for the obstruction the branch waits for)
+        if (p.snapshot_at >= 0 && !p.snapshot_done) p.due = std::min(p.due, p.snapshot_at);
     } else {
         p.due = now + a.windup_ms / 1000.0;
         std::set<int64_t> seen;
@@ -1462,6 +1482,20 @@ void CombatWorld::resolve_pending(double now) {
             // (a stun drops the attack when it goes on; this keeps one that lands inside the delivery of this attack's own hits from letting the rest of them through)
             const auto stunned = [&n] { return (n.cc.flags & content::kCcNoAbilities) != 0; };
             if (!stunned()) watch_branch(n, p, now);   // (a creature held by a body enters the montage its branch names: its hits fall due from now)
+            // the montage's snapshot notify: the cast stores the place its target stands at now (nothing when the target is gone), where the hit volumes of the AoE origin are swept at the hit
+            if (p.snapshot_at >= 0 && !p.snapshot_done && p.snapshot_at <= now && !stunned()) {
+                p.snapshot_done = true;
+                if (port && port->fighter().alive()) {
+                    const Vec3 at = port->fighter().position();
+                    p.has_place = true;
+                    p.place_x = at.x;
+                    p.place_y = at.y;
+                    p.place_z = at.z;
+                    if (p.logged) {
+                        spdlog::info("[combat] {} ({}) {} stores the place of its sphere at ({:.0f}, {:.0f}), where its target stands", n.actor_id, log_name(n.actor_id, n.archetype, n.leaf), p.ability->row.name, at.x, at.y);
+                    }
+                }
+            }
             while (p.next_hit < p.timed_hits.size() && p.timed_hits[p.next_hit].first <= now && !stunned()) {
                 const size_t at_hit = p.next_hit++;
                 const int64_t guid = p.timed_hits[at_hit].second;
@@ -1472,9 +1506,16 @@ void CombatWorld::resolve_pending(double now) {
                 // unless the record measures, and on every player inside one of its volumes; a hit that reaches nobody sends nothing
                 const uint64_t aimed = area.has_target_part() ? aimed_at(n, area, p.target, p.by_pick) : 0;
                 const std::vector<PlayerPort*> candidates = players_;
+                size_t reached = 0;
                 for (PlayerPort* q : candidates) {
-                    if (!q->fighter().alive() || !hit_reaches(n, q->fighter(), area, aimed != 0 && q->actor_id() == aimed)) continue;
+                    if (!q->fighter().alive() || !hit_reaches(n, q->fighter(), area, aimed != 0 && q->actor_id() == aimed, &p)) continue;
                     deliver_hit(n, *q, *p.ability, guid, now);
+                    ++reached;
+                }
+                if (p.logged && area.has_aoe_volume()) {
+                    const world::WorldActor* w = registry_.find(n.actor_id);
+                    spdlog::info("[combat] {} ({}) {} sweeps its sphere at {} ({:.0f}, {:.0f}): {} player(s) in it", n.actor_id, log_name(n.actor_id, n.archetype, n.leaf), p.ability->row.name,
+                                 p.has_place ? "the place it stored" : "its own place", p.has_place ? p.place_x : (w ? w->x : 0.0), p.has_place ? p.place_y : (w ? w->y : 0.0), reached);
                 }
                 // an alert's hit reaches only its own side: the caster and its allies, by the same targeting record, and puts its effects on them; a selector's
                 // picked ally (a heal's target) is the one the hit lands on
@@ -1507,6 +1548,7 @@ void CombatWorld::resolve_pending(double now) {
             p.due = p.end_at;
             if (p.next_hit < p.timed_hits.size()) p.due = std::min(p.due, p.timed_hits[p.next_hit].first);
             if (p.next_fire < p.timed_fires.size()) p.due = std::min(p.due, p.timed_fires[p.next_fire].first);
+            if (p.snapshot_at >= 0 && !p.snapshot_done) p.due = std::min(p.due, p.snapshot_at);
             if (looks_every_tick(p, now)) {
                 p.due = now;   // (an open window is looked at on every tick: a player who comes in is hit then; so is a root motion that an obstruction may still hold)
             } else {
@@ -1743,6 +1785,7 @@ Delivery CombatWorld::land_hit(Npc& nn, uint64_t attacker, const Resolved& r, do
     n->attackers.insert(attacker);
     ++stats_.player_hits;
     const double health_before = n->health();
+    double health_value = 0, health_shielded = 0;   // the hit's Health value, and how much of it the creature's shields took
     double burn_before = 0, burn_dur_before = 0;
     bool burn_moved = false;
     if (!r.miss()) {
@@ -1772,6 +1815,10 @@ Delivery CombatWorld::land_hit(Npc& nn, uint64_t attacker, const Resolved& r, do
             const double before = cur->value;
             double value = m.value;
             if (m.stat_guid == id.health && value < 0) value = -n->absorb(-value, now);   // the shields take it first
+            if (m.stat_guid == id.health) {
+                health_value += m.value;
+                health_shielded += value - m.value;
+            }
             const double after = std::clamp(before + value, 0.0, static_cast<double>(max->value));
             d.effective[i] = after - before;
             n->cs->set_current(m.stat_guid, static_cast<float>(after));
@@ -1798,6 +1845,16 @@ Delivery CombatWorld::land_hit(Npc& nn, uint64_t attacker, const Resolved& r, do
         for (size_t i = 0; i < d.effective.size(); ++i) {
             if (d.effective[i] < 0 && !data_.ids().is_status_stat(r.mods[i].stat_guid)) threat += -d.effective[i];
         }
+    }
+    // A creature's Health that ends neither at nothing nor where the hit and its shields put it was held by something else (its maximum, most likely): the line says the numbers that tell.  It is written
+    // whether or not the hit is logged, and it is a line of its own, so that a stop at a round number in the log can be read against the creature's maximum.
+    const stats::StatValue* health_cap = n->cs->find(data_.ids().max_health);
+    const double health_net = health_value + health_shielded;   // (a heal that fills the creature to its maximum is no stop: the clamp is the rule)
+    if (const double health_after = n->health(); health_after > 0 && std::fabs(health_after - (health_before + health_net)) > 0.05 && !(health_net > 0 && health_cap && std::fabs(health_after - health_cap->value) < 0.05)) {
+        const stats::StatValue* max = health_cap;
+        spdlog::warn("[combat] player {} hit {} ({}, level {}): Health {:.1f} -> {:.1f}, not {:.1f}: MaxHealth {:.1f}, the hit's value {:.1f} ({:.1f} of it taken by shields), threat {:.1f}", attacker,
+                     log_name(n->actor_id, n->archetype, n->leaf), npc_actor, n->lvl, health_before, health_after, health_before + health_value + health_shielded, max ? static_cast<double>(max->value) : 0.0, health_value,
+                     health_shielded, std::max(threat, 1.0));
     }
     if (log) {
         spdlog::info("[combat] player {} hit {} ({}, level {}): {}Health {:.1f} -> {:.1f}, threat {:.1f}", attacker, log_name(n->actor_id, n->archetype, n->leaf), npc_actor, n->lvl, r.miss() ? "a miss, " : "", health_before,

@@ -125,7 +125,7 @@ void CombatWorld::sweep_windows(Npc& n, Pending& p, double now) {
             // a player the window has hit is not hit again, unless the state allows several hits and its interval has passed
             const auto seen = w.struck.find(q->actor_id());
             if (seen != w.struck.end() && !(w.interval > 0 && now - seen->second >= w.interval - 1e-6)) continue;
-            if (!hit_reaches(n, q->fighter(), w.area, aimed != 0 && q->actor_id() == aimed)) continue;
+            if (!hit_reaches(n, q->fighter(), w.area, aimed != 0 && q->actor_id() == aimed, &p)) continue;
             // the hit's own effects on the creature itself (a rage, a tracker) land once for the window, with the first player it reaches
             if (!w.self_landed) {
                 if (const abilities::HitDef* hit = catalog_.hit(w.hit); hit && (hit->row.applicable_targets & 1) != 0) land_self_hit(n, *p.ability, *hit, now);

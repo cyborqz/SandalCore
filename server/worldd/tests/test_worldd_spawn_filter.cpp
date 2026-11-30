@@ -31,6 +31,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <map>
 #include <memory>
 #include <set>
@@ -687,6 +688,137 @@ static void test_cultists(const content::ContentDb& db, const spawns::CapturedDa
     CHECK(strays == 0, text);
 }
 
+/// Whether an open lists the record of `ability` among the ones its AbilityComponent loads (the client plays only those: see combat::npc_knows_ability).
+static bool open_lists(const spawns::OpenTemplate& open, int64_t ability) {
+    const int at = open.find("UAoCAbilityComponent");
+    if (at <= 0) return false;
+    const spawns::ParsedBlock& block = open.blocks[static_cast<size_t>(at)];
+    if (!block.schema) return false;
+    const spawns::repl::Value* v = block.state.state.get(*block.schema, "ReplicatedRecordsToLoad");
+    const auto* list = v ? v->get_if<spawns::repl::ArrayValue>() : nullptr;
+    if (!list) return false;
+    for (const spawns::repl::ElementState& e : list->elements) {
+        const auto it = e.values.find(1);
+        const int64_t* guid = it == e.values.end() ? nullptr : it->second.get_if<int64_t>();
+        if (guid && *guid == ability) return true;
+    }
+    return false;
+}
+
+/// The creatures that carry one of the six abilities whose sphere starts at the place a cast stored (Rotten Fulmination and its Rapid Follow-up, the Flesh Golem's Rotten Spine, the Dunir Cleric's Chains of
+/// Suffocation, the Dunzenkell Silence Field and Chains of Silence), by the creature table's rows: where the Riverlands place them, and which of the points have the ability in their open (the client plays only
+/// the abilities its creature's open lists) or are humanoids whose fights the world builds.  The census is for the noon and the dead of night.
+static void test_area_spells(const content::ContentDb& db, const spawns::CapturedData& captured, const npc::MotionTable& table, const std::string& motion_path) {
+    std::printf("the creatures that carry one of the six area spells, and where the Riverlands place them\n");
+    const int64_t kSpells[] = {6064628775249248257ll, 6064631165734617088ll, 6064632637726720001ll, 6064632632585421091ll, 6064633612167348321ll, 6064633628908191759ll};
+    const auto is_spell = [&](int64_t a) { return std::find(std::begin(kSpells), std::end(kSpells), a) != std::end(kSpells); };
+    // the creature table: the Blueprints that carry one, with each row's state
+    std::map<std::string, std::map<int64_t, std::string>> carries;   // Blueprint leaf -> ability -> "on", "off" (the tree's parameter) or "held"
+    {
+        std::ifstream in((std::filesystem::path(motion_path).parent_path() / "npc_abilities.tsv").string(), std::ios::binary);
+        std::string line;
+        std::getline(in, line);
+        while (std::getline(in, line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            std::vector<std::string> c;
+            size_t from = 0;
+            for (size_t i = 0; i <= line.size(); ++i) {
+                if (i == line.size() || line[i] == '\t') {
+                    c.push_back(line.substr(from, i - from));
+                    from = i + 1;
+                }
+            }
+            if (c.size() < 14) continue;
+            const int64_t ability = std::strtoll(c[1].c_str(), nullptr, 10);
+            if (!is_spell(ability)) continue;
+            const std::string leaf = spawns::blueprint_leaf(c[0]);
+            carries[leaf][ability] = c[10] == "1" ? "held" : c[13] == "off" ? "off" : "on";
+        }
+    }
+    char text[512];
+    std::snprintf(text, sizeof text, "the creature table has the six abilities on 32 Blueprints (%zu)", carries.size());
+    CHECK(carries.size() == 32, text);
+    std::string error;
+    const auto data = db.population_data(error);
+    const auto combat_rows = db.combat_rows(error);
+    if (!data || !combat_rows) {
+        std::printf("  [FAIL] the population data or the combat tables: %s\n", error.c_str());
+        g_fail++;
+        return;
+    }
+    const auto looks = spawns::NpcLooks::load(std::filesystem::path(motion_path).parent_path().string(), &table, &*combat_rows, &captured, error);
+    if (!looks) {
+        std::printf("  [FAIL] the people's looks: %s\n", error.c_str());
+        g_fail++;
+        return;
+    }
+    spawns::GenericNpcs generic(captured, &table, spawns::GenericConfig{});
+    spawns::TemplateSource templates{&captured, &generic, looks.get()};
+    const spawns::AreaConfig area = spawns::AreaConfig::riverlands();
+    struct Census {
+        size_t points = 0, listed = 0;   // the most points of one of the two hours, and how many of them have one of the Blueprint's spells in their open
+    };
+    std::map<std::string, Census> census;
+    for (const double hour : {12.0, 2.0}) {
+        SpawnContext ctx;
+        ctx.hour = hour;
+        ctx.looks_ok = [&looks](const content::NpcAssetRow& a) { return looks->can_dress(a); };
+        SpawnFilter filter(ctx, &table);
+        spawns::PopulationStats st;
+        const auto spawned = spawns::select_data_spawns(*data, templates, area, st, &filter);
+        std::map<std::string, Census> now;
+        for (const spawns::DataSpawn& s : spawned) {
+            const std::string leaf = spawns::blueprint_leaf(s.asset->archetype_path);
+            const auto it = carries.find(leaf);
+            if (it == carries.end()) continue;
+            ++now[leaf].points;
+            bool lists = false;
+            if (s.open) {
+                for (const auto& [ability, state] : it->second) lists = lists || open_lists(*s.open, ability);
+            }
+            now[leaf].listed += lists ? 1 : 0;
+        }
+        for (const auto& [leaf, n] : now) {
+            census[leaf].points = std::max(census[leaf].points, n.points);
+            census[leaf].listed = std::max(census[leaf].listed, n.listed);
+        }
+    }
+    size_t placed = 0, total = 0, listed = 0, humanoid = 0;
+    size_t humanoid_points = 0, other_points = 0, other_listed = 0, other_kinds = 0, held_points = 0;
+    for (const auto& [leaf, spells] : carries) {
+        std::string what;
+        for (const auto& [ability, state] : spells) what += (what.empty() ? "" : ", ") + std::to_string(ability) + " " + state;
+        const Census c = census.count(leaf) ? census[leaf] : Census{};
+        const bool fights = spawns::fighting_humanoid(leaf);
+        std::printf("    %s: %zu Riverlands points, %zu with a spell in their open%s; row(s): %s\n", leaf.c_str(), c.points, c.listed, fights ? "; a humanoid whose fights the world builds" : "", what.c_str());
+        placed += c.points > 0 ? 1 : 0;
+        total += c.points;
+        listed += c.listed;
+        humanoid += fights && c.points > 0 ? 1 : 0;
+        if (fights) {
+            humanoid_points += c.points;
+        } else {
+            other_points += c.points;
+            other_listed += c.listed;
+            other_kinds += c.points > 0 ? 1 : 0;
+        }
+        bool all_held = !spells.empty();
+        for (const auto& [ability, state] : spells) all_held = all_held && state == "held";
+        held_points += all_held ? c.points : 0;
+    }
+    std::printf("    %zu of the 32 Blueprints have points in the Riverlands (%zu in all, the larger hour of each); %zu of the points list a spell in their open; %zu of the Blueprints are humanoids the world fights\n", placed, total, listed,
+                humanoid);
+    std::snprintf(text, sizeof text, "%zu of the 32 Blueprints that carry a spell have points in the Riverlands: %zu points in all (the larger of the noon and the dead of night for each Blueprint)", placed, total);
+    CHECK(placed == 15 && total == 325, text);
+    std::snprintf(text, sizeof text, "the 11 cultist kinds are humanoids the world fights, with %zu of the points (Rotten Fulmination is on in the rows of all of them)", humanoid_points);
+    CHECK(humanoid == 11 && humanoid_points == 315, text);
+    std::snprintf(text, sizeof text, "the other %zu points (%zu Blueprints: the Dunir Cleric and Nurse Pelomneh, whose rows are held, the Flesh Golem and the Wandering Abberant, as the data spells it) are no humanoid the world fights, and %zu of them list a spell in their open", other_points,
+                  other_kinds, other_listed);
+    CHECK(other_points == 10 && other_kinds == 4 && other_listed == 0, text);
+    std::snprintf(text, sizeof text, "the clerics' rows are held (a condition the tables cannot read) and %zu points of Blueprints with only held rows are placed (the Dunir Cleric 3 and Nurse Pelomneh 1)", held_points);
+    CHECK(held_points == 4, text);
+}
+
 int main() {
     test_conditions();
     test_points();
@@ -716,6 +848,7 @@ int main() {
         test_real_area(*db, *captured, table);
         test_camps(*db, *captured, table, motion_path);
         test_cultists(*db, *captured, table, motion_path);
+        test_area_spells(*db, *captured, table, motion_path);
     }
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;

@@ -680,6 +680,12 @@ private:
         double   end_at = 0;
         bool     logged = false;    // the log has the line of its beginning, so it gets the line of its end
         std::vector<BiteArea> timed_areas;   // where each of those hits lands (the targeting record of the hit's key): a hit that reaches nobody sends nothing
+        // the place the cast stores for the hit volumes of the AoE origin (bite_area.h): the montage's snapshot notify keeps the cast's target's position at that moment, and the volumes are swept there when
+        // the hit falls due; a cast whose montage has no such notify, or whose target is gone at that moment, stores nothing and its volumes are swept at the creature's own place
+        double   snapshot_at = -1;          // when the montage's first snapshot notify falls due (-1: it has none, or a volume of the cast needs no place)
+        bool     snapshot_done = false;     // the notify has fallen due
+        bool     has_place = false;         // ... and stored a place
+        double   place_x = 0, place_y = 0, place_z = 0;  // the place (cm)
         // a hit-window notify state of the montage: while it is open the hit lands on each player its record reaches, once for each (again every `interval` seconds when the state allows several
         // hits), and one who comes in is hit then
         struct PendingWindow {
@@ -766,7 +772,8 @@ private:
     /// (the timer named for the move that ended or for the next one; a cooldown the pair shares stays shut).  An empty attack when none does (the chain is dropped and the tree is asked as usual).
     Attack choose_chain(Npc& n, CondContext ctx, double distance, double angle);
     /// Whether a hit of `area` lands on `body` now (the creature as it stands and faces): see combat/bite_area.h.  `is_target`: the body is the one the record's target part finds.
-    bool  hit_reaches(const Npc& n, const Fighter& body, const BiteArea& area, bool is_target) const;
+    /// `cast`: the attack the hit belongs to, whose stored place the volumes of the AoE origin are swept at (null: the creature's own place).
+    bool  hit_reaches(const Npc& n, const Fighter& body, const BiteArea& area, bool is_target, const Pending* cast = nullptr) const;
     /// The player the target part of `area` finds for a hit of an attack aimed at `cast_target`: the creature's own target and the one the cast was aimed at, in the order the record says (0: none).
     /// `by_pick`: the cast was aimed at an actor a selector picked, so that actor is the creature's target for this move (the one it fights is not).
     uint64_t aimed_at(const Npc& n, const BiteArea& area, uint64_t cast_target, bool by_pick = false);

@@ -15,7 +15,7 @@
 //                        creature's approach brings it (cm; -1: none), `next` the abilities of the later tasks of the same tree that wait on a cooldown this one starts (the tree plays one of them
 //                        next; a table without the column has no sequences), and `branches` the montages an ability enters on one of its movement events ("event:montage"; the only event the world
 //                        decides is `obstructed`, the moment a body in the ability's freeze box holds the creature that its montage carries; a table without the column has no branches)
-//    npc_montages.tsv    montage  guid  package  package_guid  length  rate_scale  sections  hits  root_motion  root_unreadable  anim_end  fires  hit_windows
+//    npc_montages.tsv    montage  guid  package  package_guid  length  rate_scale  sections  hits  root_motion  root_unreadable  anim_end  fires  hit_windows  snapshots
 //                        every animation montage beside the Blueprints: its object path, the ids the network layer knows it by, how long it
 //                        plays at a play rate of 1, the hit notifies ("time:key") that tell when each of the ability's hits lands, and how far the
 //                        montage carries the creature ("time:x:y:z": its root bone's travel, in cm ahead, to the right and up from where the creature
@@ -24,11 +24,12 @@
 //                        the notifies that launch a projectile: when, and the key of the ability's projectile record that flies (see CombatWorld); `hit_windows` ("start:end:key" or
 //                        "start:end:key:interval") the hit-window notify states: while such a window is open the game lands the hit of the ability that carries the key, once on each target the hit's
 //                        record reaches, or again on a target every `interval` seconds it stays in reach when the state allows several hits (empty: the montage has no such state, and a table
-//                        without the column has none)
+//                        without the column has none); `snapshots` the notifies that store the cast's target's place (seconds at a play rate of 1, ';' between them: the hit volumes of the AoE origin
+//                        are swept at the place stored at the first of them, and at the creature's own when the montage has none; a table without the column has none)
 //    npc_targeting.tsv   ability  key  distance  min_distance  angle  angle_center  cone_check  freeze  freeze_distance  freeze_scale  ignore_non_target  discovery  check_validity  los_check  distance_center  volumes  shapes
 //                        where an ability's hit lands (see combat/bite_area.h): how the record finds its target (`discovery`), whether it measures anything at all (`check_validity`, with the
 //                        cone's distance and angle behind `cone_check` and the line of sight behind `los_check`), and the volumes it sweeps (`volumes` of them, `shapes` places the ones that can be
-//                        placed: spheres, boxes and cones); and what the ability's root motion does when a body comes ahead of the creature (see RootMotionFreeze)
+//                        placed: spheres, boxes, cones and the spheres of the AoE origin); and what the ability's root motion does when a body comes ahead of the creature (see RootMotionFreeze)
 //
 //    npc_moves.tsv      archetype  order  class  movement  state  target  arrival  no_los  check_los  stop_at_arrival  speed  orientation  duration  task  cooldown  min_distance  max_distance  max_angle  gates  unknown  conds  why  starts
 //                        (beside npc_abilities.tsv; a folder without it has no walks) every movement task of a creature's fight, as its tree has them: where the creature walks (`target`), how near its target
@@ -379,6 +380,7 @@ struct MontageData {
         double interval = 0;         // seconds between two hits on one target (the state allows several hits); 0: one hit on each target
     };
     std::vector<Window> windows;   // the hit-window notify states, in time order: the hit of the state's key lands on every tick the state is open
+    std::vector<double> snapshots; // the notifies that store the place of the cast's target (seconds at a play rate of 1, in time order): the volumes of the AoE origin are swept at the place stored by the first
     /// How far the montage carries the creature: where its root bone is (cm ahead and to the right of where the creature faces, from where it stood when the montage began) at each
     /// time (seconds into the montage at a play rate of 1), in time order from 0.  Empty: the montage stays in place.
     struct Step {
@@ -573,7 +575,8 @@ public:
         }
         const std::string montages_header = "montage\tguid\tpackage\tpackage_guid\tlength\trate_scale\tsections\thits\troot_motion\troot_unreadable\tanim_end\tfires";
         const std::string montages_header_windows = montages_header + "\thit_windows";
-        bool with_windows = false;
+        const std::string montages_header_snapshots = montages_header_windows + "\tsnapshots";
+        bool with_windows = false, with_snapshots = false;
         {
             // the table has the hit-window column or not: a table made before it has no windows, and both are read
             std::ifstream probe(montages_path, std::ios::binary);
@@ -587,14 +590,16 @@ public:
                 return false;
             }
             if (!head.empty() && head.back() == '\r') head.pop_back();
-            if (head == montages_header_windows) with_windows = true;
+            if (head == montages_header_snapshots) with_windows = with_snapshots = true;
+            else if (head == montages_header_windows) with_windows = true;
             else if (head != montages_header) {
                 error = montages_path + ": the header is not the one this build reads";
                 return false;
             }
         }
-        if (!read_table(montages_path, with_windows ? montages_header_windows : montages_header, rows, error)) return false;
-        const std::vector<std::string> montage_columns = split(with_windows ? montages_header_windows : montages_header, '\t');
+        const std::string& montage_header = with_snapshots ? montages_header_snapshots : with_windows ? montages_header_windows : montages_header;
+        if (!read_table(montages_path, montage_header, rows, error)) return false;
+        const std::vector<std::string> montage_columns = split(montage_header, '\t');
         for (const auto& r : rows) {
             const auto bad_at = [&](size_t column) { return bad(montages_path, r[0], montage_columns[column], r[column], error); };
             MontageData m;
@@ -639,6 +644,14 @@ public:
                     m.windows.push_back(window);
                 }
             }
+            if (with_snapshots) {
+                for (const std::string& t : split(r[13], ';')) {
+                    if (t.empty()) continue;
+                    double at = 0;
+                    if (!number(t, at) || !(at >= 0) || (!m.snapshots.empty() && at < m.snapshots.back())) return bad_at(13);
+                    m.snapshots.push_back(at);
+                }
+            }
             montages[m.path] = std::move(m);
         }
         const std::string targeting_header =
@@ -678,7 +691,7 @@ public:
             area.discovery = found->second;
             area.check_validity = r[12] == "1";
             area.los_check = r[13] == "1";
-            // the volumes the sweep can place ("sphere:ox:oy:oz:radius:los", "box:ox:oy:oz:hx:hy:hz:yaw:los", "cone:ox:oy:oz:angle:near:far:yaw:los"), and the ones it cannot ("other:why")
+            // the volumes the sweep can place ("sphere:ox:oy:oz:radius:los", "box:ox:oy:oz:hx:hy:hz:yaw:los", "cone:ox:oy:oz:angle:near:far:yaw:los", "aoe-sphere:radius:los"), and the ones it cannot ("other:why")
             size_t entries = 0;
             for (const std::string& s : split(r[16], ';')) {
                 if (s.empty()) continue;
@@ -698,6 +711,11 @@ public:
                            number(f[7], v.yaw) && (f[8] == "0" || f[8] == "1")) {
                     v.shape = HitVolume::Shape::Cone;
                     v.los = f[8] == "1";
+                    area.volumes.push_back(v);
+                } else if (f[0] == "aoe-sphere" && f.size() == 3 && number(f[1], v.radius) && (f[2] == "0" || f[2] == "1")) {
+                    v.shape = HitVolume::Shape::Sphere;   // (swept at the place the cast stored: no offset, no turn)
+                    v.aoe = true;
+                    v.los = f[2] == "1";
                     area.volumes.push_back(v);
                 } else if (f[0] == "other" && f.size() == 2) {
                     area.readable = false;

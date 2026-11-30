@@ -23,6 +23,8 @@ One line per (ability, key), sorted:
     cone:ox:oy:oz:angle:min:max:yaw:los        the apex ox ahead of the creature, oy to its right and oz above its feet (cm: ox is negative for an apex behind it), `angle` degrees wide in all (half of it
                                                either side of the axis), the axis turned `yaw` degrees from the creature's facing; it holds a body no nearer than `min` and no farther than `max` cm from the apex
                                                (the record's MinHeight and MaxHeight: a cone's height is its length, as the player's cones of the Raining Death and the Scatter Shot are read)
+    aoe-sphere:radius:los                      a sphere whose origin is the place the ability stored (the record's AoE origin), not the creature's frame: the target's place when the cast's montage
+                                               snapshots it (the `snapshots` column of npc_montages.tsv), else the creature's own; the volume's own offset and turn do not count
     other:why                                  a volume that cannot be placed (capsule, point, octree, hollow, moving, origin, tilted, a cone with a start radius ...): the ability keeps the creature's single swing
     (los: 1 when the target has to be seen from the creature.)
 
@@ -69,13 +71,15 @@ def shape(v):
     rot = v.get('Rotation') or {}
     loc = v.get('Location') or {}
     why = None
+    # a sphere whose origin is the AoE place: the one the ability stored (the target's place at the montage's snapshot, else the creature's own), where the volume's own offset does not count
+    aoe = origin == 'OFFSET_AoE' and kind == 'SHAPE_Sphere' and str(v.get('OriginMesh') or '').endswith('ORIGIN_Character')
     if kind not in ('SHAPE_Sphere', 'SHAPE_Box', 'SHAPE_Cone'):
         why = kind.replace('SHAPE_', '').lower() or 'shape'
     elif v.get('bShapeIsHollow'):
         why = 'hollow'
     elif v.get('AnimationKeys'):
         why = 'moving'
-    elif not (origin == 'OFFSET_Mesh' or (origin == 'OFFSET_Bone' and bone in ('Root', 'None'))) or not str(v.get('OriginMesh') or '').endswith('ORIGIN_Character'):
+    elif not aoe and (not (origin == 'OFFSET_Mesh' or (origin == 'OFFSET_Bone' and bone in ('Root', 'None'))) or not str(v.get('OriginMesh') or '').endswith('ORIGIN_Character')):
         why = 'origin'
     elif kind in ('SHAPE_Box', 'SHAPE_Cone') and (rot.get('Pitch') or rot.get('Roll')):
         why = 'tilted'
@@ -84,6 +88,8 @@ def shape(v):
     if why:
         return 'other:' + why
     los = '1' if v.get('bEnableLOSCheck') else '0'
+    if aoe:
+        return ':'.join(['aoe-sphere', number(v.get('SphereRadius')), los])
     at = [number(loc.get('X')), number(loc.get('Y')), number(loc.get('Z'))]
     if kind == 'SHAPE_Cone':
         return ':'.join(['cone'] + at + [number(v.get('Angle')), number(v.get('MinHeight')), number(v.get('MaxHeight')), number(rot.get('Yaw')), los])
@@ -358,6 +364,15 @@ def selftest(root=None):
                         (dict(cone, id='EHitboxShape::SHAPE_Capsule'), 'other:capsule')):
         if shape(given) != said:
             problems.append('a cone volume is said as %r, expected %r' % (shape(given), said))
+    # a sphere of the AoE origin is placed at the ability's stored place (its own offset is not carried); a cone of that origin, a sphere of another origin (a bone that is not the root, the hit) and a hollow one are not
+    aoe = {'id': 'EHitboxShape::SHAPE_Sphere', 'Origin': 'EShapeOriginOffset::OFFSET_AoE', 'OriginMesh': 'EShapeOriginMesh::ORIGIN_Character', 'BoneName': 'None', 'Location': {'X': 40, 'Y': 0, 'Z': 0},
+           'Rotation': {'Pitch': 0, 'Roll': 0, 'Yaw': 0}, 'SphereRadius': 350, 'bEnableLOSCheck': True}
+    for given, said in ((aoe, 'aoe-sphere:350:1'), (dict(aoe, bEnableLOSCheck=False, SphereRadius=200.5), 'aoe-sphere:200.5:0'), (dict(aoe, bShapeIsHollow=True), 'other:hollow'),
+                        (dict(aoe, AnimationKeys=[{'Time': 0}]), 'other:moving'), (dict(aoe, Origin='EShapeOriginOffset::OFFSET_Hit'), 'other:origin'),
+                        (dict(aoe, Origin='EShapeOriginOffset::OFFSET_Bone', BoneName='pelvis'), 'other:origin'), (dict(aoe, OriginMesh='EShapeOriginMesh::ORIGIN_Trailer'), 'other:origin'),
+                        (dict(aoe, id='EHitboxShape::SHAPE_Cone', Angle=70, MinHeight=450, MaxHeight=3500, SphereRadius=24), 'other:origin'), (dict(aoe, id='EHitboxShape::SHAPE_Box', BoxExtent={'X': 1, 'Y': 1, 'Z': 1}), 'other:origin')):
+        if shape(given) != said:
+            problems.append('an AoE-origin volume is said as %r, expected %r' % (shape(given), said))
     many = list(range(1000, 1000 + 1203))   # (more guids than one batch of 500 holds)
     for guid in many:
         add(guid, 'Many%d' % guid, 'AoCAbilityRecordBase', {})

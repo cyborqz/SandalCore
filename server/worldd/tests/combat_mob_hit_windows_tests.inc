@@ -151,13 +151,13 @@ bool abilities_with(const std::string& dir, const std::vector<RowEdit>& edits, s
     return true;
 }
 
-/// What a test changes in the montage table: the montages whose `hit_windows` column it sets (the column is added as the last one).
+/// What a test changes in the montage table: the montages whose `hit_windows` column it sets (the table's own column, or one added as the last).
 struct WindowEdit {
     std::string montage;
     std::string windows;   // "start:end:key" entries, ';'-joined
 };
 
-/// The build's montage table with a `hit_windows` column (the last one); false, with `error`, when the table does not read.
+/// The build's montage table with a `hit_windows` column: the one the table has (it is no longer the last: the snapshots column follows it), or one added as the last; false, with `error`, when the table does not read.
 bool montages_with(const std::string& dir, const std::vector<WindowEdit>& edits, std::string& path, std::string& error) {
     namespace fs = std::filesystem;
     std::ifstream in(dir + "npc_montages.tsv", std::ios::binary);
@@ -167,33 +167,51 @@ bool montages_with(const std::string& dir, const std::vector<WindowEdit>& edits,
     }
     const fs::path out = fs::temp_directory_path() / ("aoc_mob_windows_montages_" + unique_temp_suffix() + ".tsv");
     std::ofstream o(out, std::ios::binary);
+    const auto cells_of = [](const std::string& text) {
+        std::vector<std::string> cells;
+        size_t from = 0;
+        for (size_t i = 0; i <= text.size(); ++i) {
+            if (i == text.size() || text[i] == '\t') {
+                cells.push_back(text.substr(from, i - from));
+                from = i + 1;
+            }
+        }
+        return cells;
+    };
+    const auto joined = [](const std::vector<std::string>& cells) {
+        std::string text;
+        for (size_t i = 0; i < cells.size(); ++i) text += (i ? "\t" : "") + cells[i];
+        return text;
+    };
     std::string line;
-    bool first = true, has_windows = false;
+    bool first = true;
+    size_t windows_at = std::string::npos;   // the column that says the windows (npos: the table has none, and the column is added as the last one)
     while (std::getline(in, line)) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
+        std::vector<std::string> cells = cells_of(line);
         if (first) {
             first = false;
-            has_windows = line.size() >= 12 && line.compare(line.size() - 12, 12, "\thit_windows") == 0;
-            o << (has_windows ? line : line + "\thit_windows") << '\n';
+            for (size_t i = 0; i < cells.size(); ++i) {
+                if (cells[i] == "hit_windows") windows_at = i;
+            }
+            if (windows_at == std::string::npos) cells.push_back("hit_windows");
+            o << joined(cells) << '\n';
             continue;
         }
         std::string windows;
         if (!line.empty()) {
-            const std::string montage = line.substr(0, line.find('\t'));
             for (const WindowEdit& e : edits) {
-                if (montage == e.montage) windows = e.windows;
+                if (cells[0] == e.montage) windows = e.windows;
             }
-            if (has_windows && windows.empty()) {
-                const size_t last = line.rfind('\t');
-                if (last != std::string::npos) windows = line.substr(last + 1);
-            }
+            if (windows_at != std::string::npos && windows.empty() && windows_at < cells.size()) windows = cells[windows_at];
         }
-        if (has_windows) {
-            const size_t last = line.rfind('\t');
-            o << (last == std::string::npos ? line : line.substr(0, last)) << '\t' << windows << '\n';
+        if (windows_at != std::string::npos) {
+            if (cells.size() <= windows_at) cells.resize(windows_at + 1);
+            cells[windows_at] = windows;
         } else {
-            o << line << '\t' << windows << '\n';
+            cells.push_back(windows);
         }
+        o << joined(cells) << '\n';
     }
     if (first) {
         error = "npc_montages.tsv is empty";

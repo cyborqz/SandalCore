@@ -16,6 +16,8 @@
 //                      by its apex the same way (x is negative for an apex behind the creature: the arsonist's Flame Burst starts 2 m behind it, so its cone begins at the creature itself): the
 //                      bodies it holds are no nearer and no farther than its heights from the apex, within half its angle either side of its axis, and seen when the volume asks.  Its heights are
 //                      lengths along the axis (a cone's height is its length: the Raining Death's 3,000 cm gather cone is the same record form); how far it reaches up or down is not read.
+//                      A sphere of the record's AoE origin is not in the creature's frame at all: it is swept at the place the cast stored (HitSubject::aoe_x, aoe_y; the target's place when the
+//                      cast's montage snapshotted it, else the creature's own), with no offset and no turn.
 //
 //  A volume or origin this file cannot place makes the record `readable = false`: the world does not animate the ability then (the creature keeps its single swing).
 //  Header only; the loader is in combat/npc_ability_data.h.
@@ -43,6 +45,7 @@ struct HitVolume {
     double angle = 0;                // a cone: how wide it is in all, degrees (0 or 360: all round)
     double near_cm = 0, far_cm = 0;  // a cone: no nearer and no farther than this from its apex (the record's min and max heights)
     bool   los = true;               // the target has to be seen from the creature
+    bool   aoe = false;              // a sphere whose origin is the AoE place the cast stored: swept there (HitSubject::aoe_x, aoe_y), not in the creature's frame (ox, oy and oz are not used)
 };
 
 /// The targeting record of an ability's hit, as far as a creature's attack needs it.
@@ -61,6 +64,13 @@ struct BiteArea {
     std::string unreadable_why;              // what the sweep cannot place, when it is not `readable`
 
     bool has_target_part() const { return discovery != Discovery::None; }
+    /// Whether a volume of the record is swept at the place the cast stored (the AoE origin).
+    bool has_aoe_volume() const {
+        for (const HitVolume& v : volumes) {
+            if (v.aoe) return true;
+        }
+        return false;
+    }
     /// The kind of rule the record makes: the target part alone with nothing to measure (Any), the target part with its cone or line of sight (Validity), or volumes to sweep (Volumes).
     Gate gate() const {
         if (volume_count > 0) return Gate::Volumes;
@@ -76,6 +86,7 @@ struct HitSubject {
     double cx = 0, cy = 0, yaw = 0;   // the creature's centre and facing (degrees, counted as the world counts a yaw)
     double tx = 0, ty = 0;            // the body's centre
     double tradius = 0;               // ... and how wide it is
+    double aoe_x = 0, aoe_y = 0;      // the place the cast stored, where the volumes of the AoE origin are swept (the creature's own place when the cast stored none)
 };
 
 namespace bite_area_detail {
@@ -117,6 +128,7 @@ inline bool validity_holds(const BiteArea& a, const HitSubject& s) {
 /// Whether the body overlaps the volume.
 inline bool volume_holds(const HitVolume& v, const HitSubject& s) {
     using namespace bite_area_detail;
+    if (v.aoe) return std::hypot(s.tx - s.aoe_x, s.ty - s.aoe_y) <= v.radius + s.tradius;   // (the place the cast stored: no offset of the volume's own and no turn)
     const double rad = s.yaw * kPi / 180.0;
     const double c = std::cos(rad), n = std::sin(rad);
     const double vx = s.cx + v.ox * c - v.oy * n, vy = s.cy + v.ox * n + v.oy * c;
@@ -129,8 +141,8 @@ inline bool volume_holds(const HitVolume& v, const HitSubject& s) {
 }
 
 /// Whether a hit of the record lands on the body.  `is_target`: the body is the one the record's target part finds; `sees`: whether the creature has a line of sight to the body (asked only when
-/// something needs it; null: it sees everything).
-inline bool hit_lands(const BiteArea& a, const HitSubject& s, bool is_target, const std::function<bool()>& sees) {
+/// something needs it; null: it sees everything); `sees_from_place`: the same from the place the cast stored, which a volume of the AoE origin asks instead (null: it asks `sees`).
+inline bool hit_lands(const BiteArea& a, const HitSubject& s, bool is_target, const std::function<bool()>& sees, const std::function<bool()>& sees_from_place = nullptr) {
     if (a.has_target_part() && is_target) {
         bool ok = true;
         if (a.check_validity) {
@@ -140,7 +152,8 @@ inline bool hit_lands(const BiteArea& a, const HitSubject& s, bool is_target, co
         if (ok) return true;
     }
     for (const HitVolume& v : a.volumes) {
-        if (volume_holds(v, s) && (!v.los || !sees || sees())) return true;
+        const std::function<bool()>& look = v.aoe && sees_from_place ? sees_from_place : sees;
+        if (volume_holds(v, s) && (!v.los || !look || look())) return true;
     }
     return false;
 }
