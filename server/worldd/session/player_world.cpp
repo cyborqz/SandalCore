@@ -727,6 +727,13 @@ bool PlayerWorld::load_blueprints(const std::string& motion_path, std::string& e
     }
     npc::MotionTable table;
     if (!table.load(motion_path, error)) return false;
+    // the level each Blueprint names for itself (beside the table): a mob whose spawn records name no level takes it
+    const std::string levels_path = (std::filesystem::path(motion_path).parent_path() / "npc_levels.tsv").string();
+    if (std::string levels_error; !table.load_levels(levels_path, levels_error)) {
+        spdlog::warn("[nav] no Blueprint level table ({}): a mob whose spawn records name no level stays at level 0 (run the extractor's npcabilities step)", levels_error);
+    } else {
+        spdlog::info("[nav] Blueprint level table {}: {} pawn Blueprints, {} of them name a level above 0", levels_path, table.levels(), table.levels_named());
+    }
     motion_ = std::move(table);
     motion_loaded_ = true;
     looks_dir_ = std::filesystem::path(motion_path).parent_path().string();   // (the people's look tables are beside it, spawns/npc_looks.h)

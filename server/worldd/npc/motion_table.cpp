@@ -188,6 +188,64 @@ MotionStats MotionTable::get(const std::string& archetype_path) const {
     return MotionStats{};
 }
 
+bool MotionTable::parse_levels(const std::string& text, std::string& error) {
+    std::map<std::string, int> levels;
+    size_t named = 0;
+    std::istringstream in(text);
+    std::string line;
+    size_t n = 0;
+    bool header = false;
+    while (std::getline(in, line)) {
+        ++n;
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.empty()) continue;
+        const auto f = split_tabs(line);
+        if (!header) {
+            if (f.size() != 3 || f[0] != "blueprint" || f[1] != "level") {
+                error = "npc_levels.tsv: the first line is not the header (blueprint, level, source)";
+                return false;
+            }
+            header = true;
+            continue;
+        }
+        char* end = nullptr;
+        const long v = f.size() == 3 ? std::strtol(f[1].c_str(), &end, 10) : 0;
+        if (f.size() != 3 || f[0].empty() || f[1].empty() || !end || *end != 0 || v < 0 || v > 65535) {
+            error = "npc_levels.tsv: line " + std::to_string(n) + " is not a Blueprint, its level (0 to 65535) and where it was read";
+            return false;
+        }
+        if (!levels.emplace(f[0], static_cast<int>(v)).second) {
+            error = "npc_levels.tsv: line " + std::to_string(n) + " lists a Blueprint twice";
+            return false;
+        }
+        if (v > 0) ++named;
+    }
+    if (!header) {
+        error = "npc_levels.tsv is empty";
+        return false;
+    }
+    levels_ = std::move(levels);
+    levels_named_ = named;
+    has_levels_ = true;
+    return true;
+}
+
+bool MotionTable::load_levels(const std::string& path, std::string& error) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) {
+        error = "cannot open " + path;
+        return false;
+    }
+    std::ostringstream buf;
+    buf << in.rdbuf();
+    return parse_levels(buf.str(), error);
+}
+
+int MotionTable::blueprint_level(const std::string& archetype_path) const {
+    const auto it = levels_.find(archetype_path);
+    return it == levels_.end() ? 0 : it->second;
+}
+
 // ---- the senses table ---------------------------------------------------------------------------------------------------------------------
 
 namespace {

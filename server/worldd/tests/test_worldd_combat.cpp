@@ -27,9 +27,13 @@
 #include "protocol/repl/replicator.h"
 #include "protocol/server_guid_allocator.h"
 #include "session/actor_view.h"
+#include "session/player_world.h"
 #include "session/summoner_pets.h"
+#include "spawns/area_loader.h"
 #include "spawns/captured_spawns.h"
 #include "spawns/generic_npc.h"
+#include "spawns/npc_looks.h"
+#include "spawns/population.h"
 #include <bit>
 #include <chrono>
 #include <cmath>
@@ -38,6 +42,7 @@
 #include <filesystem>
 #include <fstream>
 #include <set>
+#include <sstream>
 
 #ifndef NPC_MOTION_PATH
 #define NPC_MOTION_PATH "dist/content/npc_motion.tsv"

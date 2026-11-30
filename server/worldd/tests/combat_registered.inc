@@ -70,3 +70,4 @@
 #include "combat_angle_between_tests.inc"
 #include "combat_caster_moves_tests.inc"
 #include "combat_cultists_tests.inc"
+#include "spawn_levels_tests.inc"

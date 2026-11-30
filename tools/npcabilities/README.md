@@ -121,5 +121,11 @@ The same step (`-Only tools,npcabilities`) also writes four tables that dress an
 - `npc_trees.tsv` (`looks`, from the game's containers): one line per pawn Blueprint that plays a state tree (its own reference, else the nearest parent's): the Blueprint, the `tree`, and whether
   the tree, or a tree one of its states plays, has a task that wanders (`wander`) and one that patrols (`patrol`), 1 or 0. A creature can only do what its tree has states for: the quest
   givers' tree only idles, so they stand at their post whatever their population instance says (worldd reads the Blueprints whose tree has neither task as `standing` NPCs).
+- `npc_levels.tsv` (`looks`, from the game's containers): one line per pawn Blueprint the reader knows: the Blueprint (as `npc_motion.tsv` names it), the `level` it names for itself and where
+  the level was read (`info`: its own BaseCharacterInfo component sets a Level, `parent_info`: the component's archetype or a parent Blueprint's component does, `none`: no component on the chain
+  sets one, so the level is 0). The first Level found wins, along the Blueprint's own component, then the archetype chain of that component,
+  then the parent Blueprints' components, nearest first (a child that sets nothing of its own takes its parent's: `Cultist2` has none, `Cultist1` has none, `Cultist` sets 10). A Level that is not
+  a number stops the tool. worldd reads it beside `npc_motion.tsv`: a mob whose population records name no level (the placement's override and the instance's range are both 0) takes this one,
+  and a missing file keeps every such mob at level 0 (one log line says so).
 
 The tool is a project of its own (it builds on `tools/mapc`'s `Game` class) so that a change to it restamps only its own step.

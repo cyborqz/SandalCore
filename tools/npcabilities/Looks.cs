@@ -44,6 +44,17 @@ public static class Looks
     public const string DisplayFile = "npc_display_names.tsv";
     public const string DisplayHeader = "blueprint\tdisplay_name\tsource";
 
+    /// <summary>
+    /// The level a pawn Blueprint names for itself (npc_levels.tsv): one line per pawn Blueprint the reader knows, in path order:
+    ///   blueprint  level  source
+    /// `blueprint` is the same key as npc_motion.tsv's first column, `level` the first Level its BaseCharacterInfo component sets, searched along the component's archetype chain and then
+    /// along the parent Blueprints' own info components (0 when none sets one), `source` where it was read ("info": the Blueprint's own
+    /// component, "parent_info": a parent Blueprint's or the component's archetype's, "none": no level, so 0).  The spawn records of a mob may name a level (the population instance's range or
+    /// a placement's override); a mob whose records name none takes this one.
+    /// </summary>
+    public const string LevelsFile = "npc_levels.tsv";
+    public const string LevelsHeader = "blueprint\tlevel\tsource";
+
     /// <summary>The class chain of a default object: its parents' default objects, nearest first (each is the archetype of the next).</summary>
     static List<UObject> Chain(UObject cdo, out bool pawn)
     {
@@ -124,11 +135,56 @@ public static class Looks
         return "";
     }
 
-    public static string Collect(Game g, out int packages, out int failed, out int rows, out string trees, out int treeRows, out string displayNames, out int displayRows)
+    /// <summary>The Level a component sets, searched along its archetype chain (the component each one is a template of): false when none sets one.  `depth` is how many archetypes up it was found
+    /// (0: the component's own).  A Level that is not a number stops the read: it must not come out as a silent 0.</summary>
+    static bool TryLevelOf(UObject? comp, out int level, out int depth)
+    {
+        level = 0;
+        for (depth = 0; comp != null && depth < 12; depth++)
+        {
+            var prop = comp.Properties.FirstOrDefault(p => p.Name.Text == "Level");
+            if (prop != null)
+            {
+                object? v = prop.Tag?.GenericValue;
+                if (v is string || v is bool || v is not IConvertible c) throw new InvalidDataException($"{comp.Name}: its Level is a {(v?.GetType().Name ?? "null")}, not a number");
+                level = Convert.ToInt32(c, CultureInfo.InvariantCulture);
+                return true;
+            }
+            comp = comp.Template?.Object?.Value;
+        }
+        depth = 0;
+        return false;
+    }
+
+    /// <summary>The level a pawn Blueprint names for itself: the first Level its BaseCharacterInfo component sets, then along that component's archetype chain, then (a Blueprint that does not
+    /// change its parent's info component has no component of its own) the parent Blueprints' info components, nearest first; 0 when none sets one.  `source` says where it was read.</summary>
+    static int LevelOf(List<UObject> cdos, out string source)
+    {
+        source = "none";
+        for (int i = 0; i < cdos.Count; i++)
+        {
+            UObject c = cdos[i];
+            if (c.Owner is not IPackage cp) continue;
+            foreach (var e in cp.GetExports())
+            {
+                if (e.Outer != c || e.Name != "BaseCharacterInfo") continue;
+                if (TryLevelOf(e, out int level, out int depth))
+                {
+                    source = i == 0 && depth == 0 ? "info" : "parent_info";
+                    return level;
+                }
+                break;
+            }
+        }
+        return 0;
+    }
+
+    public static string Collect(Game g, out int packages, out int failed, out int rows, out string trees, out int treeRows, out string displayNames, out int displayRows, out string levels, out int levelRows)
     {
         var lines = new List<(string Archetype, string Line)>();
         var treeLines = new List<(string Archetype, string Line)>();
         var displayLines = new List<(string Archetype, string Line)>();
+        var levelLines = new List<(string Archetype, string Line)>();
         var treeCache = new Dictionary<string, Reader.TreeKind?>();
         packages = 0; failed = 0;
         foreach (var path in NpcBlueprints.AllPaths(g))
@@ -148,6 +204,9 @@ public static class Looks
             // the name the game shows (every pawn Blueprint, humanoid or not)
             string displayName = DisplayNameOf(cdos, out string displaySource);
             displayLines.Add((archetype, archetype + "\t" + displayName + "\t" + (displayName.Length != 0 ? displaySource : "none")));
+            // the level it names for itself (every pawn Blueprint, humanoid or not)
+            int level = LevelOf(cdos, out string levelSource);
+            levelLines.Add((archetype, archetype + "\t" + level.ToString(CultureInfo.InvariantCulture) + "\t" + levelSource));
             // what its state tree has tasks for (every pawn Blueprint, humanoid or not)
             var kind = Reader.TreeKindOf(g, cdo, treeCache);
             if (kind != null) treeLines.Add((archetype, archetype + "\t" + kind.Tree + "\t" + (kind.Wander ? "1" : "0") + "\t" + (kind.Patrol ? "1" : "0")));
@@ -197,6 +256,12 @@ public static class Looks
         db.Append(DisplayHeader).Append('\n');
         foreach (var (_, line) in displayLines) db.Append(line).Append('\n');
         displayNames = db.ToString();
+        levelLines.Sort((x, y) => string.CompareOrdinal(x.Archetype, y.Archetype));
+        levelRows = levelLines.Count;
+        var lb = new StringBuilder();
+        lb.Append(LevelsHeader).Append('\n');
+        foreach (var (_, line) in levelLines) lb.Append(line).Append('\n');
+        levels = lb.ToString();
         return sb.ToString();
     }
 }

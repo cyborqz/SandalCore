@@ -133,6 +133,9 @@ public:
     /// A Blueprint's visuals (the part of `asset` that needs the motion table).
     Why visuals(const content::NpcAssetRow& asset) const;
 
+    /// The level the Blueprint names for itself (npc/motion_table.h `blueprint_level`): what a spawn whose records name no level takes.  0 with no motion table, or none named.
+    int blueprint_level(const std::string& archetype_path) const { return motion_ ? motion_->blueprint_level(archetype_path) : 0; }
+
     /// The gameplay tags a spawn carries: the union of its instance's, its set's, its asset's and its asset set's (`asset_set`: the AssetSet the instance drew the asset from; 0: none).
     /// What `asset` reads for the filter, and what a kill reads for the points of interest's reward tables.  The Blueprint's own GameplayTags are not here (the motion table has them).
     static std::set<std::string> spawn_tags(const content::PopulationData& data, const content::NpcSetRow& set, const content::NpcInstanceRow& instance, int64_t asset_set,

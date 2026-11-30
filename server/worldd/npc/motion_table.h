@@ -15,6 +15,8 @@
 //    fights             (columns 18 to 21) the stat initializer lists its StatsComponent names, the StatDistribution weights, the elite ranks and the reward tables
 //    carries            (column 25) its GameplayTags, from the nearest class on the chain that sets them
 //
+//  The level a Blueprint names for itself is not a column of that file: dist/content/npc_levels.tsv (tools/npcabilities) lists it, and `load_levels` reads it beside the Blueprints.
+//
 //  A Blueprint with no line is not a pawn (a prop, a banner, a tent): worldd cannot open it as an NPC.
 //
 //  An NPC's origin is its capsule's centre: it stands one half height (times the actor's scale) above its ground.  In the retail captures a wolf and
@@ -89,9 +91,24 @@ public:
     /// Whether the loaded file has the gameplay_tags column (a file written before it was added has none: every row's `gameplay_tags` is then empty).
     bool has_gameplay_tags() const { return has_gameplay_tags_; }
 
+    /// Loads the level each pawn Blueprint names for itself (dist/content/npc_levels.tsv: blueprint, level, source), the first Level its BaseCharacterInfo component sets along the component's
+    /// archetypes and the parent Blueprints' components.  False with `error` when the file is missing or malformed (no Blueprint then names a level).  Independent of `load` and `parse`.
+    bool load_levels(const std::string& path, std::string& error);
+    /// Parses the file's text (the tests).
+    bool parse_levels(const std::string& text, std::string& error);
+    /// The level `archetype_path` names for itself; 0 when it names none, when the file has no line for it, or when no levels are loaded.
+    int  blueprint_level(const std::string& archetype_path) const;
+    /// Whether a levels file is loaded, how many Blueprints it lists and how many of them name a level above 0 (for the log).
+    bool   has_levels() const { return has_levels_; }
+    size_t levels() const { return levels_.size(); }
+    size_t levels_named() const { return levels_named_; }
+
 private:
     std::map<std::string, MotionStats> rows_;
     bool                               has_gameplay_tags_ = false;
+    std::map<std::string, int>         levels_;
+    size_t                             levels_named_ = 0;
+    bool                               has_levels_ = false;
 };
 
 /// What a creature notices and how far it follows (dist/content/npc_senses.tsv and npc_aggro_curves.tsv, tools/npcabilities): the settings of its Blueprint's intelligence

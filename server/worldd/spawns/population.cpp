@@ -285,6 +285,8 @@ bool spawn_point(const content::PopulationData& data, const TemplateSource& temp
     }
     if (hi < lo) hi = lo;
     s.level = lo > 0 ? lo + static_cast<int>(mix(h ^ 0x1E7E1ull) % static_cast<uint64_t>(hi - lo + 1)) : 0;
+    // a spawn whose records name no level (no override on the placement, no range on the instance) takes the level its Blueprint names for itself (npc_levels.tsv; 0 when it names none)
+    if (s.level == 0 && filter) s.level = filter->blueprint_level(chosen->asset->archetype_path);
     s.asset = chosen->asset;
     s.asset_set = chosen->asset_set;
     {
