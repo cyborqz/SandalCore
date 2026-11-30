@@ -183,7 +183,7 @@ static void test_gm_admin_command_list_is_complete() {
     const std::vector<adminv1::AdminCommand> commands = admin_command_list(a);
     CHECK(!commands.empty(), "ListCommands answers with the command list");
     if (commands.empty()) return;
-    CHECK(commands.size() >= 34, "the list holds the travel tools, the NPC actions and the game-master test commands (34 at least)");
+    CHECK(commands.size() >= 48, "the list holds the travel tools, the NPC actions and the game-master test commands (48 at least)");
     std::set<std::string> names;
     for (const adminv1::AdminCommand& c : commands) CHECK(names.insert(c.name()).second, (std::string("the name ") + c.name() + " is in the list once").c_str());
     // every WorldAdminService method the server had before this change is still a command
@@ -193,7 +193,8 @@ static void test_gm_admin_command_list_is_complete() {
     }
     // and the game-master test commands of this change
     for (const char* name : {"heal", "set-health", "set-mana", "revive", "kill", "give-experience", "start-quest", "complete-quest", "complete-objective", "reset-quests",
-                             "clear-cooldowns", "give-mount", "set-time", "node-xp", "set-mayor", "give-node-currency"}) {
+                             "clear-cooldowns", "give-mount", "set-time", "node-xp", "set-max-health", "set-max-mana", "set-max-stamina", "set-stamina", "unkillable", "invulnerable",
+                             "infinite-stamina", "set-consumption", "set-cooldowns", "set-level", "gm-state", "set-mayor", "give-node-currency"}) {
         CHECK(admin_command_named(commands, name) != nullptr, (std::string("the test command ") + name + " is in the list").c_str());
     }
     bool descriptions = true, groups = true, labels = true, rules = true, character_fields = true;

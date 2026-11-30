@@ -476,6 +476,15 @@ bool run_stats(const StatBundle& b, const StatInputs& in, const StatState& state
     std::vector<double> hi_v(ns, 0.0), lo_v(ns, 0.0);
     std::vector<bool> has_hi(ns, false), has_lo(ns, false);
     const bool single = b.mode == Mode::Single;
+    // a game master's maximum: the number the stat settles to (StatInputs::overrides); a stat that is not in the bundle is ignored
+    std::vector<bool> overridden(ns, false);
+    std::vector<double> override_v(ns, 0.0);
+    for (const auto& [guid, value] : in.overrides) {
+        const auto it = b.by_guid.find(guid);
+        if (it == b.by_guid.end()) continue;
+        overridden[it->second] = true;
+        override_v[it->second] = value;
+    }
     for (uint32_t node : b.order) {
         const size_t s = node >> 1;
         const Stat& stat = b.stats[s];
@@ -537,6 +546,11 @@ bool run_stats(const StatBundle& b, const StatInputs& in, const StatState& state
         if ((stat.flags & kStatSpawnMax) && stat.max >= 0) v = hi;
         if ((stat.flags & kStatSpawnMin) && stat.min >= 0) v = lo;
         vals[s] = m.settle(v);
+        if (overridden[s]) {   // (before the stats that read it are settled: the bundle's order puts them after it)
+            vals[s] = m.settle(override_v[s]);
+            base_v[s] = vals[s];
+            mods[s] = 0.0;
+        }
     }
     for (const auto& [guid, value] : in.current) {
         const auto it = b.by_guid.find(guid);

@@ -104,6 +104,8 @@ struct Creature {
     uint64_t    id = 0;
     std::string name;
     double      x = 0, y = 0;
+    double      distance = 0;       // from the character the list is for, in metres (0 when the list is for no one)
+    bool        is_target = false;  // the creature that character targets
 };
 
 }  // namespace
@@ -332,27 +334,54 @@ GmOptions GmTravel::field_options(const std::string& command, const std::string&
             }
         }
     } else if (def->name.rfind("npc-", 0) == 0 && field->name == "id") {
+        // With a character: the creature it targets first ("your target"), then every other creature, the nearest to the character first, each with its distance in metres.
+        // Without one (or when the character is not in the world): every creature by name, as before.
+        const std::string character = pick("character");
+        const PlayerHandle who = character.empty() ? PlayerHandle{} : find_player(character);
+        if (!character.empty() && !who) out.note = character + " is not in the world: the creatures are listed by name.";
+        double px = 0, py = 0, pz = 0;
+        uint64_t target = 0;
+        if (who) {
+            const GoodPosition at = who.player->last_position();
+            px = at.x;
+            py = at.y;
+            pz = at.z;
+            target = target_creature_of(*who.player);
+        }
         std::vector<Creature> found;
         world_.registry().for_each([&](const world::WorldActor& a) {
             if (a.kind != world::ActorKind::Npc) return;
             const std::string name = gm_creature_name(a);
             if (!matches(name + " " + std::to_string(a.id), std::to_string(a.id))) return;
-            found.push_back({a.id, name, a.x, a.y});
+            Creature c{a.id, name, a.x, a.y};
+            c.distance = who ? std::sqrt((a.x - px) * (a.x - px) + (a.y - py) * (a.y - py) + (a.z - pz) * (a.z - pz)) / 100.0 : 0.0;
+            found.push_back(std::move(c));
         });
-        std::sort(found.begin(), found.end(), [](const Creature& a, const Creature& b) {
+        std::sort(found.begin(), found.end(), [&](const Creature& a, const Creature& b) {
+            if (who && a.distance != b.distance) return a.distance < b.distance;
             const std::string la = lower_of(a.name), lb = lower_of(b.name);
             return la != lb ? la < lb : a.id < b.id;
         });
+        if (who && target != 0) {   // the target stands first and is not listed a second time
+            const auto it = std::find_if(found.begin(), found.end(), [target](const Creature& c) { return c.id == target; });
+            if (it != found.end()) {
+                it->is_target = true;
+                std::rotate(found.begin(), it, it + 1);
+            }
+        }
         out.total = found.size();
         const size_t from = std::min(offset, found.size()), to = std::min(found.size(), from + page);
         for (size_t i = from; i < to; ++i) {
             const Creature& c = found[i];
             char where[64];
-            std::snprintf(where, sizeof where, "(%.0f, %.0f m)", c.x / 100.0, c.y / 100.0);
-            out.options.push_back({std::to_string(c.id), c.name + " #" + std::to_string(c.id) + " " + where + (gm_creature_dead(world_, c.id) ? ", dead" : "")});
+            if (who) std::snprintf(where, sizeof where, "(%.0f m)", c.distance);
+            else std::snprintf(where, sizeof where, "(%.0f, %.0f m)", c.x / 100.0, c.y / 100.0);
+            out.options.push_back({std::to_string(c.id), (c.is_target ? "your target: " : std::string()) + c.name + " #" + std::to_string(c.id) + " " + where +
+                                                             (gm_creature_dead(world_, c.id) ? ", dead" : "")});
         }
         out.more = to < found.size();
         if (found.empty()) out.note = filter.empty() ? "No creature is in the world." : "No creature matches \"" + log_text(filter) + "\".";
+        else if (who && target == 0 && out.note.empty()) out.note = who.player->name() + " targets no creature: the nearest ones are listed.";
         return out;
     } else {
         return refuse("the field \"" + field->name + "\" of " + def->name + " lists options, but this worldd has no source for them");

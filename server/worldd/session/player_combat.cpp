@@ -260,6 +260,12 @@ void PlayerSession::check_death(Connection& conn, Clock::time_point now) {
     if (dead_ || !stats_ || !stats_->started()) return;
     const stats::StatValue* h = stats_->find(content::kGuidHealth);
     if (!h || h->value > 0) return;
+    if (gm_rules_.deathless()) {
+        // the last net: an unkillable or invulnerable character never dies, whatever took its Health (the paths that lose Health stop at 1 already)
+        spdlog::warn("[gm] {}: Health fell to {:.0f} while {}: held at 1, no death", name(), static_cast<double>(h->value), gm_deathless_words());
+        set_current_value(content::kGuidHealth, 1.0f);
+        return;
+    }
     die(conn, now);
 }
 

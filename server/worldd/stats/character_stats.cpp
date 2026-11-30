@@ -159,6 +159,7 @@ bool CharacterStats::compute(std::span<const WornItem> worn, Next& next, std::st
     in.effects = passives_;
     in.effects.insert(in.effects.end(), effects_.begin(), effects_.end());
     in.ranks = ranks_;
+    for (const auto& [guid, value] : overrides_) in.overrides.emplace_back(guid, static_cast<double>(value));
     for (const StatValue& v : values_) {
         if (v.resource()) in.current.emplace_back(v.guid, static_cast<double>(v.value));
     }
@@ -269,6 +270,17 @@ void CharacterStats::set_current(int64_t guid, float value) {
 }
 
 
+void CharacterStats::set_max_override(int64_t guid, std::optional<float> value) {
+    if (value && std::isfinite(*value)) overrides_[guid] = *value;
+    else overrides_.erase(guid);
+}
+
+std::optional<float> CharacterStats::max_override(int64_t guid) const {
+    const auto it = overrides_.find(guid);
+    if (it == overrides_.end()) return std::nullopt;
+    return it->second;
+}
+
 std::unique_ptr<CharacterStats::Evaluation> CharacterStats::evaluation(std::span<const WornItem> worn, std::string& err, bool live_vitals) const {
     const GearInputs g = gear_inputs(*gear_, worn, rounding_);
     StatInputs in;
@@ -279,6 +291,7 @@ std::unique_ptr<CharacterStats::Evaluation> CharacterStats::evaluation(std::span
     in.effects = passives_;
     in.effects.insert(in.effects.end(), effects_.begin(), effects_.end());
     in.ranks = ranks_;
+    for (const auto& [guid, value] : overrides_) in.overrides.emplace_back(guid, static_cast<double>(value));
     for (const StatValue& v : values_) {
         if (v.resource() || (live_vitals && v.held() && !v.float_array())) in.current.emplace_back(v.guid, static_cast<double>(v.value));
     }

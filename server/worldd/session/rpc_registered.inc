@@ -51,3 +51,4 @@ AOC_RPC_FEATURE(raid)
 AOC_RPC_FEATURE(mail)
 AOC_RPC_FEATURE(market)
 AOC_RPC_FEATURE(trade)
+AOC_RPC_FEATURE(gmtools)   // the client's own GM console calls that keep a tester alive

@@ -859,6 +859,14 @@ public:
     bool set_hover_target(const std::array<uint32_t, 4>& words);
     /// bPvPForceFlag: the player's own PvP flag.
     bool set_pvp_force_flag(bool on);
+    /// A game master's test rules on the pawn's CombatInfo: bInfiniteStamina, bInvulnerable and bUnkillable (the replicated bools the client's own GM console sets; session only).  The
+    /// caller sends the pawn's update (pawn_state_update).  False when the pawn has none of the three properties.
+    bool set_gm_flags(bool infinite_stamina, bool invulnerable, bool unkillable);
+    /// What the pawn's CombatInfo holds of them now (false for each when the pawn has no such property).
+    struct GmFlags {
+        bool infinite_stamina = false, invulnerable = false, unkillable = false;
+    };
+    GmFlags gm_flags() const;
     /// The PvP flag a ServerTriggerAbility carried, for the ReplicatedActiveAbilities item that trigger makes (the item copies it): note it before the trigger is run.  Only a set flag is
     /// kept, at most kMaxTriggerFlags of them, and it goes with the item.
     void note_trigger_pvp_flag(int64_t instance, bool flag);
@@ -895,7 +903,7 @@ public:
 
     /// Plan B3: the values of the three Int32 stat arrays as the pawn holds them now (the join's and every change since), by stat
     /// Guid. Empty before the pawn's second state is built.
-    std::map<int64_t, float> current_stats();
+    std::map<int64_t, float> current_stats() const;
     /// Plan D1: whether the three Int32 stat arrays were laid out with an item for the stat at the join (a class change brings stats the
     /// arrays were not laid out for: the new class's own resource, which has no item until the next login). It is the layout at the join,
     /// not what the arrays hold now: an item an array lost later is a change the pawn refuses, not a stat that was never there.

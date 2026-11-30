@@ -1825,6 +1825,7 @@ static void test_admin_queue() {
 
 #include "gm_admin_commands_tests.inc"
 #include "gm_options_tests.inc"
+#include "gm_cheats_tests.inc"
 #include "ground_placement_tests.inc"
 
 int main() {

@@ -33,6 +33,7 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <span>
 #include <string>
@@ -102,6 +103,13 @@ public:
     };
     bool prepare(std::span<const WornItem> worn, std::vector<StatValue>& changed, Next& next, std::string& err) const;
     void commit(Next&& next);
+
+    /// A game master's maximum (a session-only test tool): from the next prepare()/update()/evaluation() the settled value of the stat `guid` (MaxHealth, MaxMana or MaxStamina) is `value`
+    /// in place of what the program says, the way the GM run speed sits on top of MoveSpeedMult: every stat that reads it (the current value that spawns at it and is held under it, the
+    /// regeneration that scales from it, the formulas) sees the number.  nullopt takes it off again.  Nothing is recomputed here: the caller runs prepare() and tells the client.
+    void set_max_override(int64_t guid, std::optional<float> value);
+    std::optional<float> max_override(int64_t guid) const;
+    bool has_max_override() const { return !overrides_.empty(); }
 
     /// A current value (a held stat) is now `value`, as the game's own events set it (damage, regeneration, the ability runtime's
     /// Stamina): the next update clamps this value, not the one it had. A stat that is not held, or not here, is ignored.
@@ -209,6 +217,7 @@ private:
     std::map<std::string, int> profession_levels_;   // Gathering stage 2
     bool                      moving_ = false, in_combat_ = false;
     NpcShape                  npc_;
+    std::map<int64_t, float> overrides_;   // a game master's maxima by stat guid (set_max_override)
     std::vector<StatValue> values_;
     int faults_ = 0, ignored_mods_ = 0, unknown_items_ = 0, unknown_sets_ = 0;
 };

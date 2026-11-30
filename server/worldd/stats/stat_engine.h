@@ -105,6 +105,10 @@ struct StatInputs {
     // (the engine's own value of a resource is its initial one: a Cleric's DivinePower regenerates by its Gen stat and a Fighter's Momentum decays
     // by how much it holds, so the regeneration programs and the costs that spend "everything" (Tank_Fortify) read the held value).
     std::vector<std::pair<int64_t, double>> current;
+    // A game master's maximum (a session-only test tool): the settled value of each stat listed here is the given number instead of what the program says, before anything reads
+    // it, so that the stats that scale from it, the current value that spawns at it and is held under it, and the expressions that read it all see the number.  Its base is the
+    // number and its equipment's part is 0.  Empty: none (what every character and creature has).
+    std::vector<std::pair<int64_t, double>> overrides;
 };
 
 // StatState is what the formulas read of the character's state beyond its class, level and

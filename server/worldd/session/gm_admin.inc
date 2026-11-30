@@ -23,7 +23,12 @@ PlayerSession::GmValueResult PlayerSession::gm_set_health(Connection& conn, doub
     }
     r.maximum = static_cast<double>(maximum->value);
     r.before = static_cast<double>(current->value);
-    const double want = std::clamp(value, 0.0, std::max(0.0, r.maximum));
+    if (value <= 0.0 && gm_rules_.deathless()) {   // an unkillable or invulnerable character is not taken to 0
+        r.refusal = name() + " is " + gm_deathless_words() + ": turn it off first";
+        return r;
+    }
+    // (an unkillable or invulnerable character is held at 1 Health at the least)
+    const double want = std::clamp(value, gm_rules_.deathless() ? std::min(1.0, r.maximum) : 0.0, std::max(0.0, r.maximum));
     if (!room_for(4)) {
         r.refusal = name() + "'s connection is busy: try again in a moment";
         return r;
@@ -96,8 +101,19 @@ PlayerSession::GmHealResult PlayerSession::gm_heal(Connection& conn, Clock::time
         r.refusal = r.mana.refusal;
         return r;
     }
+    // Stamina is the ability runtime's: filled when the character has one (a world without ability tables has none, and the heal is still done)
+    if (AbilityRuntime* runtime = ability_runtime(now)) {
+        const double before = runtime->stamina();
+        const GmToolResult filled = gm_set_stamina(conn, runtime->max_stamina(), now, by);
+        if (filled.ok) {
+            r.stamina_filled = true;
+            r.stamina_before = before;
+            r.stamina = runtime->stamina();
+            r.stamina_maximum = runtime->max_stamina();
+        }
+    }
     r.ok = true;
-    spdlog::info("[gm] {}: healed to full Health and Mana by {} ({:.0f} / {:.0f})", name(), by, r.health.after, r.mana.after);
+    spdlog::info("[gm] {}: healed to full Health, Mana and Stamina by {} ({:.0f} / {:.0f}, Stamina {:.0f})", name(), by, r.health.after, r.mana.after, r.stamina);
     return r;
 }
 
@@ -134,6 +150,10 @@ PlayerSession::GmKillResult PlayerSession::gm_kill(Connection& conn, Clock::time
     GmKillResult r;
     if (dead_) {
         r.refusal = name() + " is dead already";
+        return r;
+    }
+    if (gm_rules_.deathless()) {   // such a character never dies: the kill is refused, not played
+        r.refusal = name() + " is " + gm_deathless_words() + ": turn it off first";
         return r;
     }
     const stats::StatValue* hp = stats_ ? stats_->find(content::kGuidHealth) : nullptr;

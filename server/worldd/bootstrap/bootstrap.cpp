@@ -1062,6 +1062,36 @@ bool PlayerBootstrap::set_pvp_force_flag(bool on) {
     return combat->obj.state.set(*combat->obj.schema, "bPvPForceFlag", Value::boolean(on));
 }
 
+bool PlayerBootstrap::set_gm_flags(bool infinite_stamina, bool invulnerable, bool unkillable) {
+    if (!ok_) return false;
+    repl::Subobject* combat = component(setup_.guids.combat_info);
+    constexpr const char* kNames[3] = {"bInfiniteStamina", "bInvulnerable", "bUnkillable"};
+    if (!combat) return false;
+    for (const char* n : kNames) {
+        if (!combat->obj.schema->command(n)) return false;
+    }
+    const bool values[3] = {infinite_stamina, invulnerable, unkillable};
+    for (size_t i = 0; i < 3; ++i) {
+        if (!combat->obj.state.set(*combat->obj.schema, kNames[i], Value::boolean(values[i]))) return false;
+    }
+    return true;
+}
+
+PlayerBootstrap::GmFlags PlayerBootstrap::gm_flags() const {
+    GmFlags out;
+    const repl::Subobject* combat = ok_ ? pawn_.find(setup_.guids.combat_info) : nullptr;
+    if (!combat || !combat->obj.schema) return out;
+    const auto read = [&](const char* name) {
+        const repl::Value* v = combat->obj.state.get(*combat->obj.schema, name);
+        const bool* b = v ? v->get_if<bool>() : nullptr;
+        return b != nullptr && *b;
+    };
+    out.infinite_stamina = read("bInfiniteStamina");
+    out.invulnerable = read("bInvulnerable");
+    out.unkillable = read("bUnkillable");
+    return out;
+}
+
 void PlayerBootstrap::note_trigger_pvp_flag(int64_t instance, bool flag) {
     if (!flag) {
         trigger_pvp_.erase(instance);   // (a trigger that carried no flag: the instance's item shows none)
@@ -2876,13 +2906,14 @@ bool PlayerBootstrap::has_stat_item(int64_t record) const {
 }
 // ~ C.O.A & Cyb ~
 
-std::map<int64_t, float> PlayerBootstrap::current_stats() {
+std::map<int64_t, float> PlayerBootstrap::current_stats() const {
     std::map<int64_t, float> out;
     if (!ok_ || !second_state_added_) return out;
-    repl::Subobject* stats = component(setup_.guids.stats);
-    if (!stats) return out;
+    const repl::Subobject* stats = pawn_.find(setup_.guids.stats);
+    if (!stats || !stats->obj.schema) return out;
     for (const char* field : {"StatRepInt32Owner", "StatRepInt32OwnerProxy", "StatRepInt32EveryoneProxy"}) {
-        const repl::FastArrayState* a = stats->obj.arrays.get(*stats->obj.schema, field);
+        const schema::NetField* f = stats->obj.schema->field(field);
+        const repl::FastArrayState* a = f ? stats->obj.arrays.find(f->index) : nullptr;
         if (!a) continue;
         for (const repl::FastArrayItem& it : a->items()) {
             const auto found = it.values.values.find(1);

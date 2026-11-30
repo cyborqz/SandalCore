@@ -123,6 +123,7 @@ AbilityRuntime* PlayerSession::ability_runtime(Clock::time_point now) {
             pipeline_.emplace(world_ ? world_->ability_catalog() : nullptr, *stats_, *abilities_,
                               [this] { return bootstrap::worn_items_of(inventory_); }, pb_.setup().world_time, combat::session_dice_seed(world_ ? world_->dice_seed() : 0, static_cast<uint64_t>(pb_.setup().player_id)));
             pipeline_->set_known(known_);
+            pipeline_->set_gm_rules(gm_rules_);   // a game master's rules set before the pipeline existed
             if (book_) pipeline_->set_reaction_carriers(book_->reaction_carriers(wielded_line_));
             if (world_) pipeline_->set_reactions_enabled(world_->reactions_enabled());
             pipeline_->set_weapon_tags([this] { return weapon_tags(); });
@@ -731,6 +732,7 @@ bool PlayerSession::set_current_value(int64_t record, float value) {
     if (!stats_ || !stats_->started() || abilities_failed_ || !std::isfinite(value)) return false;
     const stats::StatValue* v = stats_->find(record);
     if (!v || !v->held() || !pb_.has_stat_item(record)) return false;
+    if (record == content::kGuidHealth && gm_rules_.deathless() && value < 1.0f) value = std::min(1.0f, v->value > 0.0f ? v->value : 1.0f);   // an unkillable or invulnerable character is held at 1 Health at the least
     bootstrap::AbilityChange c;
     bootstrap::StatChange sc;
     sc.record = record;

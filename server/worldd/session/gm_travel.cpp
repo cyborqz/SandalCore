@@ -52,6 +52,25 @@ PlayerHandle GmTravel::find_player(const std::string& name) {
     return {};
 }
 
+uint64_t GmTravel::target_creature_of(const PlayerSession& player) {
+    const uint64_t object = player.active_target(1);   // the ObjectId of the target the client set in slot 1 (an actor of the world, or a component of one)
+    if (object == 0) return 0;
+    world::WorldActor* a = world_.registry().find(object);
+    if (!a && world_.combat()) {
+        const uint64_t actor = world_.combat()->actor_of_object(object);
+        a = actor != 0 ? world_.registry().find(actor) : nullptr;
+    }
+    return a && a->kind == world::ActorKind::Npc ? a->id : 0;
+}
+
+PlayerHandle GmTravel::player_of_pawn(uint64_t object_id) {
+    if (object_id == 0) return {};
+    for (const PlayerHandle& h : directory_()) {
+        if (h && (h.player->bootstrap().setup().guids.pawn.ObjectId == object_id || h.player->world_pawn_id() == object_id)) return h;
+    }
+    return {};
+}
+
 std::vector<GmPlayerInfo> GmTravel::list_players() {
     std::vector<GmPlayerInfo> out;
     for (const PlayerHandle& h : directory_()) {
@@ -1068,7 +1087,15 @@ GmRunResult GmTravel::run_command(const std::string& command, const std::map<std
                       ", " + std::to_string(r.xp_before) + " XP); " + std::to_string(r.points_earned) + " Weapon point(s) earned, " + std::to_string(r.points_left) + " left";
     } else if (def->name == "npc-kill" || def->name == "npc-respawn" || def->name == "npc-reset" || def->name == "npc-heal" || def->name == "npc-despawn" || def->name == "npc-move") {
         GmNpcResult r;
-        const uint64_t id = static_cast<uint64_t>(whole("id"));
+        // the creature: its id, or (with no id) the creature the character targets; an id wins when both are given.  The command names a character like every other one (the
+        // character is found above, in this world), so the creature is looked for in the world that holds the character.
+        uint64_t id = 0;
+        if (value("id") != nullptr) {
+            id = static_cast<uint64_t>(whole("id"));
+        } else {
+            id = target_creature_of(*handle.player);
+            if (id == 0) return failed(GmStatus::FailedPrecondition, handle.player->name() + " targets no creature");
+        }
         if (def->name == "npc-kill") r = kill_npc(id, by);
         else if (def->name == "npc-respawn") r = respawn_npc(id, by);
         else if (def->name == "npc-reset") r = reset_npc(id, by);
@@ -1080,7 +1107,8 @@ GmRunResult GmTravel::run_command(const std::string& command, const std::map<std
     } else if (def->name == "heal") {
         const PlayerSession::GmHealResult r = handle.player->gm_heal(*handle.connection, now_(), by);
         if (!r.ok) return failed(GmStatus::FailedPrecondition, r.refusal);
-        out.message = out.character + " healed to full Health and Mana (" + num_text(r.health.after) + " Health, " + num_text(r.mana.after) + " Mana)";
+        out.message = out.character + " healed to full Health and Mana (" + num_text(r.health.after) + " Health, " + num_text(r.mana.after) + " Mana)" +
+                      (r.stamina_filled ? ", and Stamina to " + num_text(r.stamina) + " of " + num_text(r.stamina_maximum) + " (was " + num_text(r.stamina_before) + ")" : std::string());
     } else if (def->name == "set-health" || def->name == "set-mana") {
         const bool health = def->name == "set-health";
         const PlayerSession::GmValueResult r = health ? handle.player->gm_set_health(*handle.connection, number("value"), now_(), by)
@@ -1218,6 +1246,46 @@ GmRunResult GmTravel::run_command(const std::string& command, const std::map<std
         const PlayerSession::GmCooldownResult r = handle.player->gm_clear_cooldowns(*handle.connection, now_(), by);
         if (!r.ok) return failed(GmStatus::FailedPrecondition, r.refusal);
         out.message = out.character + ": " + std::to_string(r.cleared) + " cooldown group(s) ended";
+    } else if (def->name == "set-max-health" || def->name == "set-max-mana" || def->name == "set-max-stamina") {
+        const PlayerSession::GmResource resource = def->name == "set-max-health" ? PlayerSession::GmResource::Health
+                                                   : def->name == "set-max-mana" ? PlayerSession::GmResource::Mana
+                                                                                 : PlayerSession::GmResource::Stamina;
+        const PlayerSession::GmToolResult r =
+            handle.player->gm_set_max(*handle.connection, resource, value("value") != nullptr ? std::optional<double>(number("value")) : std::nullopt, now_(), by);
+        if (!r.ok) return failed(GmStatus::FailedPrecondition, r.refusal);
+        out.message = r.text;
+    } else if (def->name == "set-stamina") {
+        const PlayerSession::GmToolResult r = handle.player->gm_set_stamina(*handle.connection, number("value"), now_(), by);
+        if (!r.ok) return failed(GmStatus::FailedPrecondition, r.refusal);
+        out.message = r.text;
+    } else if (def->name == "unkillable" || def->name == "invulnerable" || def->name == "infinite-stamina") {
+        const PlayerSession::GmSwitch which = def->name == "unkillable" ? PlayerSession::GmSwitch::Unkillable
+                                              : def->name == "invulnerable" ? PlayerSession::GmSwitch::Invulnerable
+                                                                            : PlayerSession::GmSwitch::InfiniteStamina;
+        const PlayerSession::GmToolResult r = handle.player->gm_set_switch(*handle.connection, which, text("state") == "on", now_(), by);
+        if (!r.ok) return failed(GmStatus::FailedPrecondition, r.refusal);
+        out.message = r.text;
+    } else if (def->name == "set-consumption") {
+        const std::string resource = text("resource");
+        const PlayerSession::GmResource which = resource == "health" ? PlayerSession::GmResource::Health
+                                                : resource == "mana" ? PlayerSession::GmResource::Mana
+                                                : resource == "stamina" ? PlayerSession::GmResource::Stamina
+                                                                        : PlayerSession::GmResource::All;
+        const PlayerSession::GmToolResult r = handle.player->gm_set_consumption(*handle.connection, which, number("scalar"), now_(), by);
+        if (!r.ok) return failed(GmStatus::FailedPrecondition, r.refusal);
+        out.message = r.text;
+    } else if (def->name == "set-cooldowns") {
+        const PlayerSession::GmToolResult r = handle.player->gm_set_cooldown_scale(*handle.connection, number("scalar"), now_(), by);
+        if (!r.ok) return failed(GmStatus::FailedPrecondition, r.refusal);
+        out.message = r.text;
+    } else if (def->name == "set-level") {
+        const PlayerSession::GmToolResult r = handle.player->gm_set_level(*handle.connection, static_cast<int>(whole("level")), now_(), by);
+        if (!r.ok) return failed(GmStatus::FailedPrecondition, r.refusal);
+        out.message = r.text;
+    } else if (def->name == "gm-state") {
+        const PlayerSession::GmToolResult r = handle.player->gm_state();
+        if (!r.ok) return failed(GmStatus::FailedPrecondition, r.refusal);
+        out.message = r.text;
     } else if (def->name == "give-mount") {
         const spawns::MountBook* book = world_.mounts();
         if (!book) return failed(GmStatus::FailedPrecondition, "this world has no mounts (its content.db lacks the mount tables)");

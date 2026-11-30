@@ -1138,8 +1138,22 @@ bool AbilityPipeline::take_stat(AbilityChange& c, int64_t stat, double amount) {
     if (stat == content::kGuidStamina) return a7_.spend_stamina(c, amount);
     const double cur = stat_now(stat);
     if (cur < amount) return false;
-    set_held(c, stat, std::max(0.0, cur - amount));
+    // an unkillable (or invulnerable) character pays a Health cost down to 1 and no further
+    const double lowest = stat == content::kGuidHealth && gm_.deathless() ? std::min(cur, 1.0) : 0.0;
+    set_held(c, stat, std::max(lowest, cur - amount));
     return true;
+}
+
+void AbilityPipeline::set_gm_rules(const GmRules& rules) {
+    gm_ = rules;
+    a7_.set_gm_rules(rules.stamina_cost, rules.infinite_stamina, rules.cooldown);
+}
+
+double AbilityPipeline::gm_cost(int64_t stat, double amount) const {
+    if (stat == content::kGuidHealth) return amount * gm_.health_cost;
+    if (stat == content::kGuidMana) return amount * gm_.mana_cost;
+    if (stat == content::kGuidStamina) return gm_.infinite_stamina ? 0.0 : amount * gm_.stamina_cost;
+    return amount;
 }
 
 std::vector<stats::ActiveEffect> AbilityPipeline::engine_effects() const {
@@ -1831,6 +1845,8 @@ std::vector<std::pair<double, double>> AbilityPipeline::shields() const {
 
 double AbilityPipeline::apply_delta(AbilityChange& c, int64_t stat, double amount) {
     if (!std::isfinite(amount)) return 0;
+    // an invulnerable character loses nothing to a hit or an effect: no Health, Mana or Stamina is taken and no shield is used up
+    if (gm_.invulnerable && amount < 0 && (stat == content::kGuidHealth || stat == content::kGuidMana || stat == content::kGuidStamina)) return 0;
     if (stat == content::kGuidStamina) return a7_.add_stamina(c, amount);
     if (stat != content::kGuidHealth && stat != content::kGuidMana) {
         // a class resource (a Ranger's Focus, a Cleric's DivinePower ...): held between its limits
@@ -1852,7 +1868,9 @@ double AbilityPipeline::apply_delta(AbilityChange& c, int64_t stat, double amoun
         absorb(c, loss);
         through = -loss;
     }
-    const double next = std::clamp(cur + through, 0.0, max);
+    // an unkillable character is left 1 Health by any loss (never raised by one: a Health already under 1 stays)
+    const double least = stat == content::kGuidHealth && gm_.deathless() ? std::min(cur, std::min(1.0, max)) : 0.0;
+    const double next = std::clamp(cur + through, least, max);
     if (static_cast<float>(next) != static_cast<float>(cur)) set_held(c, stat, next);
     if (stat == content::kGuidHealth && next < cur) {
         losses_.emplace_back(clock_, cur - next);
@@ -1870,7 +1888,7 @@ double AbilityPipeline::take_damage(double amount, double now) {
     recompute(c);
     const double through = before - stat_now(content::kGuidHealth);
     emit({std::move(c), std::nullopt, now_, "damage reaches the character"});
-    if (amount > 0) {
+    if (amount > 0 && !gm_.invulnerable) {
         stand_up_uses(now_);   // (damage that comes to the session directly is neither a reaction's nor an effect's: the meal's and the drink's rule names it)
         break_stealth_on_damage(amount, now_);
     }
@@ -2331,14 +2349,14 @@ void AbilityPipeline::receive_hit(const combat::IncomingHit& in, double now) {
             if (m.stat_guid == content::kGuidHealth && m.value < 0) damage += -m.value;
             h.mods.push_back({m.stat_mod_guid, static_cast<float>(m.value), static_cast<float>(effective[i])});
         }
-        // what the hit puts on the player: a creature's debuff, with its own numbers and the world running its ticks
-        if (!in.from_player) {
+        // what the hit puts on the player: a creature's debuff, with its own numbers and the world running its ticks (an invulnerable character takes none)
+        if (!in.from_player && !gm_.invulnerable) {
             for (const effects::Applied& applied : in.effects) apply_creature_effect(c, applied, in.instigator, now_);
         }
     }
     // abilities between players: what another player's hit takes off the character, then what it puts on him, with the numbers its caster worked out
     // Abilities between players: contributed by MrJambix in #23.
-    if (in.from_player) {
+    if (in.from_player && !(gm_.invulnerable && (in.hostile || in.harmful))) {   // (an invulnerable character is not changed by another player's harm: its effects stay as they are)
         if (in.removes) remove_by_hit(c, *in.removes, now_);
         for (size_t i = 0; i < in.effects.size(); ++i) {
             const effects::Applied& a = in.effects[i];
@@ -2351,6 +2369,7 @@ void AbilityPipeline::receive_hit(const combat::IncomingHit& in, double now) {
         }
     }
     if (before > 0 && stat_now(content::kGuidHealth) <= 0) flags |= stats::kHitLethal;   // (the hit took the last Health)
+    if (gm_.invulnerable) damage = 0;   // (nothing was taken: the stealth stays and a meal is not interrupted)
     h.flags = flags;
     // (what another player's hit puts on or takes off comes after the hit itself, which was confirmed: it has no confirmation of its own)
     if (in.hit_guid != 0 || !in.mods.empty()) {   // #23 (MrJambix)
@@ -2639,7 +2658,8 @@ bootstrap::CooldownItem AbilityPipeline::cooldown_item(int64_t ability, const Gr
 }
 
 void AbilityPipeline::use_charge(AbilityChange& c, const Cast& cast, double t) {
-    if (!(cast.triggers_cooldown && cast.cooldown > 0)) return;
+    const double length = cast.cooldown * gm_.cooldown;   // a game master's scalar (1: the data's own, 0: none)
+    if (!(cast.triggers_cooldown && length > 0)) return;
     Group& g = groups_[cast.group];
     if (g.items.empty() && g.timer_end < 0) {
         g.charges = cast.max_charges;
@@ -2648,7 +2668,7 @@ void AbilityPipeline::use_charge(AbilityChange& c, const Cast& cast, double t) {
     }
     g.max_charges = cast.max_charges;
     g.charges = std::min(g.charges, g.max_charges);
-    g.cooldown = cast.cooldown;
+    g.cooldown = length;
     g.charges = std::max(0, g.charges - cast.charge_cost);
     if (g.timer_end < 0) {
         g.timer_start = t;
@@ -4096,6 +4116,7 @@ const char* AbilityPipeline::resolve_formulas(Cast& cast, const AbilityDef& def,
             if (!g.enabled || cr.stat_ord < 0 || cr.stat_guid == 0) continue;
             double amount = 0;
             if (cr.amount_expr != 0 && !eval(cr.amount_expr, amount, why)) return "a cost's amount";
+            amount = gm_cost(cr.stat_guid, amount);   // a game master's scalars: 0 leaves the cost out
             if (amount > 0) g.stats.emplace_back(cr.stat_guid, amount);
         }
         for (const content::EffectCostRow& ec : def.effect_costs) {

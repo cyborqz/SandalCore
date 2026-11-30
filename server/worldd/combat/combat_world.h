@@ -78,6 +78,9 @@ struct IncomingHit {
     const abilities::HitDef*     removes = nullptr;     // the hit takes effects off him (a Purify on an ally): its removal list or filter
     bool                         hostile = false;       // PvP: another player's harmful hit (it lands on the mount of a mounted rider, as a creature's does, and counts as the last PvP blow)
     bool                         from_player = false;   // another player's hit (a heal, a buff, a cleanse): it lands on the rider and not on his mount
+    /// Another player's harmful hit of any shape: its Health or Mana loss, the effects it puts on him (a crowd control, a debuff), what it takes off him (a dispel).  `hostile` is the PvP
+    /// rule's flag for a hit that lands on a rider's mount; this one only says what an invulnerable game master test character is shielded from, and moves nothing else.
+    bool                         harmful = false;
     bool                         pvp_force = false;     // his force flag when the action was made (an effect put with the PvP key: its ticks keep it)
     double                   at = 0;
     /// The shape of the confirmation when the server makes it.  Unset: a creature's own hit (its Source is the creature, predicted on the autonomous side) or a projectile's

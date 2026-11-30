@@ -10,3 +10,4 @@
 #include "ability_pipeline_camouflage_tests.inc"
 #include "ability_pipeline_stealth_tests.inc"
 #include "ability_pipeline_kept_effects_tests.inc"
+#include "ability_pipeline_gm_tests.inc"

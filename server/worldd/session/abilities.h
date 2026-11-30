@@ -69,6 +69,7 @@
 
 #include "bootstrap/ability_replication.h"
 #include "content/content_db.h"
+#include "session/gm_rules.h"
 #include "session/item_cast.h"
 
 #include <cstdint>
@@ -287,6 +288,17 @@ public:
     double dodge_cooldown_until() const { return dodge_cooldown_until_; }
     /// Ends the Dodge's cooldown now (a GM's clear-cooldowns): the client's Cooldowns item goes with the next update. True when one was running.
     bool clear_cooldowns(double now);
+    /// A game master's test rules on top of the rules' numbers (session only): the Stamina a Sprint's charge, a Dodge and the generic runtime's casts cost is multiplied by `stamina_cost` and
+    /// none is spent while `infinite_stamina` is on; the Dodge's cooldown is multiplied by `cooldown` (0: none).  Takes effect for what starts after the call.
+    void set_gm_rules(double stamina_cost, bool infinite_stamina, double cooldown) {
+        gm_stamina_cost_ = stamina_cost;
+        gm_infinite_stamina_ = infinite_stamina;
+        gm_cooldown_ = cooldown;
+    }
+    /// What a Stamina cost is multiplied by now: 0 while Stamina is infinite, else the GM's scalar (1 when none is set).
+    double stamina_cost_factor() const { return gm_infinite_stamina_ ? 0.0 : gm_stamina_cost_; }
+    /// A game master sets Stamina (held between 0 and MaxStamina): `c` gets the new value.  Returns the Stamina now.
+    double set_stamina(bootstrap::AbilityChange& c, double value);
     bool   moving(double now) const { return moving_ && now - moving_at_ <= kMovingStale; }
     size_t refused() const { return refused_; }
     /// The ServerInstanceId of the running (or released, for a Rest) instance the client knows as `client_instance_id`.
@@ -344,6 +356,8 @@ private:
     };
 
     double now_ = 0;
+    double gm_stamina_cost_ = 1.0, gm_cooldown_ = 1.0;   // a game master's scalars (set_gm_rules)
+    bool   gm_infinite_stamina_ = false;
     void   advance(double now);
     void   run_due(double t);
 

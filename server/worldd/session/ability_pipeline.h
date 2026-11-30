@@ -666,6 +666,13 @@ public:
     /// montage's first notify of 300 ms (what the runtime's own tests of its mechanics use).
     void set_data_timings(bool on) { data_timings_ = on; }
 
+    /// A game master's test rules on the character (session only, session/gm_rules.h): unkillable (Health is never taken below 1 by a hit, an effect, a cost or a loss), invulnerable (no hit
+    /// or harmful effect of a creature or a player changes its Health, Mana, Stamina or effects), the scalars the Health, Mana and Stamina an ability costs are multiplied by, infinite Stamina and
+    /// the scalar every cooldown that starts from now on is multiplied by.  The Stamina and cooldown parts go to the ability runtime as well.  What is running is not changed: a cooldown
+    /// that started keeps its length (the session ends the running ones itself when the scalar is 0).
+    void set_gm_rules(const GmRules& rules);
+    const GmRules& gm_rules() const { return gm_; }
+
     /// The numbers RandDouble returns before its own draws (a test forces a data roll, such as the Pantheon's coin flips); the list must outlive the pipeline. Null: none.
     void set_rand_script(const std::vector<double>* script) {
         rng_.script = script;
@@ -1435,6 +1442,9 @@ void   step_multi_hit(Cast& cast, double t);
     double                    clock_ = 0;                           // the time of the step that runs (what the host's progress and the formulas read)
     int                       apply_depth_ = 0;
     bool                      data_timings_ = true;
+    GmRules gm_;                                                     // a game master's test rules (set_gm_rules)
+    /// A cost of `amount` of `stat` after the GM's scalars: Health, Mana and Stamina are scaled, Stamina is free while it is infinite, anything else is as the data says.
+    double gm_cost(int64_t stat, double amount) const;
     bool                      moving_ = false;                      // the host's IsAnyMovementKeyPressed
     std::map<int64_t, int>    last_max_charges_;                    // the charges each ability had when last cast (GetRemainingAbilityCharges of an idle one)
     std::deque<std::pair<double, double>> losses_;                  // (time, Health lost) of the last minute: GetStatDeltaOverTime

@@ -58,6 +58,12 @@ public:
     virtual ~GmPort() = default;
     /// ServerTeleportPlayer: moves the characters named (separated by commas, semicolons or spaces) to the point; returns how many were moved.
     virtual size_t teleport_characters(const std::string& names, double x, double y, double z, const std::string& by, Clock::time_point now) = 0;
+    /// The player whose pawn has the ObjectId `object_id`, as its own client names it or as the world shows it to the others: the character a client GM call that says bApplyToTarget
+    /// acts on.  An empty handle when no player has it.
+    virtual PlayerHandle player_of_pawn(uint64_t object_id) {
+        (void)object_id;
+        return {};
+    }
 };
 
 /// How a call ended, in gRPC's terms (svc/world_admin.cpp maps them).
@@ -267,6 +273,7 @@ public:
     GmNpcResult move_npc(uint64_t id, double x, double y, double z, bool has_z, const std::string& by);
 
     size_t teleport_characters(const std::string& names, double x, double y, double z, const std::string& by, Clock::time_point now) override;
+    PlayerHandle player_of_pawn(uint64_t object_id) override;
 
     /// Runs one admin command by its name with its fields as text: every field is held to the list's own rules first (session/admin_commands.h), then the command runs and the
     /// answer says in one line what was done, or why nothing was.  A character the command names must be in the world (NotFound, "not in the world").
@@ -291,6 +298,8 @@ public:
     // Node citizenship: contributed by MrJambix in #19.
     /// Every player in the world now.
     std::vector<PlayerHandle> online() { return directory_ ? directory_() : std::vector<PlayerHandle>{}; }
+    /// The creature a player targets in slot 1 (its actor id), or 0 when it targets none or something that is no creature (a player, a pile, a node ...).
+    uint64_t target_creature_of(const PlayerSession& player);
 
 private:
     PlayerWorld& world_;

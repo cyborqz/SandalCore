@@ -149,6 +149,7 @@ Delivery CombatWorld::apply_hit_to_player(uint64_t target, uint64_t attacker, co
         }
     }
     in.hostile = hostile;
+    in.harmful = true;   // (a helpful hit went the ally path above: what comes here is another player's harm)
     p->receive_hit(in, now);
     if (between_players) {
         // the attacker's flag: harming a non-combatant or a combatant, or supporting a combatant, makes him a combatant (InterServerHandleFlaggingOnHitInstigated)
@@ -185,6 +186,7 @@ void CombatWorld::apply_effects_to_player(uint64_t target, uint64_t attacker, co
     IncomingHit in;
     in.instigator = attacker;
     in.from_player = true;
+    in.harmful = true;   // effects put on him as harm (the helpful ones went the ally path above)
     in.at = now;
     // PvP: the force flag the effects are put with (their ticks keep it, #23 review)
     if (PlayerPort* other = attacker != target ? player_pawn(attacker) : nullptr) {
@@ -225,6 +227,7 @@ void CombatWorld::remove_effects_from_player(uint64_t target, uint64_t attacker,
     IncomingHit in;
     in.instigator = attacker;
     in.from_player = true;
+    in.harmful = true;   // a removal that is harm (the helpful cleanse went the ally path above)
     in.at = now;
     in.removes = &hit;
     p->receive_hit(in, now);

@@ -159,6 +159,12 @@ double AbilityRuntime::add_stamina(AbilityChange& c, double amount) {
     return next - cur;
 }
 
+double AbilityRuntime::set_stamina(AbilityChange& c, double value) {
+    const double next = std::clamp(std::isfinite(value) ? value : 0.0, 0.0, std::max(0.0, max_stamina()));
+    if (static_cast<float>(next) != static_cast<float>(stamina())) set_stat(c, content::kGuidStamina, next);
+    return stamina();
+}
+
 void AbilityRuntime::set_effect_value(int64_t effect_guid, int64_t stat_guid, double value, double now) {
     advance(now);
     const auto old = mod_value_.find({effect_guid, stat_guid});
@@ -375,7 +381,7 @@ Refusal AbilityRuntime::trigger(int64_t ability_guid, int32_t client_instance_id
         return Refusal::InCombat;
     }
     if (r == &rules_.sprint) {
-        if (stamina() < r->min_stamina) {
+        if (stamina_cost_factor() > 0 && stamina() < r->min_stamina) {   // (a Sprint that costs nothing has no least Stamina to start on)
             refuse(client_instance_id, Refusal::Stamina, now_, r->name.c_str(), !info.by_server);
             return Refusal::Stamina;
         }
@@ -385,7 +391,7 @@ Refusal AbilityRuntime::trigger(int64_t ability_guid, int32_t client_instance_id
             refuse(client_instance_id, Refusal::Cooldown, now_, r->name.c_str(), !info.by_server);
             return Refusal::Cooldown;
         }
-        if (stamina() < r->cost_amount) {
+        if (stamina() < r->cost_amount * stamina_cost_factor()) {
             refuse(client_instance_id, Refusal::Stamina, now_, r->name.c_str(), !info.by_server);
             return Refusal::Stamina;
         }
@@ -472,9 +478,10 @@ void AbilityRuntime::on_death(double now) {
 bool AbilityRuntime::take_charge(AbilityChange& c) {
     const AbilityRule& r = rules_.sprint;
     const double before = stamina();
-    const double after = std::max(0.0, before - r.cost_amount);
+    const double factor = stamina_cost_factor();   // a game master's scalar; 0 while Stamina is infinite
+    const double after = std::max(0.0, before - r.cost_amount * factor);
     if (after != before) set_stat(c, r.cost_stat_guid, after);
-    return after < r.min_stamina;
+    return factor > 0 && after < r.min_stamina;
 }
 
 void AbilityRuntime::start_sprint(int32_t id, double t) {
@@ -548,7 +555,7 @@ void AbilityRuntime::start_dodge(int32_t id, double t, const TriggerInfo& info) 
         c.abilities_removed.push_back(dodge_->instance);
         dodge_.reset();
     }
-    set_stat(c, r.cost_stat_guid, stamina() - r.cost_amount);
+    if (stamina_cost_factor() > 0) set_stat(c, r.cost_stat_guid, stamina() - r.cost_amount * stamina_cost_factor());
     const int64_t instance = next_instance_++;
     bootstrap::ActiveAbilityItem item = ability_item(r, instance);
     // The montage the client's AnimationIndex names, and the direction of the input (the rule's own montage is the first
@@ -559,16 +566,17 @@ void AbilityRuntime::start_dodge(int32_t id, double t, const TriggerInfo& info) 
     c.abilities_added.push_back(std::move(item));
     double items_until = t;
     bool cooldown_listed = false;
-    if (r.triggers_cooldown && r.cooldown > 0) {
+    const double cooldown_length = r.cooldown * gm_cooldown_;   // a game master's scalar (1: the rule's own)
+    if (r.triggers_cooldown && cooldown_length > 0) {
         bootstrap::CooldownItem cd;
         cd.ability_guid = r.guid;
         cd.triggered = true;
-        cd.initial_cooldown = static_cast<float>(r.cooldown);
+        cd.initial_cooldown = static_cast<float>(cooldown_length);
         cd.start_time = sync(t);
         cd.end_time = cd.start_time + static_cast<double>(cd.initial_cooldown);   // retail: the end is the start plus the float
         cd.charges = 1;
         c.cooldowns_set.push_back(cd);
-        dodge_cooldown_until_ = t + r.cooldown;
+        dodge_cooldown_until_ = t + cooldown_length;
         items_until = dodge_cooldown_until_;
         cooldown_listed = true;
     }

@@ -44,6 +44,7 @@ target_sources(worldd_core PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/session/player_dialogue.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/session/player_duels.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/session/player_fishing.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/session/player_gm_tools.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/session/player_ignore.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/session/player_emotes.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/session/player_interact.cpp

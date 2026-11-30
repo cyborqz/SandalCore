@@ -90,6 +90,12 @@ inline CommandField character_field(const char* hint = "the character's name (Li
     return f;
 }
 
+/// The character of a creature command (required, like every command that names a character: the admin app hands the picked player to such a command only): the creature list
+/// shows its target first and then the creatures nearest to it, and a command with no creature id acts on its target.
+inline CommandField npc_character_field() {
+    return character_field("the character the creature list is for: its target comes first, then the creatures nearest to it; with no creature id the command acts on its target");
+}
+
 inline CommandField text_field(const char* name, const char* label, bool required, const char* hint) {
     CommandField f;
     f.name = name;
@@ -139,6 +145,10 @@ inline CommandField with_options(CommandField f, std::initializer_list<const cha
     f.page_size = searchable ? kOptionsPageSize : 0;
     for (const char* d : depends_on) f.depends_on.emplace_back(d);
     return f;
+}
+
+inline CommandField npc_id_field(const char* hint) {
+    return with_options(whole_field("id", "Creature id", false, hint, true, 1, true, 9.2e18), {"character"}, true);
 }
 
 inline CommandField choice_field(const char* name, const char* label, bool required, const char* hint, std::initializer_list<const char*> choices) {
@@ -191,23 +201,23 @@ inline const std::vector<AdminCommand>& admin_commands() {
          {character_field(), with_options(text_field("line", "Weapon line", true, "the line's name, the same without Weapon_, or a word that ends it (wand)")),
           whole_field("level", "Level", false, "1 to 25; empty when xp is given", true, 1, true, 25),
           whole_field("xp", "XP total", false, "0 to 5,718,160; empty when level is given", true, 0, true, 5718160)}},
-        {"npc-kill", "Kills a creature as a player's blow would: the same corpse, loot and respawn timer.", "creatures", false,
-         {with_options(whole_field("id", "Creature id", true, "the creature's actor id (the world stream and Inspect give it)", true, 1, true, 9.2e18), {}, true)}},
-        {"npc-respawn", "Makes a dead creature again at its spawn point now, or replaces a living one by a fresh one there.", "creatures", false,
-         {with_options(whole_field("id", "Creature id", true, "the creature's actor id", true, 1, true, 9.2e18), {}, true)}},
-        {"npc-reset", "Sends a living creature back to its spawn point at full health, with its threat cleared.", "creatures", false,
-         {with_options(whole_field("id", "Creature id", true, "the creature's actor id", true, 1, true, 9.2e18), {}, true)}},
-        {"npc-heal", "Puts a living creature's health to full.", "creatures", false,
-         {with_options(whole_field("id", "Creature id", true, "the creature's actor id", true, 1, true, 9.2e18), {}, true)}},
-        {"npc-despawn", "Takes a creature out of the world now; its spawn point makes it again on its timer.", "creatures", false,
-         {with_options(whole_field("id", "Creature id", true, "the creature's actor id", true, 1, true, 9.2e18), {}, true)}},
-        {"npc-move", "Stands a living creature at a point (cm); its leash is centred there and its spawn point stays.", "creatures", false,
-         {with_options(whole_field("id", "Creature id", true, "the creature's actor id", true, 1, true, 9.2e18), {}, true),
+        {"npc-kill", "Kills a creature as a player's blow would: the same corpse, loot and respawn timer.", "creatures", true,
+         {npc_character_field(), npc_id_field("the creature's actor id (the world stream and Inspect give it); empty: the character's target")}},
+        {"npc-respawn", "Makes a dead creature again at its spawn point now, or replaces a living one by a fresh one there.", "creatures", true,
+         {npc_character_field(), npc_id_field("the creature's actor id; empty: the character's target")}},
+        {"npc-reset", "Sends a living creature back to its spawn point at full health, with its threat cleared.", "creatures", true,
+         {npc_character_field(), npc_id_field("the creature's actor id; empty: the character's target")}},
+        {"npc-heal", "Puts a living creature's health to full.", "creatures", true,
+         {npc_character_field(), npc_id_field("the creature's actor id; empty: the character's target")}},
+        {"npc-despawn", "Takes a creature out of the world now; its spawn point makes it again on its timer.", "creatures", true,
+         {npc_character_field(), npc_id_field("the creature's actor id; empty: the character's target")}},
+        {"npc-move", "Stands a living creature at a point (cm); its leash is centred there and its spawn point stays.", "creatures", true,
+         {npc_character_field(), npc_id_field("the creature's actor id; empty: the character's target"),
           number_field("x", "X", true, "the point's x in cm", false, 0, false, 0), number_field("y", "Y", true, "the point's y in cm", false, 0, false, 0),
           number_field("z", "Z", false, "the point's z in cm; empty: the ground under it", false, 0, false, 0)}},
 
         // ---- the game-master test commands (the client's own console commands, reached from the page) ----
-        {"heal", "Puts a character's Health and Mana back to their maximum.", "character", true, {character_field()}},
+        {"heal", "Puts a character's Health, Mana and Stamina back to their maximum.", "character", true, {character_field()}},
         {"set-health", "Sets a living character's Health; 0 kills it, a value above the maximum is held at the maximum.", "character", true,
          {character_field(), number_field("value", "Health", true, "0 or more; above the maximum is the maximum", true, 0, true, 10000000)}},
         {"set-mana", "Sets a living character's Mana; a value above the maximum is held at the maximum.", "character", true,
@@ -252,6 +262,31 @@ inline const std::vector<AdminCommand>& admin_commands() {
         {"set-mayor", "Makes a citizen of a node its mayor, as an election's result does; the citizen has to be in the world.", "nodes", true,
          {character_field("the citizen to make mayor: a character in the world who is a citizen of the node"),
           with_options(text_field("node", "Node", true, "the city node's name, such as Joeva"))}},
+
+        // ---- the tools that keep a tester alive in group content: maxima, unkillable, invulnerable, costs, cooldowns and levels (they last until the session ends; nothing is saved) ----
+        {"set-max-health", "Sets a character's maximum Health from 1 to 10,000,000 (no value puts its own maximum back); its Health is held at a lowered maximum and a raised one does not fill it.", "character", true,
+         {character_field(), number_field("value", "Maximum Health", false, "1 to 10,000,000; empty: the character's own maximum", true, 1, true, 10000000)}},
+        {"set-max-mana", "Sets a character's maximum Mana from 1 to 10,000,000 (no value puts its own maximum back); its Mana is held at a lowered maximum and a raised one does not fill it.", "character", true,
+         {character_field(), number_field("value", "Maximum Mana", false, "1 to 10,000,000; empty: the character's own maximum", true, 1, true, 10000000)}},
+        {"set-max-stamina", "Sets a character's maximum Stamina from 1 to 10,000,000 (no value puts its own maximum back); its Stamina is held at a lowered maximum and a raised one does not fill it.", "character", true,
+         {character_field(), number_field("value", "Maximum Stamina", false, "1 to 10,000,000; empty: the character's own maximum", true, 1, true, 10000000)}},
+        {"set-stamina", "Sets a living character's Stamina; a value above the maximum is held at the maximum.", "character", true,
+         {character_field(), number_field("value", "Stamina", true, "0 or more; above the maximum is the maximum", true, 0, true, 10000000)}},
+        {"unkillable", "Turns unkillable on or off for a character: its Health never falls below 1 and it never dies, while its own fight goes on as normal.", "combat", true,
+         {character_field(), choice_field("state", "State", true, "on or off", {"on", "off"})}},
+        {"invulnerable", "Turns invulnerable on or off for a character: no hit or harmful effect of a creature or a player changes its Health, Mana, Stamina or effects, and its own hits still count.", "combat", true,
+         {character_field(), choice_field("state", "State", true, "on or off", {"on", "off"})}},
+        {"infinite-stamina", "Turns infinite stamina on or off for a character: no Stamina is spent by its abilities, Sprint or Dodge while it is on.", "combat", true,
+         {character_field(), choice_field("state", "State", true, "on or off", {"on", "off"})}},
+        {"set-consumption", "Scales the Health, Mana or Stamina that a character's abilities, Sprint and Dodge cost: 1 is normal, 0.5 half, 0 nothing.", "combat", true,
+         {character_field(), choice_field("resource", "Resource", true, "health, mana, stamina, or all three", {"health", "mana", "stamina", "all"}),
+          number_field("scalar", "Scalar", true, "0 to 10; 1 is normal, 0 is no cost", true, 0, true, 10)}},
+        {"set-cooldowns", "Scales how long a character's cooldowns last from now on: 1 is normal, 0.5 half, 0 none (0 also ends the running ones).", "combat", true,
+         {character_field(), number_field("scalar", "Scalar", true, "0 to 10; 1 is normal, 0 is no cooldown", true, 0, true, 10)}},
+        {"set-level", "Raises a character to a level by giving it the Adventuring experience it lacks, with the level-up effects; a level at or below its own is refused.", "character", true,
+         {character_field(), whole_field("level", "Level", true, "2 up to the game's level cap", true, 2, true, 50)}},
+        {"gm-state", "Lists what the game master tools hold on a character: the maxima, unkillable, invulnerable, infinite stamina, the cost and cooldown scalars, and the run speed when it is not 1.", "character", true,
+         {character_field()}},
     };
     return list;
 }

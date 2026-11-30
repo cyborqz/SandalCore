@@ -17,11 +17,13 @@ public:
     };
     GmValueResult gm_set_health(Connection& conn, double value, Clock::time_point now, const std::string& by);
     GmValueResult gm_set_mana(Connection& conn, double value, Clock::time_point now, const std::string& by);
-    /// Both Health and Mana to their maximum; `health` and `mana` are the two values (and their maximums).
+    /// Health, Mana and Stamina to their maximum; `health` and `mana` are the two values (and their maximums), `stamina` the third when the character has one.
     struct GmHealResult {
         bool        ok = false;
         std::string refusal;
         GmValueResult health, mana;
+        bool        stamina_filled = false;   // Stamina too (the character has an ability runtime)
+        double      stamina_before = 0, stamina = 0, stamina_maximum = 0;
     };
     GmHealResult gm_heal(Connection& conn, Clock::time_point now, const std::string& by);
 
