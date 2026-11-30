@@ -294,6 +294,31 @@ void test_schema() {
     }
     CHECK(!warehouse_error_params(buy, 5), "the error's parameters are only for its own RPC");
 
+    // buying a material tab: the call carries the tab's record and nothing else
+    const schema::RpcSchema& buy_tab = rpc_of("AoCPlayerControllerBP_C", "ServerPurchaseWarehouseStorageMaterialTab");
+    CHECK(rpc_command(buy_tab, "WarehouseStorageMaterialTabRecordId") != nullptr, "the tab purchase call has the tab's record");
+    {
+        RpcParams p;
+        CHECK(set_rpc_param(buy_tab, p, "WarehouseStorageMaterialTabRecordId", Value::i64(6064631901460365316LL)), "the tab's record is set");
+        RpcCall call;
+        call.rpc = &buy_tab; call.params = p; call.decoded = true;
+        const auto record = parse_purchase_material_tab(call);
+        CHECK(record && *record == 6064631901460365316LL, "the tab purchase call reads back its record");
+        CHECK(!parse_purchase_item_chunk(call), "and is not read as a chunk's purchase");
+        call.decoded = false;
+        CHECK(!parse_purchase_material_tab(call), "an undecoded call is not read");
+        RpcParams none;
+        RpcCall empty;
+        empty.rpc = &buy_tab; empty.params = none; empty.decoded = true;
+        CHECK(!parse_purchase_material_tab(empty), "a call with no record (0) is not a purchase");
+        RpcCall chunk;
+        chunk.rpc = &buy; chunk.params = p; chunk.decoded = true;
+        CHECK(!parse_purchase_material_tab(chunk), "the chunk's purchase call is not read as a tab's");
+        RpcCall other;
+        other.rpc = &rpc_of("AoCPlayerControllerBP_C", "ServerRequestWarehouseSummary"); other.params = p; other.decoded = true;
+        CHECK(!parse_purchase_material_tab(other), "another call is not read as a purchase");
+    }
+
     // the two container classes (generated from the client's class layout) and the owner's lists that name them
     std::printf("-- the generated schemas\n");
     const schema::ClassSchema* tab = schema::gen::find_class_schema("UWarehouseResourceStorageComponent");

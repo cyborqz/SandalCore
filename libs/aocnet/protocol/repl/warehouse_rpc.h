@@ -18,6 +18,7 @@
 //          a purchase the server refused: EWarehouseError's number (1 storage already owned, 5 not enough currency, 6 invalid purchase location, 8 maximum tabs purchased ...)
 //    client, on the PlayerController
 //      ServerPurchaseWarehouseStorageItemChunk(WarehouseStorageItemChunkGuid)   buys the item chunk of that record (the one int64 and nothing else: the window names the town)
+//      ServerPurchaseWarehouseStorageMaterialTab(WarehouseStorageMaterialTabRecordId)   buys the material tab of that record in the town of the open window (the one int64 and nothing else)
 //      ServerRequestWarehouseSummary(WarehouseId)        the window wants the summary (sent twice when it opens)
 //      ServerVisitWarehouse(WarehouseId, StorageAccessConfig)   a window opened from another place (the caravan master's); a storage clerk's window never sends it
 //    client, on the pawn
@@ -181,6 +182,14 @@ inline std::optional<RpcParams> warehouse_error_params(const schema::RpcSchema& 
 inline std::optional<int64_t> parse_purchase_item_chunk(const RpcCall& call) {
     if (!warehouse_detail::call_is(call, "ServerPurchaseWarehouseStorageItemChunk")) return std::nullopt;
     const auto record = rpcf::int_or(rpcf::value_of(*call.rpc, call.params, "WarehouseStorageItemChunkGuid"), 0);
+    if (!record || *record <= 0) return std::nullopt;
+    return *record;
+}
+
+/// ServerPurchaseWarehouseStorageMaterialTab's one parameter: the record of the tab to buy.  nullopt for another RPC, an undecoded call or a record that is not positive.
+inline std::optional<int64_t> parse_purchase_material_tab(const RpcCall& call) {
+    if (!warehouse_detail::call_is(call, "ServerPurchaseWarehouseStorageMaterialTab")) return std::nullopt;
+    const auto record = rpcf::int_or(rpcf::value_of(*call.rpc, call.params, "WarehouseStorageMaterialTabRecordId"), 0);
     if (!record || *record <= 0) return std::nullopt;
     return *record;
 }

@@ -48,3 +48,4 @@
 #include "area_session_node_ended_tests.inc"
 #include "area_session_node_guards_tests.inc"
 #include "area_session_storage_chunks_tests.inc"
+#include "area_session_storage_tabs_tests.inc"

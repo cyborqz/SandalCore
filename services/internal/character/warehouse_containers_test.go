@@ -271,3 +271,108 @@ func TestBoughtContainerRowsAreNotInstancesInATradeOrAListing(t *testing.T) {
 		t.Errorf("a side collects %d instance guids, want %d (its bags and its stored item)", got, want)
 	}
 }
+
+// ---- the material tabs (a tab is the character's in ONE town) ----------------------------------------------------------------------------------------------------------------------
+
+const (
+	level3Tab = 6064631901460365316 // WarehouseStorageMaterialTab_Level3_General
+	level4Tab = 6064631901547462661 // WarehouseStorageMaterialTab_Level4_General
+	coal      = 109162169652923     // Resource_Raw_Stone_Coal
+)
+
+// A tab is one row of its town: the same tab of two towns is two rows, each with the materials put in it, and the purse, the tabs of both towns, the chunk and the materials come back as
+// saved after a restart, the tabs in the order bought.
+func TestBoughtTabsOfTwoTownsAreStoredWithTheirMaterialsInOneSaveAndComeBackInOrder(t *testing.T) {
+	s, acc := setup(t)
+	ctx := context.Background()
+	c, err := s.Create(ctx, New{AccountID: acc, Name: "cyb", ClassID: 2, Items: smallKit()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := complete(s, c.ID, 100_000, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	// Joeva's Level 4 tab first, then its Level 3 tab, a chunk, and Halcyon's Level 3 tab: the order bought across the areas
+	list := []WarehouseContainer{bought(WarehouseMaterials, joevaNode, level4Tab), bought(WarehouseMaterials, joevaNode, level3Tab), bought(WarehouseItems, 0, level3Chunk),
+		bought(WarehouseMaterials, halcyonNode, level3Tab)}
+	stored := []WarehouseItem{
+		wh(WarehouseMaterials, joevaNode, level3Tab, 3, coal, 81, 7),
+		wh(WarehouseMaterials, halcyonNode, level3Tab, 3, coal, 82, 9),   // the same slot of the same tab of another town
+		wh(WarehouseMaterials, joevaNode, level4Tab, 120, coal, 83, 2),
+		wh(WarehouseItems, 0, level3Chunk, 1, 6064633867197874424, 84, 1),
+	}
+	// 5 Gold, 10 Gold and 5 Gold and 5 Gold are off the purse (100,000 to 0 would be 20 Gold: the purse here is what the last purchase left)
+	if err := complete(s, c.ID, 30_000, stored, list); err != nil {
+		t.Fatalf("the purchases' save: %v", err)
+	}
+	restart := NewStore(s.pool)
+	got, err := restart.WarehouseContainers(ctx, c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sameContainers(t, "after the restart", got, list)
+	if copper := copperOf(t, restart, c.ID); copper != 30_000 {
+		t.Errorf("the purse after the restart holds %d copper, want 30000", copper)
+	}
+	items, err := restart.WarehouseItems(ctx, c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 4 {
+		t.Fatalf("%d warehouse items after the restart, want 4: %+v", len(items), items)
+	}
+	byPlace := map[[4]int64]WarehouseItem{}
+	for _, w := range items {
+		byPlace[[4]int64{int64(len(w.Area)), w.NodeGUID, w.ContainerGUID, int64(w.Slot)}] = w
+	}
+	for _, want := range stored {
+		w, ok := byPlace[[4]int64{int64(len(want.Area)), want.NodeGUID, want.ContainerGUID, int64(want.Slot)}]
+		if !ok || w.Area != want.Area || w.Quantity != want.Quantity || w.ItemRecordID != want.ItemRecordID || w.InstanceGUID != want.InstanceGUID {
+			t.Errorf("the item of %s %d / %d slot %d came back as %+v (found %v), want %+v", want.Area, want.NodeGUID, want.ContainerGUID, want.Slot, w, ok, want)
+		}
+	}
+	// the next purchase is one more row at the end; a save that names fewer rows takes the others away whole
+	more := append(append([]WarehouseContainer(nil), list...), bought(WarehouseMaterials, joevaNode, 6064631901454860289))
+	if err := complete(s, c.ID, 0, stored, more); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = restart.WarehouseContainers(ctx, c.ID)
+	sameContainers(t, "a fifth container", got, more)
+	if err := complete(s, c.ID, 0, nil, list[:2]); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = restart.WarehouseContainers(ctx, c.ID)
+	sameContainers(t, "two left", got, list[:2])
+	if left, _ := restart.WarehouseItems(ctx, c.ID); len(left) != 0 {
+		t.Errorf("a save that names no item left %d", len(left))
+	}
+}
+
+// The same tab twice in ONE town is the table's key, and refuses the whole save; the same tab in two towns is two rows and is accepted.
+func TestTheSameTabTwiceInOneTownIsRefusedWholeAndInTwoTownsIsAccepted(t *testing.T) {
+	s, acc := setup(t)
+	ctx := context.Background()
+	c, err := s.Create(ctx, New{AccountID: acc, Name: "cyb", ClassID: 2, Items: smallKit()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept := []WarehouseContainer{bought(WarehouseMaterials, joevaNode, level3Tab)}
+	if err := complete(s, c.ID, 90_000, nil, kept); err != nil {
+		t.Fatal(err)
+	}
+	twice := []WarehouseContainer{bought(WarehouseMaterials, joevaNode, level3Tab), bought(WarehouseMaterials, joevaNode, level3Tab)}
+	if err := complete(s, c.ID, 10, nil, twice); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("the same tab twice in one town: %v, want ErrInvalid", err)
+	}
+	got, _ := s.WarehouseContainers(ctx, c.ID)
+	sameContainers(t, "a refused save changed the tabs", got, kept)
+	if copper := copperOf(t, s, c.ID); copper != 90_000 {
+		t.Errorf("a refused save took the purse to %d copper, want 90000", copper)
+	}
+	both := []WarehouseContainer{bought(WarehouseMaterials, joevaNode, level3Tab), bought(WarehouseMaterials, halcyonNode, level3Tab)}
+	if err := complete(s, c.ID, 40_000, nil, both); err != nil {
+		t.Fatalf("the same tab in two towns: %v", err)
+	}
+	got, _ = s.WarehouseContainers(ctx, c.ID)
+	sameContainers(t, "two towns", got, both)
+}

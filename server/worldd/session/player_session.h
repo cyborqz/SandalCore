@@ -1057,9 +1057,24 @@ private:
     /// ServerPurchaseWarehouseStorageItemChunk: the window's Upgrade button.  Judged whole; bought (the chunk's component and OwnerInfo's list, the purse, the callout, one save with the purse) or
     /// refused with ClientReportWarehouseError and the summary and the open containers' data sent again, nothing taken.
     void on_warehouse_purchase_chunk(Connection& conn, const protocol::repl::ClientRpc& rpc, Clock::time_point now);
-    void refuse_chunk_purchase(Connection& conn, int64_t record, warehouse::WarehouseError error, const std::string& why, int64_t price_copper, Clock::time_point now);
+    /// ServerPurchaseWarehouseStorageMaterialTab: the button of one material tab of the window's town.  Judged and answered as the chunk's purchase is; the new tab is the character's in this town.
+    void on_warehouse_purchase_tab(Connection& conn, const protocol::repl::ClientRpc& rpc, Clock::time_point now);
+    /// What both purchase calls are judged against: the town's data and the facts of the open window's town.
+    struct StorageDeal {
+        const warehouse::Book* book = nullptr;
+        warehouse::Facts       facts;
+    };
+    /// The checks the two purchase calls share: the call's budget and room, no trade or node action writing the bags, a window open for a clerk within reach that shows the kind of container the
+    /// call buys (`access_bit`).  Refused here (and answered, with `what` and `record` in the log) when one fails: nullopt.
+    std::optional<StorageDeal> storage_deal(Connection& conn, const char* rpc_name, const char* what, int64_t record, uint8_t access_bit, Clock::time_point now);
+    /// The answer to a purchase that holds (the purse has paid and the container is on the list): the window, the callout, the pawn's update, the log line and the save.
+    void complete_storage_purchase(Connection& conn, const char* what, int64_t record, const warehouse::Book::Purchase& deal, int64_t purse_before);
+    /// A purchase that is refused: the game's storage error, then the summary and the open containers' data again.  Nothing was taken.
+    void refuse_storage_purchase(Connection& conn, const char* what, int64_t record, warehouse::WarehouseError error, const std::string& why, int64_t price_copper, Clock::time_point now);
     /// Gives the pawn a listed item chunk component for `spec` unless the connection has one (false then).  Not sent: the caller queues the update.
     bool add_chunk_component(const warehouse::Spec& spec);
+    /// Gives the pawn a listed, writable material tab component for `spec` (a tab bought at the open window) unless the connection has one (false then).  Not sent: the caller queues the update.
+    bool add_tab_component(const warehouse::Spec& spec);
     /// ServerCloseWarehouse.
     void on_warehouse_close(Connection& conn);
     void close_warehouse(Connection& conn, const char* why);

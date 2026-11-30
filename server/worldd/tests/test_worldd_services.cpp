@@ -819,6 +819,17 @@ static void test_citizenship_save_mapping(svc::GrpcServices& s, Characters& ch) 
               rows.warehouse_items(1).container_only() && rows.warehouse_items(1).area() == "Items" && rows.warehouse_items(1).node_guid() == 0 &&
               rows.warehouse_items(1).container_guid() == chunk.container_guid && rows.warehouse_items(1).instance_guid().empty() && rows.warehouse_items(1).quantity() == 0,
           "a bought storage container goes with it as a row that holds no item, and the item row beside it is as it was");
+    // a material tab is a container of one town: the row names the town and the order of the rows is kept
+    svc::WarehouseItem tab;
+    tab.area = "Materials";
+    tab.node_guid = 108646121231993;
+    tab.container_guid = 6064631901460365316;
+    tab.container_only = true;
+    const svc::CitizenshipSaveResult with_tab = s.save_inventory_and_citizenship(who, {kept}, purse, {job}, {7, 8}, {stored, chunk, tab}, joined);
+    CHECK(with_tab.status == svc::CallStatus::Ok && rows.warehouse_items_size() == 3 && rows.warehouse_items(1).area() == "Items" && rows.warehouse_items(2).container_only() &&
+              rows.warehouse_items(2).area() == "Materials" && rows.warehouse_items(2).node_guid() == tab.node_guid && rows.warehouse_items(2).container_guid() == tab.container_guid &&
+              rows.warehouse_items(2).instance_guid().empty() && rows.warehouse_items(2).quantity() == 0,
+          "a bought material tab goes with it as a row that names its town and holds no item, after the chunk");
     // an empty citizenship (a renouncement with no cooldown) is still sent, as a citizenship that removes the row
     const svc::CitizenshipSaveResult empty = s.save_inventory_and_citizenship(who, {kept}, purse, {}, {}, {}, svc::Citizenship{});
     CHECK(empty.status == svc::CallStatus::Ok && ch.got_citizenship_save.has_citizenship() && ch.got_citizenship_save.citizenship().node_guid() == 0, "an empty citizenship is sent, not left out");
