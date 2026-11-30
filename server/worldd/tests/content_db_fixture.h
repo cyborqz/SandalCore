@@ -96,6 +96,9 @@ struct DbOptions {
     /// The Marketplace's bad-word table (contentc version 52): when set, `bad_word` holds these rows, as the SQL after VALUES ("(0, 'one'), (1, 'two')"), which a test makes up; the
     /// words of the game's own list are never written in a source file.
     const char* bad_word_rows = nullptr;
+    /// The points of interest's tables: `poi` and `poi_reward` hold three points of interest (two with reward entries, the entry that names no table left out as the
+    /// builder leaves it, one with none), made up by the test.
+    bool        poi_tables = false;
 };
 
 /// Plan D1: the GM items of the fixture (real record Guids; the actions and tables of the 10 and gear scrolls are the real ones).
@@ -522,6 +525,13 @@ inline bool make_db(const fs::path& path, const DbOptions& o = {}) {
     if (o.bad_word_rows) {
         ok = exec(db, "CREATE TABLE bad_word (ord INTEGER PRIMARY KEY, word TEXT NOT NULL UNIQUE)") && ok;
         ok = exec(db, (std::string("INSERT INTO bad_word (ord, word) VALUES ") + o.bad_word_rows).c_str()) && ok;
+    }
+    if (o.poi_tables) {
+        ok = exec(db, "CREATE TABLE poi (guid INTEGER PRIMARY KEY, name TEXT NOT NULL, origin_x REAL NOT NULL, origin_y REAL NOT NULL, origin_z REAL NOT NULL, min_x REAL NOT NULL, min_y REAL NOT NULL, "
+                      "min_z REAL NOT NULL, max_x REAL NOT NULL, max_y REAL NOT NULL, max_z REAL NOT NULL, has_extents INTEGER NOT NULL)") && ok;
+        ok = exec(db, "CREATE TABLE poi_reward (poi_guid INTEGER NOT NULL, ord INTEGER NOT NULL, inclusion TEXT NOT NULL, reward_table INTEGER NOT NULL, PRIMARY KEY (poi_guid, ord)) WITHOUT ROWID") && ok;
+        ok = exec(db, "INSERT INTO poi VALUES (300, 'Tower', 0, 0, 0, -10.5, -20, -30, 10.5, 20, 30, 1), (100, 'Quiet', 0, 0, 0, 0, 0, 0, 1, 1, 1, 1), (200, 'Pit', 0, 0, 0, 5, 6, 7, 8, 9, 10, 0)") && ok;
+        ok = exec(db, "INSERT INTO poi_reward VALUES (300, 2, '', 9002), (300, 0, 'DoesNPCContainTag(\"a.b\") || \r\nDoesNPCContainTag(\"c\") ', 9001), (200, 0, 'true', 9003)") && ok;
     }
     if (o.stat_table) {
         ok = exec(db, "CREATE TABLE class_stat_base (class_guid INTEGER NOT NULL, level INTEGER NOT NULL, stat_guid INTEGER NOT NULL, "

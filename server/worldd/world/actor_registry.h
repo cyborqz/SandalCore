@@ -109,6 +109,7 @@ struct NpcInfo {
     uint64_t    collision_cylinder = 0;
     // plan E1, stage 3, part 2: what its death does (combat/aftermath.h)
     std::vector<int64_t> loot_tables;   // the RewardTables its asset and instance name (its Blueprint's come from the motion table)
+    std::vector<std::string> spawn_tags;   // the gameplay tags its spawn carries: its instance's, set's, asset's and asset set's (the points of interest's reward tables read them with the Blueprint's)
     std::string respawn_rule;           // the instance's: Refill, AllDead, NoRespawn
     uint32_t    spawn_ref = 0;          // 1-based index of the spawn point's recipe (spawns::AreaReport::recipes): what a respawn is made from (0: none)
     double      spawned_at = 0;         // the world's clock (seconds) when the actor was put into the world; the registry stamps it in `add`.  A creature's state tree begins to run then: the tree's own clock counts from it

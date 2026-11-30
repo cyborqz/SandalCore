@@ -731,6 +731,9 @@ bool PlayerWorld::load_blueprints(const std::string& motion_path, std::string& e
     motion_loaded_ = true;
     looks_dir_ = std::filesystem::path(motion_path).parent_path().string();   // (the people's look tables are beside it, spawns/npc_looks.h)
     spdlog::info("[nav] Blueprint table {}: {} pawn Blueprints", motion_path, motion_.size());
+    if (!motion_.has_gameplay_tags()) {
+        spdlog::warn("[nav] Blueprint table {} has no gameplay_tags column (it was written before it): the Blueprints' GameplayTags are not read, so only the tags of a spawn can satisfy a point of interest's reward entry (run the extractor's navmesh step)", motion_path);
+    }
     // what each Blueprint's state tree has tasks for: a tree with no wander and no patrol task leaves its NPCs at their post (the table is beside the Blueprint table)
     std::string tree_error;
     if (!npc::load_standing_archetypes((std::filesystem::path(looks_dir_) / "npc_trees.tsv").string(), &standing_archetypes_, tree_error)) {
@@ -1559,6 +1562,25 @@ void PlayerWorld::start_aftermath() {
     if (area_report_) {
         for (const spawns::SpawnRecipe& r : area_report_->recipes) roots.insert(r.info.loot_tables.begin(), r.info.loot_tables.end());
     }
+    // The reward tables of the points of interest (a kill inside a box rolls the entries its creature's tags satisfy) are in the book too
+    poi_rewards_ = combat::PoiRewards();
+    if (aftermath_config_.enabled && content_) {
+        bool present = false;
+        std::string poi_error;
+        const std::vector<content::PoiRow> poi_rows = content_->poi_rewards(present, poi_error);
+        if (!poi_error.empty()) {
+            spdlog::warn("[loot] no points of interest: {} (a kill inside one rolls no table of its own)", poi_error);
+        } else if (!present) {
+            spdlog::info("[loot] this content.db has no points of interest (it was built before them): no kill rolls a point of interest's tables (run the extractor's database step)");
+        } else {
+            const combat::PoiRewards::LoadReport report = poi_rewards_.load(poi_rows);
+            spdlog::info("[loot] points of interest: {} with reward tables, {} entries parsed, {} rejected{}", report.pois, report.entries, report.rejected.size(),
+                         report.boxless > 0 ? ", " + std::to_string(report.boxless) + " with no valid box left out" : std::string());
+            for (const std::string& why : report.rejected) spdlog::warn("[loot] point of interest {}", why);
+            const std::set<int64_t> poi_tables = poi_rewards_.tables();
+            roots.insert(poi_tables.begin(), poi_tables.end());
+        }
+    }
     // quests, slice 2: the tables the quests name roll from this book too (a finished quest's rewards, a GrantItem action, the quest items that creatures drop, a conversation's GiveItems)
     size_t quest_tables = 0;
     {
@@ -1612,6 +1634,7 @@ void PlayerWorld::start_aftermath() {
     aftermath_->set_currencies(currencies());   // a kill's Glint is paid in kinds, the biggest first
     aftermath_->set_respawner([this](uint32_t ref, double now) { return respawn_npc(ref, now); });
     aftermath_->set_city_nodes(city_nodes_);
+    aftermath_->set_poi_rewards(&poi_rewards_);
     // Gathering stage 3, "Hunting": a creature whose interaction is a hunting one is hunted when it dies (no loot pile, a corpse that waits 120 s for the hunter)
     const auto huntable = [this](const world::NpcInfo& i) { return gathering_ && i.interact_def != 0 && gathering_->hunt_kind(i.interact_def) != nullptr; };
     aftermath_->set_huntable(huntable);

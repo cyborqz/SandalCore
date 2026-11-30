@@ -136,6 +136,7 @@ std::optional<world::WorldActor> make_data_actor(const DataSpawn& s, const Minte
         w->npc.respawn_variance = s.instance->respawn_variance;
     }
     // what its death does: the tables its asset and instance name, how it comes back
+    w->npc.spawn_tags = s.tags;
     if (s.asset) w->npc.loot_tables.insert(w->npc.loot_tables.end(), s.asset->loot_tables.begin(), s.asset->loot_tables.end());
     if (s.instance) {
         w->npc.loot_tables.insert(w->npc.loot_tables.end(), s.instance->loot_tables.begin(), s.instance->loot_tables.end());

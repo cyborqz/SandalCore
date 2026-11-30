@@ -3915,6 +3915,56 @@ std::vector<std::string> ContentDb::bad_words(bool& present, std::string& error)
     return out;
 }
 
+std::vector<PoiRow> ContentDb::poi_rewards(bool& present, std::string& error) const {
+    std::vector<PoiRow> out;
+    present = false;
+    {
+        Stmt probe(db_, "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('poi', 'poi_reward')");
+        if (!probe.ok() || sqlite3_step(probe.get()) != SQLITE_ROW) {
+            error = "content.db poi query failed: " + db_message(db_);
+            return out;
+        }
+        if (sqlite3_column_int(probe.get(), 0) != 2) return out;   // a file built before the points of interest
+    }
+    present = true;
+    Stmt q(db_, "SELECT p.guid, p.name, p.min_x, p.min_y, p.min_z, p.max_x, p.max_y, p.max_z, p.has_extents, r.ord, r.inclusion, r.reward_table "
+                "FROM poi p JOIN poi_reward r ON r.poi_guid = p.guid ORDER BY p.guid, r.ord");
+    if (!q.ok()) {
+        error = "content.db poi query failed: " + db_message(db_);
+        return out;
+    }
+    int step;
+    while ((step = sqlite3_step(q.get())) == SQLITE_ROW) {
+        const int64_t guid = sqlite3_column_int64(q.get(), 0);
+        if (out.empty() || out.back().guid != guid) {
+            PoiRow p;
+            p.guid = guid;
+            p.name = column_text(q.get(), 1);
+            for (int i = 0; i < 3; ++i) {
+                p.lo[i] = sqlite3_column_double(q.get(), 2 + i);
+                p.hi[i] = sqlite3_column_double(q.get(), 5 + i);
+            }
+            p.has_extents = sqlite3_column_int(q.get(), 8) != 0;
+            out.push_back(std::move(p));
+        }
+        if (!column_is_text(q.get(), 10)) {
+            error = "content.db poi_reward has a row whose inclusion is no text";
+            out.clear();
+            return out;
+        }
+        PoiRewardRow r;
+        r.ord = sqlite3_column_int(q.get(), 9);
+        r.inclusion = column_text(q.get(), 10);
+        r.reward_table = sqlite3_column_int64(q.get(), 11);
+        out.back().rewards.push_back(std::move(r));
+    }
+    if (step != SQLITE_DONE) {
+        error = "content.db poi query failed: " + db_message(db_);
+        out.clear();
+    }
+    return out;
+}
+
 std::vector<ContentDb::ItemListRow> ContentDb::list_items(const std::string& filter, size_t limit, size_t offset, size_t& total, std::string& error) const {
     std::vector<ItemListRow> out;
     total = 0;

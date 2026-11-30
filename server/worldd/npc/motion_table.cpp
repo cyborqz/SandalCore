@@ -58,6 +58,7 @@ bool MotionTable::parse(const std::string& text, std::string& error) {
     std::string line;
     size_t n = 0;
     bool header = false;
+    bool gameplay_tags = false;   // the header names the gameplay_tags column last
     while (std::getline(in, line)) {
         ++n;
         if (!line.empty() && line.back() == '\r') line.pop_back();
@@ -68,11 +69,13 @@ bool MotionTable::parse(const std::string& text, std::string& error) {
                 return false;
             }
             header = true;
+            const auto names = split_tabs(line);
+            gameplay_tags = !names.empty() && names.back() == "gameplay_tags";
             continue;
         }
         const auto f = split_tabs(line);
         MotionStats m;
-        if ((f.size() != 13 && f.size() != 17 && f.size() != 21 && f.size() != 24) || f[0].empty() || !number(f[2], &m.default_scale) || !number(f[4], &m.half_height) || !number(f[5], &m.radius) || !number(f[6], &m.max_walk_speed) ||
+        if ((f.size() != 13 && f.size() != 17 && f.size() != 21 && f.size() != 24 && f.size() != 25) || (f.size() == 25) != gameplay_tags || f[0].empty() || !number(f[2], &m.default_scale) || !number(f[4], &m.half_height) || !number(f[5], &m.radius) || !number(f[6], &m.max_walk_speed) ||
             !number(f[7], &m.max_run_speed) || !number(f[8], &m.max_acceleration) || !number(f[9], &m.rotation_rate_yaw) || !number(f[11], &m.fly_speed)) {
             error = "npc_motion.tsv: line " + std::to_string(n) + " is not an archetype, its Blueprint's facts and its numbers";
             return false;
@@ -117,7 +120,8 @@ bool MotionTable::parse(const std::string& text, std::string& error) {
                 for (const std::string& g : split(f[20], ',')) m.rewards.push_back(std::strtoll(g.c_str(), nullptr, 10));
             }
         }
-        if (f.size() == 24) {   // the body's constants: empty where no Blueprint sets them
+        if (f.size() == 25) m.gameplay_tags = f[24];
+        if (f.size() >= 24) {   // the body's constants: empty where no Blueprint sets them
             double* const body[3] = {&m.ground_friction, &m.braking_deceleration, &m.mass};
             for (size_t i = 0; i < 3; ++i) {
                 if (f[21 + i].empty()) continue;
@@ -158,6 +162,7 @@ bool MotionTable::parse(const std::string& text, std::string& error) {
         return false;
     }
     rows_ = std::move(rows);
+    has_gameplay_tags_ = gameplay_tags;
     return true;
 }
 

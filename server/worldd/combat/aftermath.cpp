@@ -75,6 +75,7 @@ void Aftermath::install() {
 
 void Aftermath::on_death(const DeathEvent& d) {
     ++stats_.deaths;
+    last_poi_tables_.clear();
     const bool huntable = huntable_ && d.info && huntable_(*d.info);
     if (!cfg_.enabled) {
         // the corpse still goes: nothing more is made of the death
@@ -106,6 +107,7 @@ void Aftermath::on_death(const DeathEvent& d) {
     const std::string log_label = plain ? combat_.log_name(d.npc, d.archetype, d.blueprint) : c.name;
     std::string looter_note;   // for the death line: the highest looter's level, the level gap and the data's Loot_Falloff
     std::string roll_note;     // ... and what the rarity rolls did (item rarities, step 1)
+    std::string poi_note;      // ... and the reward tables of the point of interest it died in 
 
     // who fought it and is here to be rewarded
     std::vector<PlayerPort*> fighters;
@@ -161,6 +163,29 @@ void Aftermath::on_death(const DeathEvent& d) {
             std::vector<int64_t> roots;
             if (d.motion) roots = d.motion->rewards;
             if (d.info) roots.insert(roots.end(), d.info->loot_tables.begin(), d.info->loot_tables.end());
+            // Where it died decides more tables.  Each point of interest whose box holds the death point (absolute cm, x, y and z) adds the table of each entry whose
+            // expression the creature's tags satisfy: its spawn's, its Blueprint's GameplayTags and its actor Tags.  (ctx.npc_tags, what the tables' own predicates read, stays as it was.)
+            if (poi_ && poi_->inside_any(d.position.x, d.position.y, d.position.z)) {
+                std::vector<std::string> mob_tags = tags;
+                if (d.info) mob_tags.insert(mob_tags.end(), d.info->spawn_tags.begin(), d.info->spawn_tags.end());
+                if (d.motion) {
+                    for (std::string& t : tags_of(d.motion->gameplay_tags)) mob_tags.push_back(std::move(t));
+                }
+                std::vector<PoiRewards::Hit> hits;
+                const size_t before = roots.size();
+                if (const size_t added = poi_->add_tables(d.position.x, d.position.y, d.position.z, mob_tags, roots, &hits); added > 0) {
+                    last_poi_tables_.assign(roots.begin() + static_cast<std::ptrdiff_t>(before), roots.end());
+                    stats_.poi_tables += added;
+                    for (const PoiRewards::Hit& h : hits) {
+                        std::string names;
+                        for (const int64_t t : h.tables) {
+                            const content::LootTable* table = book_->table(t);
+                            names += (names.empty() ? "" : ", ") + (table && !table->name.empty() ? table->name : "table " + std::to_string(t));
+                        }
+                        poi_note += ", point of interest " + h.poi->name + ": " + std::to_string(h.tables.size()) + " table(s) " + names;
+                    }
+                }
+            }
             ctx.player_level = max_level;
             Rolled rolled = book_->roll(roots, ctx);
             if (huntable) {   // the kill's experience stays; its items (the Glint certificates, the Bezoar roll) are not dropped: the corpse's reward is the hunt's
@@ -266,7 +291,7 @@ void Aftermath::on_death(const DeathEvent& d) {
                  std::string(items::rarity_name(rarity_of(s.item, s.quality)));
     }
     const std::string who = d.gm ? std::to_string(fighters.size()) + " player(s) in the world may take its loot" : std::to_string(fighters.size()) + " fought it";
-    spdlog::info("[loot] {} ({}, level {}) died: {}{}{}, {} stack(s) of loot{}{}{}, closes in {:.0f} s{}{}", shown, d.blueprint, d.level, who, looter_note, roll_note, c.loot.size(),
+    spdlog::info("[loot] {} ({}, level {}) died: {}{}{}{}, {} stack(s) of loot{}{}{}, closes in {:.0f} s{}{}", shown, d.blueprint, d.level, who, looter_note, roll_note, poi_note, c.loot.size(),
                  listing.empty() ? "" : " (", listing, listing.empty() ? "" : ")", c.close_at - d.at, respawns_.empty() ? "" : "; its spawn point refills it",
                  huntable ? "; a huntable: its corpse is hunted with a Bow (no loot)" : "");
     corpses_[d.npc] = std::move(c);

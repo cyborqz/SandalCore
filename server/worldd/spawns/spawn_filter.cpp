@@ -150,6 +150,15 @@ Why SpawnFilter::visuals(const content::NpcAssetRow& asset) const {
     return Why::Spawns;
 }
 
+std::set<std::string> SpawnFilter::spawn_tags(const content::PopulationData& data, const content::NpcSetRow& set, const content::NpcInstanceRow& instance, int64_t asset_set,
+                                              const content::NpcAssetRow& asset) {
+    std::set<std::string> tags(instance.tags.begin(), instance.tags.end());
+    tags.insert(set.tags.begin(), set.tags.end());
+    tags.insert(asset.tags.begin(), asset.tags.end());
+    if (const auto it = data.asset_set_tags.find(asset_set); it != data.asset_set_tags.end()) tags.insert(it->second.begin(), it->second.end());
+    return tags;
+}
+
 Why SpawnFilter::asset(const content::PopulationData& data, const content::NpcWorldSpawn* world_spawn, const content::NpcSetRow& set, const content::NpcInstanceRow& instance,
                        int64_t asset_set, const content::NpcAssetRow& asset, int64_t zoi) const {
     if (asset.dev_only) return Why::DevOnly;
@@ -162,10 +171,7 @@ Why SpawnFilter::asset(const content::PopulationData& data, const content::NpcWo
     if (override_guid != 0) {
         if (const auto it = data.filters.find(override_guid); it != data.filters.end()) f = &it->second;
     }
-    std::set<std::string> tags(instance.tags.begin(), instance.tags.end());
-    tags.insert(set.tags.begin(), set.tags.end());
-    tags.insert(asset.tags.begin(), asset.tags.end());
-    if (const auto it = data.asset_set_tags.find(asset_set); it != data.asset_set_tags.end()) tags.insert(it->second.begin(), it->second.end());
+    const std::set<std::string> tags = spawn_tags(data, set, instance, asset_set, asset);
     if (const Why w = filter(*f, tags, zoi); w != Why::Spawns) return w;
     if (std::find(asset.tags.begin(), asset.tags.end(), "npc.type.prop") != asset.tags.end()) return Why::Prop;
     return visuals(asset);

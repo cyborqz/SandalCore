@@ -65,6 +65,7 @@ struct DataSpawn {
     bool                         from_area = false; // a PopulationArea's random point: `z` is the circle's, the ground decides
     int64_t                      placement = 0;   // the WorldSpawn
     int64_t                      asset_set = 0;   // the AssetSet of the instance the asset was drawn from (a name may be listed there)
+    std::vector<std::string>     tags;            // the gameplay tags of the spawn: its instance's, set's, asset's and asset set's, as the spawn filter unions them (SpawnFilter::spawn_tags)
     const NpcLooks*              looks = nullptr; // dresses and names the NPC when it is a humanoid (null: the open's recorded look and name)
     int64_t                      set = 0;
     int64_t                      key = 0;

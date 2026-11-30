@@ -16,7 +16,7 @@ namespace Mapc;
 /// facts a server needs to open an NPC of an archetype no retail capture opened (plan E1, stage 2 fix).  One line per Blueprint whose class descends
 /// from NPCPawn_C, in path order:
 ///   archetype  parents  default_scale  starting_alignments  half_height  radius  max_walk_speed  max_run_speed  max_acceleration  rotation_rate_yaw
-///   move_mode  fly_speed  tags  mesh  anim  placeholder  hidden  lists  dist  elite  rewards  ground_friction  braking_deceleration  mass
+///   move_mode  fly_speed  tags  mesh  anim  placeholder  hidden  lists  dist  elite  rewards  ground_friction  braking_deceleration  mass  gameplay_tags
 /// `tags` are the actor's Tags (AActor::Tags) of the class default object, from the nearest class on the chain that sets them, comma separated; "Boss" marks a boss.
 /// The last four (plan E1, stage 3, the spawn filter) say whether the Blueprint draws at all: the SkeletalMesh and AnimClass its CharacterMesh0
 /// resolves along the Blueprint's archetype chain ("" for none: a humanoid's body is merged at run time from its NPCAppearance, a creature's is the
@@ -26,6 +26,8 @@ namespace Mapc;
 /// "Constitution,Strength,Dexterity,Mentality,Intelligence,Wisdom,MaxHealth,MaxMana", `elite` the EliteLevelRanks "level:rank,..." and `rewards`
 /// the RewardTable guids of its Rewards, comma separated.  And what moves its body when something other than its legs does (a knock-back): the movement component's
 /// GroundFriction, BrakingDecelerationWalking and Mass, empty where no Blueprint on the chain sets them (the engine's defaults stand).
+/// And `gameplay_tags`, the actor's GameplayTags (an FGameplayTagContainer: "character.arcana.animatedArmor.knight", "affiliation.cultist"), comma separated, from the nearest class on the chain
+/// whose default object sets them (the same rule as `tags`; a creature that is a child of a class with a specific tag and sets none of its own has its parent's), empty where no class sets any.
 /// </summary>
 public static class NpcBlueprints
 {
@@ -39,13 +41,14 @@ public static class NpcBlueprints
         public string MoveMode = "";             // DefaultCharacterMovementMode / DefaultLandMovementMode, the last the Blueprints set
         public double FlySpeed = 0;
         public string Tags = "";
+        public string GameplayTags = "";         // the actor's GameplayTags (an FGameplayTagContainer) of the nearest class on the chain that sets them, comma separated
         public string Mesh = "", Anim = "";
         public string Lists = "", Dist = "", Elite = "", Rewards = "";
         public bool Placeholder = false, Hidden = false;
         public double? GroundFriction, Braking, Mass;   // what moves a body when something other than its legs does (a knock-back): null where no Blueprint on the chain sets it (the engine's defaults stand: 8, 2048, 100)
     }
 
-    public const string Header = "archetype\tparents\tdefault_scale\tstarting_alignments\thalf_height\tradius\tmax_walk_speed\tmax_run_speed\tmax_acceleration\trotation_rate_yaw\tmove_mode\tfly_speed\ttags\tmesh\tanim\tplaceholder\thidden\tlists\tdist\telite\trewards\tground_friction\tbraking_deceleration\tmass";
+    public const string Header = "archetype\tparents\tdefault_scale\tstarting_alignments\thalf_height\tradius\tmax_walk_speed\tmax_run_speed\tmax_acceleration\trotation_rate_yaw\tmove_mode\tfly_speed\ttags\tmesh\tanim\tplaceholder\thidden\tlists\tdist\telite\trewards\tground_friction\tbraking_deceleration\tmass\tgameplay_tags";
 
     public static bool IsPawnPath(string p) =>
         p.StartsWith("AOC/Content/DesignAssets/", StringComparison.OrdinalIgnoreCase) || p.StartsWith("AOC/Content/ThirdPersonCPP/", StringComparison.OrdinalIgnoreCase);
@@ -105,6 +108,7 @@ public static class NpcBlueprints
             }
             foreach (var c in cdos) { if (c.TryGetValue(out FName mm, "DefaultCharacterMovementMode")) { r.MoveMode = mm.Text; break; } }
             foreach (var c in cdos) { if (c.TryGetValue(out FName[] tags, "Tags") && tags != null) { r.Tags = string.Join(",", tags.Select(t => t.Text)); break; } }   // the actor's Tags (AActor::Tags): the nearest class on the chain that sets them (an empty list replaces its parent's); "Boss" marks a boss
+            foreach (var c in cdos) { if (TryGameplayTags(c, out var gtags)) { r.GameplayTags = string.Join(",", gtags); break; } }   // the actor's GameplayTags: the nearest class on the chain whose default object sets them (the specific tag of an animated armor, a zombie or a bandit is on a parent class)
             UObject? capsule = null, move = null, skel = null;
             foreach (var e in pkg.GetExports())
             {
@@ -187,6 +191,20 @@ public static class NpcBlueprints
     }
 // built by CoA with C-Y-B
 
+    /// <summary>The tag names of the `GameplayTags` property (an FGameplayTagContainer) a default object sets; false when it does not set one (an empty container that it does set replaces its parent's, as `Tags` does).</summary>
+    static bool TryGameplayTags(UObject c, out List<string> tags)
+    {
+        tags = new List<string>();
+        var prop = c.Properties.FirstOrDefault(x => x.Name.Text == "GameplayTags");
+        if (prop?.Tag == null) return false;
+        var json = Newtonsoft.Json.JsonConvert.SerializeObject(prop.Tag.GenericValue, Newtonsoft.Json.Formatting.None,
+            new Newtonsoft.Json.JsonSerializerSettings { ReferenceLoopHandling = Newtonsoft.Json.ReferenceLoopHandling.Ignore, Error = (s, a) => a.ErrorContext.Handled = true });
+        var root = Newtonsoft.Json.Linq.JToken.Parse(json);
+        foreach (var t in root.Type == Newtonsoft.Json.Linq.JTokenType.String ? new[] { root } : root.SelectTokens("$..*").ToArray())
+            if (t.Type == Newtonsoft.Json.Linq.JTokenType.String) { var s = (string?)t; if (!string.IsNullOrEmpty(s) && s != "None" && !tags.Contains(s)) tags.Add(s); }
+        return true;
+    }
+
     /// <summary>The record guid a struct property of a component holds ({"Guid": n}), searched along the component's archetype chain; 0 when it has none.</summary>
     static string GuidOf(UObject? comp, string name)
     {
@@ -214,7 +232,7 @@ public static class NpcBlueprints
               .Append(F(r.Accel)).Append('\t').Append(F(r.Yaw)).Append('\t').Append(r.MoveMode).Append('\t').Append(F(r.FlySpeed)).Append('\t').Append(r.Tags).Append('\t').Append(r.Mesh).Append('\t').Append(r.Anim).Append('\t')
               .Append(r.Placeholder ? "1" : "0").Append('\t').Append(r.Hidden ? "1" : "0").Append('\t').Append(r.Lists).Append('\t').Append(r.Dist).Append('\t')
               .Append(r.Elite).Append('\t').Append(r.Rewards).Append('\t').Append(r.GroundFriction.HasValue ? F(r.GroundFriction.Value) : "").Append('\t')
-              .Append(r.Braking.HasValue ? F(r.Braking.Value) : "").Append('\t').Append(r.Mass.HasValue ? F(r.Mass.Value) : "").Append('\n');
+              .Append(r.Braking.HasValue ? F(r.Braking.Value) : "").Append('\t').Append(r.Mass.HasValue ? F(r.Mass.Value) : "").Append('\t').Append(r.GameplayTags).Append('\n');
         }
         return sb.ToString();
     }

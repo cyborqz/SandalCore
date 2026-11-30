@@ -59,6 +59,9 @@ struct Fixture {
     std::optional<combat::CombatData>   data;
     std::optional<abilities::Catalog>   catalog;
     std::optional<combat::RewardBook>   rewards;
+    combat::PoiRewards                  poi;            // the points of interest's reward tables ; their tables are in `rewards`
+    combat::PoiRewards::LoadReport      poi_report;
+    std::string                         poi_problem;    // set when the content.db has none (the tests of the points of interest fail on it, the others do not need them)
     std::string                         wolf_path;
     std::string                         problem;
 // C:Y:B / CoA
@@ -93,6 +96,18 @@ struct Fixture {
         }
         std::set<int64_t> set;
         for (const auto& [p, row] : motion.rows()) set.insert(row.rewards.begin(), row.rewards.end());
+        {
+            bool present = false;
+            std::string poi_error;
+            const std::vector<content::PoiRow> poi_rows = db->poi_rewards(present, poi_error);
+            if (!poi_error.empty() || !present) {
+                poi_problem = poi_error.empty() ? "this content.db has no poi and poi_reward tables (it was built before them)" : poi_error;
+            } else {
+                poi_report = poi.load(poi_rows);
+                const std::set<int64_t> poi_tables = poi.tables();
+                set.insert(poi_tables.begin(), poi_tables.end());
+            }
+        }
         auto tables = db->loot_tables(std::vector<int64_t>(set.begin(), set.end()), error);
         const auto decay = db->xp_rule("adventuring_decay", error);
         if (!tables || !decay) {
@@ -671,6 +686,7 @@ void test_kill_reward_carries_the_elite_rank(Fixture& f) {
 
 #include "aftermath_dropped_pile_tests.inc"
 #include "aftermath_loot_light_tests.inc"
+#include "aftermath_poi_tests.inc"
 
 int main() {
     if (!real_db_present()) {
@@ -698,6 +714,14 @@ int main() {
     test_loot_light_takes(f);
     test_loot_light_put_back(f);
     test_loot_light_of_a_kill(f);
+    test_poi_inclusion_parser();
+    test_poi_box_and_load();
+    test_poi_motion_column();
+    test_poi_motion_real(f);
+    test_poi_real_load(f);
+    test_poi_kills(f);
+    test_poi_placed_creatures(f);
+    test_poi_rates(f);
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

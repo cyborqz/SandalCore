@@ -32,6 +32,7 @@
 #pragma once
 
 #include "combat/combat_world.h"
+#include "combat/poi_rewards.h"
 #include "combat/rewards.h"
 #include "items/currency.h"
 #include "world/actor_registry.h"
@@ -99,6 +100,7 @@ class Aftermath {
 public:
     struct Stats {
         uint64_t piles = 0, deaths = 0, corpses_with_loot = 0, corpses_closed = 0, respawns = 0, loot_stacks = 0, loot_taken = 0, xp_awarded = 0;
+        uint64_t poi_tables = 0;   // the reward tables the points of interest added to kills 
     };
 
     /// `book` may be null (no reward tables: a corpse with nothing and no experience).  Everything outlives the module.
@@ -127,6 +129,12 @@ public:
     /// Nodes 1, stage 1: the city nodes.  A death is rolled in the zone of influence of its position (world/city_nodes.h node_at): its biome and node
     /// answer the reward tables' GetNodeBiome and the other node reads.  Without them (null) the node reads answer as in a world with no nodes.  Outlives the module.
     void set_city_nodes(const world::CityNodes* nodes) { nodes_ = nodes; }
+    /// The reward tables of the points of interest (combat/poi_rewards.h).  A creature that dies inside the box of one, carrying a tag an entry asks for (its spawn's,
+    /// its Blueprint's GameplayTags or its actor Tags), rolls that entry's table too, on top of its Blueprint's, asset's and instance's (a huntable's items are cleared with the rest, a
+    /// game master's kill rolls the same).  The reward book must hold the tables.  Without one (null) nothing is added.  Outlives the module.
+    void set_poi_rewards(const PoiRewards* poi) { poi_ = poi; }
+    /// The tables the points of interest added to the last kill that rolled (empty when it added none).
+    const std::vector<int64_t>& last_poi_tables() const { return last_poi_tables_; }
 
     /// Which creatures are huntable (their corpse is hunted, not looted): the predicate sees the NpcInfo of the creature that died.  Without one every creature is looted.
     using HuntablePredicate = std::function<bool(const world::NpcInfo&)>;
@@ -218,6 +226,8 @@ private:
     const items::CurrencyTable* currencies_ = nullptr;
     HuntablePredicate          huntable_;
     const world::CityNodes*    nodes_ = nullptr;
+    const PoiRewards*          poi_ = nullptr;
+    std::vector<int64_t>       last_poi_tables_;
     std::map<uint64_t, Corpse> corpses_;
     std::vector<Respawn>       respawns_;
     stats::SplitMix            rng_;

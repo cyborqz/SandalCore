@@ -13,6 +13,7 @@
 //    draws              (plan E1, stage 3, columns 14 to 17) the SkeletalMesh and AnimClass its CharacterMesh0 resolves along the archetype chain, whether a
 //                       material it overrides is the engine's placeholder and whether it is hidden: the spawn filter's "no valid visuals"
 //    fights             (columns 18 to 21) the stat initializer lists its StatsComponent names, the StatDistribution weights, the elite ranks and the reward tables
+//    carries            (column 25) its GameplayTags, from the nearest class on the chain that sets them
 //
 //  A Blueprint with no line is not a pawn (a prop, a banner, a tent): worldd cannot open it as an NPC.
 //
@@ -62,6 +63,9 @@ struct MotionStats {
     std::vector<int64_t> rewards;            // the RewardTables of the Blueprint's Rewards
     // what moves its body when something other than its legs does (columns 22 to 24; -1: no Blueprint on its chain sets it and the engine's defaults stand, or the file has 21 columns or fewer)
     double               ground_friction = -1.0, braking_deceleration = -1.0, mass = -1.0;
+    /// The actor's GameplayTags (an FGameplayTagContainer: "character.arcana.animatedArmor.knight", "affiliation.cultist") of the nearest class on the Blueprint's chain whose default object sets them,
+    /// comma separated (column 25; empty where no class sets any, or when the file has 24 columns or fewer).  The specific tag of a creature is often on a parent class: a child sets none of its own.
+    std::string          gameplay_tags;
     /// The mesh is the player's master mesh: the body is merged at run time from an NPCAppearanceComponent, which a generic open does not carry.
     bool appearance_dependent() const { return mesh.find("SK_PC_MASTER") != std::string::npos; }
 };
@@ -82,9 +86,12 @@ public:
     const std::map<std::string, MotionStats>& rows() const { return rows_; }
     size_t size() const { return rows_.size(); }
     bool empty() const { return rows_.empty(); }
+    /// Whether the loaded file has the gameplay_tags column (a file written before it was added has none: every row's `gameplay_tags` is then empty).
+    bool has_gameplay_tags() const { return has_gameplay_tags_; }
 
 private:
     std::map<std::string, MotionStats> rows_;
+    bool                               has_gameplay_tags_ = false;
 };
 
 /// What a creature notices and how far it follows (dist/content/npc_senses.tsv and npc_aggro_curves.tsv, tools/npcabilities): the settings of its Blueprint's intelligence

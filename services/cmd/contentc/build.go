@@ -46,7 +46,8 @@ import (
 // 53 added bad_word, the client's English bad-word list (the Marketplace's storefront descriptions)
 // 54 kept the filters of the gathering, skill and finished-quest objectives in the quest data (a harvest's professions, items and rarities, the leveling types of the skills that count, the quest flavors that count and whether the quests finished before count)
 // 55 the nodes' citizenship, elections, stores, buy orders and buildings
-const Version = "55"
+// 56 added poi and poi_reward, the boxes of the points of interest and the reward tables a kill inside one rolls
+const Version = "56"
 
 // Options say what Build reads and writes.
 type Options struct {
@@ -287,6 +288,8 @@ var keep = map[string]bool{
 	"AttuneRecordBase":       true,
 	"RespawnRecordBase":      true,
 	"MasterAttuneRecordBase": true,
+	// The points of interest, their boxes and the reward tables a kill inside one rolls (poi.go)
+	"POIRecordBase": true,
 }
 
 // -- C Y B x C.O.A --
@@ -500,6 +503,9 @@ func Build(ctx context.Context, opt Options) (*Summary, error) {
 		return nil, err
 	}
 	if err := buildBadWords(w, &opt, meta); err != nil {
+		return nil, err
+	}
+	if err := buildPoi(w, src, &opt, meta); err != nil {
 		return nil, err
 	}
 

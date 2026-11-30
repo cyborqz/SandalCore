@@ -818,6 +818,21 @@ struct LootTable {
     std::vector<LootContainer> containers;
 };
 
+/// The points of interest that carry reward tables (the poi and poi_reward tables of contentc): the box a kill must happen in and, for each entry, the expression that
+/// says which creatures roll the table.  `lo` and `hi` are the record's Extents, absolute world centimetres (a point is inside when lo <= p <= hi on x, y and z; the origin is never added).
+struct PoiRewardRow {
+    int         ord = 0;               // the entry's index in the record's POIRewardTables
+    std::string inclusion;             // InclusionExpression, as the record spells it ("" and "true": always; else DoesNPCContainTag("<tag>") terms joined by ||)
+    int64_t     reward_table = 0;      // a loot_table guid
+};
+struct PoiRow {
+    int64_t     guid = 0;
+    std::string name;
+    double      lo[3] = {0, 0, 0}, hi[3] = {0, 0, 0};
+    bool        has_extents = false;   // the record's Extents are valid
+    std::vector<PoiRewardRow> rewards; // by ord; never empty in what poi_rewards returns
+};
+
 /// The chain, whole: 4,576 assets, 16,902 instances, 4,728 sets, 15,179 placements, 608 areas.
 // ---- quests, slice 0 (contentc version 17): NPC conversations (dialogue_*, npc_dialogue) ------------------------------------------------------------
 
@@ -1586,6 +1601,10 @@ public:
     /// The client's English bad-word list (contentc version 52: the bad_word table, read from the game's own config files), in the file's order.
     /// `present` is false, and the list empty with `error` empty, in a content.db older than version 52 (no such table); `error` is set when the query fails.
     std::vector<std::string> bad_words(bool& present, std::string& error) const;
+
+    /// The points of interest that have reward-table entries, each with its entries by ord (the poi and poi_reward tables, contentc after version 54), by guid.
+    /// `present` is false, and the list empty with `error` empty, in a content.db built before them (no such tables); `error` is set when a query fails.
+    std::vector<PoiRow> poi_rewards(bool& present, std::string& error) const;
 
     /// Gathering stage 3 (contentc version 14): the grid of a resource bag item.  nullopt with `error` empty for an item that is no resource bag; with `error` set when a query
     /// failed or the rows are not what contentc writes (a dimension below 1 or above the 255 cells a container holds, a cell outside the grid).

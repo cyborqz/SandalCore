@@ -300,6 +300,21 @@ static void test_population(const content::ContentDb& db, const spawns::Captured
         templates = templates && s.open && s.asset && s.open == captured.template_for(s.asset->archetype_path);
     }
     CHECK(inside, "every NPC is inside the area");
+    // A spawn carries the tags its instance, set, asset and asset set give, as the spawn filter unions them (the points of interest's reward tables read them at a kill)
+    {
+        bool tags_ok = true;
+        size_t tagged = 0, checked = 0;
+        for (const spawns::DataSpawn& s : spawns_a) {
+            const auto set_it = data->sets.find(s.set);
+            if (set_it == data->sets.end() || !s.instance || !s.asset) continue;
+            const std::set<std::string> want = spawns::SpawnFilter::spawn_tags(*data, set_it->second, *s.instance, s.asset_set, *s.asset);
+            ++checked;
+            tags_ok = tags_ok && std::vector<std::string>(want.begin(), want.end()) == s.tags;
+            tagged += want.empty() ? 0 : 1;
+        }
+        std::printf("    %zu of %zu spawns carry tags from their instance, set, asset or asset set\n", tagged, checked);
+        CHECK(tags_ok && checked == spawns_a.size() && tagged > 0, "every spawn's tags are the union of its instance's, set's, asset's and asset set's, and some spawns carry some");
+    }
     CHECK(templates, "every NPC's template is the one of its asset's archetype");
     CHECK(levels, "levels are drawn from the instance's range");
     std::printf("    captured archetypes only: %zu points and %zu area points: %zu spawned, %zu with no captured archetype, %zu blacklisted, %zu without an asset\n", stats.points_in_area,
@@ -713,6 +728,14 @@ static void test_mailbox_fallback(const content::ContentDb& db, const spawns::Ca
         std::printf("    %s\n", error.c_str());
         return;
     }
+    CHECK(w->npc.spawn_tags.empty(), "a spawn that carries no tags leaves its actor's spawn tags empty");
+    s.tags = {"character.humanoid", "npc.disposition.enemy"};
+    {
+        std::string tag_error;
+        auto tagged = spawns::make_data_actor(s, mint, 60, 0.0, nullptr, tag_error, nullptr);
+        CHECK(tagged.has_value() && tagged->npc.spawn_tags == s.tags, "the spawn's tags are kept on its actor's info, beside its reward tables");
+    }
+    s.tags.clear();
     CHECK(w->prop.component_def == test_mailbox_icd && w->prop.interact_def == test_mailbox_pid && test_mailbox_component_def(*w) == test_mailbox_icd &&
               test_mailbox_interaction_def(*w) == test_mailbox_pid,
           "the mailbox actor names the row's component and interaction definition");
@@ -1447,7 +1470,7 @@ static void test_ground(const content::ContentDb& db) {
                   "the respawn's cylinder, controller and interactable are its own block's, not the first generation's");
             CHECK(f && rw->registry().find_by_component(f->npc.collision_cylinder) == f && rw->combat()->hit_component_of(fresh) == f->npc.collision_cylinder,
                   "...and the registry and the combat world name the new cylinder");
-            CHECK(f && corpse && f->npc.level == corpse->npc.level && f->npc.name == corpse->npc.name && f->npc.spawn_ref == ref && f->npc.loot_tables == corpse->npc.loot_tables &&
+            CHECK(f && corpse && f->npc.level == corpse->npc.level && f->npc.name == corpse->npc.name && f->npc.spawn_ref == ref && f->npc.loot_tables == corpse->npc.loot_tables && f->npc.spawn_tags == corpse->npc.spawn_tags &&
                       rw->npcs()->has(fresh),
                   "the recipe's data came along, and the NPC world walks it");
         }

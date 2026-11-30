@@ -485,6 +485,42 @@ static void test_bad_words(const fs::path& dir) {
     CHECK(present && error.empty() && words == std::vector<std::string>({"first", "second word", "Third"}), "the words come in the file's order (the ord column), spelled as the file spells them");
 }
 
+/// The points of interest: a content.db with no poi tables has none and says so without an error; one with them gives each point of interest that has entries, its box and
+/// its entries by ord, the expression as written.
+static void test_poi_rewards(const fs::path& dir) {
+    std::printf("poi, poi_reward: the points of interest's reward tables\n");
+    std::string error;
+    const fs::path plain = dir / "nopoi.db";
+    write_db(plain);
+    {
+        auto db = content::ContentDb::open(plain.string(), error);
+        CHECK(db.has_value(), "a content.db with no poi tables opens");
+        if (db) {
+            bool present = true;
+            error.clear();
+            const std::vector<content::PoiRow> none = db->poi_rewards(present, error);
+            CHECK(!present && none.empty() && error.empty(), "it has no points of interest, and says so without an error (a file built before them)");
+        }
+    }
+    DbOptions with;
+    with.poi_tables = true;
+    const fs::path listed = dir / "poi.db";
+    write_db(listed, with);
+    auto db = content::ContentDb::open(listed.string(), error);
+    CHECK(db.has_value(), "a content.db with the poi tables opens");
+    if (!db) return;
+    bool present = false;
+    error.clear();
+    const std::vector<content::PoiRow> rows = db->poi_rewards(present, error);
+    CHECK(present && error.empty() && rows.size() == 2, "the points of interest that have entries come (the one with none does not)");
+    if (rows.size() != 2) return;
+    CHECK(rows[0].guid == 200 && rows[0].name == "Pit" && !rows[0].has_extents && rows[0].lo[0] == 5 && rows[0].hi[2] == 10 && rows[0].rewards.size() == 1 && rows[0].rewards[0].inclusion == "true" && rows[0].rewards[0].reward_table == 9003,
+          "they come by guid, the box as the table has it and whether it is valid");
+    CHECK(rows[1].guid == 300 && rows[1].name == "Tower" && rows[1].has_extents && rows[1].lo[0] == -10.5 && rows[1].hi[0] == 10.5 && rows[1].rewards.size() == 2, "the Tower has its two entries");
+    CHECK(rows[1].rewards[0].ord == 0 && rows[1].rewards[1].ord == 2 && rows[1].rewards[1].inclusion.empty() && rows[1].rewards[1].reward_table == 9002, "... by ord, an empty expression kept empty");
+    CHECK(rows[1].rewards[0].inclusion == "DoesNPCContainTag(\"a.b\") || \r\nDoesNPCContainTag(\"c\") ", "... and an expression exactly as written, its line break and trailing space included");
+}
+
 static void test_real_content_db() {
     std::printf("the real content.db (AOC_CONTENT_DB)\n");
     const char* env = std::getenv("AOC_CONTENT_DB");
@@ -697,6 +733,29 @@ static void test_real_content_db() {
             std::printf("  [note] AOC_CLIENT_CONFIG is not set: the table is not compared with the ini file it was read from\n");
         }
     }
+
+    // the points of interest with reward tables : 4 of the record's 104, 22 entries (the Citadel's sixth names no table)
+    {
+        bool present = false;
+        error.clear();
+        const std::vector<content::PoiRow> pois = db->poi_rewards(present, error);
+        size_t entries = 0;
+        std::map<std::string, size_t> per;
+        bool inside_boxes = true, tables_in_book = true;
+        for (const content::PoiRow& p : pois) {
+            entries += p.rewards.size();
+            per[p.name] = p.rewards.size();
+            inside_boxes = inside_boxes && p.has_extents && p.lo[0] < p.hi[0] && p.lo[1] < p.hi[1] && p.lo[2] < p.hi[2];
+            for (const content::PoiRewardRow& r : p.rewards) {
+                std::string table_error;
+                const auto tables = db->loot_tables({r.reward_table}, table_error);
+                tables_in_book = tables_in_book && tables && tables->count(r.reward_table) == 1;
+            }
+        }
+        CHECK(present && error.empty() && pois.size() == 4 && entries == 22, "the real content.db holds the 4 points of interest that carry reward tables, with 22 entries (contentc after version 54)");
+        CHECK(per["RVR_CarphinTower"] == 8 && per["RVR_CitadelSteelBloom"] == 5 && per["RVR_Befallen_Forge"] == 8 && per["JUN_PitOfGolgora_Pocket"] == 1, "the Carphin Tower 8, Citadel SteelBloom 5, the Befallen Forge 8, the Pit of Golgora pocket 1");
+        CHECK(inside_boxes && tables_in_book, "every box has a valid Extents (min below max on each axis), and every entry's table is in loot_table");
+    }
 }
 
 int main() {
@@ -706,6 +765,7 @@ int main() {
     test_stat_content(dir);
     test_mount_content(dir);
     test_bad_words(dir);
+    test_poi_rewards(dir);
     std::error_code ec;
     fs::remove_all(dir, ec);
     test_real_content_db();

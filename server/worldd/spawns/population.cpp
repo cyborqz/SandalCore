@@ -287,6 +287,10 @@ bool spawn_point(const content::PopulationData& data, const TemplateSource& temp
     s.level = lo > 0 ? lo + static_cast<int>(mix(h ^ 0x1E7E1ull) % static_cast<uint64_t>(hi - lo + 1)) : 0;
     s.asset = chosen->asset;
     s.asset_set = chosen->asset_set;
+    {
+        const std::set<std::string> carried = SpawnFilter::spawn_tags(data, set, inst, chosen->asset_set, *chosen->asset);
+        s.tags.assign(carried.begin(), carried.end());
+    }
     s.looks = templates.looks;
     s.instance = &inst;
     s.open = chosen->open;

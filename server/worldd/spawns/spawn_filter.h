@@ -133,6 +133,11 @@ public:
     /// A Blueprint's visuals (the part of `asset` that needs the motion table).
     Why visuals(const content::NpcAssetRow& asset) const;
 
+    /// The gameplay tags a spawn carries: the union of its instance's, its set's, its asset's and its asset set's (`asset_set`: the AssetSet the instance drew the asset from; 0: none).
+    /// What `asset` reads for the filter, and what a kill reads for the points of interest's reward tables.  The Blueprint's own GameplayTags are not here (the motion table has them).
+    static std::set<std::string> spawn_tags(const content::PopulationData& data, const content::NpcSetRow& set, const content::NpcInstanceRow& instance, int64_t asset_set,
+                                            const content::NpcAssetRow& asset);
+
     /// An ENodeLevel name as its number (Wilderness 0, Crossroads 1, Encampment 2, Village 3, Town 4, City 5, Metropolis 6; cCount 7 and an unknown
     /// name -1).
     static int node_level_number(const std::string& name);
