@@ -217,6 +217,65 @@ func (MarketOutcome) EnumDescriptor() ([]byte, []int) {
 	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{2}
 }
 
+// Ground crates (migration 0043): outcome of PickupWorldCrate.
+type WorldCratePickupOutcome int32
+
+const (
+	WorldCratePickupOutcome_WORLD_CRATE_PICKUP_OUTCOME_UNSPECIFIED       WorldCratePickupOutcome = 0
+	WorldCratePickupOutcome_WORLD_CRATE_PICKUP_OUTCOME_OK                WorldCratePickupOutcome = 1
+	WorldCratePickupOutcome_WORLD_CRATE_PICKUP_OUTCOME_NOT_FOUND         WorldCratePickupOutcome = 2
+	WorldCratePickupOutcome_WORLD_CRATE_PICKUP_OUTCOME_LOCKED_TO_DROPPER WorldCratePickupOutcome = 3
+	WorldCratePickupOutcome_WORLD_CRATE_PICKUP_OUTCOME_EXPIRED           WorldCratePickupOutcome = 4
+	WorldCratePickupOutcome_WORLD_CRATE_PICKUP_OUTCOME_CONFLICT          WorldCratePickupOutcome = 5
+)
+
+// Enum value maps for WorldCratePickupOutcome.
+var (
+	WorldCratePickupOutcome_name = map[int32]string{
+		0: "WORLD_CRATE_PICKUP_OUTCOME_UNSPECIFIED",
+		1: "WORLD_CRATE_PICKUP_OUTCOME_OK",
+		2: "WORLD_CRATE_PICKUP_OUTCOME_NOT_FOUND",
+		3: "WORLD_CRATE_PICKUP_OUTCOME_LOCKED_TO_DROPPER",
+		4: "WORLD_CRATE_PICKUP_OUTCOME_EXPIRED",
+		5: "WORLD_CRATE_PICKUP_OUTCOME_CONFLICT",
+	}
+	WorldCratePickupOutcome_value = map[string]int32{
+		"WORLD_CRATE_PICKUP_OUTCOME_UNSPECIFIED":       0,
+		"WORLD_CRATE_PICKUP_OUTCOME_OK":                1,
+		"WORLD_CRATE_PICKUP_OUTCOME_NOT_FOUND":         2,
+		"WORLD_CRATE_PICKUP_OUTCOME_LOCKED_TO_DROPPER": 3,
+		"WORLD_CRATE_PICKUP_OUTCOME_EXPIRED":           4,
+		"WORLD_CRATE_PICKUP_OUTCOME_CONFLICT":          5,
+	}
+)
+
+func (x WorldCratePickupOutcome) Enum() *WorldCratePickupOutcome {
+	p := new(WorldCratePickupOutcome)
+	*p = x
+	return p
+}
+
+func (x WorldCratePickupOutcome) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (WorldCratePickupOutcome) Descriptor() protoreflect.EnumDescriptor {
+	return file_aoc_character_v1_character_proto_enumTypes[3].Descriptor()
+}
+
+func (WorldCratePickupOutcome) Type() protoreflect.EnumType {
+	return &file_aoc_character_v1_character_proto_enumTypes[3]
+}
+
+func (x WorldCratePickupOutcome) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use WorldCratePickupOutcome.Descriptor instead.
+func (WorldCratePickupOutcome) EnumDescriptor() ([]byte, []int) {
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{3}
+}
+
 type Position struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	X             float64                `protobuf:"fixed64,1,opt,name=x,proto3" json:"x,omitempty"`
@@ -6269,6 +6328,581 @@ func (x *CommitPlayerTradeResponse) GetReplayed() bool {
 	return false
 }
 
+// Ground crates (migration 0043): one crate resting on the ground in the world.
+type WorldCrate struct {
+	state              protoimpl.MessageState `protogen:"open.v1"`
+	CrateGuid          string                 `protobuf:"bytes,1,opt,name=crate_guid,json=crateGuid,proto3" json:"crate_guid,omitempty"`                              // 32 lowercase hex digits, not all zero (the crate item's instance_guid)
+	ItemRecordId       int64                  `protobuf:"varint,2,opt,name=item_record_id,json=itemRecordId,proto3" json:"item_record_id,omitempty"`                  // ItemRecord Guid
+	CrateRecordId      int64                  `protobuf:"varint,3,opt,name=crate_record_id,json=crateRecordId,proto3" json:"crate_record_id,omitempty"`               // CrateRecordBase Guid (item_crate.crate_guid)
+	Quality            int32                  `protobuf:"varint,4,opt,name=quality,proto3" json:"quality,omitempty"`                                                  // 1 to 200
+	Durability         float32                `protobuf:"fixed32,5,opt,name=durability,proto3" json:"durability,omitempty"`                                           // 0 to 1e9
+	CreatedAtMs        int64                  `protobuf:"varint,6,opt,name=created_at_ms,json=createdAtMs,proto3" json:"created_at_ms,omitempty"`                     // item's original creation time (Unix milliseconds, >= 1000)
+	OriginNodeId       int64                  `protobuf:"varint,7,opt,name=origin_node_id,json=originNodeId,proto3" json:"origin_node_id,omitempty"`                  // origin city node Guid (0 if none)
+	DropperCharacterId string                 `protobuf:"bytes,8,opt,name=dropper_character_id,json=dropperCharacterId,proto3" json:"dropper_character_id,omitempty"` // 32 lowercase hex digits: character that dropped it
+	DropperGuid        string                 `protobuf:"bytes,9,opt,name=dropper_guid,json=dropperGuid,proto3" json:"dropper_guid,omitempty"`                        // 32 lowercase hex digits: dropper's FGuid for dropper-only pickup lock
+	X                  float64                `protobuf:"fixed64,10,opt,name=x,proto3" json:"x,omitempty"`                                                            // cm
+	Y                  float64                `protobuf:"fixed64,11,opt,name=y,proto3" json:"y,omitempty"`                                                            // cm
+	Z                  float64                `protobuf:"fixed64,12,opt,name=z,proto3" json:"z,omitempty"`                                                            // cm
+	Yaw                float32                `protobuf:"fixed32,13,opt,name=yaw,proto3" json:"yaw,omitempty"`                                                        // degrees
+	DroppedAtMs        int64                  `protobuf:"varint,14,opt,name=dropped_at_ms,json=droppedAtMs,proto3" json:"dropped_at_ms,omitempty"`                    // Unix milliseconds (> 0)
+	PublicAtMs         int64                  `protobuf:"varint,15,opt,name=public_at_ms,json=publicAtMs,proto3" json:"public_at_ms,omitempty"`                       // Unix milliseconds (>= dropped_at_ms)
+	ExpiresAtMs        int64                  `protobuf:"varint,16,opt,name=expires_at_ms,json=expiresAtMs,proto3" json:"expires_at_ms,omitempty"`                    // Unix milliseconds (> dropped_at_ms)
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
+}
+
+func (x *WorldCrate) Reset() {
+	*x = WorldCrate{}
+	mi := &file_aoc_character_v1_character_proto_msgTypes[78]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *WorldCrate) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*WorldCrate) ProtoMessage() {}
+
+func (x *WorldCrate) ProtoReflect() protoreflect.Message {
+	mi := &file_aoc_character_v1_character_proto_msgTypes[78]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use WorldCrate.ProtoReflect.Descriptor instead.
+func (*WorldCrate) Descriptor() ([]byte, []int) {
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{78}
+}
+
+func (x *WorldCrate) GetCrateGuid() string {
+	if x != nil {
+		return x.CrateGuid
+	}
+	return ""
+}
+
+func (x *WorldCrate) GetItemRecordId() int64 {
+	if x != nil {
+		return x.ItemRecordId
+	}
+	return 0
+}
+
+func (x *WorldCrate) GetCrateRecordId() int64 {
+	if x != nil {
+		return x.CrateRecordId
+	}
+	return 0
+}
+
+func (x *WorldCrate) GetQuality() int32 {
+	if x != nil {
+		return x.Quality
+	}
+	return 0
+}
+
+func (x *WorldCrate) GetDurability() float32 {
+	if x != nil {
+		return x.Durability
+	}
+	return 0
+}
+
+func (x *WorldCrate) GetCreatedAtMs() int64 {
+	if x != nil {
+		return x.CreatedAtMs
+	}
+	return 0
+}
+
+func (x *WorldCrate) GetOriginNodeId() int64 {
+	if x != nil {
+		return x.OriginNodeId
+	}
+	return 0
+}
+
+func (x *WorldCrate) GetDropperCharacterId() string {
+	if x != nil {
+		return x.DropperCharacterId
+	}
+	return ""
+}
+
+func (x *WorldCrate) GetDropperGuid() string {
+	if x != nil {
+		return x.DropperGuid
+	}
+	return ""
+}
+
+func (x *WorldCrate) GetX() float64 {
+	if x != nil {
+		return x.X
+	}
+	return 0
+}
+
+func (x *WorldCrate) GetY() float64 {
+	if x != nil {
+		return x.Y
+	}
+	return 0
+}
+
+func (x *WorldCrate) GetZ() float64 {
+	if x != nil {
+		return x.Z
+	}
+	return 0
+}
+
+func (x *WorldCrate) GetYaw() float32 {
+	if x != nil {
+		return x.Yaw
+	}
+	return 0
+}
+
+func (x *WorldCrate) GetDroppedAtMs() int64 {
+	if x != nil {
+		return x.DroppedAtMs
+	}
+	return 0
+}
+
+func (x *WorldCrate) GetPublicAtMs() int64 {
+	if x != nil {
+		return x.PublicAtMs
+	}
+	return 0
+}
+
+func (x *WorldCrate) GetExpiresAtMs() int64 {
+	if x != nil {
+		return x.ExpiresAtMs
+	}
+	return 0
+}
+
+// Ground crates (migration 0043): atomically persists the dropper's post-drop inventory snapshot
+// and inserts the world_crates row in one transaction. Replaying the same crate_guid for the same
+// dropper returns replayed = true without rewriting.
+type DropWorldCrateRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	CharacterId   string                 `protobuf:"bytes,1,opt,name=character_id,json=characterId,proto3" json:"character_id,omitempty"`
+	Crate         *WorldCrate            `protobuf:"bytes,2,opt,name=crate,proto3" json:"crate,omitempty"`
+	Inventory     *SaveInventoryRequest  `protobuf:"bytes,3,opt,name=inventory,proto3" json:"inventory,omitempty"` // id is ignored: character_id names the character
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DropWorldCrateRequest) Reset() {
+	*x = DropWorldCrateRequest{}
+	mi := &file_aoc_character_v1_character_proto_msgTypes[79]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DropWorldCrateRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DropWorldCrateRequest) ProtoMessage() {}
+
+func (x *DropWorldCrateRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_aoc_character_v1_character_proto_msgTypes[79]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DropWorldCrateRequest.ProtoReflect.Descriptor instead.
+func (*DropWorldCrateRequest) Descriptor() ([]byte, []int) {
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{79}
+}
+
+func (x *DropWorldCrateRequest) GetCharacterId() string {
+	if x != nil {
+		return x.CharacterId
+	}
+	return ""
+}
+
+func (x *DropWorldCrateRequest) GetCrate() *WorldCrate {
+	if x != nil {
+		return x.Crate
+	}
+	return nil
+}
+
+func (x *DropWorldCrateRequest) GetInventory() *SaveInventoryRequest {
+	if x != nil {
+		return x.Inventory
+	}
+	return nil
+}
+
+type DropWorldCrateResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Replayed      bool                   `protobuf:"varint,1,opt,name=replayed,proto3" json:"replayed,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DropWorldCrateResponse) Reset() {
+	*x = DropWorldCrateResponse{}
+	mi := &file_aoc_character_v1_character_proto_msgTypes[80]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DropWorldCrateResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DropWorldCrateResponse) ProtoMessage() {}
+
+func (x *DropWorldCrateResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_aoc_character_v1_character_proto_msgTypes[80]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DropWorldCrateResponse.ProtoReflect.Descriptor instead.
+func (*DropWorldCrateResponse) Descriptor() ([]byte, []int) {
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{80}
+}
+
+func (x *DropWorldCrateResponse) GetReplayed() bool {
+	if x != nil {
+		return x.Replayed
+	}
+	return false
+}
+
+// Ground crates (migration 0043): atomically locks the picker character and the world_crates row
+// (FOR UPDATE), validates expiry and dropper lock, deletes the world_crates row, and persists the
+// picker's post-pickup inventory snapshot in one transaction.
+type PickupWorldCrateRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	CharacterId   string                 `protobuf:"bytes,1,opt,name=character_id,json=characterId,proto3" json:"character_id,omitempty"`
+	CrateGuid     string                 `protobuf:"bytes,2,opt,name=crate_guid,json=crateGuid,proto3" json:"crate_guid,omitempty"`
+	NowMs         int64                  `protobuf:"varint,3,opt,name=now_ms,json=nowMs,proto3" json:"now_ms,omitempty"`
+	Inventory     *SaveInventoryRequest  `protobuf:"bytes,4,opt,name=inventory,proto3" json:"inventory,omitempty"` // id is ignored: character_id names the character
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PickupWorldCrateRequest) Reset() {
+	*x = PickupWorldCrateRequest{}
+	mi := &file_aoc_character_v1_character_proto_msgTypes[81]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PickupWorldCrateRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PickupWorldCrateRequest) ProtoMessage() {}
+
+func (x *PickupWorldCrateRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_aoc_character_v1_character_proto_msgTypes[81]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PickupWorldCrateRequest.ProtoReflect.Descriptor instead.
+func (*PickupWorldCrateRequest) Descriptor() ([]byte, []int) {
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{81}
+}
+
+func (x *PickupWorldCrateRequest) GetCharacterId() string {
+	if x != nil {
+		return x.CharacterId
+	}
+	return ""
+}
+
+func (x *PickupWorldCrateRequest) GetCrateGuid() string {
+	if x != nil {
+		return x.CrateGuid
+	}
+	return ""
+}
+
+func (x *PickupWorldCrateRequest) GetNowMs() int64 {
+	if x != nil {
+		return x.NowMs
+	}
+	return 0
+}
+
+func (x *PickupWorldCrateRequest) GetInventory() *SaveInventoryRequest {
+	if x != nil {
+		return x.Inventory
+	}
+	return nil
+}
+
+type PickupWorldCrateResponse struct {
+	state         protoimpl.MessageState  `protogen:"open.v1"`
+	Outcome       WorldCratePickupOutcome `protobuf:"varint,1,opt,name=outcome,proto3,enum=aoc.character.v1.WorldCratePickupOutcome" json:"outcome,omitempty"`
+	Crate         *WorldCrate             `protobuf:"bytes,2,opt,name=crate,proto3" json:"crate,omitempty"` // populated on OK (the deleted crate metadata)
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PickupWorldCrateResponse) Reset() {
+	*x = PickupWorldCrateResponse{}
+	mi := &file_aoc_character_v1_character_proto_msgTypes[82]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PickupWorldCrateResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PickupWorldCrateResponse) ProtoMessage() {}
+
+func (x *PickupWorldCrateResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_aoc_character_v1_character_proto_msgTypes[82]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PickupWorldCrateResponse.ProtoReflect.Descriptor instead.
+func (*PickupWorldCrateResponse) Descriptor() ([]byte, []int) {
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{82}
+}
+
+func (x *PickupWorldCrateResponse) GetOutcome() WorldCratePickupOutcome {
+	if x != nil {
+		return x.Outcome
+	}
+	return WorldCratePickupOutcome_WORLD_CRATE_PICKUP_OUTCOME_UNSPECIFIED
+}
+
+func (x *PickupWorldCrateResponse) GetCrate() *WorldCrate {
+	if x != nil {
+		return x.Crate
+	}
+	return nil
+}
+
+// Ground crates (migration 0043): prunes expired rows (expires_at_ms <= now_ms) and returns all
+// active world crates for startup reload.
+type ListWorldCratesRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	NowMs         int64                  `protobuf:"varint,1,opt,name=now_ms,json=nowMs,proto3" json:"now_ms,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListWorldCratesRequest) Reset() {
+	*x = ListWorldCratesRequest{}
+	mi := &file_aoc_character_v1_character_proto_msgTypes[83]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListWorldCratesRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListWorldCratesRequest) ProtoMessage() {}
+
+func (x *ListWorldCratesRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_aoc_character_v1_character_proto_msgTypes[83]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListWorldCratesRequest.ProtoReflect.Descriptor instead.
+func (*ListWorldCratesRequest) Descriptor() ([]byte, []int) {
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{83}
+}
+
+func (x *ListWorldCratesRequest) GetNowMs() int64 {
+	if x != nil {
+		return x.NowMs
+	}
+	return 0
+}
+
+type ListWorldCratesResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Crates        []*WorldCrate          `protobuf:"bytes,1,rep,name=crates,proto3" json:"crates,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListWorldCratesResponse) Reset() {
+	*x = ListWorldCratesResponse{}
+	mi := &file_aoc_character_v1_character_proto_msgTypes[84]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListWorldCratesResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListWorldCratesResponse) ProtoMessage() {}
+
+func (x *ListWorldCratesResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_aoc_character_v1_character_proto_msgTypes[84]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListWorldCratesResponse.ProtoReflect.Descriptor instead.
+func (*ListWorldCratesResponse) Descriptor() ([]byte, []int) {
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{84}
+}
+
+func (x *ListWorldCratesResponse) GetCrates() []*WorldCrate {
+	if x != nil {
+		return x.Crates
+	}
+	return nil
+}
+
+// Ground crates (migration 0043): deletes expired rows (expires_at_ms <= now_ms) and returns the
+// deleted crate_guids.
+type ExpireWorldCratesRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	NowMs         int64                  `protobuf:"varint,1,opt,name=now_ms,json=nowMs,proto3" json:"now_ms,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ExpireWorldCratesRequest) Reset() {
+	*x = ExpireWorldCratesRequest{}
+	mi := &file_aoc_character_v1_character_proto_msgTypes[85]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ExpireWorldCratesRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ExpireWorldCratesRequest) ProtoMessage() {}
+
+func (x *ExpireWorldCratesRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_aoc_character_v1_character_proto_msgTypes[85]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ExpireWorldCratesRequest.ProtoReflect.Descriptor instead.
+func (*ExpireWorldCratesRequest) Descriptor() ([]byte, []int) {
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{85}
+}
+
+func (x *ExpireWorldCratesRequest) GetNowMs() int64 {
+	if x != nil {
+		return x.NowMs
+	}
+	return 0
+}
+
+type ExpireWorldCratesResponse struct {
+	state             protoimpl.MessageState `protogen:"open.v1"`
+	ExpiredCrateGuids []string               `protobuf:"bytes,1,rep,name=expired_crate_guids,json=expiredCrateGuids,proto3" json:"expired_crate_guids,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
+}
+
+func (x *ExpireWorldCratesResponse) Reset() {
+	*x = ExpireWorldCratesResponse{}
+	mi := &file_aoc_character_v1_character_proto_msgTypes[86]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ExpireWorldCratesResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ExpireWorldCratesResponse) ProtoMessage() {}
+
+func (x *ExpireWorldCratesResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_aoc_character_v1_character_proto_msgTypes[86]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ExpireWorldCratesResponse.ProtoReflect.Descriptor instead.
+func (*ExpireWorldCratesResponse) Descriptor() ([]byte, []int) {
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{86}
+}
+
+func (x *ExpireWorldCratesResponse) GetExpiredCrateGuids() []string {
+	if x != nil {
+		return x.ExpiredCrateGuids
+	}
+	return nil
+}
+
 var File_aoc_character_v1_character_proto protoreflect.FileDescriptor
 
 const file_aoc_character_v1_character_proto_rawDesc = "" +
@@ -6818,7 +7452,53 @@ const file_aoc_character_v1_character_proto_rawDesc = "" +
 	"\fitems_b_to_a\x18\a \x01(\x05R\titemsBToA\x12&\n" +
 	"\x0fcommitted_at_ms\x18\b \x01(\x03R\rcommittedAtMs\"7\n" +
 	"\x19CommitPlayerTradeResponse\x12\x1a\n" +
-	"\breplayed\x18\x01 \x01(\bR\breplayed*\xde\x01\n" +
+	"\breplayed\x18\x01 \x01(\bR\breplayed\"\xf8\x03\n" +
+	"\n" +
+	"WorldCrate\x12\x1d\n" +
+	"\n" +
+	"crate_guid\x18\x01 \x01(\tR\tcrateGuid\x12$\n" +
+	"\x0eitem_record_id\x18\x02 \x01(\x03R\fitemRecordId\x12&\n" +
+	"\x0fcrate_record_id\x18\x03 \x01(\x03R\rcrateRecordId\x12\x18\n" +
+	"\aquality\x18\x04 \x01(\x05R\aquality\x12\x1e\n" +
+	"\n" +
+	"durability\x18\x05 \x01(\x02R\n" +
+	"durability\x12\"\n" +
+	"\rcreated_at_ms\x18\x06 \x01(\x03R\vcreatedAtMs\x12$\n" +
+	"\x0eorigin_node_id\x18\a \x01(\x03R\foriginNodeId\x120\n" +
+	"\x14dropper_character_id\x18\b \x01(\tR\x12dropperCharacterId\x12!\n" +
+	"\fdropper_guid\x18\t \x01(\tR\vdropperGuid\x12\f\n" +
+	"\x01x\x18\n" +
+	" \x01(\x01R\x01x\x12\f\n" +
+	"\x01y\x18\v \x01(\x01R\x01y\x12\f\n" +
+	"\x01z\x18\f \x01(\x01R\x01z\x12\x10\n" +
+	"\x03yaw\x18\r \x01(\x02R\x03yaw\x12\"\n" +
+	"\rdropped_at_ms\x18\x0e \x01(\x03R\vdroppedAtMs\x12 \n" +
+	"\fpublic_at_ms\x18\x0f \x01(\x03R\n" +
+	"publicAtMs\x12\"\n" +
+	"\rexpires_at_ms\x18\x10 \x01(\x03R\vexpiresAtMs\"\xb4\x01\n" +
+	"\x15DropWorldCrateRequest\x12!\n" +
+	"\fcharacter_id\x18\x01 \x01(\tR\vcharacterId\x122\n" +
+	"\x05crate\x18\x02 \x01(\v2\x1c.aoc.character.v1.WorldCrateR\x05crate\x12D\n" +
+	"\tinventory\x18\x03 \x01(\v2&.aoc.character.v1.SaveInventoryRequestR\tinventory\"4\n" +
+	"\x16DropWorldCrateResponse\x12\x1a\n" +
+	"\breplayed\x18\x01 \x01(\bR\breplayed\"\xb8\x01\n" +
+	"\x17PickupWorldCrateRequest\x12!\n" +
+	"\fcharacter_id\x18\x01 \x01(\tR\vcharacterId\x12\x1d\n" +
+	"\n" +
+	"crate_guid\x18\x02 \x01(\tR\tcrateGuid\x12\x15\n" +
+	"\x06now_ms\x18\x03 \x01(\x03R\x05nowMs\x12D\n" +
+	"\tinventory\x18\x04 \x01(\v2&.aoc.character.v1.SaveInventoryRequestR\tinventory\"\x93\x01\n" +
+	"\x18PickupWorldCrateResponse\x12C\n" +
+	"\aoutcome\x18\x01 \x01(\x0e2).aoc.character.v1.WorldCratePickupOutcomeR\aoutcome\x122\n" +
+	"\x05crate\x18\x02 \x01(\v2\x1c.aoc.character.v1.WorldCrateR\x05crate\"/\n" +
+	"\x16ListWorldCratesRequest\x12\x15\n" +
+	"\x06now_ms\x18\x01 \x01(\x03R\x05nowMs\"O\n" +
+	"\x17ListWorldCratesResponse\x124\n" +
+	"\x06crates\x18\x01 \x03(\v2\x1c.aoc.character.v1.WorldCrateR\x06crates\"1\n" +
+	"\x18ExpireWorldCratesRequest\x12\x15\n" +
+	"\x06now_ms\x18\x01 \x01(\x03R\x05nowMs\"K\n" +
+	"\x19ExpireWorldCratesResponse\x12.\n" +
+	"\x13expired_crate_guids\x18\x01 \x03(\tR\x11expiredCrateGuids*\xde\x01\n" +
 	"\rItemContainer\x12\x1e\n" +
 	"\x1aITEM_CONTAINER_UNSPECIFIED\x10\x00\x12\x1b\n" +
 	"\x17ITEM_CONTAINER_BACKPACK\x10\x01\x12\x1c\n" +
@@ -6842,7 +7522,14 @@ const file_aoc_character_v1_character_proto_rawDesc = "" +
 	"\x1cMARKET_OUTCOME_PRICE_CHANGED\x10\x06\x12\x1f\n" +
 	"\x1bMARKET_OUTCOME_RATE_CHANGED\x10\a\x12\x1e\n" +
 	"\x1aMARKET_OUTCOME_OWN_LISTING\x10\b\x12\x1e\n" +
-	"\x1aMARKET_OUTCOME_NOT_EXPIRED\x10\t2\xf5\x12\n" +
+	"\x1aMARKET_OUTCOME_NOT_EXPIRED\x10\t*\x95\x02\n" +
+	"\x17WorldCratePickupOutcome\x12*\n" +
+	"&WORLD_CRATE_PICKUP_OUTCOME_UNSPECIFIED\x10\x00\x12!\n" +
+	"\x1dWORLD_CRATE_PICKUP_OUTCOME_OK\x10\x01\x12(\n" +
+	"$WORLD_CRATE_PICKUP_OUTCOME_NOT_FOUND\x10\x02\x120\n" +
+	",WORLD_CRATE_PICKUP_OUTCOME_LOCKED_TO_DROPPER\x10\x03\x12&\n" +
+	"\"WORLD_CRATE_PICKUP_OUTCOME_EXPIRED\x10\x04\x12'\n" +
+	"#WORLD_CRATE_PICKUP_OUTCOME_CONFLICT\x10\x052\x9b\x16\n" +
 	"\x10CharacterService\x12f\n" +
 	"\x0fCreateCharacter\x12(.aoc.character.v1.CreateCharacterRequest\x1a).aoc.character.v1.CreateCharacterResponse\x12c\n" +
 	"\x0eListCharacters\x12'.aoc.character.v1.ListCharactersRequest\x1a(.aoc.character.v1.ListCharactersResponse\x12]\n" +
@@ -6868,7 +7555,11 @@ const file_aoc_character_v1_character_proto_rawDesc = "" +
 	"\rRemoveListing\x12&.aoc.character.v1.RemoveListingRequest\x1a'.aoc.character.v1.RemoveListingResponse\x12`\n" +
 	"\rExpireListing\x12&.aoc.character.v1.ExpireListingRequest\x1a'.aoc.character.v1.ExpireListingResponse\x12l\n" +
 	"\x11CommitPlayerTrade\x12*.aoc.character.v1.CommitPlayerTradeRequest\x1a+.aoc.character.v1.CommitPlayerTradeResponse\x12\x81\x01\n" +
-	"\x18SetStorefrontDescription\x121.aoc.character.v1.SetStorefrontDescriptionRequest\x1a2.aoc.character.v1.SetStorefrontDescriptionResponseB2Z0aocrop/services/gen/aoc/character/v1;characterv1b\x06proto3"
+	"\x18SetStorefrontDescription\x121.aoc.character.v1.SetStorefrontDescriptionRequest\x1a2.aoc.character.v1.SetStorefrontDescriptionResponse\x12c\n" +
+	"\x0eDropWorldCrate\x12'.aoc.character.v1.DropWorldCrateRequest\x1a(.aoc.character.v1.DropWorldCrateResponse\x12i\n" +
+	"\x10PickupWorldCrate\x12).aoc.character.v1.PickupWorldCrateRequest\x1a*.aoc.character.v1.PickupWorldCrateResponse\x12f\n" +
+	"\x0fListWorldCrates\x12(.aoc.character.v1.ListWorldCratesRequest\x1a).aoc.character.v1.ListWorldCratesResponse\x12l\n" +
+	"\x11ExpireWorldCrates\x12*.aoc.character.v1.ExpireWorldCratesRequest\x1a+.aoc.character.v1.ExpireWorldCratesResponseB2Z0aocrop/services/gen/aoc/character/v1;characterv1b\x06proto3"
 
 var (
 	file_aoc_character_v1_character_proto_rawDescOnce sync.Once
@@ -6882,232 +7573,256 @@ func file_aoc_character_v1_character_proto_rawDescGZIP() []byte {
 	return file_aoc_character_v1_character_proto_rawDescData
 }
 
-var file_aoc_character_v1_character_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
-var file_aoc_character_v1_character_proto_msgTypes = make([]protoimpl.MessageInfo, 78)
+var file_aoc_character_v1_character_proto_enumTypes = make([]protoimpl.EnumInfo, 4)
+var file_aoc_character_v1_character_proto_msgTypes = make([]protoimpl.MessageInfo, 87)
 var file_aoc_character_v1_character_proto_goTypes = []any{
 	(ItemContainer)(0),                          // 0: aoc.character.v1.ItemContainer
 	(StorefrontOutcome)(0),                      // 1: aoc.character.v1.StorefrontOutcome
 	(MarketOutcome)(0),                          // 2: aoc.character.v1.MarketOutcome
-	(*Position)(nil),                            // 3: aoc.character.v1.Position
-	(*Character)(nil),                           // 4: aoc.character.v1.Character
-	(*SavedEffect)(nil),                         // 5: aoc.character.v1.SavedEffect
-	(*EffectMod)(nil),                           // 6: aoc.character.v1.EffectMod
-	(*PvpState)(nil),                            // 7: aoc.character.v1.PvpState
-	(*Friend)(nil),                              // 8: aoc.character.v1.Friend
-	(*FriendRequest)(nil),                       // 9: aoc.character.v1.FriendRequest
-	(*NodeReputation)(nil),                      // 10: aoc.character.v1.NodeReputation
-	(*Citizenship)(nil),                         // 11: aoc.character.v1.Citizenship
-	(*GuildRank)(nil),                           // 12: aoc.character.v1.GuildRank
-	(*GuildMember)(nil),                         // 13: aoc.character.v1.GuildMember
-	(*Guild)(nil),                               // 14: aoc.character.v1.Guild
-	(*WarehouseItem)(nil),                       // 15: aoc.character.v1.WarehouseItem
-	(*WarehouseContainer)(nil),                  // 16: aoc.character.v1.WarehouseContainer
-	(*WarehouseFreeTabJob)(nil),                 // 17: aoc.character.v1.WarehouseFreeTabJob
-	(*ProcessingJob)(nil),                       // 18: aoc.character.v1.ProcessingJob
-	(*JobResource)(nil),                         // 19: aoc.character.v1.JobResource
-	(*JobRarity)(nil),                           // 20: aoc.character.v1.JobRarity
-	(*WalletEntry)(nil),                         // 21: aoc.character.v1.WalletEntry
-	(*ProfessionState)(nil),                     // 22: aoc.character.v1.ProfessionState
-	(*TreeRanks)(nil),                           // 23: aoc.character.v1.TreeRanks
-	(*ActionbarSlot)(nil),                       // 24: aoc.character.v1.ActionbarSlot
-	(*Experience)(nil),                          // 25: aoc.character.v1.Experience
-	(*Item)(nil),                                // 26: aoc.character.v1.Item
-	(*CreateCharacterRequest)(nil),              // 27: aoc.character.v1.CreateCharacterRequest
-	(*CreateCharacterResponse)(nil),             // 28: aoc.character.v1.CreateCharacterResponse
-	(*ListCharactersRequest)(nil),               // 29: aoc.character.v1.ListCharactersRequest
-	(*ListCharactersResponse)(nil),              // 30: aoc.character.v1.ListCharactersResponse
-	(*GetCharacterRequest)(nil),                 // 31: aoc.character.v1.GetCharacterRequest
-	(*GetCharacterResponse)(nil),                // 32: aoc.character.v1.GetCharacterResponse
-	(*GetCharacterByNameRequest)(nil),           // 33: aoc.character.v1.GetCharacterByNameRequest
-	(*GetCharacterByNameResponse)(nil),          // 34: aoc.character.v1.GetCharacterByNameResponse
-	(*SaveCharacterStateRequest)(nil),           // 35: aoc.character.v1.SaveCharacterStateRequest
-	(*SaveCharacterStateResponse)(nil),          // 36: aoc.character.v1.SaveCharacterStateResponse
-	(*DeleteCharacterRequest)(nil),              // 37: aoc.character.v1.DeleteCharacterRequest
-	(*DeleteCharacterResponse)(nil),             // 38: aoc.character.v1.DeleteCharacterResponse
-	(*SaveInventoryRequest)(nil),                // 39: aoc.character.v1.SaveInventoryRequest
-	(*SaveInventoryResponse)(nil),               // 40: aoc.character.v1.SaveInventoryResponse
-	(*SaveProgressRequest)(nil),                 // 41: aoc.character.v1.SaveProgressRequest
-	(*SaveProgressResponse)(nil),                // 42: aoc.character.v1.SaveProgressResponse
-	(*SaveGuildRequest)(nil),                    // 43: aoc.character.v1.SaveGuildRequest
-	(*SaveGuildResponse)(nil),                   // 44: aoc.character.v1.SaveGuildResponse
-	(*SaveGuildCooldownRequest)(nil),            // 45: aoc.character.v1.SaveGuildCooldownRequest
-	(*SaveGuildCooldownResponse)(nil),           // 46: aoc.character.v1.SaveGuildCooldownResponse
-	(*MailItem)(nil),                            // 47: aoc.character.v1.MailItem
-	(*Mail)(nil),                                // 48: aoc.character.v1.Mail
-	(*GetMailsRequest)(nil),                     // 49: aoc.character.v1.GetMailsRequest
-	(*GetMailsResponse)(nil),                    // 50: aoc.character.v1.GetMailsResponse
-	(*SaveMailRequest)(nil),                     // 51: aoc.character.v1.SaveMailRequest
-	(*SaveMailResponse)(nil),                    // 52: aoc.character.v1.SaveMailResponse
-	(*CreateMailRequest)(nil),                   // 53: aoc.character.v1.CreateMailRequest
-	(*CreateMailResponse)(nil),                  // 54: aoc.character.v1.CreateMailResponse
-	(*MailClaim)(nil),                           // 55: aoc.character.v1.MailClaim
-	(*ClaimMailItemsRequest)(nil),               // 56: aoc.character.v1.ClaimMailItemsRequest
-	(*ClaimMailItemsResponse)(nil),              // 57: aoc.character.v1.ClaimMailItemsResponse
-	(*MarketListing)(nil),                       // 58: aoc.character.v1.MarketListing
-	(*SaveInventoryAndListingRequest)(nil),      // 59: aoc.character.v1.SaveInventoryAndListingRequest
-	(*SaveInventoryAndListingResponse)(nil),     // 60: aoc.character.v1.SaveInventoryAndListingResponse
-	(*SaveInventoryAndCitizenshipRequest)(nil),  // 61: aoc.character.v1.SaveInventoryAndCitizenshipRequest
-	(*SaveInventoryAndCitizenshipResponse)(nil), // 62: aoc.character.v1.SaveInventoryAndCitizenshipResponse
-	(*SaveInventoryAndNodeRequest)(nil),         // 63: aoc.character.v1.SaveInventoryAndNodeRequest
-	(*NodeActionXp)(nil),                        // 64: aoc.character.v1.NodeActionXp
-	(*SaveInventoryAndNodeResponse)(nil),        // 65: aoc.character.v1.SaveInventoryAndNodeResponse
-	(*ListMarketListingsRequest)(nil),           // 66: aoc.character.v1.ListMarketListingsRequest
-	(*ListMarketListingsResponse)(nil),          // 67: aoc.character.v1.ListMarketListingsResponse
-	(*StorefrontText)(nil),                      // 68: aoc.character.v1.StorefrontText
-	(*NodeHeaderRaises)(nil),                    // 69: aoc.character.v1.NodeHeaderRaises
-	(*SetStorefrontDescriptionRequest)(nil),     // 70: aoc.character.v1.SetStorefrontDescriptionRequest
-	(*SetStorefrontDescriptionResponse)(nil),    // 71: aoc.character.v1.SetStorefrontDescriptionResponse
-	(*NodeMarketTax)(nil),                       // 72: aoc.character.v1.NodeMarketTax
-	(*BuyListingRequest)(nil),                   // 73: aoc.character.v1.BuyListingRequest
-	(*BuyListingResponse)(nil),                  // 74: aoc.character.v1.BuyListingResponse
-	(*RemoveListingRequest)(nil),                // 75: aoc.character.v1.RemoveListingRequest
-	(*RemoveListingResponse)(nil),               // 76: aoc.character.v1.RemoveListingResponse
-	(*ExpireListingRequest)(nil),                // 77: aoc.character.v1.ExpireListingRequest
-	(*ExpireListingResponse)(nil),               // 78: aoc.character.v1.ExpireListingResponse
-	(*CommitPlayerTradeRequest)(nil),            // 79: aoc.character.v1.CommitPlayerTradeRequest
-	(*CommitPlayerTradeResponse)(nil),           // 80: aoc.character.v1.CommitPlayerTradeResponse
-	(*v1.NodeState)(nil),                        // 81: aoc.nodestate.v1.NodeState
-	(*v1.NodeVersion)(nil),                      // 82: aoc.nodestate.v1.NodeVersion
+	(WorldCratePickupOutcome)(0),                // 3: aoc.character.v1.WorldCratePickupOutcome
+	(*Position)(nil),                            // 4: aoc.character.v1.Position
+	(*Character)(nil),                           // 5: aoc.character.v1.Character
+	(*SavedEffect)(nil),                         // 6: aoc.character.v1.SavedEffect
+	(*EffectMod)(nil),                           // 7: aoc.character.v1.EffectMod
+	(*PvpState)(nil),                            // 8: aoc.character.v1.PvpState
+	(*Friend)(nil),                              // 9: aoc.character.v1.Friend
+	(*FriendRequest)(nil),                       // 10: aoc.character.v1.FriendRequest
+	(*NodeReputation)(nil),                      // 11: aoc.character.v1.NodeReputation
+	(*Citizenship)(nil),                         // 12: aoc.character.v1.Citizenship
+	(*GuildRank)(nil),                           // 13: aoc.character.v1.GuildRank
+	(*GuildMember)(nil),                         // 14: aoc.character.v1.GuildMember
+	(*Guild)(nil),                               // 15: aoc.character.v1.Guild
+	(*WarehouseItem)(nil),                       // 16: aoc.character.v1.WarehouseItem
+	(*WarehouseContainer)(nil),                  // 17: aoc.character.v1.WarehouseContainer
+	(*WarehouseFreeTabJob)(nil),                 // 18: aoc.character.v1.WarehouseFreeTabJob
+	(*ProcessingJob)(nil),                       // 19: aoc.character.v1.ProcessingJob
+	(*JobResource)(nil),                         // 20: aoc.character.v1.JobResource
+	(*JobRarity)(nil),                           // 21: aoc.character.v1.JobRarity
+	(*WalletEntry)(nil),                         // 22: aoc.character.v1.WalletEntry
+	(*ProfessionState)(nil),                     // 23: aoc.character.v1.ProfessionState
+	(*TreeRanks)(nil),                           // 24: aoc.character.v1.TreeRanks
+	(*ActionbarSlot)(nil),                       // 25: aoc.character.v1.ActionbarSlot
+	(*Experience)(nil),                          // 26: aoc.character.v1.Experience
+	(*Item)(nil),                                // 27: aoc.character.v1.Item
+	(*CreateCharacterRequest)(nil),              // 28: aoc.character.v1.CreateCharacterRequest
+	(*CreateCharacterResponse)(nil),             // 29: aoc.character.v1.CreateCharacterResponse
+	(*ListCharactersRequest)(nil),               // 30: aoc.character.v1.ListCharactersRequest
+	(*ListCharactersResponse)(nil),              // 31: aoc.character.v1.ListCharactersResponse
+	(*GetCharacterRequest)(nil),                 // 32: aoc.character.v1.GetCharacterRequest
+	(*GetCharacterResponse)(nil),                // 33: aoc.character.v1.GetCharacterResponse
+	(*GetCharacterByNameRequest)(nil),           // 34: aoc.character.v1.GetCharacterByNameRequest
+	(*GetCharacterByNameResponse)(nil),          // 35: aoc.character.v1.GetCharacterByNameResponse
+	(*SaveCharacterStateRequest)(nil),           // 36: aoc.character.v1.SaveCharacterStateRequest
+	(*SaveCharacterStateResponse)(nil),          // 37: aoc.character.v1.SaveCharacterStateResponse
+	(*DeleteCharacterRequest)(nil),              // 38: aoc.character.v1.DeleteCharacterRequest
+	(*DeleteCharacterResponse)(nil),             // 39: aoc.character.v1.DeleteCharacterResponse
+	(*SaveInventoryRequest)(nil),                // 40: aoc.character.v1.SaveInventoryRequest
+	(*SaveInventoryResponse)(nil),               // 41: aoc.character.v1.SaveInventoryResponse
+	(*SaveProgressRequest)(nil),                 // 42: aoc.character.v1.SaveProgressRequest
+	(*SaveProgressResponse)(nil),                // 43: aoc.character.v1.SaveProgressResponse
+	(*SaveGuildRequest)(nil),                    // 44: aoc.character.v1.SaveGuildRequest
+	(*SaveGuildResponse)(nil),                   // 45: aoc.character.v1.SaveGuildResponse
+	(*SaveGuildCooldownRequest)(nil),            // 46: aoc.character.v1.SaveGuildCooldownRequest
+	(*SaveGuildCooldownResponse)(nil),           // 47: aoc.character.v1.SaveGuildCooldownResponse
+	(*MailItem)(nil),                            // 48: aoc.character.v1.MailItem
+	(*Mail)(nil),                                // 49: aoc.character.v1.Mail
+	(*GetMailsRequest)(nil),                     // 50: aoc.character.v1.GetMailsRequest
+	(*GetMailsResponse)(nil),                    // 51: aoc.character.v1.GetMailsResponse
+	(*SaveMailRequest)(nil),                     // 52: aoc.character.v1.SaveMailRequest
+	(*SaveMailResponse)(nil),                    // 53: aoc.character.v1.SaveMailResponse
+	(*CreateMailRequest)(nil),                   // 54: aoc.character.v1.CreateMailRequest
+	(*CreateMailResponse)(nil),                  // 55: aoc.character.v1.CreateMailResponse
+	(*MailClaim)(nil),                           // 56: aoc.character.v1.MailClaim
+	(*ClaimMailItemsRequest)(nil),               // 57: aoc.character.v1.ClaimMailItemsRequest
+	(*ClaimMailItemsResponse)(nil),              // 58: aoc.character.v1.ClaimMailItemsResponse
+	(*MarketListing)(nil),                       // 59: aoc.character.v1.MarketListing
+	(*SaveInventoryAndListingRequest)(nil),      // 60: aoc.character.v1.SaveInventoryAndListingRequest
+	(*SaveInventoryAndListingResponse)(nil),     // 61: aoc.character.v1.SaveInventoryAndListingResponse
+	(*SaveInventoryAndCitizenshipRequest)(nil),  // 62: aoc.character.v1.SaveInventoryAndCitizenshipRequest
+	(*SaveInventoryAndCitizenshipResponse)(nil), // 63: aoc.character.v1.SaveInventoryAndCitizenshipResponse
+	(*SaveInventoryAndNodeRequest)(nil),         // 64: aoc.character.v1.SaveInventoryAndNodeRequest
+	(*NodeActionXp)(nil),                        // 65: aoc.character.v1.NodeActionXp
+	(*SaveInventoryAndNodeResponse)(nil),        // 66: aoc.character.v1.SaveInventoryAndNodeResponse
+	(*ListMarketListingsRequest)(nil),           // 67: aoc.character.v1.ListMarketListingsRequest
+	(*ListMarketListingsResponse)(nil),          // 68: aoc.character.v1.ListMarketListingsResponse
+	(*StorefrontText)(nil),                      // 69: aoc.character.v1.StorefrontText
+	(*NodeHeaderRaises)(nil),                    // 70: aoc.character.v1.NodeHeaderRaises
+	(*SetStorefrontDescriptionRequest)(nil),     // 71: aoc.character.v1.SetStorefrontDescriptionRequest
+	(*SetStorefrontDescriptionResponse)(nil),    // 72: aoc.character.v1.SetStorefrontDescriptionResponse
+	(*NodeMarketTax)(nil),                       // 73: aoc.character.v1.NodeMarketTax
+	(*BuyListingRequest)(nil),                   // 74: aoc.character.v1.BuyListingRequest
+	(*BuyListingResponse)(nil),                  // 75: aoc.character.v1.BuyListingResponse
+	(*RemoveListingRequest)(nil),                // 76: aoc.character.v1.RemoveListingRequest
+	(*RemoveListingResponse)(nil),               // 77: aoc.character.v1.RemoveListingResponse
+	(*ExpireListingRequest)(nil),                // 78: aoc.character.v1.ExpireListingRequest
+	(*ExpireListingResponse)(nil),               // 79: aoc.character.v1.ExpireListingResponse
+	(*CommitPlayerTradeRequest)(nil),            // 80: aoc.character.v1.CommitPlayerTradeRequest
+	(*CommitPlayerTradeResponse)(nil),           // 81: aoc.character.v1.CommitPlayerTradeResponse
+	(*WorldCrate)(nil),                          // 82: aoc.character.v1.WorldCrate
+	(*DropWorldCrateRequest)(nil),               // 83: aoc.character.v1.DropWorldCrateRequest
+	(*DropWorldCrateResponse)(nil),              // 84: aoc.character.v1.DropWorldCrateResponse
+	(*PickupWorldCrateRequest)(nil),             // 85: aoc.character.v1.PickupWorldCrateRequest
+	(*PickupWorldCrateResponse)(nil),            // 86: aoc.character.v1.PickupWorldCrateResponse
+	(*ListWorldCratesRequest)(nil),              // 87: aoc.character.v1.ListWorldCratesRequest
+	(*ListWorldCratesResponse)(nil),             // 88: aoc.character.v1.ListWorldCratesResponse
+	(*ExpireWorldCratesRequest)(nil),            // 89: aoc.character.v1.ExpireWorldCratesRequest
+	(*ExpireWorldCratesResponse)(nil),           // 90: aoc.character.v1.ExpireWorldCratesResponse
+	(*v1.NodeState)(nil),                        // 91: aoc.nodestate.v1.NodeState
+	(*v1.NodeVersion)(nil),                      // 92: aoc.nodestate.v1.NodeVersion
 }
 var file_aoc_character_v1_character_proto_depIdxs = []int32{
-	3,   // 0: aoc.character.v1.Character.position:type_name -> aoc.character.v1.Position
-	26,  // 1: aoc.character.v1.Character.items:type_name -> aoc.character.v1.Item
-	25,  // 2: aoc.character.v1.Character.experience:type_name -> aoc.character.v1.Experience
-	23,  // 3: aoc.character.v1.Character.skill_ranks:type_name -> aoc.character.v1.TreeRanks
-	24,  // 4: aoc.character.v1.Character.action_bar:type_name -> aoc.character.v1.ActionbarSlot
-	22,  // 5: aoc.character.v1.Character.professions:type_name -> aoc.character.v1.ProfessionState
-	21,  // 6: aoc.character.v1.Character.wallet:type_name -> aoc.character.v1.WalletEntry
-	18,  // 7: aoc.character.v1.Character.processing_jobs:type_name -> aoc.character.v1.ProcessingJob
-	15,  // 8: aoc.character.v1.Character.warehouse_items:type_name -> aoc.character.v1.WarehouseItem
-	8,   // 9: aoc.character.v1.Character.friends:type_name -> aoc.character.v1.Friend
-	9,   // 10: aoc.character.v1.Character.friend_requests:type_name -> aoc.character.v1.FriendRequest
-	11,  // 11: aoc.character.v1.Character.citizenship:type_name -> aoc.character.v1.Citizenship
-	10,  // 12: aoc.character.v1.Character.node_reputation:type_name -> aoc.character.v1.NodeReputation
-	7,   // 13: aoc.character.v1.Character.pvp:type_name -> aoc.character.v1.PvpState
-	14,  // 14: aoc.character.v1.Character.guild:type_name -> aoc.character.v1.Guild
-	5,   // 15: aoc.character.v1.Character.effects:type_name -> aoc.character.v1.SavedEffect
-	16,  // 16: aoc.character.v1.Character.warehouse_containers:type_name -> aoc.character.v1.WarehouseContainer
-	17,  // 17: aoc.character.v1.Character.warehouse_free_tab_jobs:type_name -> aoc.character.v1.WarehouseFreeTabJob
-	6,   // 18: aoc.character.v1.SavedEffect.mods:type_name -> aoc.character.v1.EffectMod
-	12,  // 19: aoc.character.v1.Guild.ranks:type_name -> aoc.character.v1.GuildRank
-	13,  // 20: aoc.character.v1.Guild.members:type_name -> aoc.character.v1.GuildMember
-	19,  // 21: aoc.character.v1.ProcessingJob.resources:type_name -> aoc.character.v1.JobResource
-	20,  // 22: aoc.character.v1.JobResource.rarities:type_name -> aoc.character.v1.JobRarity
+	4,   // 0: aoc.character.v1.Character.position:type_name -> aoc.character.v1.Position
+	27,  // 1: aoc.character.v1.Character.items:type_name -> aoc.character.v1.Item
+	26,  // 2: aoc.character.v1.Character.experience:type_name -> aoc.character.v1.Experience
+	24,  // 3: aoc.character.v1.Character.skill_ranks:type_name -> aoc.character.v1.TreeRanks
+	25,  // 4: aoc.character.v1.Character.action_bar:type_name -> aoc.character.v1.ActionbarSlot
+	23,  // 5: aoc.character.v1.Character.professions:type_name -> aoc.character.v1.ProfessionState
+	22,  // 6: aoc.character.v1.Character.wallet:type_name -> aoc.character.v1.WalletEntry
+	19,  // 7: aoc.character.v1.Character.processing_jobs:type_name -> aoc.character.v1.ProcessingJob
+	16,  // 8: aoc.character.v1.Character.warehouse_items:type_name -> aoc.character.v1.WarehouseItem
+	9,   // 9: aoc.character.v1.Character.friends:type_name -> aoc.character.v1.Friend
+	10,  // 10: aoc.character.v1.Character.friend_requests:type_name -> aoc.character.v1.FriendRequest
+	12,  // 11: aoc.character.v1.Character.citizenship:type_name -> aoc.character.v1.Citizenship
+	11,  // 12: aoc.character.v1.Character.node_reputation:type_name -> aoc.character.v1.NodeReputation
+	8,   // 13: aoc.character.v1.Character.pvp:type_name -> aoc.character.v1.PvpState
+	15,  // 14: aoc.character.v1.Character.guild:type_name -> aoc.character.v1.Guild
+	6,   // 15: aoc.character.v1.Character.effects:type_name -> aoc.character.v1.SavedEffect
+	17,  // 16: aoc.character.v1.Character.warehouse_containers:type_name -> aoc.character.v1.WarehouseContainer
+	18,  // 17: aoc.character.v1.Character.warehouse_free_tab_jobs:type_name -> aoc.character.v1.WarehouseFreeTabJob
+	7,   // 18: aoc.character.v1.SavedEffect.mods:type_name -> aoc.character.v1.EffectMod
+	13,  // 19: aoc.character.v1.Guild.ranks:type_name -> aoc.character.v1.GuildRank
+	14,  // 20: aoc.character.v1.Guild.members:type_name -> aoc.character.v1.GuildMember
+	20,  // 21: aoc.character.v1.ProcessingJob.resources:type_name -> aoc.character.v1.JobResource
+	21,  // 22: aoc.character.v1.JobResource.rarities:type_name -> aoc.character.v1.JobRarity
 	0,   // 23: aoc.character.v1.Item.container:type_name -> aoc.character.v1.ItemContainer
-	4,   // 24: aoc.character.v1.CreateCharacterResponse.character:type_name -> aoc.character.v1.Character
-	4,   // 25: aoc.character.v1.ListCharactersResponse.characters:type_name -> aoc.character.v1.Character
-	4,   // 26: aoc.character.v1.GetCharacterResponse.character:type_name -> aoc.character.v1.Character
-	4,   // 27: aoc.character.v1.GetCharacterByNameResponse.character:type_name -> aoc.character.v1.Character
-	3,   // 28: aoc.character.v1.SaveCharacterStateRequest.position:type_name -> aoc.character.v1.Position
-	4,   // 29: aoc.character.v1.SaveCharacterStateResponse.character:type_name -> aoc.character.v1.Character
-	26,  // 30: aoc.character.v1.SaveInventoryRequest.items:type_name -> aoc.character.v1.Item
-	21,  // 31: aoc.character.v1.SaveInventoryRequest.wallet:type_name -> aoc.character.v1.WalletEntry
-	18,  // 32: aoc.character.v1.SaveInventoryRequest.processing_jobs:type_name -> aoc.character.v1.ProcessingJob
-	15,  // 33: aoc.character.v1.SaveInventoryRequest.warehouse_items:type_name -> aoc.character.v1.WarehouseItem
-	5,   // 34: aoc.character.v1.SaveInventoryRequest.effects:type_name -> aoc.character.v1.SavedEffect
-	25,  // 35: aoc.character.v1.SaveProgressRequest.experience:type_name -> aoc.character.v1.Experience
-	23,  // 36: aoc.character.v1.SaveProgressRequest.skill_ranks:type_name -> aoc.character.v1.TreeRanks
-	24,  // 37: aoc.character.v1.SaveProgressRequest.action_bar:type_name -> aoc.character.v1.ActionbarSlot
-	22,  // 38: aoc.character.v1.SaveProgressRequest.professions:type_name -> aoc.character.v1.ProfessionState
-	8,   // 39: aoc.character.v1.SaveProgressRequest.friends:type_name -> aoc.character.v1.Friend
-	9,   // 40: aoc.character.v1.SaveProgressRequest.friend_requests:type_name -> aoc.character.v1.FriendRequest
-	11,  // 41: aoc.character.v1.SaveProgressRequest.citizenship:type_name -> aoc.character.v1.Citizenship
-	10,  // 42: aoc.character.v1.SaveProgressRequest.node_reputation:type_name -> aoc.character.v1.NodeReputation
-	7,   // 43: aoc.character.v1.SaveProgressRequest.pvp:type_name -> aoc.character.v1.PvpState
-	4,   // 44: aoc.character.v1.SaveProgressResponse.character:type_name -> aoc.character.v1.Character
-	14,  // 45: aoc.character.v1.SaveGuildRequest.guild:type_name -> aoc.character.v1.Guild
-	47,  // 46: aoc.character.v1.Mail.items:type_name -> aoc.character.v1.MailItem
-	48,  // 47: aoc.character.v1.GetMailsResponse.mails:type_name -> aoc.character.v1.Mail
-	48,  // 48: aoc.character.v1.SaveMailRequest.mail:type_name -> aoc.character.v1.Mail
-	47,  // 49: aoc.character.v1.CreateMailRequest.items:type_name -> aoc.character.v1.MailItem
-	48,  // 50: aoc.character.v1.CreateMailResponse.mail:type_name -> aoc.character.v1.Mail
-	55,  // 51: aoc.character.v1.ClaimMailItemsRequest.claims:type_name -> aoc.character.v1.MailClaim
-	39,  // 52: aoc.character.v1.ClaimMailItemsRequest.inventory:type_name -> aoc.character.v1.SaveInventoryRequest
-	26,  // 53: aoc.character.v1.MarketListing.item:type_name -> aoc.character.v1.Item
-	26,  // 54: aoc.character.v1.SaveInventoryAndListingRequest.items:type_name -> aoc.character.v1.Item
-	21,  // 55: aoc.character.v1.SaveInventoryAndListingRequest.wallet:type_name -> aoc.character.v1.WalletEntry
-	18,  // 56: aoc.character.v1.SaveInventoryAndListingRequest.processing_jobs:type_name -> aoc.character.v1.ProcessingJob
-	15,  // 57: aoc.character.v1.SaveInventoryAndListingRequest.warehouse_items:type_name -> aoc.character.v1.WarehouseItem
-	58,  // 58: aoc.character.v1.SaveInventoryAndListingRequest.listing:type_name -> aoc.character.v1.MarketListing
-	26,  // 59: aoc.character.v1.SaveInventoryAndCitizenshipRequest.items:type_name -> aoc.character.v1.Item
-	21,  // 60: aoc.character.v1.SaveInventoryAndCitizenshipRequest.wallet:type_name -> aoc.character.v1.WalletEntry
-	18,  // 61: aoc.character.v1.SaveInventoryAndCitizenshipRequest.processing_jobs:type_name -> aoc.character.v1.ProcessingJob
-	15,  // 62: aoc.character.v1.SaveInventoryAndCitizenshipRequest.warehouse_items:type_name -> aoc.character.v1.WarehouseItem
-	11,  // 63: aoc.character.v1.SaveInventoryAndCitizenshipRequest.citizenship:type_name -> aoc.character.v1.Citizenship
-	26,  // 64: aoc.character.v1.SaveInventoryAndNodeRequest.items:type_name -> aoc.character.v1.Item
-	21,  // 65: aoc.character.v1.SaveInventoryAndNodeRequest.wallet:type_name -> aoc.character.v1.WalletEntry
-	18,  // 66: aoc.character.v1.SaveInventoryAndNodeRequest.processing_jobs:type_name -> aoc.character.v1.ProcessingJob
-	15,  // 67: aoc.character.v1.SaveInventoryAndNodeRequest.warehouse_items:type_name -> aoc.character.v1.WarehouseItem
-	11,  // 68: aoc.character.v1.SaveInventoryAndNodeRequest.citizenship:type_name -> aoc.character.v1.Citizenship
-	81,  // 69: aoc.character.v1.SaveInventoryAndNodeRequest.node_state:type_name -> aoc.nodestate.v1.NodeState
-	10,  // 70: aoc.character.v1.SaveInventoryAndNodeRequest.reputation:type_name -> aoc.character.v1.NodeReputation
-	64,  // 71: aoc.character.v1.SaveInventoryAndNodeRequest.progress:type_name -> aoc.character.v1.NodeActionXp
-	82,  // 72: aoc.character.v1.SaveInventoryAndNodeResponse.versions:type_name -> aoc.nodestate.v1.NodeVersion
-	58,  // 73: aoc.character.v1.ListMarketListingsResponse.listings:type_name -> aoc.character.v1.MarketListing
-	72,  // 74: aoc.character.v1.ListMarketListingsResponse.node_taxes:type_name -> aoc.character.v1.NodeMarketTax
-	68,  // 75: aoc.character.v1.ListMarketListingsResponse.storefronts:type_name -> aoc.character.v1.StorefrontText
-	69,  // 76: aoc.character.v1.ListMarketListingsResponse.node_headers:type_name -> aoc.character.v1.NodeHeaderRaises
+	5,   // 24: aoc.character.v1.CreateCharacterResponse.character:type_name -> aoc.character.v1.Character
+	5,   // 25: aoc.character.v1.ListCharactersResponse.characters:type_name -> aoc.character.v1.Character
+	5,   // 26: aoc.character.v1.GetCharacterResponse.character:type_name -> aoc.character.v1.Character
+	5,   // 27: aoc.character.v1.GetCharacterByNameResponse.character:type_name -> aoc.character.v1.Character
+	4,   // 28: aoc.character.v1.SaveCharacterStateRequest.position:type_name -> aoc.character.v1.Position
+	5,   // 29: aoc.character.v1.SaveCharacterStateResponse.character:type_name -> aoc.character.v1.Character
+	27,  // 30: aoc.character.v1.SaveInventoryRequest.items:type_name -> aoc.character.v1.Item
+	22,  // 31: aoc.character.v1.SaveInventoryRequest.wallet:type_name -> aoc.character.v1.WalletEntry
+	19,  // 32: aoc.character.v1.SaveInventoryRequest.processing_jobs:type_name -> aoc.character.v1.ProcessingJob
+	16,  // 33: aoc.character.v1.SaveInventoryRequest.warehouse_items:type_name -> aoc.character.v1.WarehouseItem
+	6,   // 34: aoc.character.v1.SaveInventoryRequest.effects:type_name -> aoc.character.v1.SavedEffect
+	26,  // 35: aoc.character.v1.SaveProgressRequest.experience:type_name -> aoc.character.v1.Experience
+	24,  // 36: aoc.character.v1.SaveProgressRequest.skill_ranks:type_name -> aoc.character.v1.TreeRanks
+	25,  // 37: aoc.character.v1.SaveProgressRequest.action_bar:type_name -> aoc.character.v1.ActionbarSlot
+	23,  // 38: aoc.character.v1.SaveProgressRequest.professions:type_name -> aoc.character.v1.ProfessionState
+	9,   // 39: aoc.character.v1.SaveProgressRequest.friends:type_name -> aoc.character.v1.Friend
+	10,  // 40: aoc.character.v1.SaveProgressRequest.friend_requests:type_name -> aoc.character.v1.FriendRequest
+	12,  // 41: aoc.character.v1.SaveProgressRequest.citizenship:type_name -> aoc.character.v1.Citizenship
+	11,  // 42: aoc.character.v1.SaveProgressRequest.node_reputation:type_name -> aoc.character.v1.NodeReputation
+	8,   // 43: aoc.character.v1.SaveProgressRequest.pvp:type_name -> aoc.character.v1.PvpState
+	5,   // 44: aoc.character.v1.SaveProgressResponse.character:type_name -> aoc.character.v1.Character
+	15,  // 45: aoc.character.v1.SaveGuildRequest.guild:type_name -> aoc.character.v1.Guild
+	48,  // 46: aoc.character.v1.Mail.items:type_name -> aoc.character.v1.MailItem
+	49,  // 47: aoc.character.v1.GetMailsResponse.mails:type_name -> aoc.character.v1.Mail
+	49,  // 48: aoc.character.v1.SaveMailRequest.mail:type_name -> aoc.character.v1.Mail
+	48,  // 49: aoc.character.v1.CreateMailRequest.items:type_name -> aoc.character.v1.MailItem
+	49,  // 50: aoc.character.v1.CreateMailResponse.mail:type_name -> aoc.character.v1.Mail
+	56,  // 51: aoc.character.v1.ClaimMailItemsRequest.claims:type_name -> aoc.character.v1.MailClaim
+	40,  // 52: aoc.character.v1.ClaimMailItemsRequest.inventory:type_name -> aoc.character.v1.SaveInventoryRequest
+	27,  // 53: aoc.character.v1.MarketListing.item:type_name -> aoc.character.v1.Item
+	27,  // 54: aoc.character.v1.SaveInventoryAndListingRequest.items:type_name -> aoc.character.v1.Item
+	22,  // 55: aoc.character.v1.SaveInventoryAndListingRequest.wallet:type_name -> aoc.character.v1.WalletEntry
+	19,  // 56: aoc.character.v1.SaveInventoryAndListingRequest.processing_jobs:type_name -> aoc.character.v1.ProcessingJob
+	16,  // 57: aoc.character.v1.SaveInventoryAndListingRequest.warehouse_items:type_name -> aoc.character.v1.WarehouseItem
+	59,  // 58: aoc.character.v1.SaveInventoryAndListingRequest.listing:type_name -> aoc.character.v1.MarketListing
+	27,  // 59: aoc.character.v1.SaveInventoryAndCitizenshipRequest.items:type_name -> aoc.character.v1.Item
+	22,  // 60: aoc.character.v1.SaveInventoryAndCitizenshipRequest.wallet:type_name -> aoc.character.v1.WalletEntry
+	19,  // 61: aoc.character.v1.SaveInventoryAndCitizenshipRequest.processing_jobs:type_name -> aoc.character.v1.ProcessingJob
+	16,  // 62: aoc.character.v1.SaveInventoryAndCitizenshipRequest.warehouse_items:type_name -> aoc.character.v1.WarehouseItem
+	12,  // 63: aoc.character.v1.SaveInventoryAndCitizenshipRequest.citizenship:type_name -> aoc.character.v1.Citizenship
+	27,  // 64: aoc.character.v1.SaveInventoryAndNodeRequest.items:type_name -> aoc.character.v1.Item
+	22,  // 65: aoc.character.v1.SaveInventoryAndNodeRequest.wallet:type_name -> aoc.character.v1.WalletEntry
+	19,  // 66: aoc.character.v1.SaveInventoryAndNodeRequest.processing_jobs:type_name -> aoc.character.v1.ProcessingJob
+	16,  // 67: aoc.character.v1.SaveInventoryAndNodeRequest.warehouse_items:type_name -> aoc.character.v1.WarehouseItem
+	12,  // 68: aoc.character.v1.SaveInventoryAndNodeRequest.citizenship:type_name -> aoc.character.v1.Citizenship
+	91,  // 69: aoc.character.v1.SaveInventoryAndNodeRequest.node_state:type_name -> aoc.nodestate.v1.NodeState
+	11,  // 70: aoc.character.v1.SaveInventoryAndNodeRequest.reputation:type_name -> aoc.character.v1.NodeReputation
+	65,  // 71: aoc.character.v1.SaveInventoryAndNodeRequest.progress:type_name -> aoc.character.v1.NodeActionXp
+	92,  // 72: aoc.character.v1.SaveInventoryAndNodeResponse.versions:type_name -> aoc.nodestate.v1.NodeVersion
+	59,  // 73: aoc.character.v1.ListMarketListingsResponse.listings:type_name -> aoc.character.v1.MarketListing
+	73,  // 74: aoc.character.v1.ListMarketListingsResponse.node_taxes:type_name -> aoc.character.v1.NodeMarketTax
+	69,  // 75: aoc.character.v1.ListMarketListingsResponse.storefronts:type_name -> aoc.character.v1.StorefrontText
+	70,  // 76: aoc.character.v1.ListMarketListingsResponse.node_headers:type_name -> aoc.character.v1.NodeHeaderRaises
 	1,   // 77: aoc.character.v1.SetStorefrontDescriptionResponse.outcome:type_name -> aoc.character.v1.StorefrontOutcome
-	39,  // 78: aoc.character.v1.BuyListingRequest.inventory:type_name -> aoc.character.v1.SaveInventoryRequest
+	40,  // 78: aoc.character.v1.BuyListingRequest.inventory:type_name -> aoc.character.v1.SaveInventoryRequest
 	2,   // 79: aoc.character.v1.BuyListingResponse.outcome:type_name -> aoc.character.v1.MarketOutcome
-	48,  // 80: aoc.character.v1.BuyListingResponse.seller_mail:type_name -> aoc.character.v1.Mail
-	39,  // 81: aoc.character.v1.RemoveListingRequest.inventory:type_name -> aoc.character.v1.SaveInventoryRequest
+	49,  // 80: aoc.character.v1.BuyListingResponse.seller_mail:type_name -> aoc.character.v1.Mail
+	40,  // 81: aoc.character.v1.RemoveListingRequest.inventory:type_name -> aoc.character.v1.SaveInventoryRequest
 	2,   // 82: aoc.character.v1.RemoveListingResponse.outcome:type_name -> aoc.character.v1.MarketOutcome
 	2,   // 83: aoc.character.v1.ExpireListingResponse.outcome:type_name -> aoc.character.v1.MarketOutcome
-	48,  // 84: aoc.character.v1.ExpireListingResponse.seller_mail:type_name -> aoc.character.v1.Mail
-	39,  // 85: aoc.character.v1.CommitPlayerTradeRequest.side_a:type_name -> aoc.character.v1.SaveInventoryRequest
-	39,  // 86: aoc.character.v1.CommitPlayerTradeRequest.side_b:type_name -> aoc.character.v1.SaveInventoryRequest
-	27,  // 87: aoc.character.v1.CharacterService.CreateCharacter:input_type -> aoc.character.v1.CreateCharacterRequest
-	29,  // 88: aoc.character.v1.CharacterService.ListCharacters:input_type -> aoc.character.v1.ListCharactersRequest
-	31,  // 89: aoc.character.v1.CharacterService.GetCharacter:input_type -> aoc.character.v1.GetCharacterRequest
-	33,  // 90: aoc.character.v1.CharacterService.GetCharacterByName:input_type -> aoc.character.v1.GetCharacterByNameRequest
-	35,  // 91: aoc.character.v1.CharacterService.SaveCharacterState:input_type -> aoc.character.v1.SaveCharacterStateRequest
-	37,  // 92: aoc.character.v1.CharacterService.DeleteCharacter:input_type -> aoc.character.v1.DeleteCharacterRequest
-	39,  // 93: aoc.character.v1.CharacterService.SaveInventory:input_type -> aoc.character.v1.SaveInventoryRequest
-	41,  // 94: aoc.character.v1.CharacterService.SaveProgress:input_type -> aoc.character.v1.SaveProgressRequest
-	43,  // 95: aoc.character.v1.CharacterService.SaveGuild:input_type -> aoc.character.v1.SaveGuildRequest
-	45,  // 96: aoc.character.v1.CharacterService.SaveGuildCooldown:input_type -> aoc.character.v1.SaveGuildCooldownRequest
-	49,  // 97: aoc.character.v1.CharacterService.GetMails:input_type -> aoc.character.v1.GetMailsRequest
-	51,  // 98: aoc.character.v1.CharacterService.SaveMail:input_type -> aoc.character.v1.SaveMailRequest
-	53,  // 99: aoc.character.v1.CharacterService.CreateMail:input_type -> aoc.character.v1.CreateMailRequest
-	56,  // 100: aoc.character.v1.CharacterService.ClaimMailItems:input_type -> aoc.character.v1.ClaimMailItemsRequest
-	59,  // 101: aoc.character.v1.CharacterService.SaveInventoryAndListing:input_type -> aoc.character.v1.SaveInventoryAndListingRequest
-	61,  // 102: aoc.character.v1.CharacterService.SaveInventoryAndCitizenship:input_type -> aoc.character.v1.SaveInventoryAndCitizenshipRequest
-	63,  // 103: aoc.character.v1.CharacterService.SaveInventoryAndNode:input_type -> aoc.character.v1.SaveInventoryAndNodeRequest
-	66,  // 104: aoc.character.v1.CharacterService.ListMarketListings:input_type -> aoc.character.v1.ListMarketListingsRequest
-	73,  // 105: aoc.character.v1.CharacterService.BuyListing:input_type -> aoc.character.v1.BuyListingRequest
-	75,  // 106: aoc.character.v1.CharacterService.RemoveListing:input_type -> aoc.character.v1.RemoveListingRequest
-	77,  // 107: aoc.character.v1.CharacterService.ExpireListing:input_type -> aoc.character.v1.ExpireListingRequest
-	79,  // 108: aoc.character.v1.CharacterService.CommitPlayerTrade:input_type -> aoc.character.v1.CommitPlayerTradeRequest
-	70,  // 109: aoc.character.v1.CharacterService.SetStorefrontDescription:input_type -> aoc.character.v1.SetStorefrontDescriptionRequest
-	28,  // 110: aoc.character.v1.CharacterService.CreateCharacter:output_type -> aoc.character.v1.CreateCharacterResponse
-	30,  // 111: aoc.character.v1.CharacterService.ListCharacters:output_type -> aoc.character.v1.ListCharactersResponse
-	32,  // 112: aoc.character.v1.CharacterService.GetCharacter:output_type -> aoc.character.v1.GetCharacterResponse
-	34,  // 113: aoc.character.v1.CharacterService.GetCharacterByName:output_type -> aoc.character.v1.GetCharacterByNameResponse
-	36,  // 114: aoc.character.v1.CharacterService.SaveCharacterState:output_type -> aoc.character.v1.SaveCharacterStateResponse
-	38,  // 115: aoc.character.v1.CharacterService.DeleteCharacter:output_type -> aoc.character.v1.DeleteCharacterResponse
-	40,  // 116: aoc.character.v1.CharacterService.SaveInventory:output_type -> aoc.character.v1.SaveInventoryResponse
-	42,  // 117: aoc.character.v1.CharacterService.SaveProgress:output_type -> aoc.character.v1.SaveProgressResponse
-	44,  // 118: aoc.character.v1.CharacterService.SaveGuild:output_type -> aoc.character.v1.SaveGuildResponse
-	46,  // 119: aoc.character.v1.CharacterService.SaveGuildCooldown:output_type -> aoc.character.v1.SaveGuildCooldownResponse
-	50,  // 120: aoc.character.v1.CharacterService.GetMails:output_type -> aoc.character.v1.GetMailsResponse
-	52,  // 121: aoc.character.v1.CharacterService.SaveMail:output_type -> aoc.character.v1.SaveMailResponse
-	54,  // 122: aoc.character.v1.CharacterService.CreateMail:output_type -> aoc.character.v1.CreateMailResponse
-	57,  // 123: aoc.character.v1.CharacterService.ClaimMailItems:output_type -> aoc.character.v1.ClaimMailItemsResponse
-	60,  // 124: aoc.character.v1.CharacterService.SaveInventoryAndListing:output_type -> aoc.character.v1.SaveInventoryAndListingResponse
-	62,  // 125: aoc.character.v1.CharacterService.SaveInventoryAndCitizenship:output_type -> aoc.character.v1.SaveInventoryAndCitizenshipResponse
-	65,  // 126: aoc.character.v1.CharacterService.SaveInventoryAndNode:output_type -> aoc.character.v1.SaveInventoryAndNodeResponse
-	67,  // 127: aoc.character.v1.CharacterService.ListMarketListings:output_type -> aoc.character.v1.ListMarketListingsResponse
-	74,  // 128: aoc.character.v1.CharacterService.BuyListing:output_type -> aoc.character.v1.BuyListingResponse
-	76,  // 129: aoc.character.v1.CharacterService.RemoveListing:output_type -> aoc.character.v1.RemoveListingResponse
-	78,  // 130: aoc.character.v1.CharacterService.ExpireListing:output_type -> aoc.character.v1.ExpireListingResponse
-	80,  // 131: aoc.character.v1.CharacterService.CommitPlayerTrade:output_type -> aoc.character.v1.CommitPlayerTradeResponse
-	71,  // 132: aoc.character.v1.CharacterService.SetStorefrontDescription:output_type -> aoc.character.v1.SetStorefrontDescriptionResponse
-	110, // [110:133] is the sub-list for method output_type
-	87,  // [87:110] is the sub-list for method input_type
-	87,  // [87:87] is the sub-list for extension type_name
-	87,  // [87:87] is the sub-list for extension extendee
-	0,   // [0:87] is the sub-list for field type_name
+	49,  // 84: aoc.character.v1.ExpireListingResponse.seller_mail:type_name -> aoc.character.v1.Mail
+	40,  // 85: aoc.character.v1.CommitPlayerTradeRequest.side_a:type_name -> aoc.character.v1.SaveInventoryRequest
+	40,  // 86: aoc.character.v1.CommitPlayerTradeRequest.side_b:type_name -> aoc.character.v1.SaveInventoryRequest
+	82,  // 87: aoc.character.v1.DropWorldCrateRequest.crate:type_name -> aoc.character.v1.WorldCrate
+	40,  // 88: aoc.character.v1.DropWorldCrateRequest.inventory:type_name -> aoc.character.v1.SaveInventoryRequest
+	40,  // 89: aoc.character.v1.PickupWorldCrateRequest.inventory:type_name -> aoc.character.v1.SaveInventoryRequest
+	3,   // 90: aoc.character.v1.PickupWorldCrateResponse.outcome:type_name -> aoc.character.v1.WorldCratePickupOutcome
+	82,  // 91: aoc.character.v1.PickupWorldCrateResponse.crate:type_name -> aoc.character.v1.WorldCrate
+	82,  // 92: aoc.character.v1.ListWorldCratesResponse.crates:type_name -> aoc.character.v1.WorldCrate
+	28,  // 93: aoc.character.v1.CharacterService.CreateCharacter:input_type -> aoc.character.v1.CreateCharacterRequest
+	30,  // 94: aoc.character.v1.CharacterService.ListCharacters:input_type -> aoc.character.v1.ListCharactersRequest
+	32,  // 95: aoc.character.v1.CharacterService.GetCharacter:input_type -> aoc.character.v1.GetCharacterRequest
+	34,  // 96: aoc.character.v1.CharacterService.GetCharacterByName:input_type -> aoc.character.v1.GetCharacterByNameRequest
+	36,  // 97: aoc.character.v1.CharacterService.SaveCharacterState:input_type -> aoc.character.v1.SaveCharacterStateRequest
+	38,  // 98: aoc.character.v1.CharacterService.DeleteCharacter:input_type -> aoc.character.v1.DeleteCharacterRequest
+	40,  // 99: aoc.character.v1.CharacterService.SaveInventory:input_type -> aoc.character.v1.SaveInventoryRequest
+	42,  // 100: aoc.character.v1.CharacterService.SaveProgress:input_type -> aoc.character.v1.SaveProgressRequest
+	44,  // 101: aoc.character.v1.CharacterService.SaveGuild:input_type -> aoc.character.v1.SaveGuildRequest
+	46,  // 102: aoc.character.v1.CharacterService.SaveGuildCooldown:input_type -> aoc.character.v1.SaveGuildCooldownRequest
+	50,  // 103: aoc.character.v1.CharacterService.GetMails:input_type -> aoc.character.v1.GetMailsRequest
+	52,  // 104: aoc.character.v1.CharacterService.SaveMail:input_type -> aoc.character.v1.SaveMailRequest
+	54,  // 105: aoc.character.v1.CharacterService.CreateMail:input_type -> aoc.character.v1.CreateMailRequest
+	57,  // 106: aoc.character.v1.CharacterService.ClaimMailItems:input_type -> aoc.character.v1.ClaimMailItemsRequest
+	60,  // 107: aoc.character.v1.CharacterService.SaveInventoryAndListing:input_type -> aoc.character.v1.SaveInventoryAndListingRequest
+	62,  // 108: aoc.character.v1.CharacterService.SaveInventoryAndCitizenship:input_type -> aoc.character.v1.SaveInventoryAndCitizenshipRequest
+	64,  // 109: aoc.character.v1.CharacterService.SaveInventoryAndNode:input_type -> aoc.character.v1.SaveInventoryAndNodeRequest
+	67,  // 110: aoc.character.v1.CharacterService.ListMarketListings:input_type -> aoc.character.v1.ListMarketListingsRequest
+	74,  // 111: aoc.character.v1.CharacterService.BuyListing:input_type -> aoc.character.v1.BuyListingRequest
+	76,  // 112: aoc.character.v1.CharacterService.RemoveListing:input_type -> aoc.character.v1.RemoveListingRequest
+	78,  // 113: aoc.character.v1.CharacterService.ExpireListing:input_type -> aoc.character.v1.ExpireListingRequest
+	80,  // 114: aoc.character.v1.CharacterService.CommitPlayerTrade:input_type -> aoc.character.v1.CommitPlayerTradeRequest
+	71,  // 115: aoc.character.v1.CharacterService.SetStorefrontDescription:input_type -> aoc.character.v1.SetStorefrontDescriptionRequest
+	83,  // 116: aoc.character.v1.CharacterService.DropWorldCrate:input_type -> aoc.character.v1.DropWorldCrateRequest
+	85,  // 117: aoc.character.v1.CharacterService.PickupWorldCrate:input_type -> aoc.character.v1.PickupWorldCrateRequest
+	87,  // 118: aoc.character.v1.CharacterService.ListWorldCrates:input_type -> aoc.character.v1.ListWorldCratesRequest
+	89,  // 119: aoc.character.v1.CharacterService.ExpireWorldCrates:input_type -> aoc.character.v1.ExpireWorldCratesRequest
+	29,  // 120: aoc.character.v1.CharacterService.CreateCharacter:output_type -> aoc.character.v1.CreateCharacterResponse
+	31,  // 121: aoc.character.v1.CharacterService.ListCharacters:output_type -> aoc.character.v1.ListCharactersResponse
+	33,  // 122: aoc.character.v1.CharacterService.GetCharacter:output_type -> aoc.character.v1.GetCharacterResponse
+	35,  // 123: aoc.character.v1.CharacterService.GetCharacterByName:output_type -> aoc.character.v1.GetCharacterByNameResponse
+	37,  // 124: aoc.character.v1.CharacterService.SaveCharacterState:output_type -> aoc.character.v1.SaveCharacterStateResponse
+	39,  // 125: aoc.character.v1.CharacterService.DeleteCharacter:output_type -> aoc.character.v1.DeleteCharacterResponse
+	41,  // 126: aoc.character.v1.CharacterService.SaveInventory:output_type -> aoc.character.v1.SaveInventoryResponse
+	43,  // 127: aoc.character.v1.CharacterService.SaveProgress:output_type -> aoc.character.v1.SaveProgressResponse
+	45,  // 128: aoc.character.v1.CharacterService.SaveGuild:output_type -> aoc.character.v1.SaveGuildResponse
+	47,  // 129: aoc.character.v1.CharacterService.SaveGuildCooldown:output_type -> aoc.character.v1.SaveGuildCooldownResponse
+	51,  // 130: aoc.character.v1.CharacterService.GetMails:output_type -> aoc.character.v1.GetMailsResponse
+	53,  // 131: aoc.character.v1.CharacterService.SaveMail:output_type -> aoc.character.v1.SaveMailResponse
+	55,  // 132: aoc.character.v1.CharacterService.CreateMail:output_type -> aoc.character.v1.CreateMailResponse
+	58,  // 133: aoc.character.v1.CharacterService.ClaimMailItems:output_type -> aoc.character.v1.ClaimMailItemsResponse
+	61,  // 134: aoc.character.v1.CharacterService.SaveInventoryAndListing:output_type -> aoc.character.v1.SaveInventoryAndListingResponse
+	63,  // 135: aoc.character.v1.CharacterService.SaveInventoryAndCitizenship:output_type -> aoc.character.v1.SaveInventoryAndCitizenshipResponse
+	66,  // 136: aoc.character.v1.CharacterService.SaveInventoryAndNode:output_type -> aoc.character.v1.SaveInventoryAndNodeResponse
+	68,  // 137: aoc.character.v1.CharacterService.ListMarketListings:output_type -> aoc.character.v1.ListMarketListingsResponse
+	75,  // 138: aoc.character.v1.CharacterService.BuyListing:output_type -> aoc.character.v1.BuyListingResponse
+	77,  // 139: aoc.character.v1.CharacterService.RemoveListing:output_type -> aoc.character.v1.RemoveListingResponse
+	79,  // 140: aoc.character.v1.CharacterService.ExpireListing:output_type -> aoc.character.v1.ExpireListingResponse
+	81,  // 141: aoc.character.v1.CharacterService.CommitPlayerTrade:output_type -> aoc.character.v1.CommitPlayerTradeResponse
+	72,  // 142: aoc.character.v1.CharacterService.SetStorefrontDescription:output_type -> aoc.character.v1.SetStorefrontDescriptionResponse
+	84,  // 143: aoc.character.v1.CharacterService.DropWorldCrate:output_type -> aoc.character.v1.DropWorldCrateResponse
+	86,  // 144: aoc.character.v1.CharacterService.PickupWorldCrate:output_type -> aoc.character.v1.PickupWorldCrateResponse
+	88,  // 145: aoc.character.v1.CharacterService.ListWorldCrates:output_type -> aoc.character.v1.ListWorldCratesResponse
+	90,  // 146: aoc.character.v1.CharacterService.ExpireWorldCrates:output_type -> aoc.character.v1.ExpireWorldCratesResponse
+	120, // [120:147] is the sub-list for method output_type
+	93,  // [93:120] is the sub-list for method input_type
+	93,  // [93:93] is the sub-list for extension type_name
+	93,  // [93:93] is the sub-list for extension extendee
+	0,   // [0:93] is the sub-list for field type_name
 }
 
 func init() { file_aoc_character_v1_character_proto_init() }
@@ -7124,8 +7839,8 @@ func file_aoc_character_v1_character_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_aoc_character_v1_character_proto_rawDesc), len(file_aoc_character_v1_character_proto_rawDesc)),
-			NumEnums:      3,
-			NumMessages:   78,
+			NumEnums:      4,
+			NumMessages:   87,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

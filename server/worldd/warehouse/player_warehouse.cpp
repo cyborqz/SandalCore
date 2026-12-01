@@ -365,9 +365,12 @@ std::optional<PlayerSession::StorageDeal> PlayerSession::storage_deal(Connection
         say(conn, "Your last change to the node is still being saved. Try again in a moment.", now);
         return refuse(WarehouseError::General, "a node action is writing this character's bags: the purchase waits (try again in a moment)");
     }
-    if (trade_commit_pending() || (world_ && world_->trade_saving(character_id_))) {
+    if (bags_commit_pending() || world_bags_saving()) {
         say(conn, "Your bags are being saved for something else. Try again in a moment.", now);
-        return refuse(WarehouseError::General, "a player trade is saving this character's bags: the purchase waits (try again in a moment)");
+        return refuse(WarehouseError::General,
+                      (trade_commit_pending() || (world_ && world_->trade_saving(character_id_)))
+                          ? "a player trade is saving this character's bags: the purchase waits (try again in a moment)"
+                          : "a ground crate is saving this character's bags: the purchase waits (try again in a moment)");
     }
     // the window of a clerk that is still within reach: the call names a container and no town, so the window's town is where it is bought
     const world::WorldActor* clerk = wh_open_ && registry_ ? registry_->find(wh_clerk_) : nullptr;
@@ -644,8 +647,8 @@ bool PlayerSession::warehouse_event(Connection& conn, const repl::ItemStorageEve
     const WhComponent* to_wh = event.targets.empty() ? nullptr : component_of(event.targets[0].object);
     if (!from_wh && !to_wh) return false;   // the bags' own
     const char* what = "ServerRequestStorageEvent";
-    if (trade_commit_pending()) {
-        refuse_warehouse_request(conn, what, "a player trade is committing", now);
+    if (bags_commit_pending()) {
+        refuse_warehouse_request(conn, what, bags_committing_reason(), now);
         return true;
     }
     if (!wh_open_) {

@@ -40,6 +40,7 @@ PlayerSession::TickPlan PlayerSession::tick_logic(Connection& conn, Clock::time_
     run_crafting(conn, now);
     run_quick_make(conn, now);
     run_cargo(conn, now);
+    run_crates(conn, now);
     run_chat(conn, now);
     run_mail(conn, now);   // mail: the worker's answers land here, before the queue sends them
     run_market(conn, now); // Marketplace: a listing's save lands here, before the queue sends its answer

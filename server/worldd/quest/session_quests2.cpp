@@ -155,7 +155,7 @@ void PlayerSession::grant_quest_rewards(Connection& conn, const std::vector<int6
 }
 
 bool PlayerSession::deliver_quest_rewards(Connection& conn, const std::vector<int64_t>& tables, const char* why, Clock::time_point now, int64_t quest) {
-    if (trade_commit_pending()) return false;   // defer quest reward delivery until the in-flight trade commit settles
+    if (bags_commit_pending()) return false;   // defer quest reward delivery until the in-flight trade/crate commit settles
     const combat::RewardBook* book = world_ ? world_->rewards() : nullptr;
     std::optional<combat::RewardBook> local_book;   // a world that made no book of its own (run with no combat, a test) rolls these tables from content.db, as a chest does
     if (!book && world_) {
@@ -944,7 +944,7 @@ void PlayerSession::claim_destiny_task(Connection& conn, int64_t record, Clock::
         quest_sync(conn, "a claim of a Destiny task was refused");
         refuse_claim(kind, what);
     };
-    if (!def || !claim_can_pay(record) || trade_commit_pending()) {
+    if (!def || !claim_can_pay(record) || bags_commit_pending()) {
         refuse_lit("task cannot be paid now", "the reward of the task " + std::to_string(record) + " cannot be given now (no room in the reply queue, a reward or a trade waits, or no reward table)");
         return;
     }

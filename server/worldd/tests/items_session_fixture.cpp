@@ -123,6 +123,18 @@ svc::CommitTradeResult RecordingSink::commit_player_trade_now(const svc::CommitT
     return on_commit ? on_commit(request) : PositionSink::commit_player_trade_now(request);
 }
 
+svc::DropWorldCrateResult RecordingSink::drop_world_crate_now(const svc::DropWorldCrateRequest&) {
+    return svc::DropWorldCrateResult{svc::CallStatus::Ok, false, {}};
+}
+
+svc::ListWorldCratesResult RecordingSink::list_world_crates(int64_t) {
+    return svc::ListWorldCratesResult{svc::CallStatus::Ok, {}, {}};
+}
+
+svc::ExpireWorldCratesResult RecordingSink::expire_world_crates_now(int64_t) {
+    return svc::ExpireWorldCratesResult{svc::CallStatus::Ok, {}, {}};
+}
+
 svc::CitizenshipSaveResult RecordingSink::save_inventory_and_citizenship_now(const std::string&, std::vector<svc::InventoryItem> items, std::vector<svc::WalletEntry>, std::vector<svc::ProcessingJob>,
                                                                              std::vector<int64_t>, std::vector<svc::WarehouseItem>, const svc::Citizenship& citizenship) {
     ++citizenship_asked;
@@ -193,7 +205,10 @@ Harness::Harness(svc::Character record, bool with_sink, bool real_db, const char
     if (settle_now) settle();
 }
 
-Harness::~Harness() = default;
+Harness::~Harness() {
+    s.reset();
+    if (fx.world) fx.world->set_position_sink(nullptr);
+}
 
 void Harness::flush() {
     for (auto& pkt : conn.flush(t)) {
@@ -514,6 +529,7 @@ Endpoints::Endpoints(bool real, const char* real_path) : fx(real, real_path) {
 
 Endpoints::~Endpoints() {
     rig.reset();
+    if (fx.world) fx.world->set_position_sink(nullptr);
     saver.reset();
 }
 

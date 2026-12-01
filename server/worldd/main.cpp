@@ -1125,6 +1125,7 @@ int main(int argc, char** argv) {
     endpoint.finish_players("worldd is stopping");
     players.settle_market(std::chrono::seconds(3));   // a listing's save a session left in flight, and the bags that session ends with, before the saver's flush
     players.settle_trade(std::chrono::seconds(3));    // any atomic player trade commit left in flight before flushing the saver
+    players.settle_crates(std::chrono::seconds(3));   // any atomic ground crate drop/pickup left in flight before flushing the saver
     if (!players.flush_node_state(std::chrono::seconds(10))) spdlog::warn("stopping: the nodes' changes were not all saved in 10 s (the nodes that were not are named above)");
     if (!saver.flush(std::chrono::seconds(5))) {
         spdlog::warn("stopping: {} position(s) were not saved in 5 s", saver.queued());

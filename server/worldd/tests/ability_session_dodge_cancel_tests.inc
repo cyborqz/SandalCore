@@ -1573,10 +1573,10 @@ void test_dodge_keeps_the_crate_on_the_back() {
             r.tick(false, std::chrono::milliseconds(50));
         }
         const bool on_back = r.h.s->inventory().at(svc::ItemContainer::Equipment, items::equip::CargoHold) != nullptr;
-        std::printf("  (Dodge at %.2f s: the crate is %s)\n", dodge_at, on_back ? "on the back" : "in the bag");
+        std::printf("  (Dodge at %.2f s: the crate is %s)\n", dodge_at, on_back ? "on the back" : "on the ground");
         if (dodge_at < 0) {
-            const bool left = !on_back && held_of(*r.h.s, kCrate) == 1;
-            CHECK(left, "control, no Dodge: the crate left the back and lies in the bag");
+            const bool left = !on_back && held_of(*r.h.s, kCrate) == 0 && r.h.fx.world->registry().count(aoc::worldd::world::ActorKind::Crate) == 1;
+            CHECK(left, "control, no Dodge: the crate left the back and spawned on the ground");
             if (!left) {
                 spdlog::default_logger()->flush();
                 log_excerpt(g_log.str(), "DropCrate");

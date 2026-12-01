@@ -328,9 +328,86 @@ void PlayerWorld::set_position_sink(PositionSink* sink) {
         trade::TradeJobs* tj = ensure_trade_jobs();
         tj->set_login_check([this](const std::string& character_id) { return login_pending(character_id); });
         if (trade_book_) trade_book_->attach_jobs(tj, sink_);
-    } else if (trade_book_) {
-        trade_book_->detach_jobs();
+        world::CrateJobs* cj = ensure_crate_jobs();
+        cj->set_login_check([this](const std::string& character_id) { return login_pending(character_id); });
+        if (ground_crates_) {
+            ground_crates_->attach(cj, sink_);
+            ground_crates_->reload_from_sink(sink_, wall_now_ms());
+        }
+    } else {
+        if (trade_book_) trade_book_->detach_jobs();
+        if (ground_crates_) ground_crates_->attach(nullptr, nullptr);
+        std::unique_ptr<world::CrateJobs> old_crates;
+        {
+            std::lock_guard<std::mutex> lock(crate_jobs_mu_);
+            old_crates = std::move(crate_jobs_);
+        }
     }
+}
+
+world::CrateJobs* PlayerWorld::ensure_crate_jobs() const {
+    std::lock_guard<std::mutex> lock(crate_jobs_mu_);
+    if (!crate_jobs_) crate_jobs_ = std::make_unique<world::CrateJobs>(crate_job_config_);
+    return crate_jobs_.get();
+}
+
+void PlayerWorld::set_crate_job_config(world::CrateJobsConfig config) {
+    std::lock_guard<std::mutex> lock(crate_jobs_mu_);
+    crate_job_config_ = config;
+    if (crate_jobs_) crate_jobs_->set_config(config);
+}
+
+bool PlayerWorld::crate_saving(const std::string& character_id) const {
+    std::lock_guard<std::mutex> lock(crate_jobs_mu_);
+    return crate_jobs_ && crate_jobs_->saving(character_id);
+}
+
+void PlayerWorld::settle_crates(std::chrono::milliseconds max_wait) {
+    world::CrateJobs* cj = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(crate_jobs_mu_);
+        cj = crate_jobs_.get();
+    }
+    if (!cj) return;
+    const auto deadline = std::chrono::steady_clock::now() + max_wait;
+    while (cj->has_open_ops()) {
+        if (ground_crates_) ground_crates_->tick(wall_now_ms());
+        if (!cj->has_open_ops()) break;
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= deadline) break;
+        const auto remain = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now);
+        cj->wait_for_progress(std::min(remain, std::chrono::milliseconds(50)));
+    }
+    if (ground_crates_) ground_crates_->tick(wall_now_ms());
+    if (cj->has_open_ops()) {
+        spdlog::warn("[crates] shutdown waited {} ms; unresolved crate operation(s) remain undecided (no stale bags written)", max_wait.count());
+    }
+}
+
+int64_t PlayerWorld::wall_now_ms() const {
+    if (wall_clock_for_test_) return wall_clock_for_test_();
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+}
+
+int64_t PlayerWorld::crate_record_for_item(int64_t item_record_id) const {
+    if (item_record_id <= 0) return 0;
+    const auto cached = crate_record_cache_.find(item_record_id);
+    if (cached != crate_record_cache_.end()) return cached->second;
+    int64_t crate_rec = 0;
+    if (quests_) {
+        const auto it = quests_->data().item_crate.find(item_record_id);
+        if (it != quests_->data().item_crate.end()) crate_rec = it->second;
+    }
+    if (crate_rec == 0 && content_) {
+        std::string err;
+        if (const auto rec = content_->item_crate_record(item_record_id, err)) {
+            crate_rec = *rec;
+        } else if (!err.empty()) {
+            spdlog::warn("[crates] item_crate lookup for {} failed: {}", item_record_id, err);
+        }
+    }
+    crate_record_cache_[item_record_id] = crate_rec;
+    return crate_rec;
 }
 
 trade::TradeJobs* PlayerWorld::ensure_trade_jobs() const {
@@ -1428,6 +1505,7 @@ void PlayerWorld::tick_world(double now_seconds) {
     if (combat_) combat_->tick(now_seconds);
     if (duel_book_) duel_book_->tick(now_seconds);   // PvP: the requests' lapse, the countdowns, the radius, the longest duel   // #23 (MrJambix)
     if (trade_book_) trade_book_->tick(now_seconds);
+    if (ground_crates_) ground_crates_->tick(wall_now_ms());
     const double combat_ms = ms(t);
     window_cost_.max_combat_ms = std::max(window_cost_.max_combat_ms, combat_ms);
     t = std::chrono::steady_clock::now();

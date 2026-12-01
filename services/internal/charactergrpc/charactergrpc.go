@@ -242,6 +242,16 @@ type NameStore interface {
 	GetByName(ctx context.Context, name string) (character.Character, error)
 }
 
+// WorldCrateStore is the part of character.Store that persists ground crates (migration 0043).
+type WorldCrateStore interface {
+	DropWorldCrate(ctx context.Context, req character.DropWorldCrateRequest) (character.DropWorldCrateResult, error)
+	PickupWorldCrate(ctx context.Context, req character.PickupWorldCrateRequest) (character.PickupWorldCrateResult, error)
+	ListWorldCrates(ctx context.Context, nowMs int64) ([]character.WorldCrate, error)
+	ExpireWorldCrates(ctx context.Context, nowMs int64) ([]string, error)
+}
+
+var _ WorldCrateStore = (*character.Store)(nil)
+
 var _ NameStore = (*character.Store)(nil)
 
 // Checker judges a new character before it is stored (plan B1:
@@ -820,6 +830,10 @@ func claimBagsOf(inv *characterv1.SaveInventoryRequest) (character.ClaimBags, er
 			bags.Warehouse = append(bags.Warehouse, fromProtoWarehouse(w))
 		}
 	}
+	if inv.GetReplaceEffects() {
+		bags.ReplaceEffects = true
+		bags.Effects = fromProtoEffects(inv.GetEffects())
+	}
 	return bags, nil
 }
 
@@ -1348,7 +1362,7 @@ func toStatus(ctx context.Context, err error) error {
 	switch {
 	case errors.Is(err, character.ErrCharacterLimit):
 		return status.Error(codes.ResourceExhausted, err.Error())
-	case errors.Is(err, character.ErrNameTaken), errors.Is(err, character.ErrIDTaken), errors.Is(err, character.ErrGuildNameTaken), errors.Is(err, character.ErrListingSaved):
+	case errors.Is(err, character.ErrNameTaken), errors.Is(err, character.ErrIDTaken), errors.Is(err, character.ErrGuildNameTaken), errors.Is(err, character.ErrListingSaved), errors.Is(err, character.ErrWorldCrateConflict):
 		return status.Error(codes.AlreadyExists, err.Error())
 	case errors.Is(err, character.ErrGuildVersion), errors.Is(err, character.ErrMailStale), errors.Is(err, character.ErrTradeCommitted):
 		return status.Error(codes.FailedPrecondition, err.Error())

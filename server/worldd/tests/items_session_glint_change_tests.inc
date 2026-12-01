@@ -749,12 +749,16 @@ static std::string gcf_events(Harness& h, size_t from) {
     return out;
 }
 
-/// General_DropCrate through the ability trigger: the crate in the cargo slot goes into the item bag.
+/// General_DropCrate through the ability trigger: the crate in the cargo slot drops onto the ground.
 static void gcf_drop_crate(Harness& h) {
     h.s->teach_ability(content::kGuidDropCrate);
     const BunchWriter trig = ability_trigger(h.s->bootstrap().setup().guids.ability, content::kGuidDropCrate, 700, 0);
     h.client_sends({h.client.actor(h.pawn_ch, trig, true)});
     ws_run(h, 1500);
+    for (int i = 0; i < 200 && h.s->crate_op_pending(); ++i) {
+        std::this_thread::sleep_for(milliseconds(2));
+        h.step();
+    }
     h.settle();
 }
 

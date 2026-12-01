@@ -226,6 +226,10 @@ void PlayerSession::on_interrupt_channel(Connection& conn, Clock::time_point now
         cancel_foliage(&conn, "the client interrupted the channel (ServerInterruptChannel)");
         return;
     }
+    if (crate_channel_.active) {
+        cancel_crate_pickup(&conn, "the client interrupted the channel (ServerInterruptChannel)");
+        return;
+    }
     if (gather_.node == 0) {
         spdlog::debug("[gather] {}: ServerInterruptChannel with no harvest in progress: ignored", name());
         return;
@@ -332,7 +336,7 @@ void PlayerSession::end_gathering(const char* why) {
 }
 
 bool PlayerSession::complete_gather(Connection& conn, Clock::time_point now) {
-    if (trade_commit_pending()) return false;   // defer harvest completion until the in-flight trade commit settles
+    if (bags_commit_pending()) return false;   // defer harvest completion until the in-flight trade/crate commit settles
     gather::Gathering* g = npc_world_ ? npc_world_->gathering() : nullptr;
     const content::ContentDb* db = world_ ? world_->content() : nullptr;
     if (!g || !db || !gather_.def) return true;

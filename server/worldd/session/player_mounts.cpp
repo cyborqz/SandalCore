@@ -304,6 +304,7 @@ bool PlayerSession::mount_up(Connection& conn, const world::WorldActor& a, Clock
     if (!ability_runtime(now)) return false;
     cancel_quick_make(&conn, "the player mounts");   // Crafting, step 3: a craft needs standing still
     cancel_gather(&conn, "the player mounts", Interrupt::Mounted);   // Gathering stage 2: a rider harvests nothing
+    cancel_crate_pickup(&conn, "the player mounts");
     const double t = ability_seconds(now);
     const bootstrap::SessionGuids& g = pb_.setup().guids;
     const spawns::MountBook& book = mounts_->book();
@@ -612,7 +613,7 @@ void PlayerSession::mount_died(Connection& conn, Clock::time_point now) {
 }
 
 void PlayerSession::apply_persist(Connection* conn, const MountController::Persist& p) {
-    if (trade_commit_pending()) return;
+    if (bags_commit_pending()) return;
     const std::string guid = items::guid_hex(p.item_guid);
     const items::Outcome o = inventory_.update_mount(guid, p.health, p.lock_expiration, /*events=*/conn != nullptr && p.died);
     if (!o.ok) {

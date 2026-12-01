@@ -93,6 +93,7 @@ void PlayerSession::emote_sit(Connection& conn, const std::string& word, Clock::
     AbilityRuntime* runtime = ability_runtime(now);
     if (!runtime) return emote_refusal(word, "abilities are not running for this session");
     cancel_gather(&conn, "a sit was asked for");   // (the same channel cancel an ordinary ability trigger does)
+    cancel_crate_pickup(&conn, "a sit was asked for");
     const double sec = ability_seconds(now);
     if (runtime->resting()) {   // a second /sit: the character stands up
         runtime->end_rest(sec);

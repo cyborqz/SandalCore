@@ -289,6 +289,7 @@ bool PlayerSession::verify_active_trade_offer(const trade::OfferSide& side) cons
 bool PlayerSession::can_commit_trade() const {
     if (finished_ || failed_ || !phase_in_done_ || dead_ || combat_flag_ || pvp_combat_ || corruption_ > 0.0) return false;
     if (trade_undecided_ || trade_commit_pending()) return false;
+    if (crate_undecided_ || crate_op_pending()) return false;
     if (!mail_claim_in_flight_.empty()) return false;
     if (!market_pending_.empty() || !market_queue_.empty()) return false;
     if (!world_) return false;
@@ -296,6 +297,7 @@ bool PlayerSession::can_commit_trade() const {
     if (world_->login_pending(character_id_)) return false;
     if (world_->market_saving(character_id_)) return false;
     if (world_->trade_saving(character_id_)) return false;
+    if (world_->crate_saving(character_id_)) return false;
     // a node action that writes the same bags (a join, the dues, a crate, a delivery, a taxed purchase) is out: its call was made from the bags as they were, so a trade written now would be
     // taken back by it, or take it back, and an item or a copper would be lost or doubled (the partner's session asks its own can_commit_trade)
     if (node_bags_in_flight()) return false;

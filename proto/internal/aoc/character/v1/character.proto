@@ -101,6 +101,11 @@ service CharacterService {
   rpc CommitPlayerTrade(CommitPlayerTradeRequest) returns (CommitPlayerTradeResponse);
   // Marketplace (migration 0034): a seller's description of his storefront at one Marketplace, and the Marketplace's page version, in ONE transaction.
   rpc SetStorefrontDescription(SetStorefrontDescriptionRequest) returns (SetStorefrontDescriptionResponse);
+  // Ground crates (migration 0043): atomic drop, pickup, startup reload and expiry of world crates.
+  rpc DropWorldCrate(DropWorldCrateRequest) returns (DropWorldCrateResponse);
+  rpc PickupWorldCrate(PickupWorldCrateRequest) returns (PickupWorldCrateResponse);
+  rpc ListWorldCrates(ListWorldCratesRequest) returns (ListWorldCratesResponse);
+  rpc ExpireWorldCrates(ExpireWorldCratesRequest) returns (ExpireWorldCratesResponse);
 }
 
 message Position {
@@ -926,4 +931,82 @@ message CommitPlayerTradeRequest {
 
 message CommitPlayerTradeResponse {
   bool replayed = 1;                 // true: trade_id already committed for the same pair; nothing rewritten
+}
+
+// Ground crates (migration 0043): one crate resting on the ground in the world.
+message WorldCrate {
+  string crate_guid = 1;            // 32 lowercase hex digits, not all zero (the crate item's instance_guid)
+  int64 item_record_id = 2;         // ItemRecord Guid
+  int64 crate_record_id = 3;        // CrateRecordBase Guid (item_crate.crate_guid)
+  int32 quality = 4;                // 1 to 200
+  float durability = 5;             // 0 to 1e9
+  int64 created_at_ms = 6;          // item's original creation time (Unix milliseconds, >= 1000)
+  int64 origin_node_id = 7;         // origin city node Guid (0 if none)
+  string dropper_character_id = 8;  // 32 lowercase hex digits: character that dropped it
+  string dropper_guid = 9;          // 32 lowercase hex digits: dropper's FGuid for dropper-only pickup lock
+  double x = 10;                    // cm
+  double y = 11;                    // cm
+  double z = 12;                    // cm
+  float yaw = 13;                   // degrees
+  int64 dropped_at_ms = 14;         // Unix milliseconds (> 0)
+  int64 public_at_ms = 15;          // Unix milliseconds (>= dropped_at_ms)
+  int64 expires_at_ms = 16;         // Unix milliseconds (> dropped_at_ms)
+}
+
+// Ground crates (migration 0043): outcome of PickupWorldCrate.
+enum WorldCratePickupOutcome {
+  WORLD_CRATE_PICKUP_OUTCOME_UNSPECIFIED = 0;
+  WORLD_CRATE_PICKUP_OUTCOME_OK = 1;
+  WORLD_CRATE_PICKUP_OUTCOME_NOT_FOUND = 2;
+  WORLD_CRATE_PICKUP_OUTCOME_LOCKED_TO_DROPPER = 3;
+  WORLD_CRATE_PICKUP_OUTCOME_EXPIRED = 4;
+  WORLD_CRATE_PICKUP_OUTCOME_CONFLICT = 5;
+}
+
+// Ground crates (migration 0043): atomically persists the dropper's post-drop inventory snapshot
+// and inserts the world_crates row in one transaction. Replaying the same crate_guid for the same
+// dropper returns replayed = true without rewriting.
+message DropWorldCrateRequest {
+  string character_id = 1;
+  WorldCrate crate = 2;
+  SaveInventoryRequest inventory = 3; // id is ignored: character_id names the character
+}
+
+message DropWorldCrateResponse {
+  bool replayed = 1;
+}
+
+// Ground crates (migration 0043): atomically locks the picker character and the world_crates row
+// (FOR UPDATE), validates expiry and dropper lock, deletes the world_crates row, and persists the
+// picker's post-pickup inventory snapshot in one transaction.
+message PickupWorldCrateRequest {
+  string character_id = 1;
+  string crate_guid = 2;
+  int64 now_ms = 3;
+  SaveInventoryRequest inventory = 4; // id is ignored: character_id names the character
+}
+
+message PickupWorldCrateResponse {
+  WorldCratePickupOutcome outcome = 1;
+  WorldCrate crate = 2; // populated on OK (the deleted crate metadata)
+}
+
+// Ground crates (migration 0043): prunes expired rows (expires_at_ms <= now_ms) and returns all
+// active world crates for startup reload.
+message ListWorldCratesRequest {
+  int64 now_ms = 1;
+}
+
+message ListWorldCratesResponse {
+  repeated WorldCrate crates = 1;
+}
+
+// Ground crates (migration 0043): deletes expired rows (expires_at_ms <= now_ms) and returns the
+// deleted crate_guids.
+message ExpireWorldCratesRequest {
+  int64 now_ms = 1;
+}
+
+message ExpireWorldCratesResponse {
+  repeated string expired_crate_guids = 1;
 }

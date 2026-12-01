@@ -77,6 +77,7 @@ test_worldd_foliage_session          PASS exit=0
 test_worldd_gather                   PASS exit=0
 test_worldd_gather_session           PASS exit=0
 test_worldd_gm_travel                PASS exit=0
+test_worldd_ground_crates            PASS exit=0
 test_worldd_hunting                  PASS exit=0
 test_worldd_hunting_session          PASS exit=0
 test_worldd_items                    PASS exit=0

@@ -112,8 +112,10 @@ bool PlayerSession::store_bags_and_citizenship(const svc::Citizenship& c, std::s
         return false;
     }
     // a player trade commit writes these bags in a call of its own, from the worker's thread: this call, made now, would be written under it or over it
-    if (trade_commit_pending() || (world_ && world_->trade_saving(character_id_))) {
-        why = "the bags are being saved for a player trade";
+    if (bags_commit_pending() || world_bags_saving()) {
+        why = (trade_commit_pending() || (world_ && world_->trade_saving(character_id_)))
+                  ? "the bags are being saved for a player trade"
+                  : "the bags are being saved for a ground crate";
         return false;
     }
     const svc::CitizenshipSaveResult saved = sink_->save_inventory_and_citizenship_now(character_id_, inventory_.items(), wallet_.entries(), jobs_, taught_, wh_storage_.rows(), c);

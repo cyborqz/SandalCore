@@ -854,7 +854,7 @@ void PlayerSession::mail_claim_landed(Connection& conn, PendingMail job, const M
 
 /// Whether a claim may not start now: one is in flight (one at a time), a player trade is committing, a log-in of this character is waiting to be applied, or a node action that writes the same bags is out.
 bool PlayerSession::mail_claims_held() const {
-    return !mail_claim_in_flight_.empty() || trade_commit_pending() || (world_ && world_->login_pending(character_id_)) || node_bags_in_flight();
+    return !mail_claim_in_flight_.empty() || trade_commit_pending() || crate_op_pending() || (world_ && world_->login_pending(character_id_)) || node_bags_in_flight();
 }
 
 /// What follows a claim's answer: the hand-over that waited for it, and the claims that waited behind it.

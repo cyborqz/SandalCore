@@ -803,6 +803,79 @@ struct CommitTradeResult {
     std::string reason;
 };
 
+/// Ground crates (migration 0043): one crate resting on the ground in the world.
+struct WorldCrate {
+    std::string crate_guid;
+    int64_t     item_record_id = 0;
+    int64_t     crate_record_id = 0;
+    int32_t     quality = 1;
+    float       durability = 0.0f;
+    int64_t     created_at_ms = 0;
+    int64_t     origin_node_id = 0;
+    std::string dropper_character_id;
+    std::string dropper_guid;
+    double      x = 0.0;
+    double      y = 0.0;
+    double      z = 0.0;
+    float       yaw = 0.0f;
+    int64_t     dropped_at_ms = 0;
+    int64_t     public_at_ms = 0;
+    int64_t     expires_at_ms = 0;
+    bool operator==(const WorldCrate&) const = default;
+};
+
+/// Outcome of PickupWorldCrate when the gRPC call itself succeeded.
+enum class WorldCratePickupOutcome : uint8_t { Unspecified, Ok, NotFound, LockedToDropper, Expired, Conflict };
+
+/// Post-drop or post-pickup persisted inventory snapshot for a ground crate transaction.
+struct CrateBagsSnapshot {
+    std::vector<InventoryItem> items;
+    std::vector<WalletEntry>   wallet;
+    std::vector<ProcessingJob> jobs;
+    std::vector<int64_t>       known_recipes;
+    std::vector<WarehouseItem> warehouse;
+    std::vector<SavedEffect>   effects;
+    bool                       replace_effects = false;
+};
+
+struct DropWorldCrateRequest {
+    std::string       character_id;
+    WorldCrate        crate;
+    CrateBagsSnapshot bags;
+};
+
+struct DropWorldCrateResult {
+    CallStatus  status = CallStatus::Failed;
+    bool        replayed = false;
+    std::string reason;
+};
+
+struct PickupWorldCrateRequest {
+    std::string       character_id;
+    std::string       crate_guid;
+    int64_t           now_ms = 0;
+    CrateBagsSnapshot bags;
+};
+
+struct PickupWorldCrateResult {
+    CallStatus              status = CallStatus::Failed;
+    WorldCratePickupOutcome outcome = WorldCratePickupOutcome::Unspecified;
+    WorldCrate              crate;
+    std::string             reason;
+};
+
+struct ListWorldCratesResult {
+    CallStatus              status = CallStatus::Failed;
+    std::vector<WorldCrate> crates;
+    std::string             reason;
+};
+
+struct ExpireWorldCratesResult {
+    CallStatus               status = CallStatus::Failed;
+    std::vector<std::string> expired_crate_guids;
+    std::string              reason;
+};
+
 struct RegisterResult {
     CallStatus status = CallStatus::Failed;
     uint32_t server_id = 0;
@@ -1000,6 +1073,23 @@ public:
     /// Player trading (migration 0032): commits a two-character atomic swap in ONE database transaction.
     virtual CommitTradeResult commit_player_trade(const CommitTradeRequest& request) {
         (void)request;
+        return {};
+    }
+    /// Ground crates (migration 0043): atomic drop, pickup, startup reload and expiry.
+    virtual DropWorldCrateResult drop_world_crate(const DropWorldCrateRequest& request) {
+        (void)request;
+        return {};
+    }
+    virtual PickupWorldCrateResult pickup_world_crate(const PickupWorldCrateRequest& request) {
+        (void)request;
+        return {};
+    }
+    virtual ListWorldCratesResult list_world_crates(int64_t now_ms) {
+        (void)now_ms;
+        return {};
+    }
+    virtual ExpireWorldCratesResult expire_world_crates(int64_t now_ms) {
+        (void)now_ms;
         return {};
     }
 };

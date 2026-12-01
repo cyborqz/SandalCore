@@ -245,6 +245,29 @@ public:
         result.status = svc::CallStatus::Unavailable;
         return result;
     }
+    /// Ground crates (migration 0043): atomic drop, pickup, startup reload and expiry.
+    virtual svc::DropWorldCrateResult drop_world_crate_now(const svc::DropWorldCrateRequest& request) {
+        (void)request;
+        svc::DropWorldCrateResult result;
+        result.status = svc::CallStatus::Unavailable;
+        return result;
+    }
+    virtual svc::PickupWorldCrateResult pickup_world_crate_now(const svc::PickupWorldCrateRequest& request) {
+        (void)request;
+        svc::PickupWorldCrateResult result;
+        result.status = svc::CallStatus::Unavailable;
+        return result;
+    }
+    virtual svc::ListWorldCratesResult list_world_crates(int64_t now_ms) {
+        (void)now_ms;
+        return svc::ListWorldCratesResult{svc::CallStatus::Ok, {}, {}};
+    }
+    virtual svc::ExpireWorldCratesResult expire_world_crates_now(int64_t now_ms) {
+        (void)now_ms;
+        svc::ExpireWorldCratesResult result;
+        result.status = svc::CallStatus::Unavailable;
+        return result;
+    }
     /// Social, step 6: the two lists of a progress hand-over the sink still holds for the character and has not written yet (the latest one), when that hand-over carries them.  A sink that
     /// keeps nothing (a test's) answers false.
     virtual bool pending_ignored_names(const std::string& character_id, std::vector<std::string>& players, std::vector<std::string>& guilds) {
@@ -356,6 +379,10 @@ public:
                                     std::vector<svc::InventoryItem> items, std::vector<svc::WalletEntry> wallet, std::vector<svc::ProcessingJob> jobs,
                                     std::vector<int64_t> known_recipes, std::vector<svc::WarehouseItem> warehouse) override;
     svc::CommitTradeResult commit_player_trade_now(const svc::CommitTradeRequest& request) override;
+    svc::DropWorldCrateResult drop_world_crate_now(const svc::DropWorldCrateRequest& request) override;
+    svc::PickupWorldCrateResult pickup_world_crate_now(const svc::PickupWorldCrateRequest& request) override;
+    svc::ListWorldCratesResult list_world_crates(int64_t now_ms) override;
+    svc::ExpireWorldCratesResult expire_world_crates_now(int64_t now_ms) override;
 
     /// Waits until the queue is empty and no call is running, at most `max_wait`; true when it was.
     bool flush(std::chrono::milliseconds max_wait);
@@ -395,6 +422,8 @@ private:
     void run();
     /// Waits for an inventory write of this character that is running now and drops a queued older one: what the claim does first.  False when the saver is stopping.
     bool claim_the_inventory_write(const std::string& character_id);
+    /// Waits until both in-flight and queued inventory writes for this character finish on the saver thread, without dropping queued saves.  False when the saver is stopping.
+    bool drain_the_inventory_write(const std::string& character_id);
     /// Waits until neither `a` nor `b` has an in-flight inventory write and drops any queued older inventory writes for both.
     bool claim_two_inventory_writes(const std::string& a, const std::string& b);
     void save_inventory_entry(const std::string& character_id, std::vector<svc::InventoryItem> items, std::optional<std::vector<svc::WalletEntry>> wallet,

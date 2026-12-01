@@ -358,6 +358,21 @@ bool CharacterSaver::claim_the_inventory_write(const std::string& character_id) 
     return true;
 }
 
+bool CharacterSaver::drain_the_inventory_write(const std::string& character_id) {
+    std::unique_lock<std::mutex> lock(mu_);
+    if (stop_ || abandon_) return false;
+    // Wait until any in-flight or queued SaveInventory for this character finishes on the saver thread,
+    // so Postgres reflects the latest pre-op inventory (e.g., an earlier Equipment slot 53 removal)
+    // and no queued SaveInventory is dropped if the crate RPC is refused.
+    idle_cv_.wait(lock, [this, &character_id] {
+        if (stop_ || abandon_) return true;
+        if (in_flight_ && in_flight_inventory_ && in_flight_character_ == character_id) return false;
+        const auto it = entries_.find(character_id);
+        return it == entries_.end() || !it->second.inventory;
+    });
+    return !(stop_ || abandon_);
+}
+
 bool CharacterSaver::claim_two_inventory_writes(const std::string& a, const std::string& b) {
     std::unique_lock<std::mutex> lock(mu_);
     if (stop_ || abandon_) return false;
@@ -398,6 +413,69 @@ svc::CommitTradeResult CharacterSaver::commit_player_trade_now(const svc::Commit
         spdlog::error("[saver] player trade {} ({}, {}) threw {}", request.trade_id,
                       request.side_a.character_id, request.side_b.character_id, e.what());
         result = {};
+        result.status = svc::CallStatus::Unavailable;
+        result.reason = "the call threw";
+        return result;
+    }
+}
+
+svc::DropWorldCrateResult CharacterSaver::drop_world_crate_now(const svc::DropWorldCrateRequest& request) {
+    svc::DropWorldCrateResult result;
+    result.status = svc::CallStatus::Unavailable;
+    result.reason = "the saver is stopping";
+    if (!drain_the_inventory_write(request.character_id)) return result;
+    try {
+        result = api_.drop_world_crate(request);
+        if (result.status == svc::CallStatus::Ok) {
+            std::lock_guard<std::mutex> lock(mu_);
+            ++inventories_saved_;
+        }
+        return result;
+    } catch (const std::exception& e) {
+        spdlog::error("[saver] ground crate drop {} ({}) threw {}", request.crate.crate_guid, request.character_id, e.what());
+        result = {};
+        result.status = svc::CallStatus::Unavailable;
+        result.reason = "the call threw";
+        return result;
+    }
+}
+
+svc::PickupWorldCrateResult CharacterSaver::pickup_world_crate_now(const svc::PickupWorldCrateRequest& request) {
+    svc::PickupWorldCrateResult result;
+    result.status = svc::CallStatus::Unavailable;
+    result.reason = "the saver is stopping";
+    if (!drain_the_inventory_write(request.character_id)) return result;
+    try {
+        result = api_.pickup_world_crate(request);
+        if (result.status == svc::CallStatus::Ok && result.outcome == svc::WorldCratePickupOutcome::Ok) {
+            std::lock_guard<std::mutex> lock(mu_);
+            ++inventories_saved_;
+        }
+        return result;
+    } catch (const std::exception& e) {
+        spdlog::error("[saver] ground crate pickup {} ({}) threw {}", request.crate_guid, request.character_id, e.what());
+        result = {};
+        result.status = svc::CallStatus::Unavailable;
+        result.reason = "the call threw";
+        return result;
+    }
+}
+
+svc::ListWorldCratesResult CharacterSaver::list_world_crates(int64_t now_ms) {
+    try {
+        return api_.list_world_crates(now_ms);
+    } catch (const std::exception& e) {
+        spdlog::error("[saver] listing world crates threw {}", e.what());
+        return {};
+    }
+}
+
+svc::ExpireWorldCratesResult CharacterSaver::expire_world_crates_now(int64_t now_ms) {
+    try {
+        return api_.expire_world_crates(now_ms);
+    } catch (const std::exception& e) {
+        spdlog::error("[saver] expiring world crates threw {}", e.what());
+        svc::ExpireWorldCratesResult result;
         result.status = svc::CallStatus::Unavailable;
         result.reason = "the call threw";
         return result;

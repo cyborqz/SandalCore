@@ -83,6 +83,10 @@ public:
                                const std::vector<InventoryItem>& items, const std::vector<WalletEntry>& wallet, const std::vector<ProcessingJob>& jobs,
                                const std::vector<int64_t>& known_recipes, const std::vector<WarehouseItem>& warehouse) override;
     CommitTradeResult commit_player_trade(const CommitTradeRequest& request) override;
+    DropWorldCrateResult drop_world_crate(const DropWorldCrateRequest& request) override;
+    PickupWorldCrateResult pickup_world_crate(const PickupWorldCrateRequest& request) override;
+    ListWorldCratesResult list_world_crates(int64_t now_ms) override;
+    ExpireWorldCratesResult expire_world_crates(int64_t now_ms) override;
     /// The node state service (aoc.nodestate.v1, served by the character process; migrations 0035 to 0037): the nodes' state in Postgres.  Each call blocks; a save and a treasury
     /// change carry the save deadline, the others the ordinary one.
     NodeLoadResult load_nodes() override;

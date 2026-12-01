@@ -1746,6 +1746,8 @@ public:
     std::optional<DialogueData> dialogue_data(std::string& error) const;
     /// Quests, slice 1 (contentc version 21): the quests, their objectives, the NPCs' offers, the nodes that offer a quest, the zones that start one and the items bound to quests.
     std::optional<QuestData> quest_data(std::string& error) const;
+    /// Ground crates: the CrateRecordBase guid (`item_crate.crate_guid`) for a crate item record; nullopt with `error` empty if the table or row is absent.
+    std::optional<int64_t> item_crate_record(int64_t item_guid, std::string& error) const;
     /// Quests part 3, slice 1 (contentc version 36): the quest objects' definitions; nullopt, with `error`, from a content.db of an older version.
     std::optional<ObjectData> object_data(std::string& error) const;
     /// Chests (contentc version 43): which reward table an item opens when it is used.  A selector (item_reward_selection, Activation =

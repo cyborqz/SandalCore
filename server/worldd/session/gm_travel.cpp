@@ -286,9 +286,9 @@ GmFinishResult GmTravel::finish_jobs(const std::string& character, const std::st
         return out;
     }
     out.character = handle.player->name();
-    if (handle.player->trade_commit_pending()) {
+    if (handle.player->bags_commit_pending()) {
         out.status = GmStatus::FailedPrecondition;
-        out.message = "a player trade commit is in progress";
+        out.message = handle.player->bags_commit_refusal();
         return out;
     }
     out.finished = static_cast<uint32_t>(handle.player->gm_finish_jobs(*handle.connection, now_(), log_text(station), by));
@@ -351,9 +351,9 @@ GmRecipeResult GmTravel::teach_recipe(const std::string& character, const std::s
         out.message = r->name + " needs no teaching: every character knows it";
         return out;
     }
-    if (handle.player->trade_commit_pending()) {
+    if (handle.player->bags_commit_pending()) {
         out.status = GmStatus::FailedPrecondition;
-        out.message = "a player trade commit is in progress";
+        out.message = handle.player->bags_commit_refusal();
         return out;
     }
     if (!handle.player->gm_teach_recipe(*handle.connection, r->guid, by)) {
@@ -377,9 +377,9 @@ GmRecipeResult GmTravel::forget_recipe(const std::string& character, const std::
     if (!r) return out;
     out.recipe = r->name;
     out.recipe_guid = r->guid;
-    if (handle.player->trade_commit_pending()) {
+    if (handle.player->bags_commit_pending()) {
         out.status = GmStatus::FailedPrecondition;
-        out.message = "a player trade commit is in progress";
+        out.message = handle.player->bags_commit_refusal();
         return out;
     }
     if (!handle.player->gm_forget_recipe(*handle.connection, r->guid, by)) {
@@ -585,6 +585,7 @@ const char* kind_word(world::ActorKind k) {
         case world::ActorKind::Shrine: return "Emberspring";
         case world::ActorKind::Prop: return "quest object";
         case world::ActorKind::DuelBanner: return "duel banner";   // #23 (MrJambix)
+        case world::ActorKind::Crate: return "crate";
     }
     return "actor";
 }

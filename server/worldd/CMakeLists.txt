@@ -345,6 +345,8 @@ add_library(worldd_core STATIC
     world/town_floor.h
     world/corpse.cpp
     world/corpse.h
+    world/ground_crates.cpp
+    world/ground_crates.h
     world/actor_registry.cpp
     world/actor_registry.h
     world/interaction_state.cpp
@@ -815,3 +817,8 @@ endforeach()
 worldd_add_test(test_worldd_trade)
 target_compile_definitions(test_worldd_trade PRIVATE
     TRADE_CONTENT_DB_PATH="${PROJECT_SOURCE_DIR}/dist/content/content.db")
+
+# ground crates (drop, AAoCCargoActor replication, 10 s dropper lock, 1 s pickup channel, 60 h expiry, restart reload, relog barrier)
+worldd_add_test(test_worldd_ground_crates)
+target_compile_definitions(test_worldd_ground_crates PRIVATE
+    CRATES_CONTENT_DB_PATH="${PROJECT_SOURCE_DIR}/dist/content/content.db")

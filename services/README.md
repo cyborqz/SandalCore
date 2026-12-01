@@ -799,6 +799,16 @@ DELETE FROM schema_migrations WHERE version = 41;
 COMMIT;
 ```
 
+**Rolling back migration 0043.** Migration 0043 (ground crates) adds ONE table, `world_crates`, and its expiry index `world_crates_expires_at_idx`; it writes nowhere else, backfills nothing, and touches no existing table or column. The rollback drops the table with whatever dropped crates it holds and removes version 43 from `schema_migrations`; characters and their inventories are untouched and the migration applies again. Stop `worldd` and the character service first before rolling back.
+
+```sql
+-- rollback of migration 0043 (world crates)
+BEGIN;
+DROP TABLE world_crates;
+DELETE FROM schema_migrations WHERE version = 43;
+COMMIT;
+```
+
 **The quest service (quests, slice 1).** `quests` listens on gRPC `127.0.0.1:50058` (`AOC_QUESTS_GRPC_ADDR`) and serves `QuestService`: `LoadLog` and `SaveLog` (a character's whole log: the quests it took,
 the ones it finished and its quest variables, replaced in one transaction), and `QueueCommand` / `TakeCommands` (the inbox of GM commands for a character). `questctl give|finish|fail|abandon <character> <quest>`,
 `questctl clear <character> [quest]`, `questctl set-var <character> <name> <value>` and `questctl log <character>` call it; a quest is named by its record id or its design name, a character by its id or

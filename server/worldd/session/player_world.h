@@ -91,6 +91,7 @@
 #include "world/duels.h"   // #23 (MrJambix)
 #include "trade/trade_book.h"
 #include "trade/trade_jobs.h"
+#include "world/ground_crates.h"
 #include "world/node_control.h"
 #include "dialogue/requirement.h"
 #include "world/node_layout_data.h"
@@ -228,6 +229,22 @@ public:
     void          set_trade_job_config(trade::TradeJobsConfig config);
     /// Thread-safe: true while a player trade commit involving `character_id` has not yet settled.
     bool          trade_saving(const std::string& character_id) const;
+    /// When the world stops, after the sessions ended: waits up to `max_wait` for in-flight ground crate drops/pickups to settle.
+    void          settle_crates(std::chrono::milliseconds max_wait);
+    /// Configures the ground crate worker retry policy (used by tests for short backoffs).
+    void          set_crate_job_config(world::CrateJobsConfig config);
+    /// Thread-safe: true while a ground crate drop or pickup involving `character_id` has not yet settled.
+    bool          crate_saving(const std::string& character_id) const;
+    /// Ground cargo crates lying in the world (world/ground_crates.h).
+    std::shared_ptr<world::GroundCrates> ground_crates() const { return ground_crates_; }
+    /// The CrateRecordBase guid (`item_crate.crate_guid`) for a crate item record (0 if none).
+    int64_t       crate_record_for_item(int64_t item_record_id) const;
+    /// A test's mapping from crate item record to CrateRecordBase guid.
+    void          set_crate_record_for_test(int64_t item_record_id, int64_t crate_record_id) { crate_record_cache_[item_record_id] = crate_record_id; }
+    /// Wall clock in Unix milliseconds used by ground crate timers (overridable in tests).
+    void          set_wall_clock_for_test(std::function<int64_t()> clock) { wall_clock_for_test_ = std::move(clock); }
+    bool          has_wall_clock_for_test() const { return static_cast<bool>(wall_clock_for_test_); }
+    int64_t       wall_now_ms() const;
     /// Thread-safe: true while a marketplace listing/sale write involving `character_id` is in flight.
     bool          market_saving(const std::string& character_id) const { return market_listings_.saving(character_id); }
 
@@ -865,9 +882,16 @@ private:
     mutable std::mutex                        trade_jobs_mu_;
     trade::TradeJobsConfig                    trade_job_config_;
     trade::TradeJobs* ensure_trade_jobs() const;
+    mutable std::unique_ptr<world::CrateJobs> crate_jobs_;
+    mutable std::mutex                        crate_jobs_mu_;
+    world::CrateJobsConfig                    crate_job_config_;
+    world::CrateJobs* ensure_crate_jobs() const;
+    std::function<int64_t()>                  wall_clock_for_test_;
+    mutable std::map<int64_t, int64_t>        crate_record_cache_;
     world::ActorRegistry                 registry_;
     std::shared_ptr<world::DuelBook>     duel_book_ = std::make_shared<world::DuelBook>(&registry_, [this] { return guids_.next(); });   // PvP: the duels (after the registry it names)   // #23 (MrJambix)
     std::shared_ptr<trade::TradeBook>    trade_book_ = std::make_shared<trade::TradeBook>(&registry_);
+    std::shared_ptr<world::GroundCrates> ground_crates_ = std::make_shared<world::GroundCrates>(&registry_, [this] { return guids_.next(); });
     spawns::AreaConfig                   area_;
     std::optional<spawns::CapturedData>  captured_;
     std::optional<spawns::BoardDonors>   board_donors_;   // the commission boards' opens (spawns/board_donors.h): generic_config_ names them

@@ -160,7 +160,7 @@ PlayerSession::~PlayerSession() {
     forget_party();
     forget_guild();   // social, step 9: the roster loses its online flag
     leave_duels(last_now_);   // #23 (MrJambix)
-    leave_trade(last_now_);
+    leave_trade(last_now_); leave_crates("the session is destroyed");
     forget_friends();   // social, step 7: the reverse index loses this session
     clear_pet();
     cancel_quick_make(nullptr, "the session is destroyed");
@@ -623,7 +623,7 @@ void PlayerSession::finish(const char* why) {
     leave_party_on_finish();
     leave_guild_on_finish();   // social, step 9: the roster says the member is offline now, and the other members are told
     leave_duels(last_now_);   // #23 (MrJambix)
-    leave_trade(last_now_);
+    leave_trade(last_now_); leave_crates(why);
     leave_friends(why);   // social, step 7: the sessions that list this character are told it is offline
     clear_pet();
     cancel_quick_make(nullptr, why);   // Crafting, step 3: nothing was taken, so nothing is given back
@@ -685,7 +685,7 @@ void PlayerSession::finish(const char* why) {
     if (handed_over_ > 0 || position_changed(/*with_yaw=*/true)) hand_over(why, /*periodic=*/false);
     // the inventory, too, if it changed at all: what an earlier hand-over gave the saver may have been lost, and the latest wins; a mail claim or player trade commit in flight is settled first
     // (the kept buffs, too, whenever the service may hold some: the saver cannot say that an earlier hand-over was given up, and a trade commit or a claim drops a queued one)
-    if (!trade_commit_pending() && !trade_undecided_ && !mail_settle_on_finish() && (inventory_changed_ || effects_unsaved() || effects_to_settle())) hand_over_inventory(why, /*periodic=*/false);
+    if (!trade_commit_pending() && !trade_undecided_ && !crate_op_pending() && !crate_undecided_ && !mail_settle_on_finish() && (inventory_changed_ || effects_unsaved() || effects_to_settle())) hand_over_inventory(why, /*periodic=*/false);
     // and the progress (plan D1): handed over at once when it changed, and once more here for the same reason
     if (progress_changed_) hand_over_progress(why);
     // a listing's save still in flight held the bag save above: the world finishes it and writes the bags this session ends with
@@ -769,7 +769,7 @@ svc::Progress PlayerSession::build_progress() {
 }
 
 void PlayerSession::hand_over_inventory(const char* why, bool periodic) {
-    if (trade_defers_hand_over(why, periodic)) return;   // (a player trade commit in flight or undecided must never be overwritten by pre-trade bags)
+    if (trade_defers_hand_over(why, periodic) || crate_defers_hand_over(why, periodic)) return;   // (a trade or crate commit in flight must never be overwritten by stale bags)
     if (sink_ && market_hold_bag_save(why)) return;   // (a listing's save in flight writes these bags: the save waits for its answer and inventory_dirty_ stays set)
     if (sink_ && coupled_hold_bag_save(why)) return;   // (so does an action's save of the bags and the node: step 4 of the nodes in Postgres)
     if (mail_defers_hand_over(why, periodic)) return;   // (a claim in flight stores these bags: the save waits for its answer; otherwise this clears inventory_dirty_)

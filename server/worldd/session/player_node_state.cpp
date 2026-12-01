@@ -527,7 +527,7 @@ PlayerSession::NodeJob PlayerSession::node_job(Connection& conn, Clock::time_poi
     // a player trade commit that is out (or whose commit an ended session left in flight) writes this character's bags and purse in a call of its own: an action that writes them now would
     // write them from bags that commit has not seen, and the later of the two would take the earlier one back, as a listing and a mail claim would (see PlayerSession::can_commit_trade for
     // the other way round)
-    if (plan && plan->write_bags && (trade_commit_pending() || world_->trade_saving(character_id_))) {
+    if (plan && plan->write_bags && (trade_commit_pending() || crate_op_pending() || world_->trade_saving(character_id_) || world_->crate_saving(character_id_))) {
         abort_plan();
         ++node_jobs_refused_;
         if (!plan->quiet) say(conn, "Your bags are being saved for something else. Try again in a moment.", now);

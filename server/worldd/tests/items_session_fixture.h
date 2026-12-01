@@ -193,6 +193,9 @@ struct RecordingSink : PositionSink {
 
     std::function<svc::CommitTradeResult(const svc::CommitTradeRequest&)> on_commit;
     svc::CommitTradeResult commit_player_trade_now(const svc::CommitTradeRequest& request) override;
+    svc::DropWorldCrateResult drop_world_crate_now(const svc::DropWorldCrateRequest&) override;
+    svc::ListWorldCratesResult list_world_crates(int64_t) override;
+    svc::ExpireWorldCratesResult expire_world_crates_now(int64_t) override;
 
     struct CitizenshipSave {
         std::vector<svc::InventoryItem> items;

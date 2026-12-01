@@ -252,7 +252,7 @@ void PlayerSession::remove_quest_items(Connection& conn, int64_t quest, Clock::t
 }
 
 void PlayerSession::on_abandon_quests(Connection& conn, const repl::ClientRpc& rpc, Clock::time_point now) {
-    if (trade_commit_pending()) {
+    if (bags_commit_pending()) {
         ++quests_refused_;
         return;
     }

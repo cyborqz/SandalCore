@@ -236,7 +236,7 @@ void PlayerSession::on_vendor_purchase(Connection& conn, const repl::ClientRpc& 
     const content::ContentDb* db = world_ ? world_->content() : nullptr;
     const vendor::GmVendors* gm = world_ ? world_->gm_vendors() : nullptr;
     if (dead_) return refuse("the character is dead: the vendor window closed with the death");
-    if (trade_commit_pending()) return refuse("a player trade is committing");
+    if (bags_commit_pending()) return refuse(bags_committing_reason());
     std::string why;
     const world::WorldActor* a = open_vendor(why);
     if (!a) return refuse(why);
@@ -336,7 +336,7 @@ void PlayerSession::buy_from_town_shop(Connection& conn, const repl::VendorPurch
     // actions that write the bags are refused for it (PlayerSession::node_job).  on_vendor_purchase already refuses every purchase while a commit this session is part of is out; the
     // commit the world still saves for the character (a session that ended left it) is not seen there, so a purchase that writes the purse waits for both
     const bool node_holds_bags = node_bags_in_flight();
-    const bool trade_holds_bags = trade_commit_pending() || world_->trade_saving(character_id_);
+    const bool trade_holds_bags = trade_commit_pending() || crate_op_pending() || world_->trade_saving(character_id_) || world_->crate_saving(character_id_);
     if (in_node && (node_holds_bags || trade_holds_bags)) {
         // a call of the node's store is out with these bags (a join, the dues, a crate, a taxed purchase): were it refused, its undo would take this purchase back too (the Marketplace and
         // the mail wait for it the same way).  Nothing is taken; the player is told why (the node's line for a call of the node's store, node_job's line for a trade, as node_job tells
@@ -530,7 +530,7 @@ void PlayerSession::on_vendor_transaction(Connection& conn, const repl::ClientRp
         refuse_item_request(conn, what, why, now);
     };
     if (dead_) return refuse("the character is dead: the vendor window closed with the death");
-    if (trade_commit_pending()) return refuse("a player trade is committing");
+    if (bags_commit_pending()) return refuse(bags_committing_reason());
     std::string why;
     const world::WorldActor* a = open_vendor(why);
     if (!a) return refuse(why);
@@ -727,8 +727,8 @@ PlayerSession::GmMoneyResult PlayerSession::gm_give_money(Connection& conn, int6
     GmMoneyResult r;
     r.previous = wallet_.copper();
     r.balance = r.previous;
-    if (trade_commit_pending()) {
-        r.refusal = "a player trade commit is in progress";
+    if (bags_commit_pending()) {
+        r.refusal = bags_commit_refusal();
         return r;
     }
     if (copper < 1) {
@@ -761,12 +761,14 @@ PlayerSession::GmMoneyResult PlayerSession::gm_give_node_currency(Connection& co
     GmMoneyResult r;
     r.previous = wallet_.balance(items::kNodeCurrency);
     r.balance = r.previous;
-    if (trade_commit_pending()) {   // (as the grant of copper: a trade commit writes the same bags and purse in a call of its own)
-        r.refusal = "a player trade commit is in progress";
+    if (bags_commit_pending()) {   // (as the grant of copper: a trade or crate commit writes the same bags and purse in a call of its own)
+        r.refusal = bags_commit_refusal();
         return r;
     }
-    if (world_ && world_->trade_saving(character_id_)) {   // (a commit the world still saves for this character, as a session that ended left it)
-        r.refusal = name() + "'s bags are being saved for a player trade: try again in a moment";
+    if (world_bags_saving()) {   // (a commit the world still saves for this character, as a session that ended left it)
+        r.refusal = name() + ((world_ && world_->trade_saving(character_id_))
+                                  ? "'s bags are being saved for a player trade: try again in a moment"
+                                  : "'s bags are being saved for a ground crate: try again in a moment");
         return r;
     }
     if (amount < 1) {

@@ -198,6 +198,58 @@ struct Characters final : characterv1::CharacterService::Service {
     // the bought containers GetCharacter answers with (storage clerks: migration 0040, and the job of a tab: 0041)
     std::vector<svc::WarehouseContainer> reply_containers;
     std::vector<svc::WarehouseFreeTabJob> reply_free_jobs;
+    grpc::StatusCode crate_code = grpc::StatusCode::OK;
+    bool crate_drop_replayed = false;
+    characterv1::WorldCratePickupOutcome crate_pickup_outcome = characterv1::WORLD_CRATE_PICKUP_OUTCOME_OK;
+    characterv1::WorldCrate got_drop_crate;
+    std::string got_drop_char, got_pickup_char, got_pickup_guid;
+    int64_t got_pickup_now_ms = 0, got_list_now_ms = 0, got_expire_now_ms = 0;
+    size_t got_drop_items = 0, got_pickup_items = 0;
+    bool got_drop_replace_effects = false;
+    std::vector<characterv1::WorldCrate> reply_world_crates;
+    std::vector<std::string> reply_expired_crates;
+
+    grpc::Status DropWorldCrate(grpc::ServerContext* ctx, const characterv1::DropWorldCrateRequest* req,
+                                characterv1::DropWorldCrateResponse* resp) override {
+        auth = auth_of(ctx);
+        got_drop_char = req->character_id();
+        got_drop_crate = req->crate();
+        got_drop_items = static_cast<size_t>(req->inventory().items_size());
+        got_drop_replace_effects = req->inventory().replace_effects();
+        if (crate_code != grpc::StatusCode::OK) return grpc::Status(crate_code, "crate drop failed");
+        resp->set_replayed(crate_drop_replayed);
+        return grpc::Status::OK;
+    }
+    grpc::Status PickupWorldCrate(grpc::ServerContext* ctx, const characterv1::PickupWorldCrateRequest* req,
+                                  characterv1::PickupWorldCrateResponse* resp) override {
+        auth = auth_of(ctx);
+        got_pickup_char = req->character_id();
+        got_pickup_guid = req->crate_guid();
+        got_pickup_now_ms = req->now_ms();
+        got_pickup_items = static_cast<size_t>(req->inventory().items_size());
+        if (crate_code != grpc::StatusCode::OK) return grpc::Status(crate_code, "crate pickup failed");
+        resp->set_outcome(crate_pickup_outcome);
+        if (crate_pickup_outcome == characterv1::WORLD_CRATE_PICKUP_OUTCOME_OK) {
+            *resp->mutable_crate() = got_drop_crate;
+        }
+        return grpc::Status::OK;
+    }
+    grpc::Status ListWorldCrates(grpc::ServerContext* ctx, const characterv1::ListWorldCratesRequest* req,
+                                 characterv1::ListWorldCratesResponse* resp) override {
+        auth = auth_of(ctx);
+        got_list_now_ms = req->now_ms();
+        if (crate_code != grpc::StatusCode::OK) return grpc::Status(crate_code, "crate list failed");
+        for (const auto& c : reply_world_crates) *resp->add_crates() = c;
+        return grpc::Status::OK;
+    }
+    grpc::Status ExpireWorldCrates(grpc::ServerContext* ctx, const characterv1::ExpireWorldCratesRequest* req,
+                                   characterv1::ExpireWorldCratesResponse* resp) override {
+        auth = auth_of(ctx);
+        got_expire_now_ms = req->now_ms();
+        if (crate_code != grpc::StatusCode::OK) return grpc::Status(crate_code, "crate expire failed");
+        for (const auto& g : reply_expired_crates) resp->add_expired_crate_guids(g);
+        return grpc::Status::OK;
+    }
     grpc::Status SaveInventory(grpc::ServerContext* ctx, const characterv1::SaveInventoryRequest* req, characterv1::SaveInventoryResponse*) override {
         auth = auth_of(ctx);
         ++inventory_calls;
@@ -1499,6 +1551,68 @@ int main() {
     test_kept_effects_mapping(s, ch);
     test_tab_job_mapping(s, ch);
     test_free_tab_job_mapping(s, ch);
+
+    std::printf("world crates (migration 0043)\n");
+    {
+        svc::DropWorldCrateRequest drop_req;
+        drop_req.character_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        drop_req.crate.crate_guid = "11111111111111111111111111111111";
+        drop_req.crate.item_record_id = 6064631958674472962ll;
+        drop_req.crate.crate_record_id = 6064630928155803648ll;
+        drop_req.crate.quality = 25;
+        drop_req.crate.durability = 100.0f;
+        drop_req.crate.created_at_ms = 1771000000000ll;
+        drop_req.crate.origin_node_id = 6064630123456789000ll;
+        drop_req.crate.dropper_character_id = drop_req.character_id;
+        drop_req.crate.dropper_guid = drop_req.character_id;
+        drop_req.crate.x = 123.5;
+        drop_req.crate.y = -456.25;
+        drop_req.crate.z = 78.75;
+        drop_req.crate.yaw = 90.5f;
+        drop_req.crate.dropped_at_ms = 1772000000000ll;
+        drop_req.crate.public_at_ms = 1772000010000ll;
+        drop_req.crate.expires_at_ms = 1772216000000ll;
+        drop_req.bags.replace_effects = true;
+        ch.crate_drop_replayed = true;
+        const auto dr = s.drop_world_crate(drop_req);
+        CHECK(dr.status == svc::CallStatus::Ok && dr.replayed && ch.got_drop_char == drop_req.character_id &&
+                  ch.got_drop_crate.crate_guid() == drop_req.crate.crate_guid &&
+                  ch.got_drop_crate.crate_record_id() == drop_req.crate.crate_record_id &&
+                  ch.got_drop_crate.public_at_ms() == drop_req.crate.public_at_ms &&
+                  ch.got_drop_replace_effects,
+              "DropWorldCrate maps crate fields, effects flag, and replayed response");
+
+        svc::PickupWorldCrateRequest pickup_req;
+        pickup_req.character_id = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        pickup_req.crate_guid = drop_req.crate.crate_guid;
+        pickup_req.now_ms = 1772000015000ll;
+        ch.crate_pickup_outcome = characterv1::WORLD_CRATE_PICKUP_OUTCOME_OK;
+        const auto pr = s.pickup_world_crate(pickup_req);
+        CHECK(pr.status == svc::CallStatus::Ok && pr.outcome == svc::WorldCratePickupOutcome::Ok &&
+                  pr.crate.crate_guid == drop_req.crate.crate_guid &&
+                  pr.crate.quality == 25 && ch.got_pickup_now_ms == 1772000015000ll,
+              "PickupWorldCrate maps OK outcome and preserved crate fields");
+
+        ch.crate_pickup_outcome = characterv1::WORLD_CRATE_PICKUP_OUTCOME_LOCKED_TO_DROPPER;
+        CHECK(s.pickup_world_crate(pickup_req).outcome == svc::WorldCratePickupOutcome::LockedToDropper,
+              "PickupWorldCrate maps LOCKED_TO_DROPPER outcome");
+
+        ch.reply_world_crates = {ch.got_drop_crate};
+        const auto lr = s.list_world_crates(1772000005000ll);
+        CHECK(lr.status == svc::CallStatus::Ok && lr.crates.size() == 1 &&
+                  lr.crates[0].crate_guid == drop_req.crate.crate_guid && ch.got_list_now_ms == 1772000005000ll,
+              "ListWorldCrates maps active crates and timestamp");
+
+        ch.reply_expired_crates = {drop_req.crate.crate_guid};
+        const auto er = s.expire_world_crates(1772216000001ll);
+        CHECK(er.status == svc::CallStatus::Ok && er.expired_crate_guids.size() == 1 &&
+                  er.expired_crate_guids[0] == drop_req.crate.crate_guid && ch.got_expire_now_ms == 1772216000001ll,
+              "ExpireWorldCrates maps expired crate guids and timestamp");
+
+        ch.crate_code = grpc::StatusCode::UNAVAILABLE;
+        CHECK(s.drop_world_crate(drop_req).status == svc::CallStatus::Unavailable, "DropWorldCrate Unavailable -> Unavailable");
+        ch.crate_code = grpc::StatusCode::OK;
+    }
 
     std::printf("save_position (plan A6)\n");
     ch.auth.clear();

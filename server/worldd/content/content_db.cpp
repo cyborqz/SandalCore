@@ -3728,6 +3728,35 @@ std::optional<QuestData> ContentDb::quest_data(std::string& error) const {
     return out;
 }
 
+std::optional<int64_t> ContentDb::item_crate_record(int64_t item_guid, std::string& error) const {
+    error.clear();
+    if (!db_ || item_guid <= 0) return std::nullopt;
+    {
+        Stmt check(db_, "SELECT 1 FROM sqlite_master WHERE type='table' AND name='item_crate'");
+        if (!check.ok()) {
+            error = "content.db item_crate check failed: " + db_message(db_);
+            return std::nullopt;
+        }
+        if (sqlite3_step(check.get()) != SQLITE_ROW) return std::nullopt;
+    }
+    Stmt q(db_, "SELECT crate_guid FROM item_crate WHERE item_guid = ?1");
+    if (!q.ok()) {
+        error = "content.db item_crate query failed: " + db_message(db_);
+        return std::nullopt;
+    }
+    sqlite3_bind_int64(q.get(), 1, item_guid);
+    const int step = sqlite3_step(q.get());
+    if (step == SQLITE_ROW) {
+        if (!column_is_int(q.get(), 0)) {
+            error = "content.db item_crate.crate_guid is not an integer";
+            return std::nullopt;
+        }
+        return sqlite3_column_int64(q.get(), 0);
+    }
+    if (step != SQLITE_DONE) error = "content.db item_crate query failed: " + db_message(db_);
+    return std::nullopt;
+}
+
 namespace {
 
 std::vector<int64_t> json_ids(const std::string& text) {

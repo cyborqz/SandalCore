@@ -274,6 +274,7 @@ void PlayerSession::die(Connection& conn, Clock::time_point now) {
     ++deaths_;
     cancel_quick_make(&conn, "the player died");   // Crafting, step 3
     cancel_gather(&conn, "the player died", Interrupt::Death);   // Gathering stage 2
+    cancel_crate_pickup(&conn, "the player died");
     if (pipeline_) pipeline_->set_dead(true);
     if (abilities_) abilities_->on_death(ability_seconds(now));
     // the death ends the fight's state and puts the draw away: the death update below carries bIsDead 1 with bInCombat 0 (as retail's death frame does) and bIsTargeting 0 (modelled:
@@ -336,7 +337,7 @@ void PlayerSession::die(Connection& conn, Clock::time_point now) {
     items::Outcome all;
     all.ok = true;
     const content::ContentDb* db = world_ ? world_->content() : nullptr;
-    const bool loss_on = (!npc_world_ || npc_world_->aftermath_config().death_loss) && !trade_commit_pending();
+    const bool loss_on = (!npc_world_ || npc_world_->aftermath_config().death_loss) && !bags_commit_pending();
     if (db && loss_on) {
         for (const svc::InventoryItem& it : inventory_.items()) {
             // Gathering stage 3: the materials are in the resource containers now (the Backpack holds them only for a bag that had no room at the login)
@@ -536,7 +537,7 @@ void PlayerSession::on_loot_request(Connection& conn, const repl::ClientRpc& rpc
         ++loot_refused_;
         spdlog::log(level_for(loot_logged_), "[session] {}: a loot request is refused: {}", name(), why);
     };
-    if (trade_commit_pending()) return refuse("a player trade is committing");
+    if (bags_commit_pending()) return refuse(bags_committing_reason());
     combat::Aftermath* after = npc_world_ ? npc_world_->aftermath() : nullptr;
     const content::ContentDb* db = world_ ? world_->content() : nullptr;
     if (!after || !db || !registry_) return refuse("the world has no loot");

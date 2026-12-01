@@ -118,6 +118,7 @@ void PlayerSession::on_interact(Connection& conn, const repl::ClientRpc& rpc, Cl
     if (a->kind == world::ActorKind::Shrine) return on_shrine_interact(conn, *a, now);       // Embersprings: the prompt to make it the home
     if (a->kind == world::ActorKind::Prop && world_ && world_->commission_boards() && world_->commission_boards()->find(a->id)) return on_board_interact(conn, *a, now);   // a commission board
     if (a->kind == world::ActorKind::Prop) return on_prop_interact(conn, *a, now);           // quests part 3: a quest object
+    if (a->kind == world::ActorKind::Crate) return on_crate_interact(conn, *a, now);         // ground crates: pick up a dropped crate
     if (view_->state_of(a->id) != world::ClientState::Awake) return ignore("the client does not have that actor open");
     const GoodPosition at = checker_.good();
     const double distance = std::hypot(a->x - at.x, a->y - at.y);

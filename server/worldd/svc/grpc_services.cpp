@@ -1463,6 +1463,141 @@ CommitTradeResult GrpcServices::commit_player_trade(const CommitTradeRequest& re
     return r;
 }
 
+namespace {
+
+void fill_world_crate(characterv1::WorldCrate& dst, const WorldCrate& src) {
+    dst.set_crate_guid(src.crate_guid);
+    dst.set_item_record_id(src.item_record_id);
+    dst.set_crate_record_id(src.crate_record_id);
+    dst.set_quality(src.quality);
+    dst.set_durability(src.durability);
+    dst.set_created_at_ms(src.created_at_ms);
+    dst.set_origin_node_id(src.origin_node_id);
+    dst.set_dropper_character_id(src.dropper_character_id);
+    dst.set_dropper_guid(src.dropper_guid);
+    dst.set_x(src.x);
+    dst.set_y(src.y);
+    dst.set_z(src.z);
+    dst.set_yaw(src.yaw);
+    dst.set_dropped_at_ms(src.dropped_at_ms);
+    dst.set_public_at_ms(src.public_at_ms);
+    dst.set_expires_at_ms(src.expires_at_ms);
+}
+
+WorldCrate world_crate_of(const characterv1::WorldCrate& src) {
+    WorldCrate c;
+    c.crate_guid = src.crate_guid();
+    c.item_record_id = src.item_record_id();
+    c.crate_record_id = src.crate_record_id();
+    c.quality = src.quality();
+    c.durability = src.durability();
+    c.created_at_ms = src.created_at_ms();
+    c.origin_node_id = src.origin_node_id();
+    c.dropper_character_id = src.dropper_character_id();
+    c.dropper_guid = src.dropper_guid();
+    c.x = src.x();
+    c.y = src.y();
+    c.z = src.z();
+    c.yaw = src.yaw();
+    c.dropped_at_ms = src.dropped_at_ms();
+    c.public_at_ms = src.public_at_ms();
+    c.expires_at_ms = src.expires_at_ms();
+    return c;
+}
+
+WorldCratePickupOutcome crate_pickup_outcome_of(characterv1::WorldCratePickupOutcome o) {
+    switch (o) {
+    case characterv1::WORLD_CRATE_PICKUP_OUTCOME_OK: return WorldCratePickupOutcome::Ok;
+    case characterv1::WORLD_CRATE_PICKUP_OUTCOME_NOT_FOUND: return WorldCratePickupOutcome::NotFound;
+    case characterv1::WORLD_CRATE_PICKUP_OUTCOME_LOCKED_TO_DROPPER: return WorldCratePickupOutcome::LockedToDropper;
+    case characterv1::WORLD_CRATE_PICKUP_OUTCOME_EXPIRED: return WorldCratePickupOutcome::Expired;
+    case characterv1::WORLD_CRATE_PICKUP_OUTCOME_CONFLICT: return WorldCratePickupOutcome::Conflict;
+    default: return WorldCratePickupOutcome::Unspecified;
+    }
+}
+
+}  // namespace
+
+DropWorldCrateResult GrpcServices::drop_world_crate(const DropWorldCrateRequest& request) {
+    grpc::ClientContext ctx;
+    prepare(ctx, save_timeout_);
+    characterv1::DropWorldCrateRequest req;
+    req.set_character_id(request.character_id);
+    fill_world_crate(*req.mutable_crate(), request.crate);
+    fill_inventory_request(*req.mutable_inventory(), request.bags.items, request.bags.wallet, /*with_wallet=*/true,
+                           &request.bags.jobs, &request.bags.known_recipes, &request.bags.warehouse,
+                           request.bags.replace_effects ? &request.bags.effects : nullptr);
+    characterv1::DropWorldCrateResponse resp;
+    const grpc::Status s = stubs_->character->DropWorldCrate(&ctx, req, &resp);
+    DropWorldCrateResult r;
+    r.status = map_grpc_status(s);
+    if (r.status != CallStatus::Ok) {
+        r.reason = s.error_message();
+        return r;
+    }
+    r.replayed = resp.replayed();
+    return r;
+}
+
+PickupWorldCrateResult GrpcServices::pickup_world_crate(const PickupWorldCrateRequest& request) {
+    grpc::ClientContext ctx;
+    prepare(ctx, save_timeout_);
+    characterv1::PickupWorldCrateRequest req;
+    req.set_character_id(request.character_id);
+    req.set_crate_guid(request.crate_guid);
+    req.set_now_ms(request.now_ms);
+    fill_inventory_request(*req.mutable_inventory(), request.bags.items, request.bags.wallet, /*with_wallet=*/true,
+                           &request.bags.jobs, &request.bags.known_recipes, &request.bags.warehouse,
+                           request.bags.replace_effects ? &request.bags.effects : nullptr);
+    characterv1::PickupWorldCrateResponse resp;
+    const grpc::Status s = stubs_->character->PickupWorldCrate(&ctx, req, &resp);
+    PickupWorldCrateResult r;
+    r.status = map_grpc_status(s);
+    if (r.status != CallStatus::Ok) {
+        r.reason = s.error_message();
+        return r;
+    }
+    r.outcome = crate_pickup_outcome_of(resp.outcome());
+    if (resp.has_crate()) r.crate = world_crate_of(resp.crate());
+    return r;
+}
+
+ListWorldCratesResult GrpcServices::list_world_crates(int64_t now_ms) {
+    grpc::ClientContext ctx;
+    prepare(ctx);
+    characterv1::ListWorldCratesRequest req;
+    req.set_now_ms(now_ms);
+    characterv1::ListWorldCratesResponse resp;
+    const grpc::Status s = stubs_->character->ListWorldCrates(&ctx, req, &resp);
+    ListWorldCratesResult r;
+    r.status = map_grpc_status(s);
+    if (r.status != CallStatus::Ok) {
+        r.reason = s.error_message();
+        return r;
+    }
+    r.crates.reserve(static_cast<size_t>(resp.crates_size()));
+    for (const auto& c : resp.crates()) r.crates.push_back(world_crate_of(c));
+    return r;
+}
+
+ExpireWorldCratesResult GrpcServices::expire_world_crates(int64_t now_ms) {
+    grpc::ClientContext ctx;
+    prepare(ctx, save_timeout_);
+    characterv1::ExpireWorldCratesRequest req;
+    req.set_now_ms(now_ms);
+    characterv1::ExpireWorldCratesResponse resp;
+    const grpc::Status s = stubs_->character->ExpireWorldCrates(&ctx, req, &resp);
+    ExpireWorldCratesResult r;
+    r.status = map_grpc_status(s);
+    if (r.status != CallStatus::Ok) {
+        r.reason = s.error_message();
+        return r;
+    }
+    r.expired_crate_guids.reserve(static_cast<size_t>(resp.expired_crate_guids_size()));
+    for (const std::string& g : resp.expired_crate_guids()) r.expired_crate_guids.push_back(g);
+    return r;
+}
+
 StorefrontResult GrpcServices::set_storefront(const StorefrontRequest& request) {
     grpc::ClientContext ctx;
     prepare(ctx, save_timeout_);

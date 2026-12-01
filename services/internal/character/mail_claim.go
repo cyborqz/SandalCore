@@ -49,6 +49,8 @@ type ClaimBags struct {
 	ReplaceKnown     bool
 	Warehouse        []WarehouseItem
 	ReplaceWarehouse bool
+	Effects          []SavedEffect
+	ReplaceEffects   bool
 }
 
 // ClaimResult says what a claim did: how many attachments (and mails' money) it marked claimed now, and whether it was a repeat of an earlier claim (nothing written now).

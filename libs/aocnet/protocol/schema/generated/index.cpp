@@ -21,6 +21,7 @@
 #include "protocol/schema/generated/AAoCAbilityLingeringEffect.h"
 #include "protocol/schema/generated/AAoCActor.h"
 #include "protocol/schema/generated/AAoCAttunablePlayerSpawner.h"
+#include "protocol/schema/generated/AAoCCargoActor.h"
 #include "protocol/schema/generated/AAoCGameStateBase.h"
 #include "protocol/schema/generated/AAoCPlayerController.h"
 #include "protocol/schema/generated/AAoCPlayerSpawner.h"
@@ -99,6 +100,7 @@ constexpr Entry kByName[] = {
     {"AAoCAbilityLingeringEffect", &kAAoCAbilityLingeringEffect},
     {"AAoCActor", &kAAoCActor},
     {"AAoCAttunablePlayerSpawner", &kAAoCAttunablePlayerSpawner},
+    {"AAoCCargoActor", &kAAoCCargoActor},
     {"AAoCGameStateBase", &kAAoCGameStateBase},
     {"AAoCPlayerController", &kAAoCPlayerController},
     {"AAoCPlayerSpawner", &kAAoCPlayerSpawner},
@@ -198,6 +200,7 @@ constexpr const ClassSchema* kAll[] = {
     &kAAoCAbilityLingeringEffect,
     &kAAoCActor,
     &kAAoCAttunablePlayerSpawner,
+    &kAAoCCargoActor,
     &kAAoCGameStateBase,
     &kAAoCPlayerController,
     &kAAoCPlayerSpawner,

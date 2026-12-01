@@ -64,6 +64,7 @@ enum class ActorKind : uint8_t {
                  // PlayerId: that player's own view never sends it (its own four actors are the session's), every other view does, by the NPCs' rings, never dormant
                  // (#14 review: the pawn alone, there is no PlayerState actor for a player)
     DuelBanner,  // a duel's ADuelCenter (BP_DuelCenter_C; PvP, world/duels.h): the request, the countdown and the fight are its replicated Duel; never dormant   // #23 (MrJambix)
+    Crate,       // a ground cargo crate (AAoCCargoActor; world/ground_crates.h): dropped by a player, 10 s dropper lock, 60 h lifespan
 };
 // [C | Y | B ~ C-O-A]
 
@@ -157,6 +158,11 @@ struct PropInfo {
     int64_t  actor_def = 0;       // its InteractableActorDef (0: none)
     int64_t  instance = 0;        // the population instance it is
     uint32_t slot = 0;            // 1-based place in the world's prop book (0: none)
+};
+
+/// What a ground cargo crate (ActorKind::Crate) is to the server: its persistent 32-hex crate_guid (world/ground_crates.h).
+struct CrateInfo {
+    std::string crate_guid;
 };
 
 /// What an Emberspring (ActorKind::Shrine) is to the server: the place it stands for, the respawn definition the death window names, and the place's number in the master list.
@@ -264,6 +270,7 @@ struct WorldActor {
     StationInfo station;                  // ActorKind::Station only
     ShrineInfo  shrine;                   // ActorKind::Shrine only
     PropInfo    prop;                     // ActorKind::Prop only
+    CrateInfo   crate;                    // ActorKind::Crate only
     SceneryInfo scenery;                  // ActorKind::NodeLayout only
     GatherSeen gather;                    // ActorKind::Gatherable only (gather/node_wire.h)
     PlayerInfo player;                    // ActorKind::Player only

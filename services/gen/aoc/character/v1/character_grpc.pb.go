@@ -46,6 +46,10 @@ const (
 	CharacterService_ExpireListing_FullMethodName               = "/aoc.character.v1.CharacterService/ExpireListing"
 	CharacterService_CommitPlayerTrade_FullMethodName           = "/aoc.character.v1.CharacterService/CommitPlayerTrade"
 	CharacterService_SetStorefrontDescription_FullMethodName    = "/aoc.character.v1.CharacterService/SetStorefrontDescription"
+	CharacterService_DropWorldCrate_FullMethodName              = "/aoc.character.v1.CharacterService/DropWorldCrate"
+	CharacterService_PickupWorldCrate_FullMethodName            = "/aoc.character.v1.CharacterService/PickupWorldCrate"
+	CharacterService_ListWorldCrates_FullMethodName             = "/aoc.character.v1.CharacterService/ListWorldCrates"
+	CharacterService_ExpireWorldCrates_FullMethodName           = "/aoc.character.v1.CharacterService/ExpireWorldCrates"
 )
 
 // CharacterServiceClient is the client API for CharacterService service.
@@ -144,6 +148,11 @@ type CharacterServiceClient interface {
 	CommitPlayerTrade(ctx context.Context, in *CommitPlayerTradeRequest, opts ...grpc.CallOption) (*CommitPlayerTradeResponse, error)
 	// Marketplace (migration 0034): a seller's description of his storefront at one Marketplace, and the Marketplace's page version, in ONE transaction.
 	SetStorefrontDescription(ctx context.Context, in *SetStorefrontDescriptionRequest, opts ...grpc.CallOption) (*SetStorefrontDescriptionResponse, error)
+	// Ground crates (migration 0043): atomic drop, pickup, startup reload and expiry of world crates.
+	DropWorldCrate(ctx context.Context, in *DropWorldCrateRequest, opts ...grpc.CallOption) (*DropWorldCrateResponse, error)
+	PickupWorldCrate(ctx context.Context, in *PickupWorldCrateRequest, opts ...grpc.CallOption) (*PickupWorldCrateResponse, error)
+	ListWorldCrates(ctx context.Context, in *ListWorldCratesRequest, opts ...grpc.CallOption) (*ListWorldCratesResponse, error)
+	ExpireWorldCrates(ctx context.Context, in *ExpireWorldCratesRequest, opts ...grpc.CallOption) (*ExpireWorldCratesResponse, error)
 }
 
 type characterServiceClient struct {
@@ -384,6 +393,46 @@ func (c *characterServiceClient) SetStorefrontDescription(ctx context.Context, i
 	return out, nil
 }
 
+func (c *characterServiceClient) DropWorldCrate(ctx context.Context, in *DropWorldCrateRequest, opts ...grpc.CallOption) (*DropWorldCrateResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(DropWorldCrateResponse)
+	err := c.cc.Invoke(ctx, CharacterService_DropWorldCrate_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *characterServiceClient) PickupWorldCrate(ctx context.Context, in *PickupWorldCrateRequest, opts ...grpc.CallOption) (*PickupWorldCrateResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(PickupWorldCrateResponse)
+	err := c.cc.Invoke(ctx, CharacterService_PickupWorldCrate_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *characterServiceClient) ListWorldCrates(ctx context.Context, in *ListWorldCratesRequest, opts ...grpc.CallOption) (*ListWorldCratesResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListWorldCratesResponse)
+	err := c.cc.Invoke(ctx, CharacterService_ListWorldCrates_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *characterServiceClient) ExpireWorldCrates(ctx context.Context, in *ExpireWorldCratesRequest, opts ...grpc.CallOption) (*ExpireWorldCratesResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ExpireWorldCratesResponse)
+	err := c.cc.Invoke(ctx, CharacterService_ExpireWorldCrates_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // CharacterServiceServer is the server API for CharacterService service.
 // All implementations must embed UnimplementedCharacterServiceServer
 // for forward compatibility.
@@ -480,6 +529,11 @@ type CharacterServiceServer interface {
 	CommitPlayerTrade(context.Context, *CommitPlayerTradeRequest) (*CommitPlayerTradeResponse, error)
 	// Marketplace (migration 0034): a seller's description of his storefront at one Marketplace, and the Marketplace's page version, in ONE transaction.
 	SetStorefrontDescription(context.Context, *SetStorefrontDescriptionRequest) (*SetStorefrontDescriptionResponse, error)
+	// Ground crates (migration 0043): atomic drop, pickup, startup reload and expiry of world crates.
+	DropWorldCrate(context.Context, *DropWorldCrateRequest) (*DropWorldCrateResponse, error)
+	PickupWorldCrate(context.Context, *PickupWorldCrateRequest) (*PickupWorldCrateResponse, error)
+	ListWorldCrates(context.Context, *ListWorldCratesRequest) (*ListWorldCratesResponse, error)
+	ExpireWorldCrates(context.Context, *ExpireWorldCratesRequest) (*ExpireWorldCratesResponse, error)
 	mustEmbedUnimplementedCharacterServiceServer()
 }
 
@@ -558,6 +612,18 @@ func (UnimplementedCharacterServiceServer) CommitPlayerTrade(context.Context, *C
 }
 func (UnimplementedCharacterServiceServer) SetStorefrontDescription(context.Context, *SetStorefrontDescriptionRequest) (*SetStorefrontDescriptionResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method SetStorefrontDescription not implemented")
+}
+func (UnimplementedCharacterServiceServer) DropWorldCrate(context.Context, *DropWorldCrateRequest) (*DropWorldCrateResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method DropWorldCrate not implemented")
+}
+func (UnimplementedCharacterServiceServer) PickupWorldCrate(context.Context, *PickupWorldCrateRequest) (*PickupWorldCrateResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method PickupWorldCrate not implemented")
+}
+func (UnimplementedCharacterServiceServer) ListWorldCrates(context.Context, *ListWorldCratesRequest) (*ListWorldCratesResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListWorldCrates not implemented")
+}
+func (UnimplementedCharacterServiceServer) ExpireWorldCrates(context.Context, *ExpireWorldCratesRequest) (*ExpireWorldCratesResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ExpireWorldCrates not implemented")
 }
 func (UnimplementedCharacterServiceServer) mustEmbedUnimplementedCharacterServiceServer() {}
 func (UnimplementedCharacterServiceServer) testEmbeddedByValue()                          {}
@@ -994,6 +1060,78 @@ func _CharacterService_SetStorefrontDescription_Handler(srv interface{}, ctx con
 	return interceptor(ctx, in, info, handler)
 }
 
+func _CharacterService_DropWorldCrate_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DropWorldCrateRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CharacterServiceServer).DropWorldCrate(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: CharacterService_DropWorldCrate_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CharacterServiceServer).DropWorldCrate(ctx, req.(*DropWorldCrateRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _CharacterService_PickupWorldCrate_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(PickupWorldCrateRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CharacterServiceServer).PickupWorldCrate(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: CharacterService_PickupWorldCrate_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CharacterServiceServer).PickupWorldCrate(ctx, req.(*PickupWorldCrateRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _CharacterService_ListWorldCrates_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListWorldCratesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CharacterServiceServer).ListWorldCrates(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: CharacterService_ListWorldCrates_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CharacterServiceServer).ListWorldCrates(ctx, req.(*ListWorldCratesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _CharacterService_ExpireWorldCrates_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ExpireWorldCratesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CharacterServiceServer).ExpireWorldCrates(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: CharacterService_ExpireWorldCrates_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CharacterServiceServer).ExpireWorldCrates(ctx, req.(*ExpireWorldCratesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // CharacterService_ServiceDesc is the grpc.ServiceDesc for CharacterService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -1092,6 +1230,22 @@ var CharacterService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "SetStorefrontDescription",
 			Handler:    _CharacterService_SetStorefrontDescription_Handler,
+		},
+		{
+			MethodName: "DropWorldCrate",
+			Handler:    _CharacterService_DropWorldCrate_Handler,
+		},
+		{
+			MethodName: "PickupWorldCrate",
+			Handler:    _CharacterService_PickupWorldCrate_Handler,
+		},
+		{
+			MethodName: "ListWorldCrates",
+			Handler:    _CharacterService_ListWorldCrates_Handler,
+		},
+		{
+			MethodName: "ExpireWorldCrates",
+			Handler:    _CharacterService_ExpireWorldCrates_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},
