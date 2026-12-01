@@ -95,7 +95,7 @@ svc::Character ClerkHarness::record_in(const Data& d, int64_t town_guid, int64_t
     return c;
 }
 
-ClerkHarness::ClerkHarness(const Data& d, int64_t town_guid, svc::Character record) : Harness(std::move(record)), town(town_guid) {
+ClerkHarness::ClerkHarness(const Data& d, int64_t town_guid, svc::Character record, const content_fixture::DbOptions& options) : Harness(std::move(record), options), town(town_guid) {
     fx.world->set_position_sink(&csink);
     fx.world->set_warehouses(warehouse::Book(d.wh));
     fx.world->set_city_nodes(d.nodes.get());

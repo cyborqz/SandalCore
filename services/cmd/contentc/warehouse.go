@@ -14,10 +14,11 @@ import (
 
 // Storage clerks (the storage milestone, step 0; contentc version 25): warehouse_node, warehouse_def, warehouse_def_tab, warehouse_tab, warehouse_chunks_def,
 // warehouse_chunks_def_chunk and warehouse_chunk (internal/content/warehouse.go says what each holds).  The expressions (when a tab or chunk is available, what it
-// costs) are kept as the data's text: worldd evaluates them for the character who opens the window.
+// costs) are kept as the data's text: worldd evaluates them for the character who opens the window.  Version 58 adds warehouse_specialization, the jobs a material
+// tab can be given.
 
 var warehouseRecordTypes = []string{"CityNodeRecordBase", "WarehouseStorageDefRecordBase", "WarehouseStorageMaterialTabRecordBase", "WarehouseStorageItemChunksDefRecordBase",
-	"WarehouseStorageItemChunkRecordBase"}
+	"WarehouseStorageItemChunkRecordBase", "SpecializedWarehouseTabDetailsRecordBase"}
 
 // warehouseCostJSON is one cost of a tab or a chunk (WarehouseStorageCost): the currency (a record reference: its guid and its record type id), the value expression and the
 // multiplier expression, both literals in the data.
@@ -72,7 +73,7 @@ func buildWarehouse(w *writer, src *source, opt *Options, meta map[string]string
 			return err
 		}
 	}
-	var nodes, defs, tabs, chunkDefs, chunks int
+	var nodes, defs, tabs, chunkDefs, chunks, jobs int
 	insert := func(query string, args ...any) error { return w.exec(query, args...) }
 
 	// the nodes: the three defs each names
@@ -175,8 +176,39 @@ func buildWarehouse(w *writer, src *source, opt *Options, meta map[string]string
 		}
 		chunks++
 	}
-	opt.logf("warehouse: %d node(s), %d tab def(s), %d tab(s), %d chunk def(s), %d chunk(s)", nodes, defs, tabs, chunkDefs, chunks)
+
+	// the jobs a material tab can be given: each one's override item is a storage-definition bag, and that bag's grid is the tab's grid
+	specializations := append([]designdb.Row(nil), src.rows["SpecializedWarehouseTabDetailsRecordBase"]...)
+	sort.Slice(specializations, func(i, j int) bool { return specializations[i].Guid < specializations[j].Guid })
+	for _, r := range specializations {
+		f := newFields(fmt.Sprintf("SpecializedWarehouseTabDetails %s (%d)", r.Name, r.Guid), r.Fields)
+		override, _ := f.id("ContainerOverrideId")
+		displayName := f.text("DisplayName")
+		storageType := enumValue(optStr(f, "StorageType"))
+		if f.err != nil {
+			return f.err
+		}
+		kind := 0
+		switch storageType {
+		case "General":
+		case "Crates":
+			kind = 1
+		default:
+			return fmt.Errorf("%s: StorageType %q is neither General nor Crates", f.where, storageType)
+		}
+		var columns, rows int64
+		if err := w.tx.QueryRow(`SELECT columns, rows FROM resource_bag WHERE item_guid = ?`, override).Scan(&columns, &rows); err != nil {
+			return fmt.Errorf("%s: its ContainerOverrideId item %d has no resource bag grid: %w", f.where, override, err)
+		}
+		if err := insert(`INSERT INTO warehouse_specialization (guid, name, display_name, override_guid, columns, rows, storage_type) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			r.Guid, r.Name, displayName, override, columns, rows, kind); err != nil {
+			return err
+		}
+		jobs++
+	}
+	opt.logf("warehouse: %d node(s), %d tab def(s), %d tab(s), %d chunk def(s), %d chunk(s), %d tab job(s)", nodes, defs, tabs, chunkDefs, chunks, jobs)
 	meta["warehouse.nodes"] = fmt.Sprint(nodes)
 	meta["warehouse.chunks"] = fmt.Sprint(chunks)
+	meta["warehouse.specializations"] = fmt.Sprint(jobs)
 	return nil
 }

@@ -171,6 +171,8 @@ struct WarehouseComponent {
     int64_t                    record = 0;     // the chunk's or the tab's record guid
     int32_t                    index = 0;      // a tab's ResourceStorageComponentIndex
     bool                       member = false; // a tab's bIsMemberStorage
+    int64_t                    specialization = 0; // a tab's SpecializedWarehouseTabDetailsRecordGuid: the job it was given (0: none)
+    std::vector<items::StackMod> stack_mods;       // a specialized tab's StorageMaxStackSizeModifiers (its storage definition's), in its first state; none: the component carries no list
     bool                       read_only = true;   // a tab's bReadOnly: 0 while the window is open
     bool                       listed = false; // named by OwnerInfo's list of its kind
 };

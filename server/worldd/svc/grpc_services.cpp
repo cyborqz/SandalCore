@@ -28,13 +28,16 @@ struct GrpcServices::Stubs {
 
 namespace {
 
-/// A row of the warehouse list as the character service takes it: an item with its place, or (container_only) a bought container with no item.
+/// A row of the warehouse list as the character service takes it: an item with its place, or (container_only) a bought container with no item, or (container_only and free_tab) the job of a
+/// town's free tab.
 void fill_warehouse_row(characterv1::WarehouseItem& p, const WarehouseItem& w) {
     p.set_area(w.area);
     p.set_node_guid(w.node_guid);
     p.set_container_guid(w.container_guid);
     if (w.container_only) {
         p.set_container_only(true);
+        p.set_specialization_guid(w.specialization_guid);
+        if (w.free_tab) p.set_free_tab(true);
         return;
     }
     p.set_slot(w.item.slot);
@@ -387,7 +390,15 @@ CharacterResult GrpcServices::get_character(const std::string& id) {
         bought.area = w.area();
         bought.node_guid = w.node_guid();
         bought.container_guid = w.container_guid();
+        bought.specialization_guid = w.specialization_guid();
         r.character.warehouse_containers.push_back(std::move(bought));
+    }
+    for (const auto& j : c.warehouse_free_tab_jobs()) {
+        WarehouseFreeTabJob job;
+        job.node_guid = j.node_guid();
+        job.container_guid = j.container_guid();
+        job.specialization_guid = j.specialization_guid();
+        r.character.warehouse_free_tab_jobs.push_back(std::move(job));
     }
     for (const auto& e : c.effects()) {
         SavedEffect effect;

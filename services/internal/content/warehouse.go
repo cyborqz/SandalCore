@@ -19,6 +19,8 @@ import (
 //	warehouse_chunks_def       a def of item chunks
 //	warehouse_chunks_def_chunk the chunks of a def, in the def's order
 //	warehouse_chunk            one item chunk: its slots, the node level it needs, the availability expression and the costs
+//	warehouse_specialization   one job a material tab can be given (contentc version 58): its name and text, the storage-definition bag that sets the tab's grid, that grid
+//	                           and the kind of goods; a job has no price and no filter
 //
 // A cost is {"c": currency guid, "ty": the currency's record type id, "v": value expression, "m": multiplier expression}; the expressions are literals in the data (the
 // summary multiplies them). An availability expression is the data's text (an empty text and "true" always hold).
@@ -68,10 +70,19 @@ CREATE TABLE warehouse_chunk (
     requirement TEXT NOT NULL,          -- AvailabilityRequirements
     costs       TEXT NOT NULL           -- JSON list of {"c", "ty", "v", "m"}
 );
+CREATE TABLE warehouse_specialization (
+    guid          INTEGER PRIMARY KEY,  -- SpecializedWarehouseTabDetails Guid: the job
+    name          TEXT NOT NULL,
+    display_name  TEXT NOT NULL,        -- DisplayName: the job's English text ("Mining Storage")
+    override_guid INTEGER NOT NULL,     -- ContainerOverrideId: the storage-definition bag item whose grid is the tab's
+    columns       INTEGER NOT NULL,     -- that bag's grid
+    rows          INTEGER NOT NULL,
+    storage_type  INTEGER NOT NULL      -- EResourceStorageType: 0 General, 1 Crates
+);
 `
 
 // WarehouseTables are the tables WarehouseDDL creates, in the DDL's order.
-var WarehouseTables = []string{"warehouse_node", "warehouse_def", "warehouse_def_tab", "warehouse_tab", "warehouse_chunks_def", "warehouse_chunks_def_chunk", "warehouse_chunk"}
+var WarehouseTables = []string{"warehouse_node", "warehouse_def", "warehouse_def_tab", "warehouse_tab", "warehouse_chunks_def", "warehouse_chunks_def_chunk", "warehouse_chunk", "warehouse_specialization"}
 
 func createWarehouse(db *sql.DB) error {
 	if _, err := db.Exec(WarehouseDDL); err != nil {

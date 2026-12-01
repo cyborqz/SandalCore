@@ -319,6 +319,69 @@ void test_schema() {
         CHECK(!parse_purchase_material_tab(other), "another call is not read as a purchase");
     }
 
+    // giving a material tab a job (or the empty choice, which resets it): the job's record, the tab's index in its town and the kind of storage; the call names no town
+    std::printf("-- the tab job call\n");
+    const schema::RpcSchema& job = rpc_of("AoCPlayerControllerBP_C", "ServerSpecializeWarehouseContainer");
+    for (const char* p : {"SpecializedWarehouseTabDetailsRecordId", "WarehouseIndex", "StorageType"}) {
+        CHECK(rpc_command(job, p) != nullptr, (std::string("the tab job call has ") + p).c_str());
+    }
+    CHECK(rpc_command(job, "WarehouseId.AreaRecordGuid") == nullptr && rpc_command(job, "WarehouseId.Area") == nullptr, "and it names no town");
+    {
+        const auto call_of = [&](int64_t record, int64_t index, uint64_t type, bool decoded = true) {
+            RpcParams p;
+            if (record != 0) CHECK(set_rpc_param(job, p, "SpecializedWarehouseTabDetailsRecordId", Value::i64(record)), "the job's record is set");
+            if (index != 0) CHECK(set_rpc_param(job, p, "WarehouseIndex", Value::i64(index)), "the tab's index is set");
+            if (type != 0) CHECK(set_rpc_param(job, p, "StorageType", Value::u64(type)), "the storage type is set");
+            RpcCall call;
+            call.rpc = &job; call.params = p; call.decoded = decoded;
+            return call;
+        };
+        const auto read = parse_specialize_tab(call_of(6064632287122489388LL, 3, 0));
+        CHECK(read && read->record == 6064632287122489388LL && read->index == 3 && read->storage_type == 0, "the three fields read back (a type left at 0 is not on the wire)");
+        const auto first = parse_specialize_tab(call_of(6064632287053611020LL, 0, 0));
+        CHECK(first && first->index == 0 && first->storage_type == 0, "an index left at 0 (the free base tab's) reads as 0");
+        const auto crates = parse_specialize_tab(call_of(6064632287053611020LL, 1, 1));
+        CHECK(crates && crates->storage_type == 1 && crates->index == 1, "a storage type of 1 reads");
+        const auto largest = parse_specialize_tab(call_of(6064632287053611020LL, 2147483647LL, 2));
+        CHECK(largest && largest->index == 2147483647 && largest->storage_type == 2, "the largest index and a type of 2 read");
+        CHECK(!parse_specialize_tab(call_of(6064632287122489388LL, 3, 0, false)), "an undecoded call is not read");
+        const auto empty_choice = parse_specialize_tab(call_of(0, 3, 0));
+        CHECK(empty_choice && empty_choice->record == 0 && empty_choice->index == 3 && empty_choice->storage_type == 0,
+              "a call that leaves the record out (the empty choice of the list) reads as record 0, with its index");
+        const auto bare = parse_specialize_tab(call_of(0, 0, 0));
+        CHECK(bare && bare->record == 0 && bare->index == 0 && bare->storage_type == 0, "a call that leaves all three out reads as record 0 of the tab 0, General");
+        CHECK(!parse_specialize_tab(call_of(-5, 3, 0)), "a negative record is not read");
+        CHECK(!parse_specialize_tab(call_of(-1, 0, 0)), "a negative record is not read for the tab 0 either");
+        CHECK(!parse_specialize_tab(call_of(0, -1, 0)) && !parse_specialize_tab(call_of(0, 3, 3)), "the empty choice with a negative index or a type above 2 is not read either");
+        {   // the empty choice as it goes over the wire: the record is a default parameter and is left out, so only the index is written; the bits read back to the same call
+            RpcParams wire_params;
+            CHECK(set_rpc_param(job, wire_params, "WarehouseIndex", Value::i64(2)), "(the index is set, the record left out)");
+            BunchWriter w;
+            bool failed = false;
+            const size_t bits = write_rpc_params(job, wire_params, w, {}, &failed);
+            size_t pos = 0;
+            const auto back = read_rpc_params(job, w.data(), w.bit_pos(), pos);
+            CHECK(!failed && bits > 0 && bits == w.bit_pos() && back && pos == w.bit_pos(), "a call with the record left out is written and read back to the last bit");
+            if (back) {
+                RpcCall wire;
+                wire.rpc = &job; wire.params = *back; wire.decoded = true; wire.param_pos = 0; wire.param_bits = bits;
+                const auto read_wire = parse_specialize_tab(wire);
+                CHECK(read_wire && read_wire->record == 0 && read_wire->index == 2 && read_wire->storage_type == 0, "and it reads as record 0 of the tab 2");
+            }
+        }
+        CHECK(!parse_specialize_tab(call_of(6064632287122489388LL, -1, 0)), "a negative index is not read");
+        CHECK(!parse_specialize_tab(call_of(6064632287122489388LL, 3, 3)), "a storage type above 2 is not read");
+        RpcCall other;
+        other.rpc = &buy_tab; other.params = call_of(6064632287122489388LL, 3, 0).params; other.decoded = true;
+        CHECK(!parse_specialize_tab(other), "another call is not read as a tab job");
+        RpcCall wrong = call_of(6064632287122489388LL, 3, 0);
+        RpcParams odd;
+        odd.values[rpc_command(job, "SpecializedWarehouseTabDetailsRecordId")->handle] = Value::u64(7);
+        wrong.params = odd;
+        CHECK(!parse_specialize_tab(wrong), "a record of the wrong kind of value is not read");
+        CHECK(!parse_purchase_material_tab(call_of(6064632287122489388LL, 3, 0)), "and a tab job is not read as a tab's purchase");
+    }
+
     // the two container classes (generated from the client's class layout) and the owner's lists that name them
     std::printf("-- the generated schemas\n");
     const schema::ClassSchema* tab = schema::gen::find_class_schema("UWarehouseResourceStorageComponent");

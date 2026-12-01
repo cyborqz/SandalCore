@@ -19,6 +19,9 @@
 //    client, on the PlayerController
 //      ServerPurchaseWarehouseStorageItemChunk(WarehouseStorageItemChunkGuid)   buys the item chunk of that record (the one int64 and nothing else: the window names the town)
 //      ServerPurchaseWarehouseStorageMaterialTab(WarehouseStorageMaterialTabRecordId)   buys the material tab of that record in the town of the open window (the one int64 and nothing else)
+//      ServerSpecializeWarehouseContainer(SpecializedWarehouseTabDetailsRecordId, WarehouseIndex, StorageType)   gives a material tab of the open window's town a job (a
+//          gathering job or General): the job's record, the tab's index in the town's list (its ResourceStorageComponentIndex: the free base tab is 0) and the kind of storage (0 General).
+//          No town is named.
 //      ServerRequestWarehouseSummary(WarehouseId)        the window wants the summary (sent twice when it opens)
 //      ServerVisitWarehouse(WarehouseId, StorageAccessConfig)   a window opened from another place (the caravan master's); a storage clerk's window never sends it
 //    client, on the pawn
@@ -192,6 +195,29 @@ inline std::optional<int64_t> parse_purchase_material_tab(const RpcCall& call) {
     const auto record = rpcf::int_or(rpcf::value_of(*call.rpc, call.params, "WarehouseStorageMaterialTabRecordId"), 0);
     if (!record || *record <= 0) return std::nullopt;
     return *record;
+}
+
+/// ServerSpecializeWarehouseContainer's three parameters.
+struct SpecializeTab {
+    int64_t record = 0;         // SpecializedWarehouseTabDetailsRecordId: the specialization picked; 0 is the empty choice at the top of the tab's list (the tab is reset)
+    int32_t index = 0;          // WarehouseIndex: the tab's place in the town's list of material tabs (the free base tab is 0)
+    uint8_t storage_type = 0;   // StorageType, an EResourceStorageType: 0 General, 1 Crates
+    bool operator==(const SpecializeTab&) const = default;
+};
+
+/// ServerSpecializeWarehouseContainer from a decoded call.  nullopt for another RPC, an undecoded call, a negative record, a negative index or a storage type above 2.  A record, an index or
+/// a type left at 0 is not on the wire: it reads as 0.  A record of 0 is what the client sends for the empty choice of the list (it leaves the record out), so it is read, not refused.
+inline std::optional<SpecializeTab> parse_specialize_tab(const RpcCall& call) {
+    if (!warehouse_detail::call_is(call, "ServerSpecializeWarehouseContainer")) return std::nullopt;
+    const auto record = rpcf::int_or(rpcf::value_of(*call.rpc, call.params, "SpecializedWarehouseTabDetailsRecordId"), 0);
+    const auto index = rpcf::int_or(rpcf::value_of(*call.rpc, call.params, "WarehouseIndex"), 0);
+    const auto type = rpcf::uint_or(rpcf::value_of(*call.rpc, call.params, "StorageType"), 0);
+    if (!record || *record < 0 || !index || *index < 0 || *index > INT32_MAX || !type || *type > 2) return std::nullopt;
+    SpecializeTab s;
+    s.record = *record;
+    s.index = static_cast<int32_t>(*index);
+    s.storage_type = static_cast<uint8_t>(*type);
+    return s;
 }
 
 /// What the client's four warehouse calls carry: the id, and (ServerVisitWarehouse, ServerFetchWarehouse) the access config and (ServerFetchWarehouse) the kind of storage.

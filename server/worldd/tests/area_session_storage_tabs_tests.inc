@@ -133,11 +133,18 @@ static svc::Character relog_record(const chunks::Data& d, int64_t town, const ch
     svc::Character back = chunks::ClerkHarness::record_in(d, town, 0, saved.items);
     back.wallet = saved.wallet;
     for (const svc::WarehouseItem& w : saved.warehouse) {
-        if (w.container_only) {
+        if (w.container_only && w.free_tab) {   // the job of a town's free tab: the service keeps it apart from the containers the character bought
+            svc::WarehouseFreeTabJob j;
+            j.node_guid = w.node_guid;
+            j.container_guid = w.container_guid;
+            j.specialization_guid = w.specialization_guid;
+            back.warehouse_free_tab_jobs.push_back(j);
+        } else if (w.container_only) {
             svc::WarehouseContainer c;
             c.area = w.area;
             c.node_guid = w.node_guid;
             c.container_guid = w.container_guid;
+            c.specialization_guid = w.specialization_guid;
             back.warehouse_containers.push_back(c);
         } else {
             back.warehouse_items.push_back(w);

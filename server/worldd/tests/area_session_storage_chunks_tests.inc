@@ -106,7 +106,7 @@ struct ClerkHarness : Harness {
         c.wallet.push_back({items::kCopperCurrency, copper});
         return c;
     }
-    ClerkHarness(const Data& d, int64_t town_guid, svc::Character record) : Harness(std::move(record)), town(town_guid) {
+    ClerkHarness(const Data& d, int64_t town_guid, svc::Character record, const cf::DbOptions& options = {}) : Harness(std::move(record), options), town(town_guid) {
         fx.world->set_position_sink(&csink);
         fx.world->set_warehouses(warehouse::Book(d.wh));
         fx.world->set_city_nodes(d.nodes.get());

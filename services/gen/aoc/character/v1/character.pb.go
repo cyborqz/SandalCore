@@ -371,8 +371,11 @@ type Character struct {
 	// Storage clerks, buying more room (migration 0040): the warehouse containers the character bought, in the order they were saved in, with the items (include_items). The free base chunk and
 	// the free base tab are not listed. A character that bought nothing has none.
 	WarehouseContainers []*WarehouseContainer `protobuf:"bytes,42,rep,name=warehouse_containers,json=warehouseContainers,proto3" json:"warehouse_containers,omitempty"`
-	unknownFields       protoimpl.UnknownFields
-	sizeCache           protoimpl.SizeCache
+	// Storage clerks, jobs for the free base tab (migration 0041): the job each town's free material tab was given, ordered by town and tab record, with the items (include_items). The free tab is never
+	// bought, so it is never in warehouse_containers. A character that gave none a job has none.
+	WarehouseFreeTabJobs []*WarehouseFreeTabJob `protobuf:"bytes,43,rep,name=warehouse_free_tab_jobs,json=warehouseFreeTabJobs,proto3" json:"warehouse_free_tab_jobs,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
 }
 
 func (x *Character) Reset() {
@@ -667,6 +670,13 @@ func (x *Character) GetEffects() []*SavedEffect {
 func (x *Character) GetWarehouseContainers() []*WarehouseContainer {
 	if x != nil {
 		return x.WarehouseContainers
+	}
+	return nil
+}
+
+func (x *Character) GetWarehouseFreeTabJobs() []*WarehouseFreeTabJob {
+	if x != nil {
+		return x.WarehouseFreeTabJobs
 	}
 	return nil
 }
@@ -1491,6 +1501,13 @@ type WarehouseItem struct {
 	// used). A save that replaces the warehouse stores these rows, in the order given, in the character's bought containers, in the same transaction as the items and the wallet, whichever call
 	// carries it (SaveInventory, the Marketplace's, a mail claim's, a player trade's). GetCharacter never sends such a row in warehouse_items: it sends warehouse_containers.
 	ContainerOnly bool `protobuf:"varint,14,opt,name=container_only,json=containerOnly,proto3" json:"container_only,omitempty"`
+	// Storage clerks, jobs for bought tabs (migration 0041): on a container_only row of a "Materials" tab, the job the tab was given, a design database SpecializedWarehouseTabDetails record (a
+	// gathering job or General); 0 for none. Stored with the container in the same transaction; a row of an item or of another area takes none.
+	SpecializationGuid int64 `protobuf:"varint,15,opt,name=specialization_guid,json=specializationGuid,proto3" json:"specialization_guid,omitempty"`
+	// Storage clerks, jobs for the free base tab (migration 0041): with container_only, the row does not name a bought container but the free material tab of the town node_guid
+	// (container_guid is its record); only specialization_guid, which must be 1 or more, is kept, in the character's free tab jobs and never in its bought containers. Stored in the same
+	// transaction as the container rows; GetCharacter sends it in warehouse_free_tab_jobs.
+	FreeTab       bool `protobuf:"varint,16,opt,name=free_tab,json=freeTab,proto3" json:"free_tab,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1623,6 +1640,20 @@ func (x *WarehouseItem) GetContainerOnly() bool {
 	return false
 }
 
+func (x *WarehouseItem) GetSpecializationGuid() int64 {
+	if x != nil {
+		return x.SpecializationGuid
+	}
+	return 0
+}
+
+func (x *WarehouseItem) GetFreeTab() bool {
+	if x != nil {
+		return x.FreeTab
+	}
+	return false
+}
+
 // One warehouse container a character bought (storage clerks, migration 0040). area is "Items" (an item chunk, the same in every town: node_guid 0, container_guid the
 // WarehouseStorageItemChunk record), "Materials" (a material tab of the town node_guid, container_guid the WarehouseStorageMaterialTab record) or "Cargo" (a cargo tab, the same keys).
 type WarehouseContainer struct {
@@ -1630,8 +1661,10 @@ type WarehouseContainer struct {
 	Area          string                 `protobuf:"bytes,1,opt,name=area,proto3" json:"area,omitempty"`
 	NodeGuid      int64                  `protobuf:"varint,2,opt,name=node_guid,json=nodeGuid,proto3" json:"node_guid,omitempty"`
 	ContainerGuid int64                  `protobuf:"varint,3,opt,name=container_guid,json=containerGuid,proto3" json:"container_guid,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	// The job a bought "Materials" tab was given (migration 0041), a SpecializedWarehouseTabDetails record; 0 for none, and always 0 for the other areas.
+	SpecializationGuid int64 `protobuf:"varint,4,opt,name=specialization_guid,json=specializationGuid,proto3" json:"specialization_guid,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *WarehouseContainer) Reset() {
@@ -1685,6 +1718,75 @@ func (x *WarehouseContainer) GetContainerGuid() int64 {
 	return 0
 }
 
+func (x *WarehouseContainer) GetSpecializationGuid() int64 {
+	if x != nil {
+		return x.SpecializationGuid
+	}
+	return 0
+}
+
+// The job a town's free base material tab was given (storage clerks, migration 0041): the tab is the character's without buying it, so it has no WarehouseContainer row. node_guid is the town's
+// record guid, container_guid the free tab's record, specialization_guid the design database's SpecializedWarehouseTabDetails record (a gathering job or General), 1 or more.
+type WarehouseFreeTabJob struct {
+	state              protoimpl.MessageState `protogen:"open.v1"`
+	NodeGuid           int64                  `protobuf:"varint,1,opt,name=node_guid,json=nodeGuid,proto3" json:"node_guid,omitempty"`
+	ContainerGuid      int64                  `protobuf:"varint,2,opt,name=container_guid,json=containerGuid,proto3" json:"container_guid,omitempty"`
+	SpecializationGuid int64                  `protobuf:"varint,3,opt,name=specialization_guid,json=specializationGuid,proto3" json:"specialization_guid,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
+}
+
+func (x *WarehouseFreeTabJob) Reset() {
+	*x = WarehouseFreeTabJob{}
+	mi := &file_aoc_character_v1_character_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *WarehouseFreeTabJob) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*WarehouseFreeTabJob) ProtoMessage() {}
+
+func (x *WarehouseFreeTabJob) ProtoReflect() protoreflect.Message {
+	mi := &file_aoc_character_v1_character_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use WarehouseFreeTabJob.ProtoReflect.Descriptor instead.
+func (*WarehouseFreeTabJob) Descriptor() ([]byte, []int) {
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{14}
+}
+
+func (x *WarehouseFreeTabJob) GetNodeGuid() int64 {
+	if x != nil {
+		return x.NodeGuid
+	}
+	return 0
+}
+
+func (x *WarehouseFreeTabJob) GetContainerGuid() int64 {
+	if x != nil {
+		return x.ContainerGuid
+	}
+	return 0
+}
+
+func (x *WarehouseFreeTabJob) GetSpecializationGuid() int64 {
+	if x != nil {
+		return x.SpecializationGuid
+	}
+	return 0
+}
+
 // One processing job of a character (crafting, step 1, migration 0013): a batch of a recipe started at a station. Times are Unix milliseconds on the server's wall clock, so a job runs
 // on while its player is away: it started at started_at_ms (the end of the job before it when it waited) and is done at started_at_ms + duration_ms.
 type ProcessingJob struct {
@@ -1710,7 +1812,7 @@ type ProcessingJob struct {
 
 func (x *ProcessingJob) Reset() {
 	*x = ProcessingJob{}
-	mi := &file_aoc_character_v1_character_proto_msgTypes[14]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1722,7 +1824,7 @@ func (x *ProcessingJob) String() string {
 func (*ProcessingJob) ProtoMessage() {}
 
 func (x *ProcessingJob) ProtoReflect() protoreflect.Message {
-	mi := &file_aoc_character_v1_character_proto_msgTypes[14]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1735,7 +1837,7 @@ func (x *ProcessingJob) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ProcessingJob.ProtoReflect.Descriptor instead.
 func (*ProcessingJob) Descriptor() ([]byte, []int) {
-	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{14}
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *ProcessingJob) GetJobGuid() string {
@@ -1840,7 +1942,7 @@ type JobResource struct {
 
 func (x *JobResource) Reset() {
 	*x = JobResource{}
-	mi := &file_aoc_character_v1_character_proto_msgTypes[15]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1852,7 +1954,7 @@ func (x *JobResource) String() string {
 func (*JobResource) ProtoMessage() {}
 
 func (x *JobResource) ProtoReflect() protoreflect.Message {
-	mi := &file_aoc_character_v1_character_proto_msgTypes[15]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1865,7 +1967,7 @@ func (x *JobResource) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use JobResource.ProtoReflect.Descriptor instead.
 func (*JobResource) Descriptor() ([]byte, []int) {
-	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{15}
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *JobResource) GetRecordId() int64 {
@@ -1893,7 +1995,7 @@ type JobRarity struct {
 
 func (x *JobRarity) Reset() {
 	*x = JobRarity{}
-	mi := &file_aoc_character_v1_character_proto_msgTypes[16]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1905,7 +2007,7 @@ func (x *JobRarity) String() string {
 func (*JobRarity) ProtoMessage() {}
 
 func (x *JobRarity) ProtoReflect() protoreflect.Message {
-	mi := &file_aoc_character_v1_character_proto_msgTypes[16]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1918,7 +2020,7 @@ func (x *JobRarity) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use JobRarity.ProtoReflect.Descriptor instead.
 func (*JobRarity) Descriptor() ([]byte, []int) {
-	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{16}
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *JobRarity) GetRarity() int32 {
@@ -1954,7 +2056,7 @@ type WalletEntry struct {
 
 func (x *WalletEntry) Reset() {
 	*x = WalletEntry{}
-	mi := &file_aoc_character_v1_character_proto_msgTypes[17]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1966,7 +2068,7 @@ func (x *WalletEntry) String() string {
 func (*WalletEntry) ProtoMessage() {}
 
 func (x *WalletEntry) ProtoReflect() protoreflect.Message {
-	mi := &file_aoc_character_v1_character_proto_msgTypes[17]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1979,7 +2081,7 @@ func (x *WalletEntry) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WalletEntry.ProtoReflect.Descriptor instead.
 func (*WalletEntry) Descriptor() ([]byte, []int) {
-	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{17}
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *WalletEntry) GetCurrencyGuid() int64 {
@@ -2012,7 +2114,7 @@ type ProfessionState struct {
 
 func (x *ProfessionState) Reset() {
 	*x = ProfessionState{}
-	mi := &file_aoc_character_v1_character_proto_msgTypes[18]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2024,7 +2126,7 @@ func (x *ProfessionState) String() string {
 func (*ProfessionState) ProtoMessage() {}
 
 func (x *ProfessionState) ProtoReflect() protoreflect.Message {
-	mi := &file_aoc_character_v1_character_proto_msgTypes[18]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2037,7 +2139,7 @@ func (x *ProfessionState) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ProfessionState.ProtoReflect.Descriptor instead.
 func (*ProfessionState) Descriptor() ([]byte, []int) {
-	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{18}
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *ProfessionState) GetProfessionGuid() int64 {
@@ -2081,7 +2183,7 @@ type TreeRanks struct {
 
 func (x *TreeRanks) Reset() {
 	*x = TreeRanks{}
-	mi := &file_aoc_character_v1_character_proto_msgTypes[19]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2093,7 +2195,7 @@ func (x *TreeRanks) String() string {
 func (*TreeRanks) ProtoMessage() {}
 
 func (x *TreeRanks) ProtoReflect() protoreflect.Message {
-	mi := &file_aoc_character_v1_character_proto_msgTypes[19]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2106,7 +2208,7 @@ func (x *TreeRanks) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TreeRanks.ProtoReflect.Descriptor instead.
 func (*TreeRanks) Descriptor() ([]byte, []int) {
-	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{19}
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *TreeRanks) GetTreeGuid() int64 {
@@ -2146,7 +2248,7 @@ type ActionbarSlot struct {
 
 func (x *ActionbarSlot) Reset() {
 	*x = ActionbarSlot{}
-	mi := &file_aoc_character_v1_character_proto_msgTypes[20]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2158,7 +2260,7 @@ func (x *ActionbarSlot) String() string {
 func (*ActionbarSlot) ProtoMessage() {}
 
 func (x *ActionbarSlot) ProtoReflect() protoreflect.Message {
-	mi := &file_aoc_character_v1_character_proto_msgTypes[20]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2171,7 +2273,7 @@ func (x *ActionbarSlot) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ActionbarSlot.ProtoReflect.Descriptor instead.
 func (*ActionbarSlot) Descriptor() ([]byte, []int) {
-	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{20}
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *ActionbarSlot) GetBank() int32 {
@@ -2271,7 +2373,7 @@ type Experience struct {
 
 func (x *Experience) Reset() {
 	*x = Experience{}
-	mi := &file_aoc_character_v1_character_proto_msgTypes[21]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2283,7 +2385,7 @@ func (x *Experience) String() string {
 func (*Experience) ProtoMessage() {}
 
 func (x *Experience) ProtoReflect() protoreflect.Message {
-	mi := &file_aoc_character_v1_character_proto_msgTypes[21]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2296,7 +2398,7 @@ func (x *Experience) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Experience.ProtoReflect.Descriptor instead.
 func (*Experience) Descriptor() ([]byte, []int) {
-	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{21}
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *Experience) GetLevelingTypeGuid() int64 {
@@ -2342,7 +2444,7 @@ type Item struct {
 
 func (x *Item) Reset() {
 	*x = Item{}
-	mi := &file_aoc_character_v1_character_proto_msgTypes[22]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2354,7 +2456,7 @@ func (x *Item) String() string {
 func (*Item) ProtoMessage() {}
 
 func (x *Item) ProtoReflect() protoreflect.Message {
-	mi := &file_aoc_character_v1_character_proto_msgTypes[22]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2367,7 +2469,7 @@ func (x *Item) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Item.ProtoReflect.Descriptor instead.
 func (*Item) Descriptor() ([]byte, []int) {
-	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{22}
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *Item) GetContainer() ItemContainer {
@@ -2466,7 +2568,7 @@ type CreateCharacterRequest struct {
 
 func (x *CreateCharacterRequest) Reset() {
 	*x = CreateCharacterRequest{}
-	mi := &file_aoc_character_v1_character_proto_msgTypes[23]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2478,7 +2580,7 @@ func (x *CreateCharacterRequest) String() string {
 func (*CreateCharacterRequest) ProtoMessage() {}
 
 func (x *CreateCharacterRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_aoc_character_v1_character_proto_msgTypes[23]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2491,7 +2593,7 @@ func (x *CreateCharacterRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateCharacterRequest.ProtoReflect.Descriptor instead.
 func (*CreateCharacterRequest) Descriptor() ([]byte, []int) {
-	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{23}
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *CreateCharacterRequest) GetAccountId() int64 {
@@ -2580,7 +2682,7 @@ type CreateCharacterResponse struct {
 
 func (x *CreateCharacterResponse) Reset() {
 	*x = CreateCharacterResponse{}
-	mi := &file_aoc_character_v1_character_proto_msgTypes[24]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2592,7 +2694,7 @@ func (x *CreateCharacterResponse) String() string {
 func (*CreateCharacterResponse) ProtoMessage() {}
 
 func (x *CreateCharacterResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_aoc_character_v1_character_proto_msgTypes[24]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2605,7 +2707,7 @@ func (x *CreateCharacterResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateCharacterResponse.ProtoReflect.Descriptor instead.
 func (*CreateCharacterResponse) Descriptor() ([]byte, []int) {
-	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{24}
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *CreateCharacterResponse) GetCharacter() *Character {
@@ -2624,7 +2726,7 @@ type ListCharactersRequest struct {
 
 func (x *ListCharactersRequest) Reset() {
 	*x = ListCharactersRequest{}
-	mi := &file_aoc_character_v1_character_proto_msgTypes[25]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2636,7 +2738,7 @@ func (x *ListCharactersRequest) String() string {
 func (*ListCharactersRequest) ProtoMessage() {}
 
 func (x *ListCharactersRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_aoc_character_v1_character_proto_msgTypes[25]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2649,7 +2751,7 @@ func (x *ListCharactersRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListCharactersRequest.ProtoReflect.Descriptor instead.
 func (*ListCharactersRequest) Descriptor() ([]byte, []int) {
-	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{25}
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *ListCharactersRequest) GetAccountId() int64 {
@@ -2668,7 +2770,7 @@ type ListCharactersResponse struct {
 
 func (x *ListCharactersResponse) Reset() {
 	*x = ListCharactersResponse{}
-	mi := &file_aoc_character_v1_character_proto_msgTypes[26]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2680,7 +2782,7 @@ func (x *ListCharactersResponse) String() string {
 func (*ListCharactersResponse) ProtoMessage() {}
 
 func (x *ListCharactersResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_aoc_character_v1_character_proto_msgTypes[26]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2693,7 +2795,7 @@ func (x *ListCharactersResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListCharactersResponse.ProtoReflect.Descriptor instead.
 func (*ListCharactersResponse) Descriptor() ([]byte, []int) {
-	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{26}
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *ListCharactersResponse) GetCharacters() []*Character {
@@ -2713,7 +2815,7 @@ type GetCharacterRequest struct {
 
 func (x *GetCharacterRequest) Reset() {
 	*x = GetCharacterRequest{}
-	mi := &file_aoc_character_v1_character_proto_msgTypes[27]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2725,7 +2827,7 @@ func (x *GetCharacterRequest) String() string {
 func (*GetCharacterRequest) ProtoMessage() {}
 
 func (x *GetCharacterRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_aoc_character_v1_character_proto_msgTypes[27]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2738,7 +2840,7 @@ func (x *GetCharacterRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetCharacterRequest.ProtoReflect.Descriptor instead.
 func (*GetCharacterRequest) Descriptor() ([]byte, []int) {
-	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{27}
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *GetCharacterRequest) GetId() string {
@@ -2764,7 +2866,7 @@ type GetCharacterResponse struct {
 
 func (x *GetCharacterResponse) Reset() {
 	*x = GetCharacterResponse{}
-	mi := &file_aoc_character_v1_character_proto_msgTypes[28]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2776,7 +2878,7 @@ func (x *GetCharacterResponse) String() string {
 func (*GetCharacterResponse) ProtoMessage() {}
 
 func (x *GetCharacterResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_aoc_character_v1_character_proto_msgTypes[28]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2789,7 +2891,7 @@ func (x *GetCharacterResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetCharacterResponse.ProtoReflect.Descriptor instead.
 func (*GetCharacterResponse) Descriptor() ([]byte, []int) {
-	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{28}
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *GetCharacterResponse) GetCharacter() *Character {
@@ -2808,7 +2910,7 @@ type GetCharacterByNameRequest struct {
 
 func (x *GetCharacterByNameRequest) Reset() {
 	*x = GetCharacterByNameRequest{}
-	mi := &file_aoc_character_v1_character_proto_msgTypes[29]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2820,7 +2922,7 @@ func (x *GetCharacterByNameRequest) String() string {
 func (*GetCharacterByNameRequest) ProtoMessage() {}
 
 func (x *GetCharacterByNameRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_aoc_character_v1_character_proto_msgTypes[29]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2833,7 +2935,7 @@ func (x *GetCharacterByNameRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetCharacterByNameRequest.ProtoReflect.Descriptor instead.
 func (*GetCharacterByNameRequest) Descriptor() ([]byte, []int) {
-	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{29}
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *GetCharacterByNameRequest) GetName() string {
@@ -2852,7 +2954,7 @@ type GetCharacterByNameResponse struct {
 
 func (x *GetCharacterByNameResponse) Reset() {
 	*x = GetCharacterByNameResponse{}
-	mi := &file_aoc_character_v1_character_proto_msgTypes[30]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2864,7 +2966,7 @@ func (x *GetCharacterByNameResponse) String() string {
 func (*GetCharacterByNameResponse) ProtoMessage() {}
 
 func (x *GetCharacterByNameResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_aoc_character_v1_character_proto_msgTypes[30]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2877,7 +2979,7 @@ func (x *GetCharacterByNameResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetCharacterByNameResponse.ProtoReflect.Descriptor instead.
 func (*GetCharacterByNameResponse) Descriptor() ([]byte, []int) {
-	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{30}
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *GetCharacterByNameResponse) GetCharacter() *Character {
@@ -2901,7 +3003,7 @@ type SaveCharacterStateRequest struct {
 
 func (x *SaveCharacterStateRequest) Reset() {
 	*x = SaveCharacterStateRequest{}
-	mi := &file_aoc_character_v1_character_proto_msgTypes[31]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2913,7 +3015,7 @@ func (x *SaveCharacterStateRequest) String() string {
 func (*SaveCharacterStateRequest) ProtoMessage() {}
 
 func (x *SaveCharacterStateRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_aoc_character_v1_character_proto_msgTypes[31]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2926,7 +3028,7 @@ func (x *SaveCharacterStateRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SaveCharacterStateRequest.ProtoReflect.Descriptor instead.
 func (*SaveCharacterStateRequest) Descriptor() ([]byte, []int) {
-	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{31}
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *SaveCharacterStateRequest) GetId() string {
@@ -2966,7 +3068,7 @@ type SaveCharacterStateResponse struct {
 
 func (x *SaveCharacterStateResponse) Reset() {
 	*x = SaveCharacterStateResponse{}
-	mi := &file_aoc_character_v1_character_proto_msgTypes[32]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2978,7 +3080,7 @@ func (x *SaveCharacterStateResponse) String() string {
 func (*SaveCharacterStateResponse) ProtoMessage() {}
 
 func (x *SaveCharacterStateResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_aoc_character_v1_character_proto_msgTypes[32]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2991,7 +3093,7 @@ func (x *SaveCharacterStateResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SaveCharacterStateResponse.ProtoReflect.Descriptor instead.
 func (*SaveCharacterStateResponse) Descriptor() ([]byte, []int) {
-	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{32}
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *SaveCharacterStateResponse) GetCharacter() *Character {
@@ -3011,7 +3113,7 @@ type DeleteCharacterRequest struct {
 
 func (x *DeleteCharacterRequest) Reset() {
 	*x = DeleteCharacterRequest{}
-	mi := &file_aoc_character_v1_character_proto_msgTypes[33]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3023,7 +3125,7 @@ func (x *DeleteCharacterRequest) String() string {
 func (*DeleteCharacterRequest) ProtoMessage() {}
 
 func (x *DeleteCharacterRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_aoc_character_v1_character_proto_msgTypes[33]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3036,7 +3138,7 @@ func (x *DeleteCharacterRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteCharacterRequest.ProtoReflect.Descriptor instead.
 func (*DeleteCharacterRequest) Descriptor() ([]byte, []int) {
-	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{33}
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *DeleteCharacterRequest) GetId() string {
@@ -3061,7 +3163,7 @@ type DeleteCharacterResponse struct {
 
 func (x *DeleteCharacterResponse) Reset() {
 	*x = DeleteCharacterResponse{}
-	mi := &file_aoc_character_v1_character_proto_msgTypes[34]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3073,7 +3175,7 @@ func (x *DeleteCharacterResponse) String() string {
 func (*DeleteCharacterResponse) ProtoMessage() {}
 
 func (x *DeleteCharacterResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_aoc_character_v1_character_proto_msgTypes[34]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3086,7 +3188,7 @@ func (x *DeleteCharacterResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteCharacterResponse.ProtoReflect.Descriptor instead.
 func (*DeleteCharacterResponse) Descriptor() ([]byte, []int) {
-	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{34}
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{35}
 }
 
 type SaveInventoryRequest struct {
@@ -3122,7 +3224,7 @@ type SaveInventoryRequest struct {
 
 func (x *SaveInventoryRequest) Reset() {
 	*x = SaveInventoryRequest{}
-	mi := &file_aoc_character_v1_character_proto_msgTypes[35]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3134,7 +3236,7 @@ func (x *SaveInventoryRequest) String() string {
 func (*SaveInventoryRequest) ProtoMessage() {}
 
 func (x *SaveInventoryRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_aoc_character_v1_character_proto_msgTypes[35]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3147,7 +3249,7 @@ func (x *SaveInventoryRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SaveInventoryRequest.ProtoReflect.Descriptor instead.
 func (*SaveInventoryRequest) Descriptor() ([]byte, []int) {
-	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{35}
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *SaveInventoryRequest) GetId() string {
@@ -3243,7 +3345,7 @@ type SaveInventoryResponse struct {
 
 func (x *SaveInventoryResponse) Reset() {
 	*x = SaveInventoryResponse{}
-	mi := &file_aoc_character_v1_character_proto_msgTypes[36]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3255,7 +3357,7 @@ func (x *SaveInventoryResponse) String() string {
 func (*SaveInventoryResponse) ProtoMessage() {}
 
 func (x *SaveInventoryResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_aoc_character_v1_character_proto_msgTypes[36]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3268,7 +3370,7 @@ func (x *SaveInventoryResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SaveInventoryResponse.ProtoReflect.Descriptor instead.
 func (*SaveInventoryResponse) Descriptor() ([]byte, []int) {
-	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{36}
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{37}
 }
 
 func (x *SaveInventoryResponse) GetSaved() int32 {
@@ -3339,7 +3441,7 @@ type SaveProgressRequest struct {
 
 func (x *SaveProgressRequest) Reset() {
 	*x = SaveProgressRequest{}
-	mi := &file_aoc_character_v1_character_proto_msgTypes[37]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3351,7 +3453,7 @@ func (x *SaveProgressRequest) String() string {
 func (*SaveProgressRequest) ProtoMessage() {}
 
 func (x *SaveProgressRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_aoc_character_v1_character_proto_msgTypes[37]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3364,7 +3466,7 @@ func (x *SaveProgressRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SaveProgressRequest.ProtoReflect.Descriptor instead.
 func (*SaveProgressRequest) Descriptor() ([]byte, []int) {
-	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{37}
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{38}
 }
 
 func (x *SaveProgressRequest) GetId() string {
@@ -3572,7 +3674,7 @@ type SaveProgressResponse struct {
 
 func (x *SaveProgressResponse) Reset() {
 	*x = SaveProgressResponse{}
-	mi := &file_aoc_character_v1_character_proto_msgTypes[38]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3584,7 +3686,7 @@ func (x *SaveProgressResponse) String() string {
 func (*SaveProgressResponse) ProtoMessage() {}
 
 func (x *SaveProgressResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_aoc_character_v1_character_proto_msgTypes[38]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3597,7 +3699,7 @@ func (x *SaveProgressResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SaveProgressResponse.ProtoReflect.Descriptor instead.
 func (*SaveProgressResponse) Descriptor() ([]byte, []int) {
-	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{38}
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{39}
 }
 
 func (x *SaveProgressResponse) GetCharacter() *Character {
@@ -3623,7 +3725,7 @@ type SaveGuildRequest struct {
 
 func (x *SaveGuildRequest) Reset() {
 	*x = SaveGuildRequest{}
-	mi := &file_aoc_character_v1_character_proto_msgTypes[39]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3635,7 +3737,7 @@ func (x *SaveGuildRequest) String() string {
 func (*SaveGuildRequest) ProtoMessage() {}
 
 func (x *SaveGuildRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_aoc_character_v1_character_proto_msgTypes[39]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3648,7 +3750,7 @@ func (x *SaveGuildRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SaveGuildRequest.ProtoReflect.Descriptor instead.
 func (*SaveGuildRequest) Descriptor() ([]byte, []int) {
-	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{39}
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{40}
 }
 
 func (x *SaveGuildRequest) GetGuild() *Guild {
@@ -3674,7 +3776,7 @@ type SaveGuildResponse struct {
 
 func (x *SaveGuildResponse) Reset() {
 	*x = SaveGuildResponse{}
-	mi := &file_aoc_character_v1_character_proto_msgTypes[40]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3686,7 +3788,7 @@ func (x *SaveGuildResponse) String() string {
 func (*SaveGuildResponse) ProtoMessage() {}
 
 func (x *SaveGuildResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_aoc_character_v1_character_proto_msgTypes[40]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3699,7 +3801,7 @@ func (x *SaveGuildResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SaveGuildResponse.ProtoReflect.Descriptor instead.
 func (*SaveGuildResponse) Descriptor() ([]byte, []int) {
-	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{40}
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{41}
 }
 
 func (x *SaveGuildResponse) GetVersion() int64 {
@@ -3720,7 +3822,7 @@ type SaveGuildCooldownRequest struct {
 
 func (x *SaveGuildCooldownRequest) Reset() {
 	*x = SaveGuildCooldownRequest{}
-	mi := &file_aoc_character_v1_character_proto_msgTypes[41]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3732,7 +3834,7 @@ func (x *SaveGuildCooldownRequest) String() string {
 func (*SaveGuildCooldownRequest) ProtoMessage() {}
 
 func (x *SaveGuildCooldownRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_aoc_character_v1_character_proto_msgTypes[41]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3745,7 +3847,7 @@ func (x *SaveGuildCooldownRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SaveGuildCooldownRequest.ProtoReflect.Descriptor instead.
 func (*SaveGuildCooldownRequest) Descriptor() ([]byte, []int) {
-	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{41}
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{42}
 }
 
 func (x *SaveGuildCooldownRequest) GetCharacterId() string {
@@ -3770,7 +3872,7 @@ type SaveGuildCooldownResponse struct {
 
 func (x *SaveGuildCooldownResponse) Reset() {
 	*x = SaveGuildCooldownResponse{}
-	mi := &file_aoc_character_v1_character_proto_msgTypes[42]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3782,7 +3884,7 @@ func (x *SaveGuildCooldownResponse) String() string {
 func (*SaveGuildCooldownResponse) ProtoMessage() {}
 
 func (x *SaveGuildCooldownResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_aoc_character_v1_character_proto_msgTypes[42]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3795,7 +3897,7 @@ func (x *SaveGuildCooldownResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SaveGuildCooldownResponse.ProtoReflect.Descriptor instead.
 func (*SaveGuildCooldownResponse) Descriptor() ([]byte, []int) {
-	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{42}
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{43}
 }
 
 // Mail (migration 0027): one item attached to a mail, in the mail's order: the item's own data and whether the client has claimed it. An attachment has no
@@ -3819,7 +3921,7 @@ type MailItem struct {
 
 func (x *MailItem) Reset() {
 	*x = MailItem{}
-	mi := &file_aoc_character_v1_character_proto_msgTypes[43]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[44]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3831,7 +3933,7 @@ func (x *MailItem) String() string {
 func (*MailItem) ProtoMessage() {}
 
 func (x *MailItem) ProtoReflect() protoreflect.Message {
-	mi := &file_aoc_character_v1_character_proto_msgTypes[43]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[44]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3844,7 +3946,7 @@ func (x *MailItem) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MailItem.ProtoReflect.Descriptor instead.
 func (*MailItem) Descriptor() ([]byte, []int) {
-	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{43}
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{44}
 }
 
 func (x *MailItem) GetItemRecordId() int64 {
@@ -3937,7 +4039,7 @@ type Mail struct {
 
 func (x *Mail) Reset() {
 	*x = Mail{}
-	mi := &file_aoc_character_v1_character_proto_msgTypes[44]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[45]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3949,7 +4051,7 @@ func (x *Mail) String() string {
 func (*Mail) ProtoMessage() {}
 
 func (x *Mail) ProtoReflect() protoreflect.Message {
-	mi := &file_aoc_character_v1_character_proto_msgTypes[44]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[45]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3962,7 +4064,7 @@ func (x *Mail) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Mail.ProtoReflect.Descriptor instead.
 func (*Mail) Descriptor() ([]byte, []int) {
-	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{44}
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{45}
 }
 
 func (x *Mail) GetId() string {
@@ -4045,7 +4147,7 @@ type GetMailsRequest struct {
 
 func (x *GetMailsRequest) Reset() {
 	*x = GetMailsRequest{}
-	mi := &file_aoc_character_v1_character_proto_msgTypes[45]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[46]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4057,7 +4159,7 @@ func (x *GetMailsRequest) String() string {
 func (*GetMailsRequest) ProtoMessage() {}
 
 func (x *GetMailsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_aoc_character_v1_character_proto_msgTypes[45]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[46]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4070,7 +4172,7 @@ func (x *GetMailsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetMailsRequest.ProtoReflect.Descriptor instead.
 func (*GetMailsRequest) Descriptor() ([]byte, []int) {
-	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{45}
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{46}
 }
 
 func (x *GetMailsRequest) GetCharacterId() string {
@@ -4089,7 +4191,7 @@ type GetMailsResponse struct {
 
 func (x *GetMailsResponse) Reset() {
 	*x = GetMailsResponse{}
-	mi := &file_aoc_character_v1_character_proto_msgTypes[46]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[47]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4101,7 +4203,7 @@ func (x *GetMailsResponse) String() string {
 func (*GetMailsResponse) ProtoMessage() {}
 
 func (x *GetMailsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_aoc_character_v1_character_proto_msgTypes[46]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[47]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4114,7 +4216,7 @@ func (x *GetMailsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetMailsResponse.ProtoReflect.Descriptor instead.
 func (*GetMailsResponse) Descriptor() ([]byte, []int) {
-	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{46}
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{47}
 }
 
 func (x *GetMailsResponse) GetMails() []*Mail {
@@ -4135,7 +4237,7 @@ type SaveMailRequest struct {
 
 func (x *SaveMailRequest) Reset() {
 	*x = SaveMailRequest{}
-	mi := &file_aoc_character_v1_character_proto_msgTypes[47]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[48]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4147,7 +4249,7 @@ func (x *SaveMailRequest) String() string {
 func (*SaveMailRequest) ProtoMessage() {}
 
 func (x *SaveMailRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_aoc_character_v1_character_proto_msgTypes[47]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[48]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4160,7 +4262,7 @@ func (x *SaveMailRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SaveMailRequest.ProtoReflect.Descriptor instead.
 func (*SaveMailRequest) Descriptor() ([]byte, []int) {
-	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{47}
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{48}
 }
 
 func (x *SaveMailRequest) GetCharacterId() string {
@@ -4185,7 +4287,7 @@ type SaveMailResponse struct {
 
 func (x *SaveMailResponse) Reset() {
 	*x = SaveMailResponse{}
-	mi := &file_aoc_character_v1_character_proto_msgTypes[48]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[49]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4197,7 +4299,7 @@ func (x *SaveMailResponse) String() string {
 func (*SaveMailResponse) ProtoMessage() {}
 
 func (x *SaveMailResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_aoc_character_v1_character_proto_msgTypes[48]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[49]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4210,7 +4312,7 @@ func (x *SaveMailResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SaveMailResponse.ProtoReflect.Descriptor instead.
 func (*SaveMailResponse) Descriptor() ([]byte, []int) {
-	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{48}
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{49}
 }
 
 // Mail: the admin send. expires_in_ms is the duration the client's FMailData carries (ExpirationDurationMs); 0: none. The service gives the stored mail its id,
@@ -4230,7 +4332,7 @@ type CreateMailRequest struct {
 
 func (x *CreateMailRequest) Reset() {
 	*x = CreateMailRequest{}
-	mi := &file_aoc_character_v1_character_proto_msgTypes[49]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[50]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4242,7 +4344,7 @@ func (x *CreateMailRequest) String() string {
 func (*CreateMailRequest) ProtoMessage() {}
 
 func (x *CreateMailRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_aoc_character_v1_character_proto_msgTypes[49]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[50]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4255,7 +4357,7 @@ func (x *CreateMailRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateMailRequest.ProtoReflect.Descriptor instead.
 func (*CreateMailRequest) Descriptor() ([]byte, []int) {
-	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{49}
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{50}
 }
 
 func (x *CreateMailRequest) GetCharacterId() string {
@@ -4309,7 +4411,7 @@ type CreateMailResponse struct {
 
 func (x *CreateMailResponse) Reset() {
 	*x = CreateMailResponse{}
-	mi := &file_aoc_character_v1_character_proto_msgTypes[50]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[51]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4321,7 +4423,7 @@ func (x *CreateMailResponse) String() string {
 func (*CreateMailResponse) ProtoMessage() {}
 
 func (x *CreateMailResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_aoc_character_v1_character_proto_msgTypes[50]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[51]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4334,7 +4436,7 @@ func (x *CreateMailResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateMailResponse.ProtoReflect.Descriptor instead.
 func (*CreateMailResponse) Descriptor() ([]byte, []int) {
-	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{50}
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{51}
 }
 
 func (x *CreateMailResponse) GetMail() *Mail {
@@ -4355,7 +4457,7 @@ type MailClaim struct {
 
 func (x *MailClaim) Reset() {
 	*x = MailClaim{}
-	mi := &file_aoc_character_v1_character_proto_msgTypes[51]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[52]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4367,7 +4469,7 @@ func (x *MailClaim) String() string {
 func (*MailClaim) ProtoMessage() {}
 
 func (x *MailClaim) ProtoReflect() protoreflect.Message {
-	mi := &file_aoc_character_v1_character_proto_msgTypes[51]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[52]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4380,7 +4482,7 @@ func (x *MailClaim) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MailClaim.ProtoReflect.Descriptor instead.
 func (*MailClaim) Descriptor() ([]byte, []int) {
-	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{51}
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{52}
 }
 
 func (x *MailClaim) GetMailId() string {
@@ -4416,7 +4518,7 @@ type ClaimMailItemsRequest struct {
 
 func (x *ClaimMailItemsRequest) Reset() {
 	*x = ClaimMailItemsRequest{}
-	mi := &file_aoc_character_v1_character_proto_msgTypes[52]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[53]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4428,7 +4530,7 @@ func (x *ClaimMailItemsRequest) String() string {
 func (*ClaimMailItemsRequest) ProtoMessage() {}
 
 func (x *ClaimMailItemsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_aoc_character_v1_character_proto_msgTypes[52]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[53]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4441,7 +4543,7 @@ func (x *ClaimMailItemsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClaimMailItemsRequest.ProtoReflect.Descriptor instead.
 func (*ClaimMailItemsRequest) Descriptor() ([]byte, []int) {
-	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{52}
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{53}
 }
 
 func (x *ClaimMailItemsRequest) GetCharacterId() string {
@@ -4489,7 +4591,7 @@ type ClaimMailItemsResponse struct {
 
 func (x *ClaimMailItemsResponse) Reset() {
 	*x = ClaimMailItemsResponse{}
-	mi := &file_aoc_character_v1_character_proto_msgTypes[53]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[54]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4501,7 +4603,7 @@ func (x *ClaimMailItemsResponse) String() string {
 func (*ClaimMailItemsResponse) ProtoMessage() {}
 
 func (x *ClaimMailItemsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_aoc_character_v1_character_proto_msgTypes[53]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[54]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4514,7 +4616,7 @@ func (x *ClaimMailItemsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClaimMailItemsResponse.ProtoReflect.Descriptor instead.
 func (*ClaimMailItemsResponse) Descriptor() ([]byte, []int) {
-	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{53}
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{54}
 }
 
 func (x *ClaimMailItemsResponse) GetClaimed() int32 {
@@ -4551,7 +4653,7 @@ type MarketListing struct {
 
 func (x *MarketListing) Reset() {
 	*x = MarketListing{}
-	mi := &file_aoc_character_v1_character_proto_msgTypes[54]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[55]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4563,7 +4665,7 @@ func (x *MarketListing) String() string {
 func (*MarketListing) ProtoMessage() {}
 
 func (x *MarketListing) ProtoReflect() protoreflect.Message {
-	mi := &file_aoc_character_v1_character_proto_msgTypes[54]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[55]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4576,7 +4678,7 @@ func (x *MarketListing) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MarketListing.ProtoReflect.Descriptor instead.
 func (*MarketListing) Descriptor() ([]byte, []int) {
-	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{54}
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{55}
 }
 
 func (x *MarketListing) GetId() string {
@@ -4657,7 +4759,7 @@ type SaveInventoryAndListingRequest struct {
 
 func (x *SaveInventoryAndListingRequest) Reset() {
 	*x = SaveInventoryAndListingRequest{}
-	mi := &file_aoc_character_v1_character_proto_msgTypes[55]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[56]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4669,7 +4771,7 @@ func (x *SaveInventoryAndListingRequest) String() string {
 func (*SaveInventoryAndListingRequest) ProtoMessage() {}
 
 func (x *SaveInventoryAndListingRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_aoc_character_v1_character_proto_msgTypes[55]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[56]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4682,7 +4784,7 @@ func (x *SaveInventoryAndListingRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SaveInventoryAndListingRequest.ProtoReflect.Descriptor instead.
 func (*SaveInventoryAndListingRequest) Descriptor() ([]byte, []int) {
-	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{55}
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{56}
 }
 
 func (x *SaveInventoryAndListingRequest) GetCharacterId() string {
@@ -4742,7 +4844,7 @@ type SaveInventoryAndListingResponse struct {
 
 func (x *SaveInventoryAndListingResponse) Reset() {
 	*x = SaveInventoryAndListingResponse{}
-	mi := &file_aoc_character_v1_character_proto_msgTypes[56]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[57]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4754,7 +4856,7 @@ func (x *SaveInventoryAndListingResponse) String() string {
 func (*SaveInventoryAndListingResponse) ProtoMessage() {}
 
 func (x *SaveInventoryAndListingResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_aoc_character_v1_character_proto_msgTypes[56]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[57]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4767,7 +4869,7 @@ func (x *SaveInventoryAndListingResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SaveInventoryAndListingResponse.ProtoReflect.Descriptor instead.
 func (*SaveInventoryAndListingResponse) Descriptor() ([]byte, []int) {
-	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{56}
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{57}
 }
 
 // Node citizenship: the bags and the account's citizenship in one transaction (SaveInventoryAndCitizenship). An unset citizenship is refused; a Citizenship with no
@@ -4787,7 +4889,7 @@ type SaveInventoryAndCitizenshipRequest struct {
 
 func (x *SaveInventoryAndCitizenshipRequest) Reset() {
 	*x = SaveInventoryAndCitizenshipRequest{}
-	mi := &file_aoc_character_v1_character_proto_msgTypes[57]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[58]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4799,7 +4901,7 @@ func (x *SaveInventoryAndCitizenshipRequest) String() string {
 func (*SaveInventoryAndCitizenshipRequest) ProtoMessage() {}
 
 func (x *SaveInventoryAndCitizenshipRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_aoc_character_v1_character_proto_msgTypes[57]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[58]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4812,7 +4914,7 @@ func (x *SaveInventoryAndCitizenshipRequest) ProtoReflect() protoreflect.Message
 
 // Deprecated: Use SaveInventoryAndCitizenshipRequest.ProtoReflect.Descriptor instead.
 func (*SaveInventoryAndCitizenshipRequest) Descriptor() ([]byte, []int) {
-	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{57}
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{58}
 }
 
 func (x *SaveInventoryAndCitizenshipRequest) GetCharacterId() string {
@@ -4872,7 +4974,7 @@ type SaveInventoryAndCitizenshipResponse struct {
 
 func (x *SaveInventoryAndCitizenshipResponse) Reset() {
 	*x = SaveInventoryAndCitizenshipResponse{}
-	mi := &file_aoc_character_v1_character_proto_msgTypes[58]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[59]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4884,7 +4986,7 @@ func (x *SaveInventoryAndCitizenshipResponse) String() string {
 func (*SaveInventoryAndCitizenshipResponse) ProtoMessage() {}
 
 func (x *SaveInventoryAndCitizenshipResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_aoc_character_v1_character_proto_msgTypes[58]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[59]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4897,7 +4999,7 @@ func (x *SaveInventoryAndCitizenshipResponse) ProtoReflect() protoreflect.Messag
 
 // Deprecated: Use SaveInventoryAndCitizenshipResponse.ProtoReflect.Descriptor instead.
 func (*SaveInventoryAndCitizenshipResponse) Descriptor() ([]byte, []int) {
-	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{58}
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{59}
 }
 
 // See SaveInventoryAndNode. Every field is optional but character_id and action_key; an empty request (nothing to write) is refused.
@@ -4926,7 +5028,7 @@ type SaveInventoryAndNodeRequest struct {
 
 func (x *SaveInventoryAndNodeRequest) Reset() {
 	*x = SaveInventoryAndNodeRequest{}
-	mi := &file_aoc_character_v1_character_proto_msgTypes[59]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[60]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4938,7 +5040,7 @@ func (x *SaveInventoryAndNodeRequest) String() string {
 func (*SaveInventoryAndNodeRequest) ProtoMessage() {}
 
 func (x *SaveInventoryAndNodeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_aoc_character_v1_character_proto_msgTypes[59]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[60]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4951,7 +5053,7 @@ func (x *SaveInventoryAndNodeRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SaveInventoryAndNodeRequest.ProtoReflect.Descriptor instead.
 func (*SaveInventoryAndNodeRequest) Descriptor() ([]byte, []int) {
-	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{59}
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{60}
 }
 
 func (x *SaveInventoryAndNodeRequest) GetCharacterId() string {
@@ -5087,7 +5189,7 @@ type NodeActionXp struct {
 
 func (x *NodeActionXp) Reset() {
 	*x = NodeActionXp{}
-	mi := &file_aoc_character_v1_character_proto_msgTypes[60]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[61]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5099,7 +5201,7 @@ func (x *NodeActionXp) String() string {
 func (*NodeActionXp) ProtoMessage() {}
 
 func (x *NodeActionXp) ProtoReflect() protoreflect.Message {
-	mi := &file_aoc_character_v1_character_proto_msgTypes[60]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[61]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5112,7 +5214,7 @@ func (x *NodeActionXp) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NodeActionXp.ProtoReflect.Descriptor instead.
 func (*NodeActionXp) Descriptor() ([]byte, []int) {
-	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{60}
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{61}
 }
 
 func (x *NodeActionXp) GetLevel() int32 {
@@ -5154,7 +5256,7 @@ type SaveInventoryAndNodeResponse struct {
 
 func (x *SaveInventoryAndNodeResponse) Reset() {
 	*x = SaveInventoryAndNodeResponse{}
-	mi := &file_aoc_character_v1_character_proto_msgTypes[61]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[62]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5166,7 +5268,7 @@ func (x *SaveInventoryAndNodeResponse) String() string {
 func (*SaveInventoryAndNodeResponse) ProtoMessage() {}
 
 func (x *SaveInventoryAndNodeResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_aoc_character_v1_character_proto_msgTypes[61]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[62]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5179,7 +5281,7 @@ func (x *SaveInventoryAndNodeResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SaveInventoryAndNodeResponse.ProtoReflect.Descriptor instead.
 func (*SaveInventoryAndNodeResponse) Descriptor() ([]byte, []int) {
-	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{61}
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{62}
 }
 
 func (x *SaveInventoryAndNodeResponse) GetDuplicate() bool {
@@ -5211,7 +5313,7 @@ type ListMarketListingsRequest struct {
 
 func (x *ListMarketListingsRequest) Reset() {
 	*x = ListMarketListingsRequest{}
-	mi := &file_aoc_character_v1_character_proto_msgTypes[62]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[63]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5223,7 +5325,7 @@ func (x *ListMarketListingsRequest) String() string {
 func (*ListMarketListingsRequest) ProtoMessage() {}
 
 func (x *ListMarketListingsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_aoc_character_v1_character_proto_msgTypes[62]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[63]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5236,7 +5338,7 @@ func (x *ListMarketListingsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListMarketListingsRequest.ProtoReflect.Descriptor instead.
 func (*ListMarketListingsRequest) Descriptor() ([]byte, []int) {
-	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{62}
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{63}
 }
 
 type ListMarketListingsResponse struct {
@@ -5251,7 +5353,7 @@ type ListMarketListingsResponse struct {
 
 func (x *ListMarketListingsResponse) Reset() {
 	*x = ListMarketListingsResponse{}
-	mi := &file_aoc_character_v1_character_proto_msgTypes[63]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[64]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5263,7 +5365,7 @@ func (x *ListMarketListingsResponse) String() string {
 func (*ListMarketListingsResponse) ProtoMessage() {}
 
 func (x *ListMarketListingsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_aoc_character_v1_character_proto_msgTypes[63]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[64]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5276,7 +5378,7 @@ func (x *ListMarketListingsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListMarketListingsResponse.ProtoReflect.Descriptor instead.
 func (*ListMarketListingsResponse) Descriptor() ([]byte, []int) {
-	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{63}
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{64}
 }
 
 func (x *ListMarketListingsResponse) GetListings() []*MarketListing {
@@ -5319,7 +5421,7 @@ type StorefrontText struct {
 
 func (x *StorefrontText) Reset() {
 	*x = StorefrontText{}
-	mi := &file_aoc_character_v1_character_proto_msgTypes[64]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[65]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5331,7 +5433,7 @@ func (x *StorefrontText) String() string {
 func (*StorefrontText) ProtoMessage() {}
 
 func (x *StorefrontText) ProtoReflect() protoreflect.Message {
-	mi := &file_aoc_character_v1_character_proto_msgTypes[64]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[65]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5344,7 +5446,7 @@ func (x *StorefrontText) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StorefrontText.ProtoReflect.Descriptor instead.
 func (*StorefrontText) Descriptor() ([]byte, []int) {
-	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{64}
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{65}
 }
 
 func (x *StorefrontText) GetNode() int64 {
@@ -5379,7 +5481,7 @@ type NodeHeaderRaises struct {
 
 func (x *NodeHeaderRaises) Reset() {
 	*x = NodeHeaderRaises{}
-	mi := &file_aoc_character_v1_character_proto_msgTypes[65]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[66]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5391,7 +5493,7 @@ func (x *NodeHeaderRaises) String() string {
 func (*NodeHeaderRaises) ProtoMessage() {}
 
 func (x *NodeHeaderRaises) ProtoReflect() protoreflect.Message {
-	mi := &file_aoc_character_v1_character_proto_msgTypes[65]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[66]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5404,7 +5506,7 @@ func (x *NodeHeaderRaises) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NodeHeaderRaises.ProtoReflect.Descriptor instead.
 func (*NodeHeaderRaises) Descriptor() ([]byte, []int) {
-	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{65}
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{66}
 }
 
 func (x *NodeHeaderRaises) GetNode() int64 {
@@ -5434,7 +5536,7 @@ type SetStorefrontDescriptionRequest struct {
 
 func (x *SetStorefrontDescriptionRequest) Reset() {
 	*x = SetStorefrontDescriptionRequest{}
-	mi := &file_aoc_character_v1_character_proto_msgTypes[66]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[67]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5446,7 +5548,7 @@ func (x *SetStorefrontDescriptionRequest) String() string {
 func (*SetStorefrontDescriptionRequest) ProtoMessage() {}
 
 func (x *SetStorefrontDescriptionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_aoc_character_v1_character_proto_msgTypes[66]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[67]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5459,7 +5561,7 @@ func (x *SetStorefrontDescriptionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetStorefrontDescriptionRequest.ProtoReflect.Descriptor instead.
 func (*SetStorefrontDescriptionRequest) Descriptor() ([]byte, []int) {
-	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{66}
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{67}
 }
 
 func (x *SetStorefrontDescriptionRequest) GetCharacterId() string {
@@ -5494,7 +5596,7 @@ type SetStorefrontDescriptionResponse struct {
 
 func (x *SetStorefrontDescriptionResponse) Reset() {
 	*x = SetStorefrontDescriptionResponse{}
-	mi := &file_aoc_character_v1_character_proto_msgTypes[67]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[68]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5506,7 +5608,7 @@ func (x *SetStorefrontDescriptionResponse) String() string {
 func (*SetStorefrontDescriptionResponse) ProtoMessage() {}
 
 func (x *SetStorefrontDescriptionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_aoc_character_v1_character_proto_msgTypes[67]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[68]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5519,7 +5621,7 @@ func (x *SetStorefrontDescriptionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetStorefrontDescriptionResponse.ProtoReflect.Descriptor instead.
 func (*SetStorefrontDescriptionResponse) Descriptor() ([]byte, []int) {
-	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{67}
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{68}
 }
 
 func (x *SetStorefrontDescriptionResponse) GetOutcome() StorefrontOutcome {
@@ -5555,7 +5657,7 @@ type NodeMarketTax struct {
 
 func (x *NodeMarketTax) Reset() {
 	*x = NodeMarketTax{}
-	mi := &file_aoc_character_v1_character_proto_msgTypes[68]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[69]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5567,7 +5669,7 @@ func (x *NodeMarketTax) String() string {
 func (*NodeMarketTax) ProtoMessage() {}
 
 func (x *NodeMarketTax) ProtoReflect() protoreflect.Message {
-	mi := &file_aoc_character_v1_character_proto_msgTypes[68]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[69]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5580,7 +5682,7 @@ func (x *NodeMarketTax) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NodeMarketTax.ProtoReflect.Descriptor instead.
 func (*NodeMarketTax) Descriptor() ([]byte, []int) {
-	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{68}
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{69}
 }
 
 func (x *NodeMarketTax) GetNode() int64 {
@@ -5624,7 +5726,7 @@ type BuyListingRequest struct {
 
 func (x *BuyListingRequest) Reset() {
 	*x = BuyListingRequest{}
-	mi := &file_aoc_character_v1_character_proto_msgTypes[69]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[70]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5636,7 +5738,7 @@ func (x *BuyListingRequest) String() string {
 func (*BuyListingRequest) ProtoMessage() {}
 
 func (x *BuyListingRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_aoc_character_v1_character_proto_msgTypes[69]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[70]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5649,7 +5751,7 @@ func (x *BuyListingRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BuyListingRequest.ProtoReflect.Descriptor instead.
 func (*BuyListingRequest) Descriptor() ([]byte, []int) {
-	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{69}
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{70}
 }
 
 func (x *BuyListingRequest) GetPurchaseId() string {
@@ -5727,7 +5829,7 @@ type BuyListingResponse struct {
 
 func (x *BuyListingResponse) Reset() {
 	*x = BuyListingResponse{}
-	mi := &file_aoc_character_v1_character_proto_msgTypes[70]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[71]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5739,7 +5841,7 @@ func (x *BuyListingResponse) String() string {
 func (*BuyListingResponse) ProtoMessage() {}
 
 func (x *BuyListingResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_aoc_character_v1_character_proto_msgTypes[70]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[71]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5752,7 +5854,7 @@ func (x *BuyListingResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BuyListingResponse.ProtoReflect.Descriptor instead.
 func (*BuyListingResponse) Descriptor() ([]byte, []int) {
-	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{70}
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{71}
 }
 
 func (x *BuyListingResponse) GetOutcome() MarketOutcome {
@@ -5797,7 +5899,7 @@ type RemoveListingRequest struct {
 
 func (x *RemoveListingRequest) Reset() {
 	*x = RemoveListingRequest{}
-	mi := &file_aoc_character_v1_character_proto_msgTypes[71]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[72]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5809,7 +5911,7 @@ func (x *RemoveListingRequest) String() string {
 func (*RemoveListingRequest) ProtoMessage() {}
 
 func (x *RemoveListingRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_aoc_character_v1_character_proto_msgTypes[71]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[72]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5822,7 +5924,7 @@ func (x *RemoveListingRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RemoveListingRequest.ProtoReflect.Descriptor instead.
 func (*RemoveListingRequest) Descriptor() ([]byte, []int) {
-	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{71}
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{72}
 }
 
 func (x *RemoveListingRequest) GetCharacterId() string {
@@ -5863,7 +5965,7 @@ type RemoveListingResponse struct {
 
 func (x *RemoveListingResponse) Reset() {
 	*x = RemoveListingResponse{}
-	mi := &file_aoc_character_v1_character_proto_msgTypes[72]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[73]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5875,7 +5977,7 @@ func (x *RemoveListingResponse) String() string {
 func (*RemoveListingResponse) ProtoMessage() {}
 
 func (x *RemoveListingResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_aoc_character_v1_character_proto_msgTypes[72]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[73]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5888,7 +5990,7 @@ func (x *RemoveListingResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RemoveListingResponse.ProtoReflect.Descriptor instead.
 func (*RemoveListingResponse) Descriptor() ([]byte, []int) {
-	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{72}
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{73}
 }
 
 func (x *RemoveListingResponse) GetOutcome() MarketOutcome {
@@ -5917,7 +6019,7 @@ type ExpireListingRequest struct {
 
 func (x *ExpireListingRequest) Reset() {
 	*x = ExpireListingRequest{}
-	mi := &file_aoc_character_v1_character_proto_msgTypes[73]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[74]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5929,7 +6031,7 @@ func (x *ExpireListingRequest) String() string {
 func (*ExpireListingRequest) ProtoMessage() {}
 
 func (x *ExpireListingRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_aoc_character_v1_character_proto_msgTypes[73]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[74]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5942,7 +6044,7 @@ func (x *ExpireListingRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExpireListingRequest.ProtoReflect.Descriptor instead.
 func (*ExpireListingRequest) Descriptor() ([]byte, []int) {
-	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{73}
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{74}
 }
 
 func (x *ExpireListingRequest) GetListingId() string {
@@ -5970,7 +6072,7 @@ type ExpireListingResponse struct {
 
 func (x *ExpireListingResponse) Reset() {
 	*x = ExpireListingResponse{}
-	mi := &file_aoc_character_v1_character_proto_msgTypes[74]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[75]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5982,7 +6084,7 @@ func (x *ExpireListingResponse) String() string {
 func (*ExpireListingResponse) ProtoMessage() {}
 
 func (x *ExpireListingResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_aoc_character_v1_character_proto_msgTypes[74]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[75]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5995,7 +6097,7 @@ func (x *ExpireListingResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExpireListingResponse.ProtoReflect.Descriptor instead.
 func (*ExpireListingResponse) Descriptor() ([]byte, []int) {
-	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{74}
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{75}
 }
 
 func (x *ExpireListingResponse) GetOutcome() MarketOutcome {
@@ -6039,7 +6141,7 @@ type CommitPlayerTradeRequest struct {
 
 func (x *CommitPlayerTradeRequest) Reset() {
 	*x = CommitPlayerTradeRequest{}
-	mi := &file_aoc_character_v1_character_proto_msgTypes[75]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[76]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6051,7 +6153,7 @@ func (x *CommitPlayerTradeRequest) String() string {
 func (*CommitPlayerTradeRequest) ProtoMessage() {}
 
 func (x *CommitPlayerTradeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_aoc_character_v1_character_proto_msgTypes[75]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[76]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6064,7 +6166,7 @@ func (x *CommitPlayerTradeRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CommitPlayerTradeRequest.ProtoReflect.Descriptor instead.
 func (*CommitPlayerTradeRequest) Descriptor() ([]byte, []int) {
-	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{75}
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{76}
 }
 
 func (x *CommitPlayerTradeRequest) GetTradeId() string {
@@ -6132,7 +6234,7 @@ type CommitPlayerTradeResponse struct {
 
 func (x *CommitPlayerTradeResponse) Reset() {
 	*x = CommitPlayerTradeResponse{}
-	mi := &file_aoc_character_v1_character_proto_msgTypes[76]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[77]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6144,7 +6246,7 @@ func (x *CommitPlayerTradeResponse) String() string {
 func (*CommitPlayerTradeResponse) ProtoMessage() {}
 
 func (x *CommitPlayerTradeResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_aoc_character_v1_character_proto_msgTypes[76]
+	mi := &file_aoc_character_v1_character_proto_msgTypes[77]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6157,7 +6259,7 @@ func (x *CommitPlayerTradeResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CommitPlayerTradeResponse.ProtoReflect.Descriptor instead.
 func (*CommitPlayerTradeResponse) Descriptor() ([]byte, []int) {
-	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{76}
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{77}
 }
 
 func (x *CommitPlayerTradeResponse) GetReplayed() bool {
@@ -6176,7 +6278,7 @@ const file_aoc_character_v1_character_proto_rawDesc = "" +
 	"\x01x\x18\x01 \x01(\x01R\x01x\x12\f\n" +
 	"\x01y\x18\x02 \x01(\x01R\x01y\x12\f\n" +
 	"\x01z\x18\x03 \x01(\x01R\x01z\x12\x10\n" +
-	"\x03yaw\x18\x04 \x01(\x02R\x03yaw\"\x89\x0e\n" +
+	"\x03yaw\x18\x04 \x01(\x02R\x03yaw\"\xe7\x0e\n" +
 	"\tCharacter\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1d\n" +
 	"\n" +
@@ -6224,7 +6326,8 @@ const file_aoc_character_v1_character_proto_rawDesc = "" +
 	"\x05guild\x18' \x01(\v2\x17.aoc.character.v1.GuildR\x05guild\x12*\n" +
 	"\x11unread_mail_count\x18( \x01(\x05R\x0funreadMailCount\x127\n" +
 	"\aeffects\x18) \x03(\v2\x1d.aoc.character.v1.SavedEffectR\aeffects\x12W\n" +
-	"\x14warehouse_containers\x18* \x03(\v2$.aoc.character.v1.WarehouseContainerR\x13warehouseContainers\"\xcd\x02\n" +
+	"\x14warehouse_containers\x18* \x03(\v2$.aoc.character.v1.WarehouseContainerR\x13warehouseContainers\x12\\\n" +
+	"\x17warehouse_free_tab_jobs\x18+ \x03(\v2%.aoc.character.v1.WarehouseFreeTabJobR\x14warehouseFreeTabJobs\"\xcd\x02\n" +
 	"\vSavedEffect\x12\x1f\n" +
 	"\veffect_guid\x18\x01 \x01(\x03R\n" +
 	"effectGuid\x12\x16\n" +
@@ -6300,7 +6403,7 @@ const file_aoc_character_v1_character_proto_rawDesc = "" +
 	"\amembers\x18\t \x03(\v2\x1d.aoc.character.v1.GuildMemberR\amembers\x12\x1b\n" +
 	"\tself_rank\x18\n" +
 	" \x01(\x05R\bselfRank\x12*\n" +
-	"\x11cooldown_until_ms\x18\v \x01(\x03R\x0fcooldownUntilMs\"\x94\x04\n" +
+	"\x11cooldown_until_ms\x18\v \x01(\x03R\x0fcooldownUntilMs\"\xe0\x04\n" +
 	"\rWarehouseItem\x12\x12\n" +
 	"\x04area\x18\x01 \x01(\tR\x04area\x12\x1b\n" +
 	"\tnode_guid\x18\x02 \x01(\x03R\bnodeGuid\x12%\n" +
@@ -6318,13 +6421,20 @@ const file_aoc_character_v1_character_proto_rawDesc = "" +
 	"\x10persisted_health\x18\v \x01(\x02H\x00R\x0fpersistedHealth\x88\x01\x01\x12*\n" +
 	"\x0epersisted_mana\x18\f \x01(\x02H\x01R\rpersistedMana\x88\x01\x01\x12'\n" +
 	"\x0flock_expiration\x18\r \x01(\x03R\x0elockExpiration\x12%\n" +
-	"\x0econtainer_only\x18\x0e \x01(\bR\rcontainerOnlyB\x13\n" +
+	"\x0econtainer_only\x18\x0e \x01(\bR\rcontainerOnly\x12/\n" +
+	"\x13specialization_guid\x18\x0f \x01(\x03R\x12specializationGuid\x12\x19\n" +
+	"\bfree_tab\x18\x10 \x01(\bR\afreeTabB\x13\n" +
 	"\x11_persisted_healthB\x11\n" +
-	"\x0f_persisted_mana\"l\n" +
+	"\x0f_persisted_mana\"\x9d\x01\n" +
 	"\x12WarehouseContainer\x12\x12\n" +
 	"\x04area\x18\x01 \x01(\tR\x04area\x12\x1b\n" +
 	"\tnode_guid\x18\x02 \x01(\x03R\bnodeGuid\x12%\n" +
-	"\x0econtainer_guid\x18\x03 \x01(\x03R\rcontainerGuid\"\xde\x03\n" +
+	"\x0econtainer_guid\x18\x03 \x01(\x03R\rcontainerGuid\x12/\n" +
+	"\x13specialization_guid\x18\x04 \x01(\x03R\x12specializationGuid\"\x8a\x01\n" +
+	"\x13WarehouseFreeTabJob\x12\x1b\n" +
+	"\tnode_guid\x18\x01 \x01(\x03R\bnodeGuid\x12%\n" +
+	"\x0econtainer_guid\x18\x02 \x01(\x03R\rcontainerGuid\x12/\n" +
+	"\x13specialization_guid\x18\x03 \x01(\x03R\x12specializationGuid\"\xde\x03\n" +
 	"\rProcessingJob\x12\x19\n" +
 	"\bjob_guid\x18\x01 \x01(\tR\ajobGuid\x12\x1f\n" +
 	"\vstation_key\x18\x02 \x01(\tR\n" +
@@ -6773,7 +6883,7 @@ func file_aoc_character_v1_character_proto_rawDescGZIP() []byte {
 }
 
 var file_aoc_character_v1_character_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
-var file_aoc_character_v1_character_proto_msgTypes = make([]protoimpl.MessageInfo, 77)
+var file_aoc_character_v1_character_proto_msgTypes = make([]protoimpl.MessageInfo, 78)
 var file_aoc_character_v1_character_proto_goTypes = []any{
 	(ItemContainer)(0),                          // 0: aoc.character.v1.ItemContainer
 	(StorefrontOutcome)(0),                      // 1: aoc.character.v1.StorefrontOutcome
@@ -6792,81 +6902,82 @@ var file_aoc_character_v1_character_proto_goTypes = []any{
 	(*Guild)(nil),                               // 14: aoc.character.v1.Guild
 	(*WarehouseItem)(nil),                       // 15: aoc.character.v1.WarehouseItem
 	(*WarehouseContainer)(nil),                  // 16: aoc.character.v1.WarehouseContainer
-	(*ProcessingJob)(nil),                       // 17: aoc.character.v1.ProcessingJob
-	(*JobResource)(nil),                         // 18: aoc.character.v1.JobResource
-	(*JobRarity)(nil),                           // 19: aoc.character.v1.JobRarity
-	(*WalletEntry)(nil),                         // 20: aoc.character.v1.WalletEntry
-	(*ProfessionState)(nil),                     // 21: aoc.character.v1.ProfessionState
-	(*TreeRanks)(nil),                           // 22: aoc.character.v1.TreeRanks
-	(*ActionbarSlot)(nil),                       // 23: aoc.character.v1.ActionbarSlot
-	(*Experience)(nil),                          // 24: aoc.character.v1.Experience
-	(*Item)(nil),                                // 25: aoc.character.v1.Item
-	(*CreateCharacterRequest)(nil),              // 26: aoc.character.v1.CreateCharacterRequest
-	(*CreateCharacterResponse)(nil),             // 27: aoc.character.v1.CreateCharacterResponse
-	(*ListCharactersRequest)(nil),               // 28: aoc.character.v1.ListCharactersRequest
-	(*ListCharactersResponse)(nil),              // 29: aoc.character.v1.ListCharactersResponse
-	(*GetCharacterRequest)(nil),                 // 30: aoc.character.v1.GetCharacterRequest
-	(*GetCharacterResponse)(nil),                // 31: aoc.character.v1.GetCharacterResponse
-	(*GetCharacterByNameRequest)(nil),           // 32: aoc.character.v1.GetCharacterByNameRequest
-	(*GetCharacterByNameResponse)(nil),          // 33: aoc.character.v1.GetCharacterByNameResponse
-	(*SaveCharacterStateRequest)(nil),           // 34: aoc.character.v1.SaveCharacterStateRequest
-	(*SaveCharacterStateResponse)(nil),          // 35: aoc.character.v1.SaveCharacterStateResponse
-	(*DeleteCharacterRequest)(nil),              // 36: aoc.character.v1.DeleteCharacterRequest
-	(*DeleteCharacterResponse)(nil),             // 37: aoc.character.v1.DeleteCharacterResponse
-	(*SaveInventoryRequest)(nil),                // 38: aoc.character.v1.SaveInventoryRequest
-	(*SaveInventoryResponse)(nil),               // 39: aoc.character.v1.SaveInventoryResponse
-	(*SaveProgressRequest)(nil),                 // 40: aoc.character.v1.SaveProgressRequest
-	(*SaveProgressResponse)(nil),                // 41: aoc.character.v1.SaveProgressResponse
-	(*SaveGuildRequest)(nil),                    // 42: aoc.character.v1.SaveGuildRequest
-	(*SaveGuildResponse)(nil),                   // 43: aoc.character.v1.SaveGuildResponse
-	(*SaveGuildCooldownRequest)(nil),            // 44: aoc.character.v1.SaveGuildCooldownRequest
-	(*SaveGuildCooldownResponse)(nil),           // 45: aoc.character.v1.SaveGuildCooldownResponse
-	(*MailItem)(nil),                            // 46: aoc.character.v1.MailItem
-	(*Mail)(nil),                                // 47: aoc.character.v1.Mail
-	(*GetMailsRequest)(nil),                     // 48: aoc.character.v1.GetMailsRequest
-	(*GetMailsResponse)(nil),                    // 49: aoc.character.v1.GetMailsResponse
-	(*SaveMailRequest)(nil),                     // 50: aoc.character.v1.SaveMailRequest
-	(*SaveMailResponse)(nil),                    // 51: aoc.character.v1.SaveMailResponse
-	(*CreateMailRequest)(nil),                   // 52: aoc.character.v1.CreateMailRequest
-	(*CreateMailResponse)(nil),                  // 53: aoc.character.v1.CreateMailResponse
-	(*MailClaim)(nil),                           // 54: aoc.character.v1.MailClaim
-	(*ClaimMailItemsRequest)(nil),               // 55: aoc.character.v1.ClaimMailItemsRequest
-	(*ClaimMailItemsResponse)(nil),              // 56: aoc.character.v1.ClaimMailItemsResponse
-	(*MarketListing)(nil),                       // 57: aoc.character.v1.MarketListing
-	(*SaveInventoryAndListingRequest)(nil),      // 58: aoc.character.v1.SaveInventoryAndListingRequest
-	(*SaveInventoryAndListingResponse)(nil),     // 59: aoc.character.v1.SaveInventoryAndListingResponse
-	(*SaveInventoryAndCitizenshipRequest)(nil),  // 60: aoc.character.v1.SaveInventoryAndCitizenshipRequest
-	(*SaveInventoryAndCitizenshipResponse)(nil), // 61: aoc.character.v1.SaveInventoryAndCitizenshipResponse
-	(*SaveInventoryAndNodeRequest)(nil),         // 62: aoc.character.v1.SaveInventoryAndNodeRequest
-	(*NodeActionXp)(nil),                        // 63: aoc.character.v1.NodeActionXp
-	(*SaveInventoryAndNodeResponse)(nil),        // 64: aoc.character.v1.SaveInventoryAndNodeResponse
-	(*ListMarketListingsRequest)(nil),           // 65: aoc.character.v1.ListMarketListingsRequest
-	(*ListMarketListingsResponse)(nil),          // 66: aoc.character.v1.ListMarketListingsResponse
-	(*StorefrontText)(nil),                      // 67: aoc.character.v1.StorefrontText
-	(*NodeHeaderRaises)(nil),                    // 68: aoc.character.v1.NodeHeaderRaises
-	(*SetStorefrontDescriptionRequest)(nil),     // 69: aoc.character.v1.SetStorefrontDescriptionRequest
-	(*SetStorefrontDescriptionResponse)(nil),    // 70: aoc.character.v1.SetStorefrontDescriptionResponse
-	(*NodeMarketTax)(nil),                       // 71: aoc.character.v1.NodeMarketTax
-	(*BuyListingRequest)(nil),                   // 72: aoc.character.v1.BuyListingRequest
-	(*BuyListingResponse)(nil),                  // 73: aoc.character.v1.BuyListingResponse
-	(*RemoveListingRequest)(nil),                // 74: aoc.character.v1.RemoveListingRequest
-	(*RemoveListingResponse)(nil),               // 75: aoc.character.v1.RemoveListingResponse
-	(*ExpireListingRequest)(nil),                // 76: aoc.character.v1.ExpireListingRequest
-	(*ExpireListingResponse)(nil),               // 77: aoc.character.v1.ExpireListingResponse
-	(*CommitPlayerTradeRequest)(nil),            // 78: aoc.character.v1.CommitPlayerTradeRequest
-	(*CommitPlayerTradeResponse)(nil),           // 79: aoc.character.v1.CommitPlayerTradeResponse
-	(*v1.NodeState)(nil),                        // 80: aoc.nodestate.v1.NodeState
-	(*v1.NodeVersion)(nil),                      // 81: aoc.nodestate.v1.NodeVersion
+	(*WarehouseFreeTabJob)(nil),                 // 17: aoc.character.v1.WarehouseFreeTabJob
+	(*ProcessingJob)(nil),                       // 18: aoc.character.v1.ProcessingJob
+	(*JobResource)(nil),                         // 19: aoc.character.v1.JobResource
+	(*JobRarity)(nil),                           // 20: aoc.character.v1.JobRarity
+	(*WalletEntry)(nil),                         // 21: aoc.character.v1.WalletEntry
+	(*ProfessionState)(nil),                     // 22: aoc.character.v1.ProfessionState
+	(*TreeRanks)(nil),                           // 23: aoc.character.v1.TreeRanks
+	(*ActionbarSlot)(nil),                       // 24: aoc.character.v1.ActionbarSlot
+	(*Experience)(nil),                          // 25: aoc.character.v1.Experience
+	(*Item)(nil),                                // 26: aoc.character.v1.Item
+	(*CreateCharacterRequest)(nil),              // 27: aoc.character.v1.CreateCharacterRequest
+	(*CreateCharacterResponse)(nil),             // 28: aoc.character.v1.CreateCharacterResponse
+	(*ListCharactersRequest)(nil),               // 29: aoc.character.v1.ListCharactersRequest
+	(*ListCharactersResponse)(nil),              // 30: aoc.character.v1.ListCharactersResponse
+	(*GetCharacterRequest)(nil),                 // 31: aoc.character.v1.GetCharacterRequest
+	(*GetCharacterResponse)(nil),                // 32: aoc.character.v1.GetCharacterResponse
+	(*GetCharacterByNameRequest)(nil),           // 33: aoc.character.v1.GetCharacterByNameRequest
+	(*GetCharacterByNameResponse)(nil),          // 34: aoc.character.v1.GetCharacterByNameResponse
+	(*SaveCharacterStateRequest)(nil),           // 35: aoc.character.v1.SaveCharacterStateRequest
+	(*SaveCharacterStateResponse)(nil),          // 36: aoc.character.v1.SaveCharacterStateResponse
+	(*DeleteCharacterRequest)(nil),              // 37: aoc.character.v1.DeleteCharacterRequest
+	(*DeleteCharacterResponse)(nil),             // 38: aoc.character.v1.DeleteCharacterResponse
+	(*SaveInventoryRequest)(nil),                // 39: aoc.character.v1.SaveInventoryRequest
+	(*SaveInventoryResponse)(nil),               // 40: aoc.character.v1.SaveInventoryResponse
+	(*SaveProgressRequest)(nil),                 // 41: aoc.character.v1.SaveProgressRequest
+	(*SaveProgressResponse)(nil),                // 42: aoc.character.v1.SaveProgressResponse
+	(*SaveGuildRequest)(nil),                    // 43: aoc.character.v1.SaveGuildRequest
+	(*SaveGuildResponse)(nil),                   // 44: aoc.character.v1.SaveGuildResponse
+	(*SaveGuildCooldownRequest)(nil),            // 45: aoc.character.v1.SaveGuildCooldownRequest
+	(*SaveGuildCooldownResponse)(nil),           // 46: aoc.character.v1.SaveGuildCooldownResponse
+	(*MailItem)(nil),                            // 47: aoc.character.v1.MailItem
+	(*Mail)(nil),                                // 48: aoc.character.v1.Mail
+	(*GetMailsRequest)(nil),                     // 49: aoc.character.v1.GetMailsRequest
+	(*GetMailsResponse)(nil),                    // 50: aoc.character.v1.GetMailsResponse
+	(*SaveMailRequest)(nil),                     // 51: aoc.character.v1.SaveMailRequest
+	(*SaveMailResponse)(nil),                    // 52: aoc.character.v1.SaveMailResponse
+	(*CreateMailRequest)(nil),                   // 53: aoc.character.v1.CreateMailRequest
+	(*CreateMailResponse)(nil),                  // 54: aoc.character.v1.CreateMailResponse
+	(*MailClaim)(nil),                           // 55: aoc.character.v1.MailClaim
+	(*ClaimMailItemsRequest)(nil),               // 56: aoc.character.v1.ClaimMailItemsRequest
+	(*ClaimMailItemsResponse)(nil),              // 57: aoc.character.v1.ClaimMailItemsResponse
+	(*MarketListing)(nil),                       // 58: aoc.character.v1.MarketListing
+	(*SaveInventoryAndListingRequest)(nil),      // 59: aoc.character.v1.SaveInventoryAndListingRequest
+	(*SaveInventoryAndListingResponse)(nil),     // 60: aoc.character.v1.SaveInventoryAndListingResponse
+	(*SaveInventoryAndCitizenshipRequest)(nil),  // 61: aoc.character.v1.SaveInventoryAndCitizenshipRequest
+	(*SaveInventoryAndCitizenshipResponse)(nil), // 62: aoc.character.v1.SaveInventoryAndCitizenshipResponse
+	(*SaveInventoryAndNodeRequest)(nil),         // 63: aoc.character.v1.SaveInventoryAndNodeRequest
+	(*NodeActionXp)(nil),                        // 64: aoc.character.v1.NodeActionXp
+	(*SaveInventoryAndNodeResponse)(nil),        // 65: aoc.character.v1.SaveInventoryAndNodeResponse
+	(*ListMarketListingsRequest)(nil),           // 66: aoc.character.v1.ListMarketListingsRequest
+	(*ListMarketListingsResponse)(nil),          // 67: aoc.character.v1.ListMarketListingsResponse
+	(*StorefrontText)(nil),                      // 68: aoc.character.v1.StorefrontText
+	(*NodeHeaderRaises)(nil),                    // 69: aoc.character.v1.NodeHeaderRaises
+	(*SetStorefrontDescriptionRequest)(nil),     // 70: aoc.character.v1.SetStorefrontDescriptionRequest
+	(*SetStorefrontDescriptionResponse)(nil),    // 71: aoc.character.v1.SetStorefrontDescriptionResponse
+	(*NodeMarketTax)(nil),                       // 72: aoc.character.v1.NodeMarketTax
+	(*BuyListingRequest)(nil),                   // 73: aoc.character.v1.BuyListingRequest
+	(*BuyListingResponse)(nil),                  // 74: aoc.character.v1.BuyListingResponse
+	(*RemoveListingRequest)(nil),                // 75: aoc.character.v1.RemoveListingRequest
+	(*RemoveListingResponse)(nil),               // 76: aoc.character.v1.RemoveListingResponse
+	(*ExpireListingRequest)(nil),                // 77: aoc.character.v1.ExpireListingRequest
+	(*ExpireListingResponse)(nil),               // 78: aoc.character.v1.ExpireListingResponse
+	(*CommitPlayerTradeRequest)(nil),            // 79: aoc.character.v1.CommitPlayerTradeRequest
+	(*CommitPlayerTradeResponse)(nil),           // 80: aoc.character.v1.CommitPlayerTradeResponse
+	(*v1.NodeState)(nil),                        // 81: aoc.nodestate.v1.NodeState
+	(*v1.NodeVersion)(nil),                      // 82: aoc.nodestate.v1.NodeVersion
 }
 var file_aoc_character_v1_character_proto_depIdxs = []int32{
 	3,   // 0: aoc.character.v1.Character.position:type_name -> aoc.character.v1.Position
-	25,  // 1: aoc.character.v1.Character.items:type_name -> aoc.character.v1.Item
-	24,  // 2: aoc.character.v1.Character.experience:type_name -> aoc.character.v1.Experience
-	22,  // 3: aoc.character.v1.Character.skill_ranks:type_name -> aoc.character.v1.TreeRanks
-	23,  // 4: aoc.character.v1.Character.action_bar:type_name -> aoc.character.v1.ActionbarSlot
-	21,  // 5: aoc.character.v1.Character.professions:type_name -> aoc.character.v1.ProfessionState
-	20,  // 6: aoc.character.v1.Character.wallet:type_name -> aoc.character.v1.WalletEntry
-	17,  // 7: aoc.character.v1.Character.processing_jobs:type_name -> aoc.character.v1.ProcessingJob
+	26,  // 1: aoc.character.v1.Character.items:type_name -> aoc.character.v1.Item
+	25,  // 2: aoc.character.v1.Character.experience:type_name -> aoc.character.v1.Experience
+	23,  // 3: aoc.character.v1.Character.skill_ranks:type_name -> aoc.character.v1.TreeRanks
+	24,  // 4: aoc.character.v1.Character.action_bar:type_name -> aoc.character.v1.ActionbarSlot
+	22,  // 5: aoc.character.v1.Character.professions:type_name -> aoc.character.v1.ProfessionState
+	21,  // 6: aoc.character.v1.Character.wallet:type_name -> aoc.character.v1.WalletEntry
+	18,  // 7: aoc.character.v1.Character.processing_jobs:type_name -> aoc.character.v1.ProcessingJob
 	15,  // 8: aoc.character.v1.Character.warehouse_items:type_name -> aoc.character.v1.WarehouseItem
 	8,   // 9: aoc.character.v1.Character.friends:type_name -> aoc.character.v1.Friend
 	9,   // 10: aoc.character.v1.Character.friend_requests:type_name -> aoc.character.v1.FriendRequest
@@ -6876,126 +6987,127 @@ var file_aoc_character_v1_character_proto_depIdxs = []int32{
 	14,  // 14: aoc.character.v1.Character.guild:type_name -> aoc.character.v1.Guild
 	5,   // 15: aoc.character.v1.Character.effects:type_name -> aoc.character.v1.SavedEffect
 	16,  // 16: aoc.character.v1.Character.warehouse_containers:type_name -> aoc.character.v1.WarehouseContainer
-	6,   // 17: aoc.character.v1.SavedEffect.mods:type_name -> aoc.character.v1.EffectMod
-	12,  // 18: aoc.character.v1.Guild.ranks:type_name -> aoc.character.v1.GuildRank
-	13,  // 19: aoc.character.v1.Guild.members:type_name -> aoc.character.v1.GuildMember
-	18,  // 20: aoc.character.v1.ProcessingJob.resources:type_name -> aoc.character.v1.JobResource
-	19,  // 21: aoc.character.v1.JobResource.rarities:type_name -> aoc.character.v1.JobRarity
-	0,   // 22: aoc.character.v1.Item.container:type_name -> aoc.character.v1.ItemContainer
-	4,   // 23: aoc.character.v1.CreateCharacterResponse.character:type_name -> aoc.character.v1.Character
-	4,   // 24: aoc.character.v1.ListCharactersResponse.characters:type_name -> aoc.character.v1.Character
-	4,   // 25: aoc.character.v1.GetCharacterResponse.character:type_name -> aoc.character.v1.Character
-	4,   // 26: aoc.character.v1.GetCharacterByNameResponse.character:type_name -> aoc.character.v1.Character
-	3,   // 27: aoc.character.v1.SaveCharacterStateRequest.position:type_name -> aoc.character.v1.Position
-	4,   // 28: aoc.character.v1.SaveCharacterStateResponse.character:type_name -> aoc.character.v1.Character
-	25,  // 29: aoc.character.v1.SaveInventoryRequest.items:type_name -> aoc.character.v1.Item
-	20,  // 30: aoc.character.v1.SaveInventoryRequest.wallet:type_name -> aoc.character.v1.WalletEntry
-	17,  // 31: aoc.character.v1.SaveInventoryRequest.processing_jobs:type_name -> aoc.character.v1.ProcessingJob
-	15,  // 32: aoc.character.v1.SaveInventoryRequest.warehouse_items:type_name -> aoc.character.v1.WarehouseItem
-	5,   // 33: aoc.character.v1.SaveInventoryRequest.effects:type_name -> aoc.character.v1.SavedEffect
-	24,  // 34: aoc.character.v1.SaveProgressRequest.experience:type_name -> aoc.character.v1.Experience
-	22,  // 35: aoc.character.v1.SaveProgressRequest.skill_ranks:type_name -> aoc.character.v1.TreeRanks
-	23,  // 36: aoc.character.v1.SaveProgressRequest.action_bar:type_name -> aoc.character.v1.ActionbarSlot
-	21,  // 37: aoc.character.v1.SaveProgressRequest.professions:type_name -> aoc.character.v1.ProfessionState
-	8,   // 38: aoc.character.v1.SaveProgressRequest.friends:type_name -> aoc.character.v1.Friend
-	9,   // 39: aoc.character.v1.SaveProgressRequest.friend_requests:type_name -> aoc.character.v1.FriendRequest
-	11,  // 40: aoc.character.v1.SaveProgressRequest.citizenship:type_name -> aoc.character.v1.Citizenship
-	10,  // 41: aoc.character.v1.SaveProgressRequest.node_reputation:type_name -> aoc.character.v1.NodeReputation
-	7,   // 42: aoc.character.v1.SaveProgressRequest.pvp:type_name -> aoc.character.v1.PvpState
-	4,   // 43: aoc.character.v1.SaveProgressResponse.character:type_name -> aoc.character.v1.Character
-	14,  // 44: aoc.character.v1.SaveGuildRequest.guild:type_name -> aoc.character.v1.Guild
-	46,  // 45: aoc.character.v1.Mail.items:type_name -> aoc.character.v1.MailItem
-	47,  // 46: aoc.character.v1.GetMailsResponse.mails:type_name -> aoc.character.v1.Mail
-	47,  // 47: aoc.character.v1.SaveMailRequest.mail:type_name -> aoc.character.v1.Mail
-	46,  // 48: aoc.character.v1.CreateMailRequest.items:type_name -> aoc.character.v1.MailItem
-	47,  // 49: aoc.character.v1.CreateMailResponse.mail:type_name -> aoc.character.v1.Mail
-	54,  // 50: aoc.character.v1.ClaimMailItemsRequest.claims:type_name -> aoc.character.v1.MailClaim
-	38,  // 51: aoc.character.v1.ClaimMailItemsRequest.inventory:type_name -> aoc.character.v1.SaveInventoryRequest
-	25,  // 52: aoc.character.v1.MarketListing.item:type_name -> aoc.character.v1.Item
-	25,  // 53: aoc.character.v1.SaveInventoryAndListingRequest.items:type_name -> aoc.character.v1.Item
-	20,  // 54: aoc.character.v1.SaveInventoryAndListingRequest.wallet:type_name -> aoc.character.v1.WalletEntry
-	17,  // 55: aoc.character.v1.SaveInventoryAndListingRequest.processing_jobs:type_name -> aoc.character.v1.ProcessingJob
-	15,  // 56: aoc.character.v1.SaveInventoryAndListingRequest.warehouse_items:type_name -> aoc.character.v1.WarehouseItem
-	57,  // 57: aoc.character.v1.SaveInventoryAndListingRequest.listing:type_name -> aoc.character.v1.MarketListing
-	25,  // 58: aoc.character.v1.SaveInventoryAndCitizenshipRequest.items:type_name -> aoc.character.v1.Item
-	20,  // 59: aoc.character.v1.SaveInventoryAndCitizenshipRequest.wallet:type_name -> aoc.character.v1.WalletEntry
-	17,  // 60: aoc.character.v1.SaveInventoryAndCitizenshipRequest.processing_jobs:type_name -> aoc.character.v1.ProcessingJob
-	15,  // 61: aoc.character.v1.SaveInventoryAndCitizenshipRequest.warehouse_items:type_name -> aoc.character.v1.WarehouseItem
-	11,  // 62: aoc.character.v1.SaveInventoryAndCitizenshipRequest.citizenship:type_name -> aoc.character.v1.Citizenship
-	25,  // 63: aoc.character.v1.SaveInventoryAndNodeRequest.items:type_name -> aoc.character.v1.Item
-	20,  // 64: aoc.character.v1.SaveInventoryAndNodeRequest.wallet:type_name -> aoc.character.v1.WalletEntry
-	17,  // 65: aoc.character.v1.SaveInventoryAndNodeRequest.processing_jobs:type_name -> aoc.character.v1.ProcessingJob
-	15,  // 66: aoc.character.v1.SaveInventoryAndNodeRequest.warehouse_items:type_name -> aoc.character.v1.WarehouseItem
-	11,  // 67: aoc.character.v1.SaveInventoryAndNodeRequest.citizenship:type_name -> aoc.character.v1.Citizenship
-	80,  // 68: aoc.character.v1.SaveInventoryAndNodeRequest.node_state:type_name -> aoc.nodestate.v1.NodeState
-	10,  // 69: aoc.character.v1.SaveInventoryAndNodeRequest.reputation:type_name -> aoc.character.v1.NodeReputation
-	63,  // 70: aoc.character.v1.SaveInventoryAndNodeRequest.progress:type_name -> aoc.character.v1.NodeActionXp
-	81,  // 71: aoc.character.v1.SaveInventoryAndNodeResponse.versions:type_name -> aoc.nodestate.v1.NodeVersion
-	57,  // 72: aoc.character.v1.ListMarketListingsResponse.listings:type_name -> aoc.character.v1.MarketListing
-	71,  // 73: aoc.character.v1.ListMarketListingsResponse.node_taxes:type_name -> aoc.character.v1.NodeMarketTax
-	67,  // 74: aoc.character.v1.ListMarketListingsResponse.storefronts:type_name -> aoc.character.v1.StorefrontText
-	68,  // 75: aoc.character.v1.ListMarketListingsResponse.node_headers:type_name -> aoc.character.v1.NodeHeaderRaises
-	1,   // 76: aoc.character.v1.SetStorefrontDescriptionResponse.outcome:type_name -> aoc.character.v1.StorefrontOutcome
-	38,  // 77: aoc.character.v1.BuyListingRequest.inventory:type_name -> aoc.character.v1.SaveInventoryRequest
-	2,   // 78: aoc.character.v1.BuyListingResponse.outcome:type_name -> aoc.character.v1.MarketOutcome
-	47,  // 79: aoc.character.v1.BuyListingResponse.seller_mail:type_name -> aoc.character.v1.Mail
-	38,  // 80: aoc.character.v1.RemoveListingRequest.inventory:type_name -> aoc.character.v1.SaveInventoryRequest
-	2,   // 81: aoc.character.v1.RemoveListingResponse.outcome:type_name -> aoc.character.v1.MarketOutcome
-	2,   // 82: aoc.character.v1.ExpireListingResponse.outcome:type_name -> aoc.character.v1.MarketOutcome
-	47,  // 83: aoc.character.v1.ExpireListingResponse.seller_mail:type_name -> aoc.character.v1.Mail
-	38,  // 84: aoc.character.v1.CommitPlayerTradeRequest.side_a:type_name -> aoc.character.v1.SaveInventoryRequest
-	38,  // 85: aoc.character.v1.CommitPlayerTradeRequest.side_b:type_name -> aoc.character.v1.SaveInventoryRequest
-	26,  // 86: aoc.character.v1.CharacterService.CreateCharacter:input_type -> aoc.character.v1.CreateCharacterRequest
-	28,  // 87: aoc.character.v1.CharacterService.ListCharacters:input_type -> aoc.character.v1.ListCharactersRequest
-	30,  // 88: aoc.character.v1.CharacterService.GetCharacter:input_type -> aoc.character.v1.GetCharacterRequest
-	32,  // 89: aoc.character.v1.CharacterService.GetCharacterByName:input_type -> aoc.character.v1.GetCharacterByNameRequest
-	34,  // 90: aoc.character.v1.CharacterService.SaveCharacterState:input_type -> aoc.character.v1.SaveCharacterStateRequest
-	36,  // 91: aoc.character.v1.CharacterService.DeleteCharacter:input_type -> aoc.character.v1.DeleteCharacterRequest
-	38,  // 92: aoc.character.v1.CharacterService.SaveInventory:input_type -> aoc.character.v1.SaveInventoryRequest
-	40,  // 93: aoc.character.v1.CharacterService.SaveProgress:input_type -> aoc.character.v1.SaveProgressRequest
-	42,  // 94: aoc.character.v1.CharacterService.SaveGuild:input_type -> aoc.character.v1.SaveGuildRequest
-	44,  // 95: aoc.character.v1.CharacterService.SaveGuildCooldown:input_type -> aoc.character.v1.SaveGuildCooldownRequest
-	48,  // 96: aoc.character.v1.CharacterService.GetMails:input_type -> aoc.character.v1.GetMailsRequest
-	50,  // 97: aoc.character.v1.CharacterService.SaveMail:input_type -> aoc.character.v1.SaveMailRequest
-	52,  // 98: aoc.character.v1.CharacterService.CreateMail:input_type -> aoc.character.v1.CreateMailRequest
-	55,  // 99: aoc.character.v1.CharacterService.ClaimMailItems:input_type -> aoc.character.v1.ClaimMailItemsRequest
-	58,  // 100: aoc.character.v1.CharacterService.SaveInventoryAndListing:input_type -> aoc.character.v1.SaveInventoryAndListingRequest
-	60,  // 101: aoc.character.v1.CharacterService.SaveInventoryAndCitizenship:input_type -> aoc.character.v1.SaveInventoryAndCitizenshipRequest
-	62,  // 102: aoc.character.v1.CharacterService.SaveInventoryAndNode:input_type -> aoc.character.v1.SaveInventoryAndNodeRequest
-	65,  // 103: aoc.character.v1.CharacterService.ListMarketListings:input_type -> aoc.character.v1.ListMarketListingsRequest
-	72,  // 104: aoc.character.v1.CharacterService.BuyListing:input_type -> aoc.character.v1.BuyListingRequest
-	74,  // 105: aoc.character.v1.CharacterService.RemoveListing:input_type -> aoc.character.v1.RemoveListingRequest
-	76,  // 106: aoc.character.v1.CharacterService.ExpireListing:input_type -> aoc.character.v1.ExpireListingRequest
-	78,  // 107: aoc.character.v1.CharacterService.CommitPlayerTrade:input_type -> aoc.character.v1.CommitPlayerTradeRequest
-	69,  // 108: aoc.character.v1.CharacterService.SetStorefrontDescription:input_type -> aoc.character.v1.SetStorefrontDescriptionRequest
-	27,  // 109: aoc.character.v1.CharacterService.CreateCharacter:output_type -> aoc.character.v1.CreateCharacterResponse
-	29,  // 110: aoc.character.v1.CharacterService.ListCharacters:output_type -> aoc.character.v1.ListCharactersResponse
-	31,  // 111: aoc.character.v1.CharacterService.GetCharacter:output_type -> aoc.character.v1.GetCharacterResponse
-	33,  // 112: aoc.character.v1.CharacterService.GetCharacterByName:output_type -> aoc.character.v1.GetCharacterByNameResponse
-	35,  // 113: aoc.character.v1.CharacterService.SaveCharacterState:output_type -> aoc.character.v1.SaveCharacterStateResponse
-	37,  // 114: aoc.character.v1.CharacterService.DeleteCharacter:output_type -> aoc.character.v1.DeleteCharacterResponse
-	39,  // 115: aoc.character.v1.CharacterService.SaveInventory:output_type -> aoc.character.v1.SaveInventoryResponse
-	41,  // 116: aoc.character.v1.CharacterService.SaveProgress:output_type -> aoc.character.v1.SaveProgressResponse
-	43,  // 117: aoc.character.v1.CharacterService.SaveGuild:output_type -> aoc.character.v1.SaveGuildResponse
-	45,  // 118: aoc.character.v1.CharacterService.SaveGuildCooldown:output_type -> aoc.character.v1.SaveGuildCooldownResponse
-	49,  // 119: aoc.character.v1.CharacterService.GetMails:output_type -> aoc.character.v1.GetMailsResponse
-	51,  // 120: aoc.character.v1.CharacterService.SaveMail:output_type -> aoc.character.v1.SaveMailResponse
-	53,  // 121: aoc.character.v1.CharacterService.CreateMail:output_type -> aoc.character.v1.CreateMailResponse
-	56,  // 122: aoc.character.v1.CharacterService.ClaimMailItems:output_type -> aoc.character.v1.ClaimMailItemsResponse
-	59,  // 123: aoc.character.v1.CharacterService.SaveInventoryAndListing:output_type -> aoc.character.v1.SaveInventoryAndListingResponse
-	61,  // 124: aoc.character.v1.CharacterService.SaveInventoryAndCitizenship:output_type -> aoc.character.v1.SaveInventoryAndCitizenshipResponse
-	64,  // 125: aoc.character.v1.CharacterService.SaveInventoryAndNode:output_type -> aoc.character.v1.SaveInventoryAndNodeResponse
-	66,  // 126: aoc.character.v1.CharacterService.ListMarketListings:output_type -> aoc.character.v1.ListMarketListingsResponse
-	73,  // 127: aoc.character.v1.CharacterService.BuyListing:output_type -> aoc.character.v1.BuyListingResponse
-	75,  // 128: aoc.character.v1.CharacterService.RemoveListing:output_type -> aoc.character.v1.RemoveListingResponse
-	77,  // 129: aoc.character.v1.CharacterService.ExpireListing:output_type -> aoc.character.v1.ExpireListingResponse
-	79,  // 130: aoc.character.v1.CharacterService.CommitPlayerTrade:output_type -> aoc.character.v1.CommitPlayerTradeResponse
-	70,  // 131: aoc.character.v1.CharacterService.SetStorefrontDescription:output_type -> aoc.character.v1.SetStorefrontDescriptionResponse
-	109, // [109:132] is the sub-list for method output_type
-	86,  // [86:109] is the sub-list for method input_type
-	86,  // [86:86] is the sub-list for extension type_name
-	86,  // [86:86] is the sub-list for extension extendee
-	0,   // [0:86] is the sub-list for field type_name
+	17,  // 17: aoc.character.v1.Character.warehouse_free_tab_jobs:type_name -> aoc.character.v1.WarehouseFreeTabJob
+	6,   // 18: aoc.character.v1.SavedEffect.mods:type_name -> aoc.character.v1.EffectMod
+	12,  // 19: aoc.character.v1.Guild.ranks:type_name -> aoc.character.v1.GuildRank
+	13,  // 20: aoc.character.v1.Guild.members:type_name -> aoc.character.v1.GuildMember
+	19,  // 21: aoc.character.v1.ProcessingJob.resources:type_name -> aoc.character.v1.JobResource
+	20,  // 22: aoc.character.v1.JobResource.rarities:type_name -> aoc.character.v1.JobRarity
+	0,   // 23: aoc.character.v1.Item.container:type_name -> aoc.character.v1.ItemContainer
+	4,   // 24: aoc.character.v1.CreateCharacterResponse.character:type_name -> aoc.character.v1.Character
+	4,   // 25: aoc.character.v1.ListCharactersResponse.characters:type_name -> aoc.character.v1.Character
+	4,   // 26: aoc.character.v1.GetCharacterResponse.character:type_name -> aoc.character.v1.Character
+	4,   // 27: aoc.character.v1.GetCharacterByNameResponse.character:type_name -> aoc.character.v1.Character
+	3,   // 28: aoc.character.v1.SaveCharacterStateRequest.position:type_name -> aoc.character.v1.Position
+	4,   // 29: aoc.character.v1.SaveCharacterStateResponse.character:type_name -> aoc.character.v1.Character
+	26,  // 30: aoc.character.v1.SaveInventoryRequest.items:type_name -> aoc.character.v1.Item
+	21,  // 31: aoc.character.v1.SaveInventoryRequest.wallet:type_name -> aoc.character.v1.WalletEntry
+	18,  // 32: aoc.character.v1.SaveInventoryRequest.processing_jobs:type_name -> aoc.character.v1.ProcessingJob
+	15,  // 33: aoc.character.v1.SaveInventoryRequest.warehouse_items:type_name -> aoc.character.v1.WarehouseItem
+	5,   // 34: aoc.character.v1.SaveInventoryRequest.effects:type_name -> aoc.character.v1.SavedEffect
+	25,  // 35: aoc.character.v1.SaveProgressRequest.experience:type_name -> aoc.character.v1.Experience
+	23,  // 36: aoc.character.v1.SaveProgressRequest.skill_ranks:type_name -> aoc.character.v1.TreeRanks
+	24,  // 37: aoc.character.v1.SaveProgressRequest.action_bar:type_name -> aoc.character.v1.ActionbarSlot
+	22,  // 38: aoc.character.v1.SaveProgressRequest.professions:type_name -> aoc.character.v1.ProfessionState
+	8,   // 39: aoc.character.v1.SaveProgressRequest.friends:type_name -> aoc.character.v1.Friend
+	9,   // 40: aoc.character.v1.SaveProgressRequest.friend_requests:type_name -> aoc.character.v1.FriendRequest
+	11,  // 41: aoc.character.v1.SaveProgressRequest.citizenship:type_name -> aoc.character.v1.Citizenship
+	10,  // 42: aoc.character.v1.SaveProgressRequest.node_reputation:type_name -> aoc.character.v1.NodeReputation
+	7,   // 43: aoc.character.v1.SaveProgressRequest.pvp:type_name -> aoc.character.v1.PvpState
+	4,   // 44: aoc.character.v1.SaveProgressResponse.character:type_name -> aoc.character.v1.Character
+	14,  // 45: aoc.character.v1.SaveGuildRequest.guild:type_name -> aoc.character.v1.Guild
+	47,  // 46: aoc.character.v1.Mail.items:type_name -> aoc.character.v1.MailItem
+	48,  // 47: aoc.character.v1.GetMailsResponse.mails:type_name -> aoc.character.v1.Mail
+	48,  // 48: aoc.character.v1.SaveMailRequest.mail:type_name -> aoc.character.v1.Mail
+	47,  // 49: aoc.character.v1.CreateMailRequest.items:type_name -> aoc.character.v1.MailItem
+	48,  // 50: aoc.character.v1.CreateMailResponse.mail:type_name -> aoc.character.v1.Mail
+	55,  // 51: aoc.character.v1.ClaimMailItemsRequest.claims:type_name -> aoc.character.v1.MailClaim
+	39,  // 52: aoc.character.v1.ClaimMailItemsRequest.inventory:type_name -> aoc.character.v1.SaveInventoryRequest
+	26,  // 53: aoc.character.v1.MarketListing.item:type_name -> aoc.character.v1.Item
+	26,  // 54: aoc.character.v1.SaveInventoryAndListingRequest.items:type_name -> aoc.character.v1.Item
+	21,  // 55: aoc.character.v1.SaveInventoryAndListingRequest.wallet:type_name -> aoc.character.v1.WalletEntry
+	18,  // 56: aoc.character.v1.SaveInventoryAndListingRequest.processing_jobs:type_name -> aoc.character.v1.ProcessingJob
+	15,  // 57: aoc.character.v1.SaveInventoryAndListingRequest.warehouse_items:type_name -> aoc.character.v1.WarehouseItem
+	58,  // 58: aoc.character.v1.SaveInventoryAndListingRequest.listing:type_name -> aoc.character.v1.MarketListing
+	26,  // 59: aoc.character.v1.SaveInventoryAndCitizenshipRequest.items:type_name -> aoc.character.v1.Item
+	21,  // 60: aoc.character.v1.SaveInventoryAndCitizenshipRequest.wallet:type_name -> aoc.character.v1.WalletEntry
+	18,  // 61: aoc.character.v1.SaveInventoryAndCitizenshipRequest.processing_jobs:type_name -> aoc.character.v1.ProcessingJob
+	15,  // 62: aoc.character.v1.SaveInventoryAndCitizenshipRequest.warehouse_items:type_name -> aoc.character.v1.WarehouseItem
+	11,  // 63: aoc.character.v1.SaveInventoryAndCitizenshipRequest.citizenship:type_name -> aoc.character.v1.Citizenship
+	26,  // 64: aoc.character.v1.SaveInventoryAndNodeRequest.items:type_name -> aoc.character.v1.Item
+	21,  // 65: aoc.character.v1.SaveInventoryAndNodeRequest.wallet:type_name -> aoc.character.v1.WalletEntry
+	18,  // 66: aoc.character.v1.SaveInventoryAndNodeRequest.processing_jobs:type_name -> aoc.character.v1.ProcessingJob
+	15,  // 67: aoc.character.v1.SaveInventoryAndNodeRequest.warehouse_items:type_name -> aoc.character.v1.WarehouseItem
+	11,  // 68: aoc.character.v1.SaveInventoryAndNodeRequest.citizenship:type_name -> aoc.character.v1.Citizenship
+	81,  // 69: aoc.character.v1.SaveInventoryAndNodeRequest.node_state:type_name -> aoc.nodestate.v1.NodeState
+	10,  // 70: aoc.character.v1.SaveInventoryAndNodeRequest.reputation:type_name -> aoc.character.v1.NodeReputation
+	64,  // 71: aoc.character.v1.SaveInventoryAndNodeRequest.progress:type_name -> aoc.character.v1.NodeActionXp
+	82,  // 72: aoc.character.v1.SaveInventoryAndNodeResponse.versions:type_name -> aoc.nodestate.v1.NodeVersion
+	58,  // 73: aoc.character.v1.ListMarketListingsResponse.listings:type_name -> aoc.character.v1.MarketListing
+	72,  // 74: aoc.character.v1.ListMarketListingsResponse.node_taxes:type_name -> aoc.character.v1.NodeMarketTax
+	68,  // 75: aoc.character.v1.ListMarketListingsResponse.storefronts:type_name -> aoc.character.v1.StorefrontText
+	69,  // 76: aoc.character.v1.ListMarketListingsResponse.node_headers:type_name -> aoc.character.v1.NodeHeaderRaises
+	1,   // 77: aoc.character.v1.SetStorefrontDescriptionResponse.outcome:type_name -> aoc.character.v1.StorefrontOutcome
+	39,  // 78: aoc.character.v1.BuyListingRequest.inventory:type_name -> aoc.character.v1.SaveInventoryRequest
+	2,   // 79: aoc.character.v1.BuyListingResponse.outcome:type_name -> aoc.character.v1.MarketOutcome
+	48,  // 80: aoc.character.v1.BuyListingResponse.seller_mail:type_name -> aoc.character.v1.Mail
+	39,  // 81: aoc.character.v1.RemoveListingRequest.inventory:type_name -> aoc.character.v1.SaveInventoryRequest
+	2,   // 82: aoc.character.v1.RemoveListingResponse.outcome:type_name -> aoc.character.v1.MarketOutcome
+	2,   // 83: aoc.character.v1.ExpireListingResponse.outcome:type_name -> aoc.character.v1.MarketOutcome
+	48,  // 84: aoc.character.v1.ExpireListingResponse.seller_mail:type_name -> aoc.character.v1.Mail
+	39,  // 85: aoc.character.v1.CommitPlayerTradeRequest.side_a:type_name -> aoc.character.v1.SaveInventoryRequest
+	39,  // 86: aoc.character.v1.CommitPlayerTradeRequest.side_b:type_name -> aoc.character.v1.SaveInventoryRequest
+	27,  // 87: aoc.character.v1.CharacterService.CreateCharacter:input_type -> aoc.character.v1.CreateCharacterRequest
+	29,  // 88: aoc.character.v1.CharacterService.ListCharacters:input_type -> aoc.character.v1.ListCharactersRequest
+	31,  // 89: aoc.character.v1.CharacterService.GetCharacter:input_type -> aoc.character.v1.GetCharacterRequest
+	33,  // 90: aoc.character.v1.CharacterService.GetCharacterByName:input_type -> aoc.character.v1.GetCharacterByNameRequest
+	35,  // 91: aoc.character.v1.CharacterService.SaveCharacterState:input_type -> aoc.character.v1.SaveCharacterStateRequest
+	37,  // 92: aoc.character.v1.CharacterService.DeleteCharacter:input_type -> aoc.character.v1.DeleteCharacterRequest
+	39,  // 93: aoc.character.v1.CharacterService.SaveInventory:input_type -> aoc.character.v1.SaveInventoryRequest
+	41,  // 94: aoc.character.v1.CharacterService.SaveProgress:input_type -> aoc.character.v1.SaveProgressRequest
+	43,  // 95: aoc.character.v1.CharacterService.SaveGuild:input_type -> aoc.character.v1.SaveGuildRequest
+	45,  // 96: aoc.character.v1.CharacterService.SaveGuildCooldown:input_type -> aoc.character.v1.SaveGuildCooldownRequest
+	49,  // 97: aoc.character.v1.CharacterService.GetMails:input_type -> aoc.character.v1.GetMailsRequest
+	51,  // 98: aoc.character.v1.CharacterService.SaveMail:input_type -> aoc.character.v1.SaveMailRequest
+	53,  // 99: aoc.character.v1.CharacterService.CreateMail:input_type -> aoc.character.v1.CreateMailRequest
+	56,  // 100: aoc.character.v1.CharacterService.ClaimMailItems:input_type -> aoc.character.v1.ClaimMailItemsRequest
+	59,  // 101: aoc.character.v1.CharacterService.SaveInventoryAndListing:input_type -> aoc.character.v1.SaveInventoryAndListingRequest
+	61,  // 102: aoc.character.v1.CharacterService.SaveInventoryAndCitizenship:input_type -> aoc.character.v1.SaveInventoryAndCitizenshipRequest
+	63,  // 103: aoc.character.v1.CharacterService.SaveInventoryAndNode:input_type -> aoc.character.v1.SaveInventoryAndNodeRequest
+	66,  // 104: aoc.character.v1.CharacterService.ListMarketListings:input_type -> aoc.character.v1.ListMarketListingsRequest
+	73,  // 105: aoc.character.v1.CharacterService.BuyListing:input_type -> aoc.character.v1.BuyListingRequest
+	75,  // 106: aoc.character.v1.CharacterService.RemoveListing:input_type -> aoc.character.v1.RemoveListingRequest
+	77,  // 107: aoc.character.v1.CharacterService.ExpireListing:input_type -> aoc.character.v1.ExpireListingRequest
+	79,  // 108: aoc.character.v1.CharacterService.CommitPlayerTrade:input_type -> aoc.character.v1.CommitPlayerTradeRequest
+	70,  // 109: aoc.character.v1.CharacterService.SetStorefrontDescription:input_type -> aoc.character.v1.SetStorefrontDescriptionRequest
+	28,  // 110: aoc.character.v1.CharacterService.CreateCharacter:output_type -> aoc.character.v1.CreateCharacterResponse
+	30,  // 111: aoc.character.v1.CharacterService.ListCharacters:output_type -> aoc.character.v1.ListCharactersResponse
+	32,  // 112: aoc.character.v1.CharacterService.GetCharacter:output_type -> aoc.character.v1.GetCharacterResponse
+	34,  // 113: aoc.character.v1.CharacterService.GetCharacterByName:output_type -> aoc.character.v1.GetCharacterByNameResponse
+	36,  // 114: aoc.character.v1.CharacterService.SaveCharacterState:output_type -> aoc.character.v1.SaveCharacterStateResponse
+	38,  // 115: aoc.character.v1.CharacterService.DeleteCharacter:output_type -> aoc.character.v1.DeleteCharacterResponse
+	40,  // 116: aoc.character.v1.CharacterService.SaveInventory:output_type -> aoc.character.v1.SaveInventoryResponse
+	42,  // 117: aoc.character.v1.CharacterService.SaveProgress:output_type -> aoc.character.v1.SaveProgressResponse
+	44,  // 118: aoc.character.v1.CharacterService.SaveGuild:output_type -> aoc.character.v1.SaveGuildResponse
+	46,  // 119: aoc.character.v1.CharacterService.SaveGuildCooldown:output_type -> aoc.character.v1.SaveGuildCooldownResponse
+	50,  // 120: aoc.character.v1.CharacterService.GetMails:output_type -> aoc.character.v1.GetMailsResponse
+	52,  // 121: aoc.character.v1.CharacterService.SaveMail:output_type -> aoc.character.v1.SaveMailResponse
+	54,  // 122: aoc.character.v1.CharacterService.CreateMail:output_type -> aoc.character.v1.CreateMailResponse
+	57,  // 123: aoc.character.v1.CharacterService.ClaimMailItems:output_type -> aoc.character.v1.ClaimMailItemsResponse
+	60,  // 124: aoc.character.v1.CharacterService.SaveInventoryAndListing:output_type -> aoc.character.v1.SaveInventoryAndListingResponse
+	62,  // 125: aoc.character.v1.CharacterService.SaveInventoryAndCitizenship:output_type -> aoc.character.v1.SaveInventoryAndCitizenshipResponse
+	65,  // 126: aoc.character.v1.CharacterService.SaveInventoryAndNode:output_type -> aoc.character.v1.SaveInventoryAndNodeResponse
+	67,  // 127: aoc.character.v1.CharacterService.ListMarketListings:output_type -> aoc.character.v1.ListMarketListingsResponse
+	74,  // 128: aoc.character.v1.CharacterService.BuyListing:output_type -> aoc.character.v1.BuyListingResponse
+	76,  // 129: aoc.character.v1.CharacterService.RemoveListing:output_type -> aoc.character.v1.RemoveListingResponse
+	78,  // 130: aoc.character.v1.CharacterService.ExpireListing:output_type -> aoc.character.v1.ExpireListingResponse
+	80,  // 131: aoc.character.v1.CharacterService.CommitPlayerTrade:output_type -> aoc.character.v1.CommitPlayerTradeResponse
+	71,  // 132: aoc.character.v1.CharacterService.SetStorefrontDescription:output_type -> aoc.character.v1.SetStorefrontDescriptionResponse
+	110, // [110:133] is the sub-list for method output_type
+	87,  // [87:110] is the sub-list for method input_type
+	87,  // [87:87] is the sub-list for extension type_name
+	87,  // [87:87] is the sub-list for extension extendee
+	0,   // [0:87] is the sub-list for field type_name
 }
 
 func init() { file_aoc_character_v1_character_proto_init() }
@@ -7005,15 +7117,15 @@ func file_aoc_character_v1_character_proto_init() {
 	}
 	file_aoc_character_v1_character_proto_msgTypes[2].OneofWrappers = []any{}
 	file_aoc_character_v1_character_proto_msgTypes[12].OneofWrappers = []any{}
-	file_aoc_character_v1_character_proto_msgTypes[22].OneofWrappers = []any{}
-	file_aoc_character_v1_character_proto_msgTypes[43].OneofWrappers = []any{}
+	file_aoc_character_v1_character_proto_msgTypes[23].OneofWrappers = []any{}
+	file_aoc_character_v1_character_proto_msgTypes[44].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_aoc_character_v1_character_proto_rawDesc), len(file_aoc_character_v1_character_proto_rawDesc)),
 			NumEnums:      3,
-			NumMessages:   77,
+			NumMessages:   78,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

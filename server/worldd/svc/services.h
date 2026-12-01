@@ -83,6 +83,11 @@ struct WarehouseItem {
     /// The character service stores these rows in the character's bought containers, in the order given, in the same transaction as the items and the purse of every save that carries the
     /// warehouse.
     bool          container_only = false;
+    /// Storage clerks, jobs for bought tabs (migration 0041): on a `container_only` row of a "Materials" tab, the job the tab was given (a SpecializedWarehouseTabDetails record; 0: none).
+    int64_t       specialization_guid = 0;
+    /// Storage clerks, jobs for the free base tab (migration 0041): with `container_only`, the row names a town's free material tab (`node_guid`, `container_guid` its record), which the character
+    /// never bought, and `specialization_guid` (1 or more) is its job.  The character service keeps it in the character's free tab jobs, never among its bought containers.
+    bool          free_tab = false;
     bool operator==(const WarehouseItem&) const = default;
 };
 
@@ -92,7 +97,17 @@ struct WarehouseContainer {
     std::string area;
     int64_t     node_guid = 0;
     int64_t     container_guid = 0;
+    int64_t     specialization_guid = 0;   // the job a bought "Materials" tab was given (a SpecializedWarehouseTabDetails record; 0: none)
     bool operator==(const WarehouseContainer&) const = default;
+};
+
+/// Storage clerks, jobs for the free base tab (migration 0041): the job a town's free material tab was given (aoc.character.v1.WarehouseFreeTabJob).  The free tab is the character's without
+/// buying it, so it is never a WarehouseContainer.
+struct WarehouseFreeTabJob {
+    int64_t node_guid = 0;             // the town's record
+    int64_t container_guid = 0;        // the free tab's record
+    int64_t specialization_guid = 0;   // the job (a SpecializedWarehouseTabDetails record), 1 or more
+    bool operator==(const WarehouseFreeTabJob&) const = default;
 };
 
 /// Buffs that stay through a logout (migration 0038): one stat mod of ONE stack of a kept effect (aoc.character.v1.EffectMod): the stat's record guid and the number the session worked
@@ -673,6 +688,8 @@ struct Character {
     /// Storage clerks, buying more room (migration 0040): the warehouse containers the character bought, in the order they were saved (with the items).  A service of an older version
     /// sends none.
     std::vector<WarehouseContainer> warehouse_containers;
+    /// Storage clerks, jobs for the free base tab (migration 0041): the job each town's free material tab was given, with the items.  A service of an older version sends none.
+    std::vector<WarehouseFreeTabJob> warehouse_free_tab_jobs;
     /// Nodes 1, stage 2: the characters of the same account (id, name), this one included, for OwnerInfo.CharactersNodeData.  Empty when the list is not known
     /// (a service that does not answer ListCharacters, a fake): the join lists this character alone.
     std::vector<AccountCharacter> account_characters;

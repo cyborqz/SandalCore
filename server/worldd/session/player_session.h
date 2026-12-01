@@ -1067,18 +1067,27 @@ private:
     void on_warehouse_purchase_chunk(Connection& conn, const protocol::repl::ClientRpc& rpc, Clock::time_point now);
     /// ServerPurchaseWarehouseStorageMaterialTab: the button of one material tab of the window's town.  Judged and answered as the chunk's purchase is; the new tab is the character's in this town.
     void on_warehouse_purchase_tab(Connection& conn, const protocol::repl::ClientRpc& rpc, Clock::time_point now);
+    /// ServerSpecializeWarehouseContainer: the job list of a material tab of the window's town (the free base tab too).  Judged whole; given (the tab's grid, a new component for the tab,
+    /// OwnerInfo's list, one save with the job; the empty choice of the list resets the tab the same way) or refused with nothing changed: ClientReportWarehouseError for a tab that holds items, nothing for the other refusals, and the summary and the open containers'
+    /// data sent again.
+    void on_warehouse_specialize_tab(Connection& conn, const protocol::repl::ClientRpc& rpc, Clock::time_point now);
     /// What both purchase calls are judged against: the town's data and the facts of the open window's town.
     struct StorageDeal {
         const warehouse::Book* book = nullptr;
         warehouse::Facts       facts;
     };
     /// The checks the two purchase calls share: the call's budget and room, no trade or node action writing the bags, a window open for a clerk within reach that shows the kind of container the
-    /// call buys (`access_bit`).  Refused here (and answered, with `what` and `record` in the log) when one fails: nullopt.
-    std::optional<StorageDeal> storage_deal(Connection& conn, const char* rpc_name, const char* what, int64_t record, uint8_t access_bit, Clock::time_point now);
+    /// call buys (`access_bit`).  Refused here (and answered, with `what` and `record` in the log) when one fails: nullopt.  `job` is a tab job's call: the same checks, but its refusals of a
+    /// window, a clerk or an access that is not there send no error number, and the limit of bought containers does not apply.
+    std::optional<StorageDeal> storage_deal(Connection& conn, const char* rpc_name, const char* what, int64_t record, uint8_t access_bit, Clock::time_point now, bool job = false);
     /// The answer to a purchase that holds (the purse has paid and the container is on the list): the window, the callout, the pawn's update, the log line and the save.
     void complete_storage_purchase(Connection& conn, const char* what, int64_t record, const warehouse::Book::Purchase& deal, int64_t purse_before);
     /// A purchase that is refused: the game's storage error, then the summary and the open containers' data again.  Nothing was taken.
     void refuse_storage_purchase(Connection& conn, const char* what, int64_t record, warehouse::WarehouseError error, const std::string& why, int64_t price_copper, Clock::time_point now);
+    /// A tab job that is refused: the game's storage error when it has a number for the refusal (`error`), then the summary and the open containers' data again.  Nothing changed.
+    void refuse_tab_job(Connection& conn, int64_t record, std::optional<warehouse::WarehouseError> error, const std::string& why, Clock::time_point now);
+    /// Sends the summary and the data of the open containers again (a refusal repeated over and over gets that a few times, then nothing).
+    void resync_warehouse_window(Connection& conn, Clock::time_point now);
     /// Gives the pawn a listed item chunk component for `spec` unless the connection has one (false then).  Not sent: the caller queues the update.
     bool add_chunk_component(const warehouse::Spec& spec);
     /// Gives the pawn a listed, writable material tab component for `spec` (a tab bought at the open window) unless the connection has one (false then).  Not sent: the caller queues the update.
@@ -1745,7 +1754,7 @@ private:
     uint8_t                        wh_access_ = 0;             // the StorageAccessConfig the window opened with
     std::vector<WhComponent>       wh_components_;             // the pawn's warehouse components of this connection, with their guids
     RequestBudget                  wh_budget_{kVendorBurst, kVendorInterval};
-    size_t wh_opens_ = 0, wh_moves_ = 0, wh_purchases_ = 0, wh_refused_ = 0, wh_logged_ = 0, wh_refused_logged_ = 0, wh_unreadable_logged_ = 0;
+    size_t wh_opens_ = 0, wh_moves_ = 0, wh_purchases_ = 0, wh_refused_ = 0, wh_logged_ = 0, wh_refused_logged_ = 0, wh_unreadable_logged_ = 0, wh_jobs_ = 0;
     size_t vendor_opens_ = 0, vendor_purchases_ = 0, vendor_refused_ = 0, interact_ignored_ = 0, vendor_logged_ = 0, interact_logged_ = 0;
     size_t station_opens_ = 0, station_logged_ = 0, station_ignored_logged_ = 0;   // crafting, step 0: windows opened, log lines said
     std::vector<svc::ProcessingJob> jobs_;            // crafting, step 1: the character's processing jobs, in the order they were queued (saved with the inventory)

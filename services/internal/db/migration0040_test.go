@@ -211,7 +211,8 @@ func TestContainerRowsAreRemovedWithTheirCharacter(t *testing.T) {
 // The README's block, run as written on a fully migrated database (the way the checks of 0035 to 0039 run theirs): the table and the record of the version go, and the migration applies
 // again.
 func TestMigration0040RollbackFromTheREADME(t *testing.T) {
-	rollsBackFromTheREADME(t, []int{40}, []string{"character_warehouse_containers"})
+	// 0041 adds a column to the table: it goes first, as the README says
+	rollsBackFromTheREADME(t, []int{41, 40}, []string{"character_warehouse_containers"})
 }
 
 // The rollback (containersRollback), run as written: the table and the record of the version go, nothing else changes, and the migration applies again.

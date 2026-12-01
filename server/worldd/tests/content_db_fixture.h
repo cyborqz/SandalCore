@@ -99,6 +99,9 @@ struct DbOptions {
     /// The points of interest's tables: `poi` and `poi_reward` hold three points of interest (two with reward entries, the entry that names no table left out as the
     /// builder leaves it, one with none), made up by the test.
     bool        poi_tables = false;
+    /// Bigger stacks (contentc version 24): the item.stack_stats column, set on coal, oak, daffodil and the iron ingot (not on the Glint), and their gameplay tags as the real file has them (oak's
+    /// in lower case): the materials a gathering bag or a specialized storage tab stacks bigger.  Needs item_tables and stat_tables (item_tag is theirs).
+    bool        stack_items = false;
 };
 
 /// Plan D1: the GM items of the fixture (real record Guids; the actions and tables of the 10 and gear scrolls are the real ones).
@@ -636,6 +639,14 @@ inline bool make_db(const fs::path& path, const DbOptions& o = {}) {
                 sqlite3_finalize(st);
             }
         }
+    }
+    if (o.stack_items && o.item_tables && o.stat_tables) {
+        ok = exec(db, "ALTER TABLE item ADD COLUMN stack_stats INTEGER NOT NULL DEFAULT 0") && ok;
+        ok = exec(db, "UPDATE item SET stack_stats = 1 WHERE guid IN (109162169652923, 109162169652924, 6064629184431849472, 109162192590529)") && ok;
+        ok = exec(db, "INSERT OR REPLACE INTO item_tag (item_guid, ord, tag) VALUES (109162169652923, 0, 'Item.Resource.Raw.Stone'), (109162169652923, 1, 'Artisanship.Gathering.Mining'), "
+                      "(109162169652924, 0, 'Item.Fuel'), (109162169652924, 1, 'Item.Resource.Raw.Wood'), (109162169652924, 2, 'artisanship.gathering.lumberjacking'), "
+                      "(6064629184431849472, 0, 'Item.Fuel'), (6064629184431849472, 1, 'Item.Resource.Raw.Plant'), (6064629184431849472, 2, 'Artisanship.Gathering.Herbalism'), "
+                      "(109162192590529, 0, 'Artisanship.Processing'), (109162192590529, 1, 'Item.Resource.Processed.Ingot'), (6064628753953390592, 0, 'item.resource.cert')") && ok;
     }
     if (o.progress_tables) {
         ok = exec(db, "CREATE TABLE item_use (item_guid INTEGER PRIMARY KEY, activation TEXT NOT NULL, consume_on_use INTEGER NOT NULL, cooldown REAL NOT NULL, "

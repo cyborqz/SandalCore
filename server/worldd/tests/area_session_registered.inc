@@ -7,3 +7,7 @@
 //  of .gitattributes), so this list does not conflict. The order of the lines does not matter.
 // ============================================================================
 #include "area_session_storage_tabs_tests.inc"
+#include "area_session_storage_jobs_tests.inc"
+#include "area_session_storage_stacks_tests.inc"
+#include "area_session_storage_free_tab_tests.inc"
+#include "area_session_storage_reset_tests.inc"

@@ -17,6 +17,14 @@
 //  index in its town is its place in that list).  The Gold of a chunk or a tab comes out of the purse (1 Gold is 10,000 copper) and the character's list of bought containers is saved with the purse and
 //  the items.
 //
+//  A job.  Any material tab of a town's list (the free base tab, a Citizen tab, a tab the character bought) can be given a job from the tab's own list: one of the five gathering jobs (Lumber,
+//  Mining, Herbalism, Hunting, Fishing), which makes the tab a grid of 8 x 6, or General, which makes it 8 x 16 again, and later another job at any time, but only while the tab is empty.
+//  The empty choice at the top of the list (or a record that is none of the six) resets the tab: its grid is the town's own again (8 x 16, or 8 x 8 in a starting area) and it has no
+//  specialization.  A job has no price and no item filter.  A tab that holds items is refused, the one refusal the game's window has a number for.  The job is the character's, kept with the bought tab (Storage::set_job)
+//  or, for the free base tab, which the character never bought and which therefore is never among the tabs it bought, beside them (Storage::set_free_job), and shapes the tab wherever it is
+//  listed (Book::owned).  A specialized tab still takes any material; what it gives is bigger stacks of its profession's gathered materials, by the stack-size modifiers of its storage
+//  definition (Spec::stack_mods, stack_limit), as a worn gathering bag does.
+//
 //  A move.  The window asks the server to move a stack between a bag (the item bag or a material bag) and a warehouse container, or inside one container.  The server moves the whole
 //  stack to an empty place or splits part of it there, joins a stack onto a stack it passes the joining rule with (the target keeps its guid and quality), or swaps two whole stacks.  What is
 //  refused changes nothing and tells the client nothing but the storages as they are.  The answer is a Remove from the place the stack left and an Add where it arrived; the bag's side
@@ -35,6 +43,7 @@
 #include "dialogue/expression.h"
 #include "items/inventory.h"
 #include "items/resource_grid.h"
+#include "items/stack_rules.h"
 #include "protocol/repl/warehouse_rpc.h"
 #include "svc/services.h"
 
@@ -106,6 +115,10 @@ inline constexpr int64_t kCopperPerGold = 10'000;
 /// The most containers (chunks and tabs together) one character may have bought: the character service stores no more (character.MaxWarehouseContainers), and a save that names more is refused whole.
 inline constexpr size_t kMaxBoughtContainers = 256;
 
+/// The most times one session may give a tab a job: each makes the tab a component of its own, and the client is never told that the one it had is gone, so the server keeps every one
+/// until the character leaves.  A session past the limit waits for its next login.
+inline constexpr size_t kMaxTabJobChanges = 128;
+
 /// A container of a character's warehouse: its kind, the town (0 for an item chunk) and the record of the chunk or tab.
 struct Key {
     Area    area = Area::Items;
@@ -116,14 +129,27 @@ struct Key {
 
 /// A container as the window shows it: its place in the data and its shape.  `columns` x `rows` is the grid of a tab; a chunk has none (columns 0).
 struct Spec {
-    Key  key;
-    int  slots = 0;
-    int  columns = 0, rows = 0;
-    int  index = 0;           // a tab's ResourceStorageComponentIndex
-    bool member = false;      // a tab only a citizen may have
+    Key     key;
+    int     slots = 0;
+    int     columns = 0, rows = 0;
+    int     index = 0;           // a tab's ResourceStorageComponentIndex
+    bool    member = false;      // a tab only a citizen may have
+    int64_t specialization = 0;  // the job a tab was given (a SpecializedWarehouseTabDetails record, which sets `columns` x `rows`); 0: none, the def's own grid
+    /// What the specialization stacks bigger: the modifiers of its storage definition (the component carries the same list, and a stack of the tab holds what stack_limit says); empty for a
+    /// tab that is not specialized and for General.
+    std::vector<items::StackMod> stack_mods;
     bool grid() const { return columns > 0; }
     bool operator==(const Spec&) const = default;
 };
+
+/// How many of an item one stack of a container holds: the record's own most and, for a material whose record grows with its container (bMaxStackSizeAffectedByStats), the container's
+/// stack-size modifiers on top of it.  The rule of the gathering bags (items/stack_rules.h, Inventory::max_stack_for), asked of the tab's own list: a specialized tab stacks the materials of its
+/// profession bigger, and any other material, and a tab that is not specialized, hold the record's own most.
+inline int32_t stack_limit(const Spec& spec, const items::ItemInfo& info) {
+    const int32_t base = std::max(1, info.max_stack);
+    if (!info.stack_stats || spec.stack_mods.empty()) return base;
+    return items::stack_rules::max_stack_with(base, spec.stack_mods, info.tags);
+}
 
 // ---- the facts the data's expressions ask about ---------------------------------------------------------------------------------------------------------------------
 
@@ -200,6 +226,8 @@ inline std::optional<double> cost_amount(const content::WarehouseCostRow& cost, 
 
 // ---- the book: the data -----------------------------------------------------------------------------------------------------------------------------------------
 
+class Storage;
+
 class Book {
 public:
     Book() = default;
@@ -249,8 +277,10 @@ public:
 
     /// The containers a character has in a town's warehouse: the free base chunk, then the item chunks it bought (`bought_chunks`, the record of each in the order bought: the same in every
     /// town), the free base tab, then the material tabs it bought in THIS town (`bought_tabs`, in the order bought) and, where its requirement holds, the free cargo tab.  Empty for a town
-    /// that has no warehouse.  A bought container stays the character's whatever its requirement says now.
-    std::vector<Spec> owned(int64_t node_guid, const Facts& facts, const std::vector<int64_t>& bought_chunks = {}, const std::vector<int64_t>& bought_tabs = {}) const {
+    /// that has no warehouse.  A bought container stays the character's whatever its requirement says now.  `tab_jobs` are the jobs the material tabs of this town were given, the free base tab's
+    /// included (the tab's record and the job's); a tab with one has the job's grid instead of the def's.  The free tab is listed first and is no bought tab: it takes no place in `bought_tabs`.
+    std::vector<Spec> owned(int64_t node_guid, const Facts& facts, const std::vector<int64_t>& bought_chunks = {}, const std::vector<int64_t>& bought_tabs = {},
+                            const std::map<int64_t, int64_t>& tab_jobs = {}) const {
         std::vector<Spec> out;
         const content::WarehouseData::Node* n = node(node_guid);
         if (!n) return out;
@@ -282,6 +312,9 @@ public:
                 s.slots = d->second.columns * d->second.rows;
                 s.index = 0;
                 s.member = t->second.member;
+                if (area == Area::Materials) {
+                    if (const auto given = tab_jobs.find(guid); given != tab_jobs.end()) give_job(s, given->second);
+                }
                 out.push_back(s);
                 break;
             }
@@ -293,6 +326,7 @@ public:
         for (const int64_t guid : bought_tabs) {
             std::optional<Spec> s = tab_spec(n->resource_def, node_guid, guid);
             if (!s || std::any_of(out.begin(), out.end(), [&](const Spec& o) { return o.key == s->key; })) continue;
+            if (const auto given = tab_jobs.find(guid); given != tab_jobs.end()) give_job(*s, given->second);
             s->index = here++;
             out.push_back(*s);
         }
@@ -324,6 +358,25 @@ public:
         s.slots = d->second.columns * d->second.rows;
         s.member = t->second.member;
         return s;
+    }
+
+    /// The job `guid` (a SpecializedWarehouseTabDetails record); nullptr for a record that is none of the jobs.
+    const content::WarehouseSpecializationRow* job(int64_t guid) const {
+        const auto it = d_.specializations.find(guid);
+        return it == d_.specializations.end() ? nullptr : &it->second;
+    }
+    size_t jobs() const { return d_.specializations.size(); }
+
+    /// Makes `spec` (a material tab) a tab with the job `guid`: the job's grid and its record.  False, leaving `spec` as it was, for a record that is none of the jobs or one whose grid has no cell.
+    bool give_job(Spec& spec, int64_t guid) const {
+        const content::WarehouseSpecializationRow* j = job(guid);
+        if (!j || j->columns < 1 || j->rows < 1) return false;
+        spec.specialization = guid;
+        spec.columns = j->columns;
+        spec.rows = j->rows;
+        spec.slots = j->columns * j->rows;
+        spec.stack_mods = j->stack_mods;
+        return true;
     }
 
     /// What buy_chunk or buy_tab decided.  `error` is nullopt when the container may be bought: `spec` is the new container and `copper` its price out of the purse.  Else `error` is the number the
@@ -425,6 +478,25 @@ public:
         return r;
     }
 
+    /// What specialize_tab decided.  `ok` means the tab may be given the job (or reset) and `spec` is the tab as it is then (the job and its grid; for a reset the town's own grid, no job and no
+    /// stack-size modifiers).  Else `error` is the number the client's storage error carries, or nullopt when the game's own logic refuses without telling the client (it has no number for the
+    /// refusal); `why` says in words what was wrong (for the log).
+    struct Specialization {
+        bool                          ok = false;
+        std::optional<WarehouseError> error;
+        std::string                   why;
+        Spec                          spec;
+        int64_t                       before = 0;   // the job the tab had until now (0: none)
+    };
+
+    /// Judges the job `job` for the tab of the window of `node_guid` that has the index `tab_index` (its ResourceStorageComponentIndex: the free base tab is 0 and the tabs the character bought here
+    /// follow in the order bought), with the storage type the call names (0 General).  The tab is any material tab of the town's list (the free tab and a Citizen tab too, whatever the data's
+    /// `specializable` says) and must be empty: a tab with items is refused with ContainerNotEmpty, the one refusal that has a number.  A `job_guid` of 0 (the empty choice of the tab's list) or one
+    /// that is none of the six resets the tab, whatever it was: the grid of the def of the town that lists it, no job and no stack-size modifiers; a tab with no job may be reset too.  Every other
+    /// refusal (no tab of that index, a job of another kind of storage, a storage type that is not 0 for a reset) has no number.  The same job again is allowed.  A job costs nothing and filters
+    /// nothing.  `wh` is what the character keeps: the tabs it bought, the jobs of its tabs and their items.
+    Specialization specialize_tab(int64_t node_guid, const Facts& facts, int tab_index, int64_t job_guid, int storage_type, const Storage& wh) const;
+
     /// The character's base item chunk, the same in every town: the first free chunk of a town's chunk def (the item chunks do not depend on the town, so any town gives it).  It is made
     /// and listed when the character joins, as retail's login does, not when a window opens.  nullopt when the data holds none.
     std::optional<Spec> base_chunk() const {
@@ -487,17 +559,31 @@ public:
         }
     }
 
-    /// Loads the containers the character bought, in the order they were saved (a container of an area this build does not know is kept: it is saved back as it was).
-    void load_bought(const std::vector<svc::WarehouseContainer>& saved) {
+    /// Loads the containers the character bought, in the order they were saved (a container of an area this build does not know is kept: it is saved back as it was), and the jobs it gave
+    /// the free base tabs of the towns, which are never among them (load_free_jobs).
+    void load_bought(const std::vector<svc::WarehouseContainer>& saved, const std::vector<svc::WarehouseFreeTabJob>& free_jobs = {}) {
         bought_.clear();
+        jobs_.clear();
         for (const svc::WarehouseContainer& c : saved) {
             const auto area = area_of(c.area);
             if (!area) continue;
             const Key key{*area, c.node_guid, c.container_guid};
-            if (!has_bought(key)) bought_.push_back(key);
+            if (has_bought(key)) continue;
+            bought_.push_back(key);
+            if (*area == Area::Materials && c.specialization_guid > 0) jobs_[key] = c.specialization_guid;
+        }
+        load_free_jobs(free_jobs);
+    }
+    /// Loads the jobs the character gave the free base tabs of the towns (the free tab is never in the list of bought containers), after the containers it bought: a job whose tab the
+    /// character bought is the bought tab's own, kept with its container, and is not taken here.  A job of 0 or less is none.
+    void load_free_jobs(const std::vector<svc::WarehouseFreeTabJob>& saved) {
+        free_jobs_.clear();
+        for (const svc::WarehouseFreeTabJob& j : saved) {
+            const Key key{Area::Materials, j.node_guid, j.container_guid};
+            if (j.specialization_guid > 0 && !has_bought(key)) free_jobs_[key] = j.specialization_guid;
         }
     }
-    /// The containers the character bought, in the order bought.
+    /// The containers the character bought, in the order bought.  The free base tab and the free base chunk are never among them.
     const std::vector<Key>& bought() const { return bought_; }
     bool has_bought(const Key& key) const { return std::find(bought_.begin(), bought_.end(), key) != bought_.end(); }
     /// The records of the item chunks the character bought, in the order bought (the same in every town).
@@ -515,6 +601,39 @@ public:
             if (k.area == Area::Materials && k.node == node) out.push_back(k.record);
         }
         return out;
+    }
+    /// The jobs of the material tabs of the town `node`, the ones the character bought and its free base tab: the tab's record and the job's.
+    std::map<int64_t, int64_t> tab_jobs(int64_t node) const {
+        std::map<int64_t, int64_t> out;
+        for (const auto& [key, given] : jobs_) {
+            if (key.area == Area::Materials && key.node == node) out[key.record] = given;
+        }
+        for (const auto& [key, given] : free_jobs_) {
+            if (key.node == node) out[key.record] = given;
+        }
+        return out;
+    }
+    /// The job a material tab was given, a bought one or a town's free base tab (0: none).
+    int64_t job_of(const Key& key) const {
+        const auto it = jobs_.find(key);
+        if (it != jobs_.end()) return it->second;
+        const auto free_it = free_jobs_.find(key);
+        return free_it == free_jobs_.end() ? 0 : free_it->second;
+    }
+    /// Gives a bought material tab a job, or takes it away (`record` 0).  False, and nothing changes, for a container the character did not buy or one that is no material tab.
+    bool set_job(const Key& key, int64_t record) {
+        if (key.area != Area::Materials || !has_bought(key)) return false;
+        if (record > 0) jobs_[key] = record;
+        else jobs_.erase(key);
+        return true;
+    }
+    /// Gives a town's free base tab a job, or takes it away (`record` 0).  False, and nothing changes, for a container that is no material tab or one the character bought (a bought tab's job is
+    /// set_job's): the free tab is never recorded as bought.
+    bool set_free_job(const Key& key, int64_t record) {
+        if (key.area != Area::Materials || has_bought(key)) return false;
+        if (record > 0) free_jobs_[key] = record;
+        else free_jobs_.erase(key);
+        return true;
     }
     /// Records a bought container (false, and nothing changes, when it is bought already).
     bool add_bought(const Key& key) {
@@ -544,6 +663,17 @@ public:
             w.node_guid = k.node;
             w.container_guid = k.record;
             w.container_only = true;
+            w.specialization_guid = job_of(k);
+            out.push_back(std::move(w));
+        }
+        for (const auto& [k, given] : free_jobs_) {   // the jobs of the free tabs: rows of their own, not bought containers
+            svc::WarehouseItem w;
+            w.area = area_name(k.area);
+            w.node_guid = k.node;
+            w.container_guid = k.record;
+            w.container_only = true;
+            w.free_tab = true;
+            w.specialization_guid = given;
             out.push_back(std::move(w));
         }
         return out;
@@ -576,7 +706,51 @@ public:
 private:
     std::map<std::pair<Key, int>, svc::InventoryItem> items_;
     std::vector<Key>                                  bought_;   // the containers the character bought, in the order bought
+    std::map<Key, int64_t>                            jobs_;     // the job of each bought material tab that has one
+    std::map<Key, int64_t>                            free_jobs_;   // the job of each town's free base tab that has one (these tabs are never in bought_)
 };
+
+inline Book::Specialization Book::specialize_tab(int64_t node_guid, const Facts& facts, int tab_index, int64_t job_guid, int storage_type, const Storage& wh) const {
+    Specialization r;
+    const auto refuse = [&](std::optional<WarehouseError> error, std::string why) {
+        r.ok = false;
+        r.error = error;
+        r.why = std::move(why);
+        return r;
+    };
+    if (!node(node_guid)) return refuse(std::nullopt, "the town has no warehouse");
+    const std::vector<Spec> have = owned(node_guid, facts, {}, wh.bought_tabs(node_guid), wh.tab_jobs(node_guid));
+    const Spec* tab = nullptr;
+    for (const Spec& s : have) {
+        if (s.key.area == Area::Materials && s.index == tab_index) tab = &s;
+    }
+    if (!tab) return refuse(std::nullopt, "no material tab of this town has the index " + std::to_string(tab_index));
+    if (!wh.items_of(tab->key).empty()) {
+        return refuse(WarehouseError::ContainerNotEmpty, "tab " + std::to_string(tab->key.record) + " holds " + std::to_string(wh.items_of(tab->key).size()) + " stack(s): a job is given to an empty tab only");
+    }
+    Spec made = *tab;
+    if (const content::WarehouseSpecializationRow* j = this->job(job_guid)) {
+        if (j->storage_type != storage_type) return refuse(std::nullopt, "job " + std::to_string(job_guid) + " is for storage type " + std::to_string(j->storage_type) + ", the call names " + std::to_string(storage_type));
+        if (!give_job(made, job_guid)) return refuse(std::nullopt, "job " + std::to_string(job_guid) + " has no grid");
+    } else {
+        // the empty choice, or a record that is no specialization: the tab is made again as the def of the town that lists it has it.  The tabs of this list are the material ones (storage type 0), so
+        // a call that names another type has no tab here.
+        if (storage_type != 0) return refuse(std::nullopt, "a reset is for the material tabs (storage type 0), the call names " + std::to_string(storage_type));
+        std::map<int64_t, int64_t> kept = wh.tab_jobs(node_guid);
+        kept.erase(tab->key.record);
+        bool found = false;
+        for (const Spec& s : owned(node_guid, facts, {}, wh.bought_tabs(node_guid), kept)) {
+            if (s.key != tab->key) continue;
+            made = s;
+            found = true;
+        }
+        if (!found) return refuse(std::nullopt, "tab " + std::to_string(tab->key.record) + " has no grid in this town's def");
+    }
+    r.spec = made;
+    r.before = tab->specialization;
+    r.ok = true;
+    return r;
+}
 
 // ---- a move ------------------------------------------------------------------------------------------------------------------------------------------------------
 
@@ -727,10 +901,15 @@ inline Result transfer(items::Inventory& bags, Storage& wh, const items::ItemCat
     const auto info = catalog.info(moving.item_record_id);
     Storage trial_wh = wh;
     items::Inventory trial_bags = bags;
-    // the most one stack of an item holds where a move lands: a warehouse container keeps the record's own (its component sends no stack-size list), a bag its own (the worn resource
-    // bag raises it for the items that grow with it: Inventory::max_stack_for).  The client lowers a move to this before it asks the container to take it
-    // (UInventoryContainer::CanMoveItemToContainer), so a stack of 65 dragged to a warehouse tab that holds 20 moves 20 and leaves 45.
-    const auto most_in = [&](const End& e, const items::ItemInfo& of) -> int32_t { return e.in_warehouse ? std::max(1, of.max_stack) : bags.max_stack_for(e.bag, of); };
+    // the most one stack of an item holds where a move lands: a warehouse container its own list's (stack_limit: the record's, and a specialized tab's bigger one for the materials of its
+    // profession), a bag its own (the worn resource bag raises it for the items that grow with it: Inventory::max_stack_for).  The client lowers a move to this before it asks the container
+    // to take it (UInventoryContainer::CanMoveItemToContainer), so a stack of 65 dragged to a warehouse tab that holds 20 moves 20 and leaves 45; a stack too big for where it goes is cut to
+    // this the same way, and what does not fit stays where it was.
+    const auto most_in = [&](const End& e, const items::ItemInfo& of) -> int32_t {
+        if (!e.in_warehouse) return bags.max_stack_for(e.bag, of);
+        const Spec* spec = open.find(e.key);
+        return spec ? stack_limit(*spec, of) : std::max(1, of.max_stack);
+    };
     // takes `count` off a stack on the copies: a part of it, or the whole stack
     const auto take_from = [&](const End& e, const svc::InventoryItem& item, int32_t count) -> std::string {
         if (e.in_warehouse) {

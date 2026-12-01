@@ -65,7 +65,7 @@ struct ClerkHarness : Harness {
     uint64_t clerk = 0;
     int64_t  town = 0;
     static svc::Character record_in(const Data& d, int64_t town_guid, int64_t copper, std::vector<svc::InventoryItem> items = kit());
-    ClerkHarness(const Data& d, int64_t town_guid, svc::Character record);
+    ClerkHarness(const Data& d, int64_t town_guid, svc::Character record, const content_fixture::DbOptions& options = {});
     const Save& last_save() const { return csink.saves.back(); }
     void open_window();
 };

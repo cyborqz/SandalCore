@@ -38,11 +38,22 @@ type WarehouseItem struct {
 	// ContainerOnly marks a row that names a bought container and holds no item: Area, NodeGUID and ContainerGUID are the container and the rest is not used. A save that replaces the
 	// warehouse stores these rows in character_warehouse_containers (in the order given) and the others in character_warehouse_items.
 	ContainerOnly bool
+	// SpecializationGUID is, on a ContainerOnly row of a bought material tab, the job it was given (migration 0041; 0: none); it is kept with the container and means nothing on an item row.
+	SpecializationGUID int64
+	// FreeTab marks a ContainerOnly row that names a town's free base tab, which the character never bought: Area (Materials), NodeGUID, ContainerGUID and SpecializationGUID (1 or more) are the
+	// town, the tab and the job it was given, and the row is kept in character_warehouse_free_tab_jobs, never in character_warehouse_containers.
+	FreeTab bool
 }
 
 // Validate says what is wrong with the item: the constraints of the table, checked where the message can say which.
 func (w WarehouseItem) Validate() error {
+	if w.FreeTab && !w.ContainerOnly {
+		return fmt.Errorf("%w: a warehouse item row cannot be a free tab's job (it holds no container)", ErrInvalid)
+	}
 	if w.ContainerOnly {
+		if w.FreeTab {
+			return w.FreeTabJob().Validate(w.Area)
+		}
 		return w.Container().Validate()
 	}
 	switch {
@@ -64,9 +75,14 @@ func (w WarehouseItem) Validate() error {
 	return it.Validate()
 }
 
-// Container is the bought container a ContainerOnly row names.
+// Container is the bought container a ContainerOnly row names (a row that is not a FreeTab).
 func (w WarehouseItem) Container() WarehouseContainer {
-	return WarehouseContainer{Area: w.Area, NodeGUID: w.NodeGUID, ContainerGUID: w.ContainerGUID}
+	return WarehouseContainer{Area: w.Area, NodeGUID: w.NodeGUID, ContainerGUID: w.ContainerGUID, SpecializationGUID: w.SpecializationGUID}
+}
+
+// FreeTabJob is the job of a free tab that a ContainerOnly FreeTab row names.
+func (w WarehouseItem) FreeTabJob() WarehouseFreeTabJob {
+	return WarehouseFreeTabJob{NodeGUID: w.NodeGUID, ContainerGUID: w.ContainerGUID, SpecializationGUID: w.SpecializationGUID}
 }
 
 // ValidateWarehouseItems checks every item, that no two share a place or an instance guid, and that none shares a guid with `bag` (the character's other items): one instance is one item.
@@ -80,12 +96,17 @@ func ValidateWarehouseItems(items []WarehouseItem, bag []Item) error {
 	}
 	places := make(map[string]bool, len(items))
 	var bought []WarehouseContainer
+	var freeJobs []WarehouseFreeTabJob
 	for i, w := range items {
 		if err := w.Validate(); err != nil {
 			return fmt.Errorf("warehouse item %d: %w", i, err)
 		}
 		if w.ContainerOnly {
-			bought = append(bought, w.Container())
+			if w.FreeTab {
+				freeJobs = append(freeJobs, w.FreeTabJob())
+			} else {
+				bought = append(bought, w.Container())
+			}
 			continue
 		}
 		key := fmt.Sprintf("%s/%d/%d/%d", w.Area, w.NodeGUID, w.ContainerGUID, w.Slot)
@@ -98,7 +119,10 @@ func ValidateWarehouseItems(items []WarehouseItem, bag []Item) error {
 		}
 		guids[w.InstanceGUID] = true
 	}
-	return ValidateWarehouseContainers(bought)
+	if err := ValidateWarehouseContainers(bought); err != nil {
+		return err
+	}
+	return ValidateWarehouseFreeTabJobs(freeJobs)
 }
 
 // SortWarehouseItems puts items in the order WarehouseItems returns them: by area (Items, Materials, Cargo), town, container and slot.
@@ -156,19 +180,26 @@ func (s *Store) WarehouseItems(ctx context.Context, characterID string) ([]Wareh
 	return out, nil
 }
 
-// replaceWarehouseItems makes the character's warehouse exactly rows in tx: its items and its bought containers.
+// replaceWarehouseItems makes the character's warehouse exactly rows in tx: its items, its bought containers and the jobs of its free tabs.
 func replaceWarehouseItems(ctx context.Context, tx pgx.Tx, characterID string, rows []WarehouseItem) error {
-	// the rows that name a bought container go to their own table, in the order given; the others are items
+	// the rows that name a bought container go to their own table, in the order given, the ones that name a free tab's job to theirs; the others are items
 	var items []WarehouseItem
 	var bought []WarehouseContainer
+	var freeJobs []WarehouseFreeTabJob
 	for _, w := range rows {
-		if w.ContainerOnly {
+		switch {
+		case w.ContainerOnly && w.FreeTab:
+			freeJobs = append(freeJobs, w.FreeTabJob())
+		case w.ContainerOnly:
 			bought = append(bought, w.Container())
-		} else {
+		default:
 			items = append(items, w)
 		}
 	}
 	if err := replaceWarehouseContainers(ctx, tx, characterID, bought); err != nil {
+		return err
+	}
+	if err := replaceWarehouseFreeTabJobs(ctx, tx, characterID, freeJobs); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(ctx, `DELETE FROM character_warehouse_items WHERE character_id = $1`, characterID); err != nil {

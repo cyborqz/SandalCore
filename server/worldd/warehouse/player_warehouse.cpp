@@ -24,6 +24,14 @@
 //  asks for a tab's data and the summary itself).  A chunk's answer has its data in the middle: the update that makes the component, the chunk's data, then the update that lists it and carries the
 //  purse, for the window draws a chunk's slots when the list names it, from the slot count the data sets.  One save carries the purse and the list with the bags.  A purchase that does not hold is refused with the game's storage
 //  error and the summary and the open containers' data sent again, and nothing changes.
+//
+//  The jobs.  A material tab of the town (the free base tab, a Citizen tab, a tab the character bought) is given a job from the tab's own list (ServerSpecializeWarehouseContainer: the job's
+//  record, the tab's index in the town's list, which is its ResourceStorageComponentIndex, and the kind of storage; the town is the window's).  The call is judged whole by the same checks and the
+//  book (Book::specialize_tab).  A job that holds sets the tab's grid, replaces the tab's component with a new one (the client asks for the data of every component it did not know, and builds the
+//  tab from it), and is saved in the same call as the purse and the items: with the bought tab, or, for the free base tab, which the character never bought, as a row of its own.  There is no
+//  callout and no summary change.  The empty choice of the tab's list (the call leaves the record out, so it reads as 0) resets the tab the same way: a new component with no specialization and
+//  no stack-size modifiers, the town's own grid, and the saved specialization gone (the bought tab's is 0, the free tab's row is left out).  A tab that holds items is refused with the game's
+//  storage error 4; every other refusal tells the client no number (the game has none) and sends the summary and the open containers' data again.
 // ============================================================================
 
 #include "session/player_session.h"
@@ -103,6 +111,8 @@ bool PlayerSession::add_tab_component(const warehouse::Spec& spec) {
     made.comp.record = spec.key.record;
     made.comp.index = spec.index;
     made.comp.member = spec.member;
+    made.comp.specialization = spec.specialization;
+    made.comp.stack_mods = spec.stack_mods;
     made.comp.listed = true;       // bought at an open window: listed and writable at once
     made.comp.read_only = false;
     wh_components_.push_back(std::move(made));
@@ -153,7 +163,7 @@ bool PlayerSession::open_warehouse(Connection& conn, const world::WorldActor& np
     // Node citizenship: contributed by MrJambix in #19.
     facts.citizen_node = pb_.setup().citizen_node;
     facts.reputation_rank = reputation_rank_at(town->guid);
-    std::vector<warehouse::Spec> specs = book->owned(town->guid, facts, wh_storage_.bought_chunks(), wh_storage_.bought_tabs(town->guid));
+    std::vector<warehouse::Spec> specs = book->owned(town->guid, facts, wh_storage_.bought_chunks(), wh_storage_.bought_tabs(town->guid), wh_storage_.tab_jobs(town->guid));
     // the containers the access config allows: 1 the item chunks, 2 the town's materials, 4 its cargo
     specs.erase(std::remove_if(specs.begin(), specs.end(),
                                [&](const warehouse::Spec& s) {
@@ -192,6 +202,8 @@ bool PlayerSession::open_warehouse(Connection& conn, const world::WorldActor& np
         have->spec = s;
         have->comp.index = s.index;
         have->comp.member = s.member;
+        have->comp.specialization = s.specialization;
+        have->comp.stack_mods = s.stack_mods;
         have->comp.listed = true;
         have->comp.read_only = false;
         has_cargo = has_cargo || s.key.area == warehouse::Area::Cargo;
@@ -293,8 +305,26 @@ void PlayerSession::refuse_storage_purchase(Connection& conn, const char* what, 
                 wh_open_ ? town_called(nodes, wh_window_.node) : std::string("no clerk (no window is open)"), warehouse::warehouse_error_name(error), why, price_copper, wallet_.copper());
     const uint8_t code = static_cast<uint8_t>(error);
     queue("ClientReportWarehouseError", [code](bootstrap::PlayerBootstrap& pb) { return pb.warehouse_error(code); }, conn, /*must_build=*/true);
-    // the window is told what is where again: the summary, then the data of the containers it has open (a refusal repeated over and over gets that a few times, then only the error)
+    resync_warehouse_window(conn, now);
+}
+
+void PlayerSession::refuse_tab_job(Connection& conn, int64_t record, std::optional<warehouse::WarehouseError> error, const std::string& why, Clock::time_point now) {
+    ++wh_refused_;
+    const world::CityNodes* nodes = world_ ? world_->city_nodes() : nullptr;
+    spdlog::log(level_for(wh_refused_logged_), "[session] {}: the job {} for a storage tab at {} is refused{} ({}): nothing changed", name(), record,
+                wh_open_ ? town_called(nodes, wh_window_.node) : std::string("no clerk (no window is open)"),
+                error ? std::string(" with ") + warehouse::warehouse_error_name(*error) : std::string(", no error number is sent"), why);
+    if (error) {
+        const uint8_t code = static_cast<uint8_t>(*error);
+        queue("ClientReportWarehouseError", [code](bootstrap::PlayerBootstrap& pb) { return pb.warehouse_error(code); }, conn, /*must_build=*/true);
+    }
+    resync_warehouse_window(conn, now);
+}
+
+void PlayerSession::resync_warehouse_window(Connection& conn, Clock::time_point now) {
+    // the window is told what is where again: the summary, then the data of the containers it has open (a refusal repeated over and over gets that a few times, then nothing more)
     if (!wh_open_ || !resync_budget_.take(now) || !room_for(1 + wh_window_.specs.size())) return;
+    const world::CityNodes* nodes = world_ ? world_->city_nodes() : nullptr;
     const warehouse::Book* book = world_ ? world_->warehouses() : nullptr;
     if (book && nodes) {
         warehouse::Facts facts;
@@ -318,11 +348,13 @@ void PlayerSession::refuse_storage_purchase(Connection& conn, const char* what, 
     }
 }
 
-std::optional<PlayerSession::StorageDeal> PlayerSession::storage_deal(Connection& conn, const char* rpc_name, const char* what, int64_t record, uint8_t access_bit, Clock::time_point now) {
+std::optional<PlayerSession::StorageDeal> PlayerSession::storage_deal(Connection& conn, const char* rpc_name, const char* what, int64_t record, uint8_t access_bit, Clock::time_point now, bool job) {
     using warehouse::WarehouseError;
     if (!within_budget(wh_budget_, rpc_name, now) || !room_for(6)) return std::nullopt;
-    const auto refuse = [&](WarehouseError error, const std::string& why) -> std::optional<StorageDeal> {
-        refuse_storage_purchase(conn, what, record, error, why, 0, now);
+    // `silent`: a refusal of a tab job that has no number in the game (no window, no clerk in reach, an access the window does not show): nothing is sent but the window's data again
+    const auto refuse = [&](WarehouseError error, const std::string& why, bool silent = false) -> std::optional<StorageDeal> {
+        if (job) refuse_tab_job(conn, record, silent ? std::nullopt : std::optional<WarehouseError>(error), why, now);
+        else refuse_storage_purchase(conn, what, record, error, why, 0, now);
         return std::nullopt;
     };
     // the purchase takes the Gold from the purse and adds the container to the character's list, and one save writes both with the bags.  A call of a node's store that is out (a join, the dues, a
@@ -339,16 +371,19 @@ std::optional<PlayerSession::StorageDeal> PlayerSession::storage_deal(Connection
     }
     // the window of a clerk that is still within reach: the call names a container and no town, so the window's town is where it is bought
     const world::WorldActor* clerk = wh_open_ && registry_ ? registry_->find(wh_clerk_) : nullptr;
-    if (!wh_open_) return refuse(WarehouseError::InvalidLocation, "no storage window is open");
-    if (!clerk) return refuse(WarehouseError::InvalidLocation, "the clerk is gone");
+    if (!wh_open_) return refuse(WarehouseError::InvalidLocation, "no storage window is open", true);
+    if (!clerk) return refuse(WarehouseError::InvalidLocation, "the clerk is gone", true);
     {
         const GoodPosition at = checker_.good();
         const double dx = clerk->x - at.x, dy = clerk->y - at.y, dz = clerk->z - at.z;
-        if (dx * dx + dy * dy + dz * dz >= vendor::kShopRangeCm * vendor::kShopRangeCm) return refuse(WarehouseError::InvalidLocation, "the clerk is not within reach");
+        if (dx * dx + dy * dy + dz * dz >= vendor::kShopRangeCm * vendor::kShopRangeCm) return refuse(WarehouseError::InvalidLocation, "the clerk is not within reach", true);
     }
-    if ((wh_access_ & access_bit) == 0) return refuse(WarehouseError::InvalidLocation, access_bit == repl::kAccessGlobalItems ? "the window does not show the item chunks" : "the window does not show the material tabs");
-    // the character service keeps this many bought containers and refuses a save with more, which would lose the purchase: nothing more is sold past it (the game's "maximum purchased")
-    if (wh_storage_.bought().size() >= warehouse::kMaxBoughtContainers) return refuse(WarehouseError::MaxSlotsExceeded, "the character has bought as many containers as the character service stores");
+    if ((wh_access_ & access_bit) == 0) {
+        return refuse(WarehouseError::InvalidLocation, access_bit == repl::kAccessGlobalItems ? "the window does not show the item chunks" : "the window does not show the material tabs", true);
+    }
+    // the character service keeps this many bought containers and refuses a save with more, which would lose the purchase: nothing more is sold past it (the game's "maximum purchased").  A job
+    // adds no container.
+    if (!job && wh_storage_.bought().size() >= warehouse::kMaxBoughtContainers) return refuse(WarehouseError::MaxSlotsExceeded, "the character has bought as many containers as the character service stores");
     StorageDeal deal;
     deal.book = world_ ? world_->warehouses() : nullptr;
     const world::CityNodes* nodes = world_ ? world_->city_nodes() : nullptr;
@@ -455,6 +490,60 @@ void PlayerSession::on_warehouse_purchase_tab(Connection& conn, const repl::Clie
     wh_storage_.add_bought(deal.spec.key);
     add_tab_component(deal.spec);
     complete_storage_purchase(conn, "tab", *record, deal, before);
+}
+
+void PlayerSession::on_warehouse_specialize_tab(Connection& conn, const repl::ClientRpc& rpc, Clock::time_point now) {
+    const auto call = repl::parse_specialize_tab(rpc.call);
+    if (!call) {
+        if (wh_unreadable_logged_++ == 0) {
+            spdlog::warn("[session] {}: a ServerSpecializeWarehouseContainer does not read ({} parameter bits): ignored (further ones are not logged)", name(), rpc.call.param_bits);
+        }
+        return;
+    }
+    const auto judged = storage_deal(conn, "ServerSpecializeWarehouseContainer", "tab job", call->record, repl::kAccessNodeMaterials, now, /*job=*/true);
+    if (!judged) return;
+    // every job makes a component the client is never told to drop (the pawn keeps them until the character leaves), so a session gives only so many
+    if (wh_jobs_ >= warehouse::kMaxTabJobChanges) {
+        return refuse_tab_job(conn, call->record, std::nullopt, "this session has given tab jobs " + std::to_string(wh_jobs_) + " times: more wait for its next login", now);
+    }
+    const warehouse::Book::Specialization deal = judged->book->specialize_tab(wh_window_.node, judged->facts, call->index, call->record, call->storage_type, wh_storage_);
+    if (!deal.ok) return refuse_tab_job(conn, call->record, deal.error, "tab index " + std::to_string(call->index) + ": " + deal.why, now);
+    // given: the job, the tab's grid and its component change together, and one save carries the job (with the bought tab, or as the free tab's row).  The component is a new one (a guid of its
+    // own): the client asks for the data of every component it did not hold, and builds the tab's grid from it; the one it had is no longer listed.
+    const warehouse::Key key = deal.spec.key;
+    const bool kept = wh_storage_.has_bought(key) ? wh_storage_.set_job(key, deal.spec.specialization) : wh_storage_.set_free_job(key, deal.spec.specialization);
+    if (!kept) return refuse_tab_job(conn, call->record, std::nullopt, "tab " + std::to_string(key.record) + " cannot keep a job", now);
+    for (WhComponent& w : wh_components_) {
+        if (!(w.key == key)) continue;
+        w.spec = deal.spec;
+        w.comp.guid = world_->mint_guid();
+        w.comp.specialization = deal.spec.specialization;
+        w.comp.stack_mods = deal.spec.stack_mods;   // the new component's first state carries them (none for General)
+    }
+    for (warehouse::Spec& s : wh_window_.specs) {
+        if (s.key == key) s = deal.spec;
+    }
+    ++wh_jobs_;
+    inventory_dirty_ = true;
+    inventory_changed_ = true;
+    std::vector<bootstrap::WarehouseComponent> comps;
+    for (const WhComponent& w : wh_components_) comps.push_back(w.comp);
+    queue("the tab's new component", [comps](bootstrap::PlayerBootstrap& pb) -> std::optional<bootstrap::Send> {
+        if (!pb.set_warehouse_components(comps)) return std::nullopt;
+        return pb.warehouse_update();
+    }, conn, /*must_build=*/true);
+    const world::CityNodes* nodes = world_ ? world_->city_nodes() : nullptr;
+    const content::WarehouseSpecializationRow* given = judged->book->job(deal.spec.specialization);
+    const std::string was = deal.before == 0 ? std::string("none") : std::to_string(deal.before);
+    if (deal.spec.specialization == 0) {
+        spdlog::info("[session] {}: reset storage tab {} (index {}, {}) at {} to the town's own {} x {} grid, no specialization (it was {}): saved with the warehouse", name(), key.record, deal.spec.index,
+                     wh_storage_.has_bought(key) ? "bought" : "free", town_called(nodes, wh_window_.node), deal.spec.columns, deal.spec.rows, was);
+    } else {
+        spdlog::info("[session] {}: gave storage tab {} (index {}, {}) at {} the job {} ({}), a {} x {} grid (the job was {}): saved with the warehouse", name(), key.record, deal.spec.index,
+                     wh_storage_.has_bought(key) ? "bought" : "free", town_called(nodes, wh_window_.node), deal.spec.specialization, given ? given->name : std::string("?"), deal.spec.columns,
+                     deal.spec.rows, was);
+    }
+    hand_over_inventory(deal.spec.specialization == 0 ? "a storage tab was reset" : "a storage tab was given a job", /*periodic=*/false);
 }
 
 void PlayerSession::run_warehouse(Connection& conn, Clock::time_point /*now*/) {
@@ -672,6 +761,7 @@ void PlayerSession::register_warehouse_rpcs(RpcTable& t) {
     t.add(RpcScope::PlayerController, "ServerVisitWarehouse", [](PlayerSession& s, const RpcContext& c) { s.on_warehouse_request(c.conn, c.rpc, c.now); });
     t.add(RpcScope::PlayerController, "ServerPurchaseWarehouseStorageItemChunk", [](PlayerSession& s, const RpcContext& c) { s.on_warehouse_purchase_chunk(c.conn, c.rpc, c.now); });
     t.add(RpcScope::PlayerController, "ServerPurchaseWarehouseStorageMaterialTab", [](PlayerSession& s, const RpcContext& c) { s.on_warehouse_purchase_tab(c.conn, c.rpc, c.now); });
+    t.add(RpcScope::PlayerController, "ServerSpecializeWarehouseContainer", [](PlayerSession& s, const RpcContext& c) { s.on_warehouse_specialize_tab(c.conn, c.rpc, c.now); });
     t.add(RpcScope::PlayerController, "ServerCloseWarehouse", [](PlayerSession& s, const RpcContext& c) { s.on_warehouse_close(c.conn); });
     t.add(RpcScope::Pawn, "ServerFetchWarehouse", [](PlayerSession& s, const RpcContext& c) { s.on_warehouse_request(c.conn, c.rpc, c.now); });
 }

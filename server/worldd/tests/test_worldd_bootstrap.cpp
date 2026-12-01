@@ -1918,6 +1918,69 @@ static void test_bag_stack_modifiers() {
     CHECK(closed && seen && closed_list && closed_list->elements.empty(), "the component it leaves behind is sent an empty list: a container with no bag has none");
 }
 
+/// The StorageMaxStackSizeModifiers a chain's block of a warehouse tab's component carries: nullopt when the chain has no block of it or the block holds no such list.
+static std::optional<ArrayValue> tab_stack_list_in(const PlayerBootstrap& pb, const Send& send, const FIntrepidNetworkGUID& object, bool& seen) {
+    static const schema::ClassSchema* cls = gen::find_class_schema("UWarehouseResourceStorageComponent");
+    const Decoded d = decode(pb, send);
+    std::optional<ArrayValue> out;
+    for (const Block& b : d.blocks) {
+        if (!(b.object == object)) continue;
+        seen = true;
+        if (const Value* v = cls ? value_of(b, *cls, "StorageMaxStackSizeModifiers") : nullptr) {
+            if (const ArrayValue* a = v->get_if<ArrayValue>()) out = *a;
+        }
+    }
+    return out;
+}
+
+static void test_warehouse_tab_stack_modifiers() {
+    std::printf("bigger stacks: a specialized warehouse tab's list is the first state of its component\n");
+    PlayerBootstrap pb(captured_setup(), bs::GameStateMode::Tier2);
+    CHECK(pb.ok(), "a bootstrap builds");
+    const auto seq = sequence_of(pb);
+    if (!seq) return;
+    const bs::SessionGuids& g = pb.setup().guids;
+    const auto tab_of = [&](uint64_t id, int32_t index, std::vector<aoc::worldd::items::StackMod> mods) {
+        bs::WarehouseComponent c;
+        c.kind = bs::WarehouseComponent::Kind::MaterialTab;
+        c.guid = guid(id, g.player_state.ServerId, g.player_state.Randomizer);
+        c.node = 108646121231993ll;
+        c.record = 6064631901460365316ll;
+        c.index = index;
+        c.read_only = false;
+        c.listed = true;
+        c.stack_mods = std::move(mods);
+        return c;
+    };
+    const bs::WarehouseComponent mining = tab_of(10341800, 1, {{"Artisanship.Gathering.Mining", 0, 23.0f}});
+    const bs::WarehouseComponent plain = tab_of(10341801, 2, {});
+    const bs::WarehouseComponent mixed = tab_of(10341802, 3, {{"Artisanship.Gathering.Lumberjacking", 0, 23.0f}, {"Artisanship.Processing", 1, 2.5f}});
+    CHECK(pb.set_warehouse_components({mining, plain, mixed}), "three tab components are set: one with a list, one without, one with two");
+    const auto sent = pb.warehouse_update();
+    CHECK(sent.has_value(), "the update is built");
+    if (!sent) return;
+    bool seen_mining = false, seen_plain = false, seen_mixed = false;
+    const auto list = tab_stack_list_in(pb, *sent, mining.guid, seen_mining);
+    const auto none = tab_stack_list_in(pb, *sent, plain.guid, seen_plain);
+    const auto both = tab_stack_list_in(pb, *sent, mixed.guid, seen_mixed);
+    const auto tag_of = [](const ElementState& e) -> const GameplayTag* {
+        const auto it = e.values.find(1);
+        return it == e.values.end() ? nullptr : it->second.get_if<GameplayTag>();
+    };
+    const auto at = [](const ElementState& e, uint16_t handle) -> const Value* {
+        const auto it = e.values.find(handle);
+        return it == e.values.end() ? nullptr : &it->second;
+    };
+    CHECK(seen_mining && list && list->elements.size() == 1 && tag_of(list->elements[0]) && tag_of(list->elements[0])->name.text == "Artisanship.Gathering.Mining" && at(list->elements[0], 2) &&
+              *at(list->elements[0], 2) == Value::u64(0) && at(list->elements[0], 3) && *at(list->elements[0], 3) == Value::f32(23.0f),
+          "the Mining tab's component is sent with one modifier as decoded from the chain: Artisanship.Gathering.Mining, Add, 23");
+    CHECK(seen_plain && !none, "the component of a tab with no list is sent and carries none (an empty list is the default and is not sent)");
+    CHECK(seen_mixed && both && both->elements.size() == 2 && tag_of(both->elements[0]) && tag_of(both->elements[0])->name.text == "Artisanship.Gathering.Lumberjacking" && tag_of(both->elements[1]) &&
+              tag_of(both->elements[1])->name.text == "Artisanship.Processing" && at(both->elements[1], 2) && *at(both->elements[1], 2) == Value::u64(1) && at(both->elements[1], 3) &&
+              *at(both->elements[1], 3) == Value::f32(2.5f),
+          "a tab with two modifiers carries both, in order, with their actions and values");
+}
+
 int main() {
     test_lingering_actor();
     test_lingering_actor_of_a_creature();
@@ -1932,6 +1995,7 @@ int main() {
     test_sequence(bs::GameStateMode::Captured, "Captured");
     test_native_character();
     test_bag_stack_modifiers();
+    test_warehouse_tab_stack_modifiers();
     test_guids_and_parts();
     test_citizen_node();   // #19 (MrJambix)
     test_world_clock_measured();

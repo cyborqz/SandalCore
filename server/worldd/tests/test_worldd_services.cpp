@@ -195,6 +195,9 @@ struct Characters final : characterv1::CharacterService::Service {
     characterv1::SaveInventoryRequest got_inventory;
     int inventory_calls = 0;
     std::vector<svc::SavedEffect> reply_effects;
+    // the bought containers GetCharacter answers with (storage clerks: migration 0040, and the job of a tab: 0041)
+    std::vector<svc::WarehouseContainer> reply_containers;
+    std::vector<svc::WarehouseFreeTabJob> reply_free_jobs;
     grpc::Status SaveInventory(grpc::ServerContext* ctx, const characterv1::SaveInventoryRequest* req, characterv1::SaveInventoryResponse*) override {
         auth = auth_of(ctx);
         ++inventory_calls;
@@ -379,6 +382,19 @@ struct Characters final : characterv1::CharacterService::Service {
             c->mutable_position()->set_yaw(90.0f);
         }
         c->set_unread_mail_count(reply_unread_mail_count);
+        for (const svc::WarehouseContainer& b : reply_containers) {
+            auto* x = c->add_warehouse_containers();
+            x->set_area(b.area);
+            x->set_node_guid(b.node_guid);
+            x->set_container_guid(b.container_guid);
+            x->set_specialization_guid(b.specialization_guid);
+        }
+        for (const svc::WarehouseFreeTabJob& j : reply_free_jobs) {
+            auto* x = c->add_warehouse_free_tab_jobs();
+            x->set_node_guid(j.node_guid);
+            x->set_container_guid(j.container_guid);
+            x->set_specialization_guid(j.specialization_guid);
+        }
         for (const svc::SavedEffect& e : reply_effects) {
             auto* x = c->add_effects();
             x->set_effect_guid(e.effect_guid);
@@ -1209,6 +1225,145 @@ static void test_kept_effects_mapping(svc::GrpcServices& s, Characters& ch) {
     CHECK(s.get_character("char-a").character.effects.empty(), "a character with none carries none");
 }
 
+/// Storage clerks, jobs for bought tabs (migration 0041): the job of a material tab rides on the tab's own row (a row that holds no item) in every call that carries the warehouse, and
+/// GetCharacter brings it back with the bought container.
+static void test_tab_job_mapping(svc::GrpcServices& s, Characters& ch) {
+    std::printf("the job of a bought tab (migration 0041)\n");
+    constexpr int64_t kMining = 6064632287122489388ll, kGeneral = 6064632287053611020ll;
+    svc::InventoryItem bag;
+    bag.container = svc::ItemContainer::Backpack;
+    bag.slot = 4;
+    bag.item_record_id = 7001;
+    bag.instance_guid = "0123456789abcdef0123456789abcdef";
+    bag.quantity = 3;
+    bag.quality = 4;
+    bag.created_at_ms = 1'700'000'000'000ll;
+    svc::WarehouseItem chunk;
+    chunk.area = "Items";
+    chunk.container_guid = 6064631901618372609ll;
+    chunk.container_only = true;
+    svc::WarehouseItem mining;
+    mining.area = "Materials";
+    mining.node_guid = 108646121231993ll;
+    mining.container_guid = 6064631901460365316ll;
+    mining.container_only = true;
+    mining.specialization_guid = kMining;
+    svc::WarehouseItem plain = mining;
+    plain.container_guid = 6064631901547462661ll;
+    plain.specialization_guid = 0;
+    svc::WarehouseItem coal;
+    coal.area = "Materials";
+    coal.node_guid = 108646121231993ll;
+    coal.container_guid = 6064631901460365316ll;
+    coal.item.slot = 3;
+    coal.item.item_record_id = 109162169652923ll;
+    coal.item.instance_guid = "00112233445566778899aabbccddeeff";
+    coal.item.quantity = 7;
+    coal.item.quality = 1;
+    coal.specialization_guid = kMining;   // (an item row names no job: nothing of it goes out)
+    ch.inventory_calls = 0;
+    CHECK(s.save_inventory("char-a", {bag}, {{1, 40}}, {}, {11}, {coal, chunk, mining, plain}, {}) == svc::CallStatus::Ok && ch.inventory_calls == 1, "a save with the tabs is one call");
+    const characterv1::SaveInventoryRequest& got = ch.got_inventory;
+    CHECK(got.warehouse_items_size() == 4 && !got.warehouse_items(0).container_only() && got.warehouse_items(0).specialization_guid() == 0 && got.warehouse_items(0).quantity() == 7,
+          "an item row goes as it was and carries no job");
+    CHECK(got.warehouse_items(1).container_only() && got.warehouse_items(1).specialization_guid() == 0, "a bought chunk goes with no job");
+    CHECK(got.warehouse_items(2).container_only() && got.warehouse_items(2).area() == "Materials" && got.warehouse_items(2).container_guid() == mining.container_guid &&
+              got.warehouse_items(2).specialization_guid() == kMining,
+          "a bought tab goes with its job");
+    CHECK(got.warehouse_items(3).container_only() && got.warehouse_items(3).container_guid() == plain.container_guid && got.warehouse_items(3).specialization_guid() == 0,
+          "and a bought tab that has none goes with none");
+    // the calls that replace the warehouse beside the bags carry the job the same way
+    const svc::Citizenship none;
+    CHECK(s.save_inventory_and_citizenship("char-a", {bag}, {{1, 40}}, {}, {11}, {chunk, mining}, none).status == svc::CallStatus::Ok && ch.got_citizenship_save.warehouse_items_size() == 2 &&
+              ch.got_citizenship_save.warehouse_items(1).specialization_guid() == kMining,
+          "a save with the citizenship carries the job of the tab");
+    // the load
+    svc::WarehouseContainer a, b, c3;
+    a.area = "Items";
+    a.container_guid = chunk.container_guid;
+    b.area = "Materials";
+    b.node_guid = mining.node_guid;
+    b.container_guid = mining.container_guid;
+    b.specialization_guid = kMining;
+    c3 = b;
+    c3.node_guid = 108646610851452ll;
+    c3.specialization_guid = kGeneral;
+    ch.reply_containers = {a, b, c3};
+    const auto loaded = s.get_character("char-a");
+    CHECK(loaded.status == svc::CallStatus::Ok && loaded.character.warehouse_containers.size() == 3 && loaded.character.warehouse_containers[0] == a &&
+              loaded.character.warehouse_containers[1] == b && loaded.character.warehouse_containers[2] == c3,
+          "GetCharacter maps the bought containers back, in order, each tab with its job");
+    CHECK(loaded.character.warehouse_containers[1].specialization_guid == kMining && loaded.character.warehouse_containers[2].specialization_guid == kGeneral &&
+              loaded.character.warehouse_containers[0].specialization_guid == 0,
+          "the same tab of two towns keeps a job of its own");
+    ch.reply_containers.clear();
+    CHECK(s.get_character("char-a").character.warehouse_containers.empty(), "a character with none carries none");
+}
+
+/// Storage clerks, jobs for the free base tab (migration 0041): the free tab's job rides on a row of its own (container_only and free_tab, which a bought container's row never has) in every
+/// call that carries the warehouse, and GetCharacter brings it back in a list of its own, never among the bought containers.
+static void test_free_tab_job_mapping(svc::GrpcServices& s, Characters& ch) {
+    std::printf("the job of a free tab (migration 0041)\n");
+    constexpr int64_t kMining = 6064632287122489388ll, kFishing = 6064632287152963634ll;
+    svc::InventoryItem bag;
+    bag.container = svc::ItemContainer::Backpack;
+    bag.slot = 4;
+    bag.item_record_id = 7001;
+    bag.instance_guid = "0123456789abcdef0123456789abcdef";
+    bag.quantity = 3;
+    bag.quality = 4;
+    bag.created_at_ms = 1'700'000'000'000ll;
+    svc::WarehouseItem bought;   // a bought tab, with a job
+    bought.area = "Materials";
+    bought.node_guid = 108646121231993ll;
+    bought.container_guid = 6064631901460365316ll;
+    bought.container_only = true;
+    bought.specialization_guid = kMining;
+    svc::WarehouseItem free_tab = bought;   // Joeva's free base tab: Mining
+    free_tab.container_guid = 6064631957531525120ll;
+    free_tab.free_tab = true;
+    svc::WarehouseItem other_free = free_tab;   // Halcyon's: Fishing
+    other_free.node_guid = 108646610851452ll;
+    other_free.specialization_guid = kFishing;
+    ch.inventory_calls = 0;
+    CHECK(s.save_inventory("char-a", {bag}, {{1, 40}}, {}, {11}, {bought, free_tab, other_free}, {}) == svc::CallStatus::Ok && ch.inventory_calls == 1, "a save with the free tabs' jobs is one call");
+    const characterv1::SaveInventoryRequest& got = ch.got_inventory;
+    CHECK(got.warehouse_items_size() == 3 && got.warehouse_items(0).container_only() && !got.warehouse_items(0).free_tab() && got.warehouse_items(0).specialization_guid() == kMining,
+          "a bought tab goes as a container with its job and no free-tab flag");
+    CHECK(got.warehouse_items(1).container_only() && got.warehouse_items(1).free_tab() && got.warehouse_items(1).area() == "Materials" && got.warehouse_items(1).node_guid() == free_tab.node_guid &&
+              got.warehouse_items(1).container_guid() == free_tab.container_guid && got.warehouse_items(1).specialization_guid() == kMining &&
+              got.warehouse_items(2).free_tab() && got.warehouse_items(2).node_guid() == other_free.node_guid && got.warehouse_items(2).specialization_guid() == kFishing,
+          "a free tab's job goes on a row of its own with the flag, the town, the tab and the job");
+    const svc::Citizenship none;
+    CHECK(s.save_inventory_and_citizenship("char-a", {bag}, {{1, 40}}, {}, {11}, {free_tab}, none).status == svc::CallStatus::Ok && ch.got_citizenship_save.warehouse_items_size() == 1 &&
+              ch.got_citizenship_save.warehouse_items(0).free_tab() && ch.got_citizenship_save.warehouse_items(0).specialization_guid() == kMining,
+          "a save with the citizenship carries it the same way");
+    // the load: its own list
+    svc::WarehouseContainer container;
+    container.area = "Materials";
+    container.node_guid = bought.node_guid;
+    container.container_guid = bought.container_guid;
+    container.specialization_guid = kMining;
+    svc::WarehouseFreeTabJob a, b;
+    a.node_guid = free_tab.node_guid;
+    a.container_guid = free_tab.container_guid;
+    a.specialization_guid = kMining;
+    b = a;
+    b.node_guid = other_free.node_guid;
+    b.specialization_guid = kFishing;
+    ch.reply_containers = {container};
+    ch.reply_free_jobs = {a, b};
+    const auto loaded = s.get_character("char-a");
+    CHECK(loaded.status == svc::CallStatus::Ok && loaded.character.warehouse_free_tab_jobs.size() == 2 && loaded.character.warehouse_free_tab_jobs[0] == a && loaded.character.warehouse_free_tab_jobs[1] == b,
+          "GetCharacter maps the free tabs' jobs back, in order, each with its town, tab and job");
+    CHECK(loaded.character.warehouse_containers.size() == 1 && loaded.character.warehouse_containers[0] == container,
+          "and the free tabs are not among the bought containers");
+    ch.reply_containers.clear();
+    ch.reply_free_jobs.clear();
+    const auto none_left = s.get_character("char-a");
+    CHECK(none_left.character.warehouse_free_tab_jobs.empty() && none_left.character.warehouse_containers.empty(), "a character with none carries none");
+}
+
 int main() {
     Gateway gw;
     Characters ch;
@@ -1342,6 +1497,8 @@ int main() {
     test_node_state_mapping(s, node_states);
     test_market_mapping(s, ch);
     test_kept_effects_mapping(s, ch);
+    test_tab_job_mapping(s, ch);
+    test_free_tab_job_mapping(s, ch);
 
     std::printf("save_position (plan A6)\n");
     ch.auth.clear();

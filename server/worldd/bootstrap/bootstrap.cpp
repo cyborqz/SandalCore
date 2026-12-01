@@ -2218,6 +2218,8 @@ bool make_warehouse_component(const WarehouseComponent& c, const std::array<uint
          st.set(sc, "ResourceStorageComponentIndex", Value::i64(c.index)) && st.set(sc, "WarehouseStorageMaterialTabRecordGuid", Value::i64(c.record)) &&
          st.set(sc, "bReadOnly", Value::boolean(c.read_only));
     if (c.kind == Kind::CargoTab) ok = ok && st.set(sc, "StorageType", Value::u64(repl::kStorageCrates));
+    if (c.specialization != 0) ok = ok && st.set(sc, "SpecializedWarehouseTabDetailsRecordGuid", Value::i64(c.specialization));
+    if (!c.stack_mods.empty()) ok = ok && st.set(sc, "StorageMaxStackSizeModifiers", stack_mods_value(c.stack_mods));
     if (c.member) ok = ok && st.set(sc, "bIsMemberStorage", Value::boolean(true));
     return ok;
 }

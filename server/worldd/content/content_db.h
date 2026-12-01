@@ -44,6 +44,7 @@
 #pragma once
 
 #include "items/rarity.h"
+#include "items/stack_rules.h"
 #include "stats/gear.h"
 
 #include <algorithm>
@@ -1371,15 +1372,29 @@ struct WarehouseDefRow {
     std::vector<int64_t> tabs;   // the tabs in the def's order
 };
 
+/// One job a material tab can be given (warehouse_specialization): a gathering job or General.  A job has no price and no item filter; it sets the tab's grid.
+struct WarehouseSpecializationRow {
+    int64_t     guid = 0;
+    std::string name;
+    std::string display_name;          // the English text the window shows ("Mining Storage")
+    int64_t     override_guid = 0;     // the storage-definition bag item whose grid is the tab's
+    int         columns = 0, rows = 0; // that grid
+    int         storage_type = 0;      // 0 General, 1 Crates
+    /// Bigger stacks in a specialized tab: the stack-size modifiers of the storage definition (its bag_stack_mod rows, contentc version 24) at the definition's own quality, in the order of their
+    /// stat: what the tab's component carries and what the tab stacks by (items/stack_rules.h).  Empty for General, whose definition has none.
+    std::vector<items::StackMod> stack_mods;
+};
+
 struct WarehouseData {
     struct Node {
         int64_t resource_def = 0, crate_def = 0, chunks_def = 0;
     };
-    std::map<int64_t, Node>                 nodes;         // by city node guid
-    std::map<int64_t, WarehouseDefRow>      defs;          // material and cargo tab defs
-    std::map<int64_t, WarehouseTabRow>      tabs;
-    std::map<int64_t, std::vector<int64_t>> chunk_defs;    // the chunks of an item chunks def, in order
-    std::map<int64_t, WarehouseChunkRow>    chunks;
+    std::map<int64_t, Node>                       nodes;            // by city node guid
+    std::map<int64_t, WarehouseDefRow>            defs;             // material and cargo tab defs
+    std::map<int64_t, WarehouseTabRow>            tabs;
+    std::map<int64_t, std::vector<int64_t>>       chunk_defs;       // the chunks of an item chunks def, in order
+    std::map<int64_t, WarehouseChunkRow>          chunks;
+    std::map<int64_t, WarehouseSpecializationRow> specializations;  // the jobs a material tab can be given, by record guid
 };
 
 // ---- the commission boards (the quests lane, milestone "commission boards"): the tables commission_board, commission and commission_board_instance ---------------------

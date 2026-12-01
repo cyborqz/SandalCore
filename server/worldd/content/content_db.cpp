@@ -4520,7 +4520,7 @@ bool parse_warehouse_costs(const std::string& text, std::vector<WarehouseCostRow
 std::optional<WarehouseData> ContentDb::warehouse_data(std::string& error) const {
     WarehouseData out;
     const auto failed = [&](const char* table) {
-        error = std::string("content.db ") + table + " query failed: " + db_message(db_) + " (the warehouse tables are contentc version 25's: rebuild the file with this checkout's contentc)";
+        error = std::string("content.db ") + table + " query failed: " + db_message(db_) + " (the warehouse tables are contentc version 25's, the jobs' version 58's: rebuild the file with this checkout's contentc)";
         return std::nullopt;
     };
     const auto unread = [&](const char* table, int64_t guid) {
@@ -4615,6 +4615,43 @@ std::optional<WarehouseData> ContentDb::warehouse_data(std::string& error) const
             out.chunks[c.guid] = std::move(c);
         }
         if (step != SQLITE_DONE) return failed("warehouse_chunk");
+    }
+    {
+        Stmt q(db_, "SELECT guid, name, display_name, override_guid, columns, rows, storage_type FROM warehouse_specialization");
+        if (!q.ok()) return failed("warehouse_specialization");
+        int step;
+        while ((step = sqlite3_step(q.get())) == SQLITE_ROW) {
+            sqlite3_stmt* s = q.get();
+            if (!column_is_int(s, 0) || !column_is_int(s, 3) || !column_is_int(s, 4) || !column_is_int(s, 5) || !column_is_int(s, 6)) return unread("warehouse_specialization", 0);
+            WarehouseSpecializationRow j;
+            j.guid = sqlite3_column_int64(s, 0);
+            j.name = column_text(s, 1);
+            j.display_name = column_text(s, 2);
+            j.override_guid = sqlite3_column_int64(s, 3);
+            j.columns = static_cast<int>(sqlite3_column_int64(s, 4));
+            j.rows = static_cast<int>(sqlite3_column_int64(s, 5));
+            j.storage_type = static_cast<int>(sqlite3_column_int64(s, 6));
+            out.specializations[j.guid] = std::move(j);
+        }
+        if (step != SQLITE_DONE) return failed("warehouse_specialization");
+    }
+    // bigger stacks: each definition's stack-size stats at the quality the definition itself has (a bag worn at a quality takes the value of that quality's rarity; a definition is made at its
+    // default quality).  A file older than contentc version 24 has none, and a definition with no such stat gives the tab none.
+    for (auto& [guid, j] : out.specializations) {
+        std::string why;
+        const std::vector<BagStackMod> rows = bag_stack_mods(j.override_guid, why);
+        if (!why.empty()) {
+            error = why;
+            return std::nullopt;
+        }
+        if (rows.empty()) continue;
+        const std::optional<ItemRecord> definition = item(j.override_guid, why);
+        if (!definition) {
+            error = why.empty() ? "content.db warehouse_specialization row " + std::to_string(guid) + " names an item the file does not hold" : why;
+            return std::nullopt;
+        }
+        const double quality = static_cast<double>(std::max(1, definition->default_quality));
+        for (const BagStackMod& m : rows) j.stack_mods.push_back(items::StackMod{m.tag, m.action, static_cast<float>(definition->stat_at(m.values, quality, /*round_half_up=*/false))});
     }
     return out;
 }

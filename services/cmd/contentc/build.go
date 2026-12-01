@@ -48,7 +48,8 @@ import (
 // 55 the nodes' citizenship, elections, stores, buy orders and buildings
 // 56 added poi and poi_reward, the boxes of the points of interest and the reward tables a kill inside one rolls
 // 57 added commission_board, commission and commission_board_instance, the towns' commission boards, their commissions and the board each placed board stands for
-const Version = "57"
+// 58 added warehouse_specialization, the six specializations a material tab can be given (each one's name, its text and the grid it makes the tab)
+const Version = "58"
 
 // Options say what Build reads and writes.
 type Options struct {
@@ -274,6 +275,8 @@ var keep = map[string]bool{
 	"WarehouseStorageMaterialTabRecordBase":   true,
 	"WarehouseStorageItemChunksDefRecordBase": true,
 	"WarehouseStorageItemChunkRecordBase":     true,
+	// the jobs a material tab can be given
+	"SpecializedWarehouseTabDetailsRecordBase": true,
 	// crafting, step 0 (version 20): the stations, their recipe sets, lists and recipes and the costs (crafting.go; the certification, profession, reward, item and population records are kept above)
 	"CraftingStationDefRecordBase":   true,
 	"CraftingRecipeSetRecordBase":    true,

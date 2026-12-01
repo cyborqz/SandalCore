@@ -127,6 +127,14 @@ type ContainerStore interface {
 
 var _ ContainerStore = (*character.Store)(nil)
 
+// FreeTabJobStore is the part of character.Store that reads the jobs a character gave the free base tabs of the towns (migration 0041). The free tab is never bought, so its job is not a
+// ContainerStore row. A store without it keeps none: GetCharacter sends none. A save stores them with the warehouse (the rows that are ContainerOnly and FreeTab).
+type FreeTabJobStore interface {
+	WarehouseFreeTabJobs(ctx context.Context, id string) ([]character.WarehouseFreeTabJob, error)
+}
+
+var _ FreeTabJobStore = (*character.Store)(nil)
+
 // AttunementStore is the part of character.Store that keeps the places a character discovered and its home (Embersprings). A store without it keeps none: GetCharacter sends none.
 type AttunementStore interface {
 	Attunements(ctx context.Context, id string) (character.Attunements, error)
@@ -471,6 +479,14 @@ func (s *Server) GetCharacter(ctx context.Context, r *characterv1.GetCharacterRe
 				return nil, toStatus(ctx, err)
 			}
 			out.WarehouseContainers = toProtoContainers(bought)
+		}
+		// The jobs of the free base tabs (migration 0041).
+		if fs, ok := s.store.(FreeTabJobStore); ok {
+			jobs, err := fs.WarehouseFreeTabJobs(ctx, c.ID)
+			if err != nil {
+				return nil, toStatus(ctx, err)
+			}
+			out.WarehouseFreeTabJobs = toProtoFreeTabJobs(jobs)
 		}
 		// Buffs that stay through a logout (migration 0038): the effects the character had on when it left; the ones that ended meanwhile are worldd's to drop.
 		if es, ok := s.store.(EffectStore); ok {
@@ -1532,7 +1548,7 @@ func toProtoWarehouse(items []character.WarehouseItem) []*characterv1.WarehouseI
 // fromProtoWarehouse is a warehouse item as the store takes it (the store checks it).
 func fromProtoWarehouse(p *characterv1.WarehouseItem) character.WarehouseItem {
 	if p.GetContainerOnly() {
-		return character.WarehouseItem{Area: p.GetArea(), NodeGUID: p.GetNodeGuid(), ContainerGUID: p.GetContainerGuid(), ContainerOnly: true}
+		return character.WarehouseItem{Area: p.GetArea(), NodeGUID: p.GetNodeGuid(), ContainerGUID: p.GetContainerGuid(), ContainerOnly: true, SpecializationGUID: p.GetSpecializationGuid(), FreeTab: p.GetFreeTab()}
 	}
 	return character.WarehouseItem{
 		Area: p.GetArea(), NodeGUID: p.GetNodeGuid(), ContainerGUID: p.GetContainerGuid(), Slot: p.GetSlot(),
@@ -1550,7 +1566,19 @@ func toProtoContainers(list []character.WarehouseContainer) []*characterv1.Wareh
 	}
 	out := make([]*characterv1.WarehouseContainer, 0, len(list))
 	for _, c := range list {
-		out = append(out, &characterv1.WarehouseContainer{Area: c.Area, NodeGuid: c.NodeGUID, ContainerGuid: c.ContainerGUID})
+		out = append(out, &characterv1.WarehouseContainer{Area: c.Area, NodeGuid: c.NodeGUID, ContainerGuid: c.ContainerGUID, SpecializationGuid: c.SpecializationGUID})
+	}
+	return out
+}
+
+// toProtoFreeTabJobs is the jobs of the free base tabs as GetCharacter sends them.
+func toProtoFreeTabJobs(list []character.WarehouseFreeTabJob) []*characterv1.WarehouseFreeTabJob {
+	if len(list) == 0 {
+		return nil
+	}
+	out := make([]*characterv1.WarehouseFreeTabJob, 0, len(list))
+	for _, j := range list {
+		out = append(out, &characterv1.WarehouseFreeTabJob{NodeGuid: j.NodeGUID, ContainerGuid: j.ContainerGUID, SpecializationGuid: j.SpecializationGUID})
 	}
 	return out
 }

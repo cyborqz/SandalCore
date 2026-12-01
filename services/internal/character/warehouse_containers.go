@@ -16,6 +16,8 @@ import (
 // item (WarehouseItem.ContainerOnly), so every save that replaces the warehouse (the bags', the Marketplace's, a mail claim's, a player trade's) stores the bought containers in the same
 // transaction as the purse and the items.
 
+// A bought material tab can be given a job (migration 0041): a gathering job or General, the design database's SpecializedWarehouseTabDetails record, kept with the tab in the same row.
+
 // MaxWarehouseContainers bounds one character's bought containers.
 const MaxWarehouseContainers = 256
 
@@ -24,6 +26,8 @@ type WarehouseContainer struct {
 	Area          string // Items, Materials or Cargo
 	NodeGUID      int64  // the town's record guid for Materials and Cargo, 0 for Items
 	ContainerGUID int64  // the chunk's (Items) or the tab's (Materials, Cargo) record guid
+	// SpecializationGUID is the job a bought material tab was given (the design database's SpecializedWarehouseTabDetails record): 0 for none, and always 0 for an item chunk or a cargo tab.
+	SpecializationGUID int64
 }
 
 // Validate says what is wrong with the container: the constraints of the table, checked where the message can say which.
@@ -37,6 +41,10 @@ func (c WarehouseContainer) Validate() error {
 		return fmt.Errorf("%w: a bought %s tab belongs to a town (node %d)", ErrInvalid, c.Area, c.NodeGUID)
 	case c.ContainerGUID <= 0:
 		return fmt.Errorf("%w: warehouse container %d is not a record", ErrInvalid, c.ContainerGUID)
+	case c.SpecializationGUID < 0:
+		return fmt.Errorf("%w: warehouse container %d: job %d is not a record", ErrInvalid, c.ContainerGUID, c.SpecializationGUID)
+	case c.SpecializationGUID != 0 && c.Area != WarehouseMaterials:
+		return fmt.Errorf("%w: a bought %s container takes no job (job %d on container %d)", ErrInvalid, c.Area, c.SpecializationGUID, c.ContainerGUID)
 	}
 	return nil
 }
@@ -46,15 +54,20 @@ func ValidateWarehouseContainers(list []WarehouseContainer) error {
 	if len(list) > MaxWarehouseContainers {
 		return fmt.Errorf("%w: %d bought warehouse containers (at most %d)", ErrInvalid, len(list), MaxWarehouseContainers)
 	}
-	seen := make(map[WarehouseContainer]bool, len(list))
+	type place struct {
+		area            string
+		node, container int64
+	}
+	seen := make(map[place]bool, len(list))
 	for i, c := range list {
 		if err := c.Validate(); err != nil {
 			return fmt.Errorf("warehouse container %d: %w", i, err)
 		}
-		if seen[c] {
+		key := place{c.Area, c.NodeGUID, c.ContainerGUID}
+		if seen[key] {
 			return fmt.Errorf("%w: warehouse container %d: %s container %d of node %d is listed twice", ErrInvalid, i, c.Area, c.ContainerGUID, c.NodeGUID)
 		}
-		seen[c] = true
+		seen[key] = true
 	}
 	return nil
 }
@@ -64,7 +77,7 @@ func (s *Store) WarehouseContainers(ctx context.Context, characterID string) ([]
 	if !idPattern.MatchString(characterID) {
 		return nil, ErrNotFound
 	}
-	rows, err := s.pool.Query(ctx, `SELECT area, node_guid, container_guid FROM character_warehouse_containers WHERE character_id = $1 ORDER BY ordinal`, characterID)
+	rows, err := s.pool.Query(ctx, `SELECT area, node_guid, container_guid, specialization_guid FROM character_warehouse_containers WHERE character_id = $1 ORDER BY ordinal`, characterID)
 	if err != nil {
 		return nil, err
 	}
@@ -72,7 +85,7 @@ func (s *Store) WarehouseContainers(ctx context.Context, characterID string) ([]
 	var out []WarehouseContainer
 	for rows.Next() {
 		var c WarehouseContainer
-		if err := rows.Scan(&c.Area, &c.NodeGUID, &c.ContainerGUID); err != nil {
+		if err := rows.Scan(&c.Area, &c.NodeGUID, &c.ContainerGUID, &c.SpecializationGUID); err != nil {
 			return nil, err
 		}
 		out = append(out, c)
@@ -102,7 +115,7 @@ func replaceWarehouseContainers(ctx context.Context, tx pgx.Tx, characterID stri
 	}
 	var batch pgx.Batch
 	for i, c := range list {
-		batch.Queue(`INSERT INTO character_warehouse_containers (character_id, area, node_guid, container_guid, ordinal) VALUES ($1, $2, $3, $4, $5)`, characterID, c.Area, c.NodeGUID, c.ContainerGUID, i)
+		batch.Queue(`INSERT INTO character_warehouse_containers (character_id, area, node_guid, container_guid, ordinal, specialization_guid) VALUES ($1, $2, $3, $4, $5, $6)`, characterID, c.Area, c.NodeGUID, c.ContainerGUID, i, c.SpecializationGUID)
 	}
 	res := tx.SendBatch(ctx, &batch)
 	for range list {
