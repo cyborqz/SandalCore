@@ -95,10 +95,15 @@ public:
         if (depth > kMaxDepth) return;
         const content::LootTable* t = lookup_(guid);
         if (!t) return;
+        if (ctx_.gear_rule && ctx_.gear_rule->skip_tables && ctx_.gear_rule->skip_tables->count(guid)) return;   // the gear rule's own tables: it rolls them itself
         if (t->pred != 0 && !truth(t->pred)) return;
         ++out_.tables;
+        // a named creature's own table, and every table below it, keeps its gear under the gear rule
+        const bool named = ctx_.gear_rule && t->name.size() >= 6 && t->name.compare(t->name.size() - 6, 6, "_Named") == 0;
+        named_depth_ += named ? 1 : 0;
         for (size_t i = 0; i < t->containers.size(); ++i) container(t->containers[i], container_id(t->guid, i));
         for (const size_t i : select(t->algo, t->n, t->subs.size(), t->w, t->pct, t->xw, /*empty_is_all=*/false)) table(t->subs[i], depth + 1);
+        named_depth_ -= named ? 1 : 0;
     }
 
 private:
@@ -223,6 +228,12 @@ private:
                 if (v && *v > 0) out_.xp.push_back({x.type, rolled_xp(*v)});
             }
             for (const content::LootItem& it : r.items) {
+                // the gear rule (a point of interest's set gear): a wearable item that is not a named creature's own is taken out, counted when it would have dropped
+                if (ctx_.gear_rule && ctx_.gear_rule->is_gear && named_depth_ == 0 && it.item != 0 && (*ctx_.gear_rule->is_gear)(it.item)) {
+                    const std::optional<double> would = value(it.qty);
+                    if ((it.qty == 0 ? 1 : would ? rolled_quantity(*would) : 0) > 0) ++out_.gear_removed;
+                    continue;
+                }
                 // a harvest: the item's variation rolls its quality first (the quantity formula reads what it gave)
                 int quality = 0;
                 stats::GatherContext saved;
@@ -284,6 +295,7 @@ private:
     Rolled&                                                     out_;
     RewardHost                                                  host_;
     const std::function<const content::LootTable*(int64_t)>&    lookup_;
+    int                                                         named_depth_ = 0;   // how many `*_Named` tables the roll is inside (the gear rule)
 };
 
 }  // namespace
@@ -334,6 +346,17 @@ Rolled RewardBook::roll(const std::vector<int64_t>& roots, RollContext& ctx) con
     }
     out.xp = std::move(merged);
     return out;
+}
+
+bool RewardBook::holds(int64_t expr, RollContext& ctx) const {
+    if (expr == 0) return true;
+    if (!ctx.npc) return false;
+    const int program = catalog_.program(expr);
+    if (program < 0) return false;
+    RewardHost host(ctx);
+    double v = 0;
+    std::string error;
+    return ctx.npc->eval(program, host, v, error) && std::isfinite(v) && v != 0.0;
 }
 
 int64_t RewardBook::quantity(int64_t expr, RollContext& ctx) const {

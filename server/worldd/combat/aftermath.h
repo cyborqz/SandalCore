@@ -33,6 +33,7 @@
 #pragma once
 
 #include "combat/combat_world.h"
+#include "combat/poi_gear.h"
 #include "combat/poi_rewards.h"
 #include "combat/rewards.h"
 #include "items/currency.h"
@@ -124,6 +125,9 @@ public:
         uint64_t poi_tables = 0;   // the reward tables the points of interest added to kills 
         uint64_t gear_capped = 0;  // the kills whose corpse the gear cap acted on (it rolled more than one gear item and kept one)
         uint64_t types_capped = 0; // the kills whose corpse the type cap acted on (it rolled more than one type of an emblem, a material or a recipe and kept one)
+        uint64_t poi_gear_kills = 0;      // the kills a point of interest's set gear rule governed (combat/poi_gear.h)
+        uint64_t poi_gear_drops = 0;      // ... and the set gear items it gave
+        uint64_t generic_gear_removed = 0;   // ... and the generic gear items it took out of their rolls
     };
 
     /// `book` may be null (no reward tables: a corpse with nothing and no experience).  Everything outlives the module.
@@ -140,10 +144,10 @@ public:
     void set_quality_of(std::function<int(int64_t item)> fn) { quality_of_ = std::move(fn); }
     /// The rarity the client shows for a quality of an item record (items/rarity.h: the band of the record's curve held inside its RarityMin..RarityMax); it colours a corpse's loot marker
     /// by the best of its stacks.  Without one the common curve, held by nothing, is read.
-    void set_rarity_of(std::function<int(int64_t item, int quality)> fn) { rarity_of_ = std::move(fn); }
+    void set_rarity_of(std::function<int(int64_t item, int quality)> fn) { rarity_of_ = std::move(fn); poi_gear_ready_ = false; }
     /// Whether an item record is equipment (the loot's CosmeticData.bHasEquipment: the client draws the equipment's embers, spike and ribbon for a pile whose loot has some).  Without one
     /// every item is not equipment, the retail loot blocks' own value.  It is also what the corpse gear cap counts as gear (cap_corpse_gear): without one a kill is not capped, and the module says so once.
-    void set_equipment_of(std::function<bool(int64_t item)> fn) { equipment_of_ = std::move(fn); }
+    void set_equipment_of(std::function<bool(int64_t item)> fn) { equipment_of_ = std::move(fn); poi_gear_ready_ = false; }
     /// Which kind an item is for the corpse type cap (rewards.h loot_kind_of / ContentLootKinds): an emblem, a material, a recipe, or none.  Without one a kill's corpse is not type capped, and the module
     /// says so once.
     void set_loot_kind_of(std::function<LootKind(int64_t item)> fn) { loot_kind_of_ = std::move(fn); }
@@ -158,7 +162,7 @@ public:
     /// The reward tables of the points of interest (combat/poi_rewards.h).  A creature that dies inside the box of one, carrying a tag an entry asks for (its spawn's,
     /// its Blueprint's GameplayTags or its actor Tags), rolls that entry's table too, on top of its Blueprint's, asset's and instance's (a huntable's items are cleared with the rest, a
     /// game master's kill rolls the same).  The reward book must hold the tables.  Without one (null) nothing is added.  Outlives the module.
-    void set_poi_rewards(const PoiRewards* poi) { poi_ = poi; }
+    void set_poi_rewards(const PoiRewards* poi) { poi_ = poi; poi_gear_ready_ = false; }
     /// The tables the points of interest added to the last kill that rolled (empty when it added none).
     const std::vector<int64_t>& last_poi_tables() const { return last_poi_tables_; }
 
@@ -221,6 +225,9 @@ public:
 
 private:
     int rarity_of(int64_t item, int quality) const;
+    /// The point of interest set gear rule (combat/poi_gear.h), read from the reward book at the first kill that needs it; null when there is nothing for it to work with (no points of interest, no
+    /// reward book, no equipment test, or no set gear unit in the points' tables).
+    const PoiGear* poi_gear();
     /// The rarity the client shows for the stacks (CosmeticData.TopRarity) and whether they hold equipment (bHasEquipment): while they hold equipment, the best rarity of the equipment stacks
     /// only, else the best of every stack.  A taken stack is not there.
     struct LootLight {
@@ -260,6 +267,8 @@ private:
     stats::SplitMix            rng_;
     bool                       no_equipment_logged_ = false;   // the "no gear cap without an equipment test" line is said once
     bool                       no_loot_kind_logged_ = false;   // ... and the "no type cap without a kind test" line
+    PoiGear                    poi_gear_;                       // a point of interest's set gear units, read from the reward book at the first kill inside one (and again after a setter above changed)
+    bool                       poi_gear_ready_ = false;
     Stats                      stats_;
 };
 

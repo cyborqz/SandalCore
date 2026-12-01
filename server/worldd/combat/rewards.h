@@ -99,6 +99,8 @@ struct Rolled {
     size_t quality_rolls = 0;
     size_t quality_failures = 0;
     size_t boost_redraws = 0;
+    /// A POI set gear rule (RollContext::gear_rule): the wearable items it took out of the roll (the generic gear of the kill).
+    size_t gear_removed = 0;
 };
 // (C-O-A : Cyb)
 
@@ -115,6 +117,14 @@ struct GatherRoll {
     bool primary_set = false;                                  // the first item has been rolled
     int  primary_quality = 0, primary_rarity = 0;              // ... its quality and rarity
     size_t quality_failures = 0;                               // a Quality formula that did not run (the item keeps the record's quality)
+};
+
+/// A kill's gear rule (a point of interest's set gear, combat/poi_gear.h): every wearable item (`is_gear`) the roll would give is taken out and counted (Rolled::gear_removed), except the
+/// ones that come from a table named `*_Named` (a named creature's own) and from the tables below it; the tables in `skip_tables` (the set gear tables, which the rule rolls itself) are not
+/// rolled at all.  Reagents, emblems, recipes and every other item roll as they do without the rule.
+struct GearRule {
+    const std::function<bool(int64_t item)>* is_gear = nullptr;
+    const std::set<int64_t>*                 skip_tables = nullptr;
 };
 
 struct RollContext {
@@ -138,6 +148,8 @@ struct RollContext {
     /// PerElementWeightedExpressionRandom picks ONE element, whatever NumberOfSubtablesToSelect the data stores (8,171 of 8,197 tables store 2, which gave a gear drop 2 to 4 items).  The weights, chances,
     /// predicates, quantities and qualities stay the data's, and All, None and RollEachByPercent are not touched.  False: the data's own count (gathering, fishing, quests, chests, loot boxes).
     bool    single_pick = false;
+    /// A kill's gear rule (null: none, every item rolls as the data says).  Set only by the point of interest set gear rule (combat/poi_gear.h) for the kills it governs.
+    const GearRule* gear_rule = nullptr;
     stats::SplitMix* rng = nullptr;
     /// Nodes 1, stage 1: where the kill is.  The node reads of the tables' expressions (GetNodeBiome, GetCurrentNode, GetNodeRecord, Node_GetLevel ...) are
     /// answered over `nodes` (null: a world with no nodes) in the zone of influence of the creature's body: `node` is the rank of that zone's node (-1:
@@ -203,6 +215,9 @@ public:
 
     /// Rolls the tables `roots` for one death.
     Rolled roll(const std::vector<int64_t>& roots, RollContext& ctx) const;
+
+    /// Whether a table's or container's predicate holds for `ctx` as the rolls read it: none (id 0) holds, one that does not run does not.  Draws nothing.
+    bool holds(int64_t expr, RollContext& ctx) const;
 
     /// What `amount` experience of a creature is worth to a player of `ctx.player_level`: the decay of the level difference, rounded.
     int64_t xp_for(int64_t amount, RollContext& ctx) const;

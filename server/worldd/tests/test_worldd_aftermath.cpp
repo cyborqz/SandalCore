@@ -689,6 +689,7 @@ void test_kill_reward_carries_the_elite_rank(Fixture& f) {
 #include "aftermath_poi_tests.inc"
 #include "aftermath_gear_cap_tests.inc"
 #include "aftermath_type_cap_tests.inc"
+#include "aftermath_poi_gear_tests.inc"
 
 int main() {
     if (!real_db_present()) {
@@ -730,6 +731,8 @@ int main() {
     test_type_cap_function();
     test_type_cap_kills(f);
     test_type_cap_real(f);
+    test_poi_gear_kills_through_the_module(f);
+    test_poi_gear_level_gap_through_the_module(f);
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

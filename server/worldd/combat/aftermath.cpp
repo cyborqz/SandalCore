@@ -136,6 +136,17 @@ int Aftermath::rarity_of(int64_t item, int quality) const {
     return rarity_of_ ? rarity_of_(item, quality) : items::default_rarity_facts().rarity_of(static_cast<double>(quality));
 }
 
+const PoiGear* Aftermath::poi_gear() {
+    if (!poi_ || !book_ || !equipment_of_) return nullptr;
+    if (!poi_gear_ready_) {
+        poi_gear_ready_ = true;
+        const PoiGear::LoadReport report = poi_gear_.load(*book_, *poi_, equipment_of_, [this](int64_t item, int quality) { return rarity_of(item, quality); });
+        spdlog::info("[loot] point of interest set gear: {} set gear unit(s) ({} table(s), {} item(s)) below {} entry table(s)", report.units, report.leaves, report.items, report.roots);
+        for (const std::string& note : report.notes) spdlog::warn("[loot] point of interest set gear: {}", note);
+    }
+    return poi_gear_.active() ? &poi_gear_ : nullptr;
+}
+
 Aftermath::LootLight Aftermath::light_of(const std::vector<LootStack>& stacks) const {
     LootLight light;
     for (const LootStack& s : stacks) {
@@ -206,7 +217,8 @@ void Aftermath::on_death(const DeathEvent& d) {
     const std::string log_label = plain ? combat_.log_name(d.npc, d.archetype, d.blueprint) : c.name;
     std::string looter_note;   // for the death line: the highest looter's level, the level gap and the data's Loot_Falloff
     std::string roll_note;     // ... and what the rarity rolls did (item rarities, step 1)
-    std::string poi_note;      // ... and the reward tables of the point of interest it died in 
+    std::string poi_note;      // ... and the reward tables of the point of interest it died in
+    std::string poi_gear_note; // ... and the point's set gear rule, when it governed the kill
     std::string gear_note;     // ... and the corpse gear cap, when it took gear out
     std::string type_note;     // ... and the corpse type cap, when it took types out
 
@@ -263,6 +275,7 @@ void Aftermath::on_death(const DeathEvent& d) {
                 ctx.biome = site.biome;
             }
             std::vector<int64_t> roots;
+            std::vector<PoiRewards::Hit> hits;   // the entries of the points of interest the creature took (see below)
             if (d.motion) roots = d.motion->rewards;
             if (d.info) roots.insert(roots.end(), d.info->loot_tables.begin(), d.info->loot_tables.end());
             // Where it died decides more tables.  Each point of interest whose box holds the death point (absolute cm, x, y and z) adds the table of each entry whose
@@ -273,7 +286,6 @@ void Aftermath::on_death(const DeathEvent& d) {
                 if (d.motion) {
                     for (std::string& t : tags_of(d.motion->gameplay_tags)) mob_tags.push_back(std::move(t));
                 }
-                std::vector<PoiRewards::Hit> hits;
                 const size_t before = roots.size();
                 if (const size_t added = poi_->add_tables(d.position.x, d.position.y, d.position.z, mob_tags, roots, &hits); added > 0) {
                     last_poi_tables_.assign(roots.begin() + static_cast<std::ptrdiff_t>(before), roots.end());
@@ -289,7 +301,16 @@ void Aftermath::on_death(const DeathEvent& d) {
                 }
             }
             ctx.player_level = max_level;
-            Rolled rolled = book_->roll(roots, ctx);
+            // a creature of a point of interest's set gear (combat/poi_gear.h) drops no generic gear and, once in a while, its point's own set gear, at the owner's rates; any other kill is rolled as always
+            PoiGear::Outcome gear_out;
+            const PoiGear* const set_gear = (hits.empty() || huntable) ? nullptr : poi_gear();
+            Rolled rolled = set_gear ? set_gear->roll(*book_, ctx, roots, hits, poi_gear_falloff(gap), gear_out) : book_->roll(roots, ctx);   // (the same level gap as Loot_Falloff above: the set roll keeps the data's)
+            if (gear_out.qualified) {
+                ++stats_.poi_gear_kills;
+                stats_.poi_gear_drops += gear_out.dropped ? 1 : 0;
+                stats_.generic_gear_removed += gear_out.removed;
+                poi_gear_note = gear_out.note(name_of_);
+            }
             if (huntable) {   // the kill's experience stays; its items (the Glint certificates, the Bezoar roll) are not dropped: the corpse's reward is the hunt's
                 rolled.loot.clear();
                 rolled.direct.clear();
@@ -419,7 +440,7 @@ void Aftermath::on_death(const DeathEvent& d) {
                  std::string(items::rarity_name(rarity_of(s.item, s.quality)));
     }
     const std::string who = d.gm ? std::to_string(fighters.size()) + " player(s) in the world may take its loot" : std::to_string(fighters.size()) + " fought it";
-    spdlog::info("[loot] {} ({}, level {}) died: {}{}{}{}{}{}, {} stack(s) of loot{}{}{}, closes in {:.0f} s{}{}", shown, d.blueprint, d.level, who, looter_note, roll_note, poi_note, gear_note, type_note, c.loot.size(),
+    spdlog::info("[loot] {} ({}, level {}) died: {}{}{}{}{}{}{}, {} stack(s) of loot{}{}{}, closes in {:.0f} s{}{}", shown, d.blueprint, d.level, who, looter_note, roll_note, poi_note, poi_gear_note, gear_note, type_note, c.loot.size(),
                  listing.empty() ? "" : " (", listing, listing.empty() ? "" : ")", c.close_at - d.at, respawns_.empty() ? "" : "; its spawn point refills it",
                  huntable ? "; a huntable: its corpse is hunted with a Bow (no loot)" : "");
     corpses_[d.npc] = std::move(c);

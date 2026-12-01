@@ -630,6 +630,7 @@ void test_line_quantity(Fixture& f) {
 
 #include "rewards_single_pick_tests.inc"
 #include "rewards_type_cap_tests.inc"
+#include "rewards_poi_gear_tests.inc"
 
 int main() {
     if (!real_db_present()) {
@@ -662,6 +663,14 @@ int main() {
     test_roll_stamps_containers(f);
     test_type_cap_six_mobs(f);
     test_type_cap_bundle_real(f);
+    test_poi_gear_bands();
+    test_poi_gear_made(f);
+    test_poi_gear_units_real(f);
+    test_poi_gear_kills_real(f);
+    test_poi_gear_unchanged_real(f);
+    test_poi_gear_named_real(f);
+    test_poi_gear_shares_real(f);
+    test_poi_gear_level_gap_real(f);
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }
