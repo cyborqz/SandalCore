@@ -957,6 +957,7 @@ void NpcWorld::advance_root_motion(Npc& n, double t) {
     const double reached = std::max(0.0, t - r.start) * rate;
     const bool last = reached >= carry_end;
     const double at = last ? carry_end : reached;
+    const double prev_at = r.position;   // (montage seconds at the step before)
     constexpr double kPi = 3.14159265358979323846;
     const nav::Vec3 g = n.mover.ground();
     // A creature that tracks its target turns while the montage carries it (its rate, no jumps), and the rest of the montage's travel goes the way it faces then: the travel so far stays
@@ -981,16 +982,51 @@ void NpcWorld::advance_root_motion(Npc& n, double t) {
     const double fx = std::cos(r.yaw * kPi / 180.0), fy = std::sin(r.yaw * kPi / 180.0);
     const double tx = rx - r.skip_x, ty = ry - r.skip_y;
     double nx = r.ox + fx * tx - fy * ty, ny = r.oy + fy * tx + fx * ty;
+    // A dash (the montage's velocity-to-location state) drives the creature from where it is to its place for as long as the state lasts, and the montage's own root motion does not move it then: a
+    // dash that is told to cover the way in the state's time goes the part of what is left that this step is of the time left, one that goes at a speed goes that far.  It is not to the place itself it
+    // goes but to within `arrive` of it, and the blockers and the freeze box below stop it at a body as they stop the montage's travel.  With no place (its target is gone) it does nothing.
+    bool dashed = false;
+    for (const RootMotionDash& d : p.dashes) {
+        if (!(at > d.start && prev_at < d.end) || !p.dash_aim) continue;
+        double ax = 0, ay = 0;
+        if (!p.dash_aim(ax, ay) || !std::isfinite(ax) || !std::isfinite(ay)) continue;
+        const double from = std::max(prev_at, d.start), to_t = std::min(at, d.end);
+        const double dist = std::hypot(ax - g.x, ay - g.y);
+        const double way = std::max(0.0, dist - d.arrive);   // (what is left to go)
+        double go = 0;
+        if (d.constant_time) {
+            const double left = d.end - from;
+            go = left > 1e-9 ? way * std::min(1.0, (to_t - from) / left) : way;
+        } else {
+            go = std::min(way, d.speed * (to_t - from) / rate);
+        }
+        if (dist > 1e-6) {
+            nx = g.x + (ax - g.x) / dist * go;
+            ny = g.y + (ay - g.y) / dist * go;
+        } else {
+            nx = g.x;
+            ny = g.y;
+        }
+        if (d.look_at && dist > 1.0) n.mover.face(std::atan2(ay - g.y, ax - g.x) * 180.0 / kPi);
+        dashed = true;
+        break;
+    }
     std::vector<RootMotionBlock> blocks;
     if (p.blockers) p.blockers(blocks);
     // the freeze box (the ability record's RootMotionFreeze): a body in the box ahead of the creature ends the lunge for good (StopOnContact; a lunge that begins with one in it does not begin) or
-    // holds the creature where it is for as long as the body stays in it (PauseOnContact)
+    // holds the creature where it is for as long as the body stays in it (PauseOnContact).  For a montage with a dash (the raven family's raid, which hops backwards first) "ahead" is the way the step
+    // goes, as in the game, where the freeze sweeps a capsule along the direction the root motion moves: a hop backwards looks behind the creature, and a step that does not move looks at nothing.  Every
+    // other montage still looks ahead of the creature's facing.
     const double wide = p.freeze_scale * p.own_radius;
+    const bool travels = std::hypot(nx - g.x, ny - g.y) > 1e-6;
+    const bool along = !p.dashes.empty();
+    const double travel_yaw = along && travels ? std::atan2(ny - g.y, nx - g.x) * 180.0 / kPi : r.yaw;
     const auto in_box = [&](double cx, double cy) {
         if (!p.freeze_stop && !p.freeze_pause) return false;
+        if (along && !travels) return false;
         for (const RootMotionBlock& b : blocks) {
             if (p.ignore_non_target && !b.target) continue;
-            if (in_freeze_box(cx, cy, r.yaw, p.freeze_distance, wide, b.x, b.y, b.body)) return true;
+            if (in_freeze_box(cx, cy, travel_yaw, p.freeze_distance, wide, b.x, b.y, b.body)) return true;
         }
         return false;
     };
@@ -1065,6 +1101,13 @@ void NpcWorld::advance_root_motion(Npc& n, double t) {
         to = g;   // no ground there: it stays
     }
     if (p.freeze_stop && !r.frozen && in_box(to.x, to.y)) r.frozen = true;
+    if (dashed) {
+        // the montage's root motion goes on from where the dash left the creature, as the travel it still has to make, not from where the cast began (the facing may have turned to the place)
+        r.yaw = n.mover.yaw_degrees();
+        const double cx = std::cos(r.yaw * kPi / 180.0), cy = std::sin(r.yaw * kPi / 180.0);
+        r.ox = to.x - (cx * r.last_tx - cy * r.last_ty);
+        r.oy = to.y - (cy * r.last_tx + cx * r.last_ty);
+    }
     n.mover.shift(to.x, to.y, to.z);
     const double z = n.mover.origin_z(), yaw = n.mover.yaw_degrees();
     registry_.move(n.id, to.x, to.y, z, yaw);

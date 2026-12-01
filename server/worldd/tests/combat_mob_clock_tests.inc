@@ -47,7 +47,7 @@ inline std::vector<double> cast_times(const std::vector<LungeSample>& samples, i
 // The Tidebreaker's rapid bite and the Raven's raid wait for the fight's clock under names the tree gives its timer that no other tree uses ("CombatTimer", "Temporary Combat Timer ...").
 // The timer task sits in the state the fight begins in, so its elapsed time is the seconds since the fight began, which is what the creature's fight clock already says.
 void test_fight_clock_under_other_names_in_the_real_tables(Fixture& f) {
-    std::printf("the Tidebreaker's rapid bite is read from the tree (it waits for the fight's clock, so the tables hold it as a move the creature may play), and the Raven's raid is held back until flying creatures exist\n");
+    std::printf("the Tidebreaker's rapid bite is read from the tree (it waits for the fight's clock, so the tables hold it as a move the creature may play), and the Raven's raid is a move the tables can say too: it waits for a fight more than 12 s old and its montage carries the dash back onto the target\n");
     combat::NpcAbilityData tables;
     if (!load_creature_tables(tables)) return;
     const std::string tide = creature_path(f, "/Beast/Tidebreaker/Tidebreaker.Default__Tidebreaker_C");
@@ -62,12 +62,21 @@ void test_fight_clock_under_other_names_in_the_real_tables(Fixture& f) {
         CHECKF(!rapid->unknown && clock && clock->op == combat::CondAtom::Ge && std::abs(clock->value - 10.0) < 1e-6,
                "the rapid bite is a move the tables can say: it waits until the fight is 10 seconds old (unknown %d, clock %s %.1f)", rapid->unknown ? 1 : 0, clock ? "found" : "missing", clock ? clock->value : -1.0);
     }
-    // The Raven's raid waits for the fight to be more than 12 seconds old, which the tables now say, but its montage carries the bird 15 m backwards through the air: a creature that cannot fly would do
-    // that along the ground.  The raid stays out of the creature's moves (the tables hold it unknown, with the reason) until flying creatures exist.
+    // The Raven's raid waits for the fight to be more than 12 seconds old, which the tables say.  Its montage hops the bird 15 m backwards along the ground and then dashes it back onto its target (a
+    // flight is only its animation), so the move is one the creature plays: the table carries the dash with the montage's numbers.
     const combat::CreatureAbility* raid = mob_clock::task_with_reach(f, tables, raven, "Raven_Raid", -1);
     CHECK(raid != nullptr, "the Raven's tree has a raid");
     if (raid) {
-        CHECKF(raid->unknown && raid->why.find("flying") != std::string::npos, "the raid is held back until flying creatures exist (unknown %d, the table says: %s)", raid->unknown ? 1 : 0, raid->why.c_str());
+        const combat::CondAtom* clock = mob_clock::atom_of(*raid, K::FightTime);
+        CHECKF(!raid->unknown && raid->why.empty() && clock && (clock->op == combat::CondAtom::Gt || clock->op == combat::CondAtom::Ge) && std::abs(clock->value - 12.0) < 1e-6,
+               "the raid is a move the tables can say: it waits until the fight is more than 12 seconds old (unknown %d, clock %s %.1f, the table says: %s)", raid->unknown ? 1 : 0, clock ? "found" : "missing", clock ? clock->value : -1.0, raid->why.c_str());
+        const combat::MontageData* montage = tables.montage("/Game/DesignAssets/Population/NPC/Beast/Bird/Raven/AbilityMontages/Raven_Atck_Corvid_Raid_Montage.Raven_Atck_Corvid_Raid_Montage");
+        CHECK(montage != nullptr && montage->dashes.size() == 1, "the raid's montage carries one dash");
+        if (montage && montage->dashes.size() == 1) {
+            const combat::MontageData::Dash& d = montage->dashes.front();
+            CHECKF(std::abs(d.start - 1.9666667) < 1e-4 && std::abs(d.end - 2.3666663) < 1e-4 && d.speed == 4000.0 && d.arrive == 50.0 && d.relative_target && d.constant_time && d.look_at,
+                   "... from 1.9667 s for 0.4 s, onto the target's place, in the notify's own time, facing it (%.4f to %.4f s, %.0f cm/s, arrive %.0f)", d.start, d.end, d.speed, d.arrive);
+        }
     }
 }
 

@@ -665,6 +665,11 @@ private:
         int64_t              projectile = 0;
         std::vector<int64_t> hits;
     };
+    /// The place a cast's dash goes to (the montage's velocity-to-location state): what the snapshot notify stored, shared between the cast's pending attack, which fills it, and the creature's root motion, which asks.
+    struct DashPlace {
+        bool   has = false;
+        double x = 0, y = 0;
+    };
     struct Pending {
         double   due = 0;
         uint64_t npc = 0, target = 0;
@@ -686,6 +691,7 @@ private:
         bool     snapshot_done = false;     // the notify has fallen due
         bool     has_place = false;         // ... and stored a place
         double   place_x = 0, place_y = 0, place_z = 0;  // the place (cm)
+        std::shared_ptr<DashPlace> dash_place;           // the same place for the cast's dash (null: the montage has none)
         // a hit-window notify state of the montage: while it is open the hit lands on each player its record reaches, once for each (again every `interval` seconds when the state allows several
         // hits), and one who comes in is hit then
         struct PendingWindow {

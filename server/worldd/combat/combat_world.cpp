@@ -1240,6 +1240,7 @@ void CombatWorld::start_attack(Npc& n, uint64_t target, double now, const Attack
     CastPlan plan;
     bool animated = false;
     Vec3 at;
+    std::shared_ptr<DashPlace> dash_place;   // where the montage's dash goes, when it has one
     if (a.ability && n.anim && port && a.task && plan_cast(n, *a.ability, plan)) {   // (the single swing a creature with a timed tree falls back to has no task: it plays no montage)
         const auto montage = bootstrap::montage_for(plan.montage->path, plan.montage->guid, plan.montage->package_guid);
         if (montage) {
@@ -1290,6 +1291,29 @@ void CombatWorld::start_attack(Npc& n, uint64_t target, double now, const Attack
                             out.push_back({at.x, at.y, own_radius + p->fighter().radius_cm(), p->fighter().radius_cm(), p->actor_id() == aim});
                         }
                     };
+                    // The montage's dash (the game's velocity-to-location state) drives the creature to its target's place: the one the montage's snapshot notify stores, or the target's own place when the montage
+                    // stores none.  A cast with no target (an alert) has no place to go to, and a target that is gone or dead at the dash leaves the montage's own root motion to carry the creature.
+                    if (cast.target != 0) {
+                        for (const MontageData::Dash& d : plan.montage->dashes) {
+                            if (d.relative_target) play.dashes.push_back({d.start, d.end, d.speed, d.arrive, d.constant_time, d.look_at});
+                        }
+                    }
+                    if (!play.dashes.empty()) {
+                        dash_place = std::make_shared<DashPlace>();
+                        play.dash_aim = [this, dash_place, aim](double& x, double& y) {
+                            PlayerPort* who = player(aim);
+                            if (!who || !who->fighter().alive()) return false;
+                            if (dash_place->has) {
+                                x = dash_place->x;
+                                y = dash_place->y;
+                            } else {
+                                const Vec3 live = who->fighter().position();
+                                x = live.x;
+                                y = live.y;
+                            }
+                            return true;
+                        };
+                    }
                     carried = npcs_world_->begin_root_motion(n.actor_id, std::move(play));
                 }
                 if (!carried) {   // nothing can move it along the montage, so the client's copy would slide away from it: it plays no montage
@@ -1396,6 +1420,8 @@ void CombatWorld::start_attack(Npc& n, uint64_t target, double now, const Attack
         bool needs_place = std::any_of(p.timed_areas.begin(), p.timed_areas.end(), [](const BiteArea& a) { return a.has_aoe_volume(); });
         for (const Pending::PendingWindow& w : p.windows) needs_place = needs_place || w.area.has_aoe_volume();
         for (const Pending::PendingBranch& b : p.branch) needs_place = needs_place || b.area.has_aoe_volume();
+        needs_place = needs_place || dash_place != nullptr;   // (a dash goes to the place the snapshot stores)
+        p.dash_place = dash_place;
         if (needs_place && !plan.montage->snapshots.empty()) {
             p.snapshot_at = now + std::max(0.0, plan.montage->snapshots.front() / plan.montage->rate_scale);
             if (p.snapshot_at <= now + 1e-3) {   // (a notify at the montage's first instant, as the tables write it: the target stands where it stood when the cast began)
@@ -1404,6 +1430,11 @@ void CombatWorld::start_attack(Npc& n, uint64_t target, double now, const Attack
                 p.place_x = at.x;
                 p.place_y = at.y;
                 p.place_z = at.z;
+                if (p.dash_place && p.has_place) {
+                    p.dash_place->has = true;
+                    p.dash_place->x = at.x;
+                    p.dash_place->y = at.y;
+                }
             }
         }
         p.due = p.end_at;
@@ -1503,6 +1534,11 @@ void CombatWorld::resolve_pending(double now) {
                     p.place_x = at.x;
                     p.place_y = at.y;
                     p.place_z = at.z;
+                    if (p.dash_place) {
+                        p.dash_place->has = true;
+                        p.dash_place->x = at.x;
+                        p.dash_place->y = at.y;
+                    }
                     if (p.logged) {
                         spdlog::info("[combat] {} ({}) {} stores the place of its sphere at ({:.0f}, {:.0f}), where its target stands", n.actor_id, log_name(n.actor_id, n.archetype, n.leaf), p.ability->row.name, at.x, at.y);
                     }

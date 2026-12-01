@@ -497,8 +497,12 @@ void test_the_montage_table_has_the_snapshot_notifies_of_the_area_spells(Fixture
         std::getline(in, line);
         while (std::getline(in, line)) {
             if (!line.empty() && line.back() == '\r') line.pop_back();
-            const size_t at = line.find_last_of('\t');
-            with += at != std::string::npos && at + 1 < line.size() ? 1 : 0;
+            size_t begin = 0;   // (the snapshots column is the fourteenth: the dashes column follows it)
+            for (int column = 0; column < 13 && begin != std::string::npos; ++column) {
+                const size_t tab = line.find('\t', begin);
+                begin = tab == std::string::npos ? tab : tab + 1;
+            }
+            with += begin != std::string::npos && begin < line.size() && line[begin] != '\t' ? 1 : 0;
         }
     }
     std::printf("    %zu montages of the table carry a snapshot notify\n", with);

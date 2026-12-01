@@ -18,7 +18,7 @@
 //                        creature the ability is cast on is another creature; a table without the column has no such turn), and `branches` the montages an ability enters on one of its movement
 //                        events ("event:montage"; the only event the world decides is `obstructed`, the moment a body in the ability's freeze box holds the creature that its montage carries; a
 //                        table without the column has no branches).  The columns after `arrival` are read by name, in whatever order the table has them.
-//    npc_montages.tsv    montage  guid  package  package_guid  length  rate_scale  sections  hits  root_motion  root_unreadable  anim_end  fires  hit_windows  snapshots
+//    npc_montages.tsv    montage  guid  package  package_guid  length  rate_scale  sections  hits  root_motion  root_unreadable  anim_end  fires  hit_windows  snapshots  dashes
 //                        every animation montage beside the Blueprints: its object path, the ids the network layer knows it by, how long it
 //                        plays at a play rate of 1, the hit notifies ("time:key") that tell when each of the ability's hits lands, and how far the
 //                        montage carries the creature ("time:x:y:z": its root bone's travel, in cm ahead, to the right and up from where the creature
@@ -28,7 +28,8 @@
 //                        "start:end:key:interval") the hit-window notify states: while such a window is open the game lands the hit of the ability that carries the key, once on each target the hit's
 //                        record reaches, or again on a target every `interval` seconds it stays in reach when the state allows several hits (empty: the montage has no such state, and a table
 //                        without the column has none); `snapshots` the notifies that store the cast's target's place (seconds at a play rate of 1, ';' between them: the hit volumes of the AoE origin
-//                        are swept at the place stored at the first of them, and at the creature's own when the montage has none; a table without the column has none)
+//                        are swept at the place stored at the first of them, and at the creature's own when the montage has none; a table without the column has none); `dashes` the notify states that
+//                        drive the creature to a place ("start:end:speed:arrive:type:constant_time:look_at", ';' between them; seconds at a play rate of 1; empty: none, and a table without the column has none)
 //    npc_targeting.tsv   ability  key  distance  min_distance  angle  angle_center  cone_check  freeze  freeze_distance  freeze_scale  ignore_non_target  discovery  check_validity  los_check  distance_center  volumes  shapes
 //                        where an ability's hit lands (see combat/bite_area.h): how the record finds its target (`discovery`), whether it measures anything at all (`check_validity`, with the
 //                        cone's distance and angle behind `cone_check` and the line of sight behind `los_check`), and the volumes it sweeps (`volumes` of them, `shapes` places the ones that can be
@@ -386,6 +387,16 @@ struct MontageData {
     };
     std::vector<Window> windows;   // the hit-window notify states, in time order: the hit of the state's key lands on every tick the state is open
     std::vector<double> snapshots; // the notifies that store the place of the cast's target (seconds at a play rate of 1, in time order): the volumes of the AoE origin are swept at the place stored by the first
+    /// A notify state that drives the creature to a place for a while instead of letting the montage's root motion move it (the game's velocity-to-location state).
+    struct Dash {
+        double start = 0, end = 0;       // seconds into the montage at a play rate of 1
+        double speed = 0;                // cm/s, when the way is not covered in the state's own time
+        double arrive = 0;               // cm: how near the place it counts as there
+        bool   relative_target = false;  // the place is the cast's target's (the only kind the world plays)
+        bool   constant_time = false;    // cover whatever way is left in the time that is left, at whatever speed that takes
+        bool   look_at = false;          // the creature faces the place
+    };
+    std::vector<Dash> dashes;      // in time order
     /// How far the montage carries the creature: where its root bone is (cm ahead and to the right of where the creature faces, from where it stood when the montage began) at each
     /// time (seconds into the montage at a play rate of 1), in time order from 0.  Empty: the montage stays in place.
     struct Step {
@@ -586,7 +597,8 @@ public:
         const std::string montages_header = "montage\tguid\tpackage\tpackage_guid\tlength\trate_scale\tsections\thits\troot_motion\troot_unreadable\tanim_end\tfires";
         const std::string montages_header_windows = montages_header + "\thit_windows";
         const std::string montages_header_snapshots = montages_header_windows + "\tsnapshots";
-        bool with_windows = false, with_snapshots = false;
+        const std::string montages_header_dashes = montages_header_snapshots + "\tdashes";
+        bool with_windows = false, with_snapshots = false, with_dashes = false;
         {
             // the table has the hit-window column or not: a table made before it has no windows, and both are read
             std::ifstream probe(montages_path, std::ios::binary);
@@ -600,14 +612,15 @@ public:
                 return false;
             }
             if (!head.empty() && head.back() == '\r') head.pop_back();
-            if (head == montages_header_snapshots) with_windows = with_snapshots = true;
+            if (head == montages_header_dashes) with_windows = with_snapshots = with_dashes = true;
+            else if (head == montages_header_snapshots) with_windows = with_snapshots = true;
             else if (head == montages_header_windows) with_windows = true;
             else if (head != montages_header) {
                 error = montages_path + ": the header is not the one this build reads";
                 return false;
             }
         }
-        const std::string& montage_header = with_snapshots ? montages_header_snapshots : with_windows ? montages_header_windows : montages_header;
+        const std::string& montage_header = with_dashes ? montages_header_dashes : with_snapshots ? montages_header_snapshots : with_windows ? montages_header_windows : montages_header;
         if (!read_table(montages_path, montage_header, rows, error)) return false;
         const std::vector<std::string> montage_columns = split(montage_header, '\t');
         for (const auto& r : rows) {
@@ -660,6 +673,22 @@ public:
                     double at = 0;
                     if (!number(t, at) || !(at >= 0) || (!m.snapshots.empty() && at < m.snapshots.back())) return bad_at(13);
                     m.snapshots.push_back(at);
+                }
+            }
+            if (with_dashes) {
+                for (const std::string& d : split(r[14], ';')) {
+                    if (d.empty()) continue;
+                    const std::vector<std::string> f = split(d, ':');
+                    MontageData::Dash dash;
+                    int constant = 0, look = 0;
+                    if (f.size() != 7 || !number(f[0], dash.start) || !number(f[1], dash.end) || !number(f[2], dash.speed) || !number(f[3], dash.arrive) || !number(f[5], constant) || !number(f[6], look)) return bad_at(14);
+                    if (!(dash.start >= 0) || !(dash.end >= dash.start) || !(dash.speed >= 0) || !(dash.arrive >= 0) || (constant != 0 && constant != 1) || (look != 0 && look != 1)) return bad_at(14);
+                    if (f[4] != "absolute" && f[4] != "relative" && f[4] != "relative_target" && f[4] != "relative_clicked") return bad_at(14);
+                    if (!m.dashes.empty() && dash.start < m.dashes.back().start) return bad_at(14);
+                    dash.relative_target = f[4] == "relative_target";
+                    dash.constant_time = constant == 1;
+                    dash.look_at = look == 1;
+                    m.dashes.push_back(dash);
                 }
             }
             montages[m.path] = std::move(m);

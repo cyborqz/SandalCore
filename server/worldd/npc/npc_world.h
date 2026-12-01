@@ -241,6 +241,13 @@ public:
         double body = 0;
         bool   target = false;
     };
+    /// A stretch of the montage in which the creature is driven to a place instead of carried by the montage's root motion (the game's velocity-to-location state), in montage seconds at a play rate of 1.
+    /// `constant_time`: it covers whatever way is left to the place in the time the stretch has left, at whatever speed that takes (`speed` is not used); otherwise it goes at `speed` cm/s.  It goes
+    /// to within `arrive` cm of the place, and no nearer a body than the play's blockers allow; `look_at` has it face the place.
+    struct RootMotionDash {
+        double start = 0, end = 0, speed = 0, arrive = 0;
+        bool   constant_time = false, look_at = false;
+    };
     struct RootMotionPlay {
         uint64_t                    montage = 0;     // the montage object's id (what RepRootMotion names)
         std::vector<RootMotionStep> steps;           // from time 0, in time order
@@ -249,6 +256,10 @@ public:
         double                      blend_out = 0.25;   // montage seconds at its end in which it no longer carries the creature (the engine's default blend out)
         /// Asked at every step: appends the places to keep out of.
         std::function<void(std::vector<RootMotionBlock>&)> blockers;
+        /// The dashes of the montage, in time order, and where they go: asked at every step of one, it puts the place in (x, y) and says false when there is none (the target is gone), which leaves the
+        /// montage's own root motion to carry the creature through that stretch.
+        std::vector<RootMotionDash> dashes;
+        std::function<bool(double& x, double& y)> dash_aim;
         /// The ability record's RootMotionFreeze (StopOnContact): the lunge ends for good, for the rest of the montage, once a body is in the box ahead of the creature, which reaches
         /// `freeze_distance` past the creature's own radius times `freeze_scale` and is as wide as that, each plus the body's own radius; a lunge that begins with a body in it does not begin.
         /// Only the ability's target counts when `ignore_non_target`.

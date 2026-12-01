@@ -55,14 +55,16 @@ namespace NpcAbilities;
 /// tree's own defaults (Params.cs).
 ///
 /// The montages are the animation assets of the Blueprint's folder.  `npc_montages.tsv` has one line per montage:
-///   montage  guid  package  package_guid  length  rate_scale  sections  hits  root_motion  root_unreadable  anim_end  fires  hit_windows  snapshots
+///   montage  guid  package  package_guid  length  rate_scale  sections  hits  root_motion  root_unreadable  anim_end  fires  hit_windows  snapshots  dashes
 /// `anim_end` is the time of the montage's "animation end" notify in seconds at a play rate of 1 (the animation is over there and the rest of the montage is its blend out; an ability's task
 /// is done at that notify, and the cooldowns it starts run from there), empty for a montage of a folder that `--anim-end-dir` does not list.  `fires` is "time:key" separated by ';' for every
 /// notify that launches a projectile (the time in seconds at a play rate of 1; `key` picks the ability's projectile record, 0 when the notify names none), in time order.  `hit_windows` is
 /// "start:end:key" separated by ';' for every hit-window notify state (AoCAnimNotifyState_AbilityHit), in time order: while the state is open its tick lands the hit of the ability's hit that
 /// the key names, once on each target; "start:end:key:interval" when the state allows several hits (bEnableMultipleHits): it lands the hit on a target again every `interval` seconds the target
 /// stays in reach (HitIntervalInSeconds; 0.001 when the state names none: every tick).  `snapshots` is the time of every notify that stores the place of the cast's target (AoCAnimNotify_TargetSnapshot: the
-/// game keeps the target's position at that moment with the cast, and a hit volume whose origin is that place is swept there), in seconds at a play rate of 1, ';' between them, in time order.
+/// game keeps the target's position at that moment with the cast, and a hit volume whose origin is that place is swept there), in seconds at a play rate of 1, ';' between them, in time order.  `dashes` is "start:end:speed:arrive:type:constant_time:look_at" separated by ';' for every velocity-to-location notify state of a montage the world plays the dash of (`DashMontages`; empty for all others), in time order: from `start` to `end` (seconds at a play rate of 1) the game
+/// drives the creature to a place instead of letting the montage's root motion move it, at `speed` cm/s, or (`constant_time` is 1) covering whatever way is left in the state's remaining time; it stops within
+/// `arrive` cm of the place and faces it when `look_at` is 1.  `type` is how the place is found: absolute, relative, relative_target (the cast's target) or relative_clicked; empty for a montage with none.
 /// `montage` is the asset's object path as an ability record names it ("/Game/.../Name.Name"), `length` the montage's length in seconds at a play rate of 1
 /// (the time a montage runs is length / rate_scale / the play rate), `sections` "name:start:next" separated by ';' and `hits` "time:key" separated by
 /// ';' for every hit notify of the montage, in time order.  `key` picks the hit record of the ability the notify fires (the ability's hits are keyed the
@@ -80,7 +82,7 @@ public static partial class Reader
     public const string AbilitiesFile = "npc_abilities.tsv";
     public const string MontagesFile = "npc_montages.tsv";
     public const string AbilitiesHeader = "archetype\tability\ttask\tcooldown\tstop_movement\torder\tmin_distance\tmax_distance\tmax_angle\tgates\tunknown\tfight\tconds\twhy\tstarts\trotate\tarrival\tnext\trotate_target\trotate_if";
-    public const string MontagesHeader = "montage\tguid\tpackage\tpackage_guid\tlength\trate_scale\tsections\thits\troot_motion\troot_unreadable\tanim_end\tfires\thit_windows\tsnapshots";
+    public const string MontagesHeader = "montage\tguid\tpackage\tpackage_guid\tlength\trate_scale\tsections\thits\troot_motion\troot_unreadable\tanim_end\tfires\thit_windows\tsnapshots\tdashes";
 
     public sealed class AbilityRow
     {
@@ -108,6 +110,8 @@ public static partial class Reader
         public List<(float Start, float End, int Key, float Interval)> Windows = new();   // the hit-window notify states: when they open and close, the key of the ability's hit they land, and the seconds between two hits on one target (0: one hit)
         public List<(float Time, float X, float Y, float Z)> RootMotion = new();
         public List<float> Snapshots = new();   // the notifies that store the place of the cast's target (AoCAnimNotify_TargetSnapshot): when, in seconds at a play rate of 1
+        /// <summary>The velocity-to-location notify states: the creature is driven to a place from `Start` to `End` (seconds at a play rate of 1) at `Speed` cm/s (when not `Constant`), stopping within `Arrive` cm.</summary>
+        public List<(float Start, float End, float Speed, float Arrive, string Type, bool Constant, bool LookAt)> Dashes = new();
     }
 
     /// <summary>The id the network layer gives a static object: CityHash64 of "Class ObjectPath" (UTF-8), lowest bit set.</summary>
@@ -522,19 +526,24 @@ public static partial class Reader
     }
 
     /// <summary>
+    /// The montages whose dash the world plays: the ones the four raids use (Raven Raid 6064628816510976000, Hawk Raid 6064633651089309761, Stone Hawk Raid 6064633651095208002, Greenbill Tukana Raid
+    /// 6064633485974241339).  The game's other dashes are played in later slices, one creature family at a time; every other montage keeps an empty `dashes` cell.
+    /// </summary>
+    static readonly HashSet<string> DashMontages = new(StringComparer.Ordinal)
+    {
+        "/Game/DesignAssets/Population/NPC/Beast/Bird/Raven/AbilityMontages/Raven_Atck_Corvid_Raid_Montage.Raven_Atck_Corvid_Raid_Montage",
+        "/Game/DesignAssets/Population/NPC/Beast/Bird/Raven/GreenbillTukana/AbilityMontages/GreenbillTukana_TukanosRaid.GreenbillTukana_TukanosRaid",
+    };
+
+    /// <summary>
     /// Abilities the world cannot play yet.  A creature's tree skips them, as it skips a task with a condition the table cannot say, instead of landing them as hits nothing shows; the text says what
-    /// each one waits for.  (The fire mage's three moves, its Flame Burst, Flame Throw and Flame Ring, are played now and no longer wait; the mushrooms' Launch is a montage with no hit notify, which would land as a hit nothing shows once the tree's clock lets the creature use it; the raven's raid carries a bird 15 m backwards
-    /// through the air, which a creature that cannot fly would do along the ground.  An alert move, a cast that only shows, is played with nothing done: the ones whose whole point is a change the world cannot
+    /// each one waits for.  (The fire mage's three moves, its Flame Burst, Flame Throw and Flame Ring, are played now and no longer wait; the mushrooms' Launch is a montage with no hit notify, which would land as a hit nothing shows once the tree's clock lets the creature use it; the raven's retreat is a flap back followed by an orbit, the second of which the world does not have yet.  An alert move, a cast that only shows, is played with nothing done: the ones whose whole point is a change the world cannot
     /// make wait as well: a blink (the creature does not move), a change of form, a heal, a spawn, a picked-up prop.)
     /// </summary>
     static readonly Dictionary<long, string> Waiting = new()
     {
         [6064631913484518364] = "waits for a hit notify in its montage (Mycellette Launch)",
         [6064630045035528536] = "waits for a hit notify in its montage (Mycellion Kid Launch)",
-        [6064628816510976000] = "waits for flying creatures (Raven Raid)",
-        [6064633651089309761] = "waits for flying creatures (Hawk Raid)",
-        [6064633651095208002] = "waits for flying creatures (Stone Hawk Raid)",
-        [6064633485974241339] = "waits for flying creatures (Greenbill Tukana Raid)",
         [6064628816609542145] = "waits for flying creatures (Raven Retreat)",
         [6064629664340312070] = "waits for a hit notify in its montage (Goblin Headbutt)",
         [6064629665039909073] = "waits for a hit notify in its montage (Goblin Stationary Headbutt)",
@@ -956,6 +965,41 @@ public static partial class Reader
         }
     }
 
+    /// <summary>
+    /// A velocity-to-location notify state's settings: how it finds its place ("absolute", "relative", "relative_target" or "relative_clicked": the enum's name without its prefix; a property the asset does not
+    /// save is at its default, which for the type is "absolute"), whether it covers the way in the state's own time (`constant`) instead of at `speed`, how near the place it stops, and whether it faces it.
+    /// </summary>
+    static (float Start, float End, float Speed, float Arrive, string Type, bool Constant, bool LookAt) DashOf(UObject state, float start, float end)
+    {
+        string type = "absolute";
+        float speed = 0f, arrive = 0f;
+        bool constant = false, look = false;
+        if (state.TryGetValue(out FStructFallback info, "OverrideVelocityInfo") && info != null)
+        {
+            string name = info.TryGetValue(out FName n, "LocationType") ? n.Text : info.TryGetValue(out string s, "LocationType") ? s : "";
+            int at = name.LastIndexOf("::", StringComparison.Ordinal);
+            if (at >= 0) name = name.Substring(at + 2);
+            if (name.StartsWith("VEL_", StringComparison.Ordinal)) name = name.Substring(4);
+            if (name.Length > 0) type = ToSnake(name);
+            if (info.TryGetValue(out float sp, "Speed")) speed = sp;
+            if (info.TryGetValue(out float ar, "ArrivedDist")) arrive = ar;
+            if (info.TryGetValue(out bool c, "bConstantTimeToLocation")) constant = c;
+            if (info.TryGetValue(out bool l, "bForceLookAt")) look = l;
+        }
+        return (start, end, speed, arrive, type, constant, look);
+    }
+
+    static string ToSnake(string name)
+    {
+        var sb = new StringBuilder();
+        for (int i = 0; i < name.Length; i++)
+        {
+            if (char.IsUpper(name[i]) && i > 0) sb.Append('_');
+            sb.Append(char.ToLowerInvariant(name[i]));
+        }
+        return sb.ToString();
+    }
+
     static void ReadMontage(UObject e, string containerPath, List<MontageRow> rows, bool exportAnimEnd)
     {
         var pkgPath = PackagePathOf(containerPath);
@@ -990,6 +1034,13 @@ public static partial class Reader
             if (nt.TryGetValue(out float off, "TriggerTimeOffset")) time += off;
             if (isState)
             {
+                // a dash: the state drives the creature to a place for `Duration` seconds (its velocity is overridden, the montage's own root motion no longer moves it)
+                if (obj.ExportType == "AoCAnimNotifyState_VelocityToLocation")
+                {
+                    float dashLen = nt.TryGetValue(out float dashDuration, "Duration") ? Math.Max(0f, dashDuration) : 0f;
+                    r.Dashes.Add(DashOf(obj, time, time + dashLen));
+                    continue;
+                }
                 // a hit window: the state is open from here for `Duration` seconds and its tick lands the hit of `AbilityHitKey` (a 64-bit property, and a property at its default is not saved: none is key 0)
                 if (obj.ExportType != "AoCAnimNotifyState_AbilityHit") continue;
                 long windowKey = obj.TryGetValue(out long key64, "AbilityHitKey") ? key64 : obj.TryGetValue(out int key32, "AbilityHitKey") ? key32 : 0;
@@ -1029,7 +1080,9 @@ public static partial class Reader
         r.Fires.Sort((a, b) => a.Time != b.Time ? a.Time.CompareTo(b.Time) : a.Key.CompareTo(b.Key));
         r.Windows.Sort((a, b) => a.Start != b.Start ? a.Start.CompareTo(b.Start) : a.Key.CompareTo(b.Key));
         r.Snapshots.Sort();
-        r.RootMotion = ReadRootMotion(e, r.Montage, out bool unreadable);
+        r.Dashes.Sort((a, b) => a.Start.CompareTo(b.Start));
+        if (!DashMontages.Contains(r.Montage)) r.Dashes.Clear();
+        r.RootMotion =ReadRootMotion(e, r.Montage, out bool unreadable);
         r.RootUnreadable = unreadable;
         rows.Add(r);
     }
@@ -1131,7 +1184,8 @@ public static partial class Reader
               .Append(r.AnimEnd >= 0f ? F(r.AnimEnd) : "").Append('\t')
               .Append(string.Join(";", r.Fires.Select(f => F(f.Time) + ":" + f.Key.ToString(CultureInfo.InvariantCulture)))).Append('\t')
               .Append(string.Join(";", r.Windows.Select(w => F(w.Start) + ":" + F(w.End) + ":" + w.Key.ToString(CultureInfo.InvariantCulture) + (w.Interval > 0f ? ":" + F(w.Interval) : "")))).Append('\t')
-              .Append(string.Join(";", r.Snapshots.Select(F))).Append('\n');
+              .Append(string.Join(";", r.Snapshots.Select(F))).Append('\t')
+              .Append(string.Join(";", r.Dashes.Select(d => F(d.Start) + ":" + F(d.End) + ":" + F(d.Speed) + ":" + F(d.Arrive) + ":" + d.Type + ":" + (d.Constant ? "1" : "0") + ":" + (d.LookAt ? "1" : "0")))).Append('\n');
         }
         return sb.ToString();
     }

@@ -74,10 +74,10 @@ void test_goblin_rally_group_in_the_real_tables(Fixture& f) {
                t ? t->why.c_str() : "no task");
     }
     const combat::CreatureAbility* retreat = task_of(raven, "Raven_Retreat");
-    CHECKF(retreat && retreat->unknown && retreat->why.find("flying") != std::string::npos, "the Raven's retreat is held back until flying creatures exist (unknown %d, the table says: %s)", retreat && retreat->unknown ? 1 : 0, retreat ? retreat->why.c_str() : "no task");
+    CHECKF(retreat && retreat->unknown && retreat->why.find("flying") != std::string::npos, "the Raven's retreat is still held back (its flap back and orbit come in a later slice) (unknown %d, the table says: %s)", retreat && retreat->unknown ? 1 : 0, retreat ? retreat->why.c_str() : "no task");
     if (!hawk.empty() && tables.abilities_of(hawk)) {
         const combat::CreatureAbility* raid = task_of(hawk, "Hawk_Raid");
-        CHECKF(raid && raid->unknown && raid->why.find("flying") != std::string::npos, "the Hawk's raid is held back until flying creatures exist (unknown %d, the table says: %s)", raid && raid->unknown ? 1 : 0, raid ? raid->why.c_str() : "no task");
+        CHECKF(raid && !raid->unknown && raid->why.empty(), "the Hawk's raid is a move the creature plays (unknown %d, the table says: %s)", raid && raid->unknown ? 1 : 0, raid ? raid->why.c_str() : "no task");
     }
 }
 
