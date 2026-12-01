@@ -214,8 +214,9 @@ public:
     }
 
     /// The summary the window asks for: the two defs the town names and, in the defs' order, every item chunk, material tab and cargo tab with whether the character may buy it and what it
-    /// costs (the free ones list no cost).  nullopt for a town that has no warehouse.
-    std::optional<repl::WarehouseSummary> summary(int64_t node_guid, const Facts& facts) const {
+    /// costs (the free ones list no cost).  A chunk in `bought_chunks` (the records the character bought) is listed available whatever its requirement says in this town.  nullopt for a town that
+    /// has no warehouse.
+    std::optional<repl::WarehouseSummary> summary(int64_t node_guid, const Facts& facts, const std::vector<int64_t>& bought_chunks = {}) const {
         const content::WarehouseData::Node* n = node(node_guid);
         if (!n) return std::nullopt;
         repl::WarehouseSummary s;
@@ -226,7 +227,10 @@ public:
             for (const int64_t guid : it->second) {
                 const auto c = d_.chunks.find(guid);
                 if (c == d_.chunks.end()) continue;
-                s.chunks.push_back(entry(guid, c->second.requirement, c->second.costs, facts));
+                repl::WarehouseSummaryEntry row = entry(guid, c->second.requirement, c->second.costs, facts);
+                // a chunk the character bought is its own in every town, so it stays available below the level it asks for: the window leaves a chunk row that is not available out of its header, bought or not
+                if (std::find(bought_chunks.begin(), bought_chunks.end(), guid) != bought_chunks.end()) row.available = true;
+                s.chunks.push_back(std::move(row));
             }
         }
         const auto tabs_of = [&](int64_t def, std::vector<repl::WarehouseSummaryEntry>& out) {

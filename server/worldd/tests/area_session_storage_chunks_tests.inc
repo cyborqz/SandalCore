@@ -465,6 +465,230 @@ static void test_chunk_stays_in_every_town_and_after_a_relog() {
 }
 AOC_REGISTER_TEST(test_chunk_stays_in_every_town_and_after_a_relog);
 
+// ---- a bought chunk shows at once and in every town ---------------------------------------------------------------------------------------------------
+
+namespace chunks {
+
+constexpr int64_t kTabLevel3 = 6064631901460365316ll;   // WarehouseStorageMaterialTab_Level3_General: 5 Gold, Village and up
+
+/// ServerPurchaseWarehouseStorageMaterialTab(record): a material tab's own button.
+static BunchWriter tab_purchase_request(int64_t record) {
+    const schema::ClassSchema& pc = class_named("AoCPlayerControllerBP_C");
+    const schema::RpcSchema* rpc = pc.rpc("ServerPurchaseWarehouseStorageMaterialTab");
+    repl::RpcParams p;
+    repl::set_rpc_param(*rpc, p, "WarehouseStorageMaterialTabRecordId", repl::Value::i64(record));
+    return actor_rpc(pc, "ServerPurchaseWarehouseStorageMaterialTab", p);
+}
+
+/// The record the character service sends back for a login in `town` after a session that ended with `saved`.
+static svc::Character relog_in(const Data& d, int64_t town, const Save& saved) {
+    svc::Character back = ClerkHarness::record_in(d, town, 0, saved.items);
+    back.wallet = saved.wallet;
+    for (const svc::WarehouseItem& w : saved.warehouse) {
+        if (w.container_only) {
+            svc::WarehouseContainer c;
+            c.area = w.area;
+            c.node_guid = w.node_guid;
+            c.container_guid = w.container_guid;
+            back.warehouse_containers.push_back(c);
+        } else {
+            back.warehouse_items.push_back(w);
+        }
+    }
+    return back;
+}
+
+/// The summary the server answers a request for `town` with (nullopt when it answers none).
+static std::optional<repl::WarehouseSummary> summary_of(ClerkHarness& h, int64_t town) {
+    const size_t from = h.got.size();
+    h.client_request(summary_request(town), h.pc_ch);
+    const auto sums = named(calls_of(h, "AoCPlayerControllerBP_C", h.pc_ch, from), "ClientReceiveWarehouseSummary");
+    return sums.empty() ? std::optional<repl::WarehouseSummary>() : repl::parse_warehouse_summary(sums[0].call);
+}
+
+/// The item-chunk rows of a summary as 1 (available) and 0 in the summary's order: Default, then the Citizen and the General row of Levels 3 to 6 ("?" unless there are nine).
+static std::string chunk_availability(const std::optional<repl::WarehouseSummary>& s) {
+    std::string out;
+    if (!s || s->chunks.size() != 9) return "?";
+    for (const repl::WarehouseSummaryEntry& e : s->chunks) out += e.available ? '1' : '0';
+    return out;
+}
+
+/// The containers OwnerInfo's list of item chunks names now, in order.
+static std::vector<emit::FIntrepidNetworkGUID> listed_chunks(const Harness& h) {
+    std::vector<emit::FIntrepidNetworkGUID> out;
+    const bs::SessionGuids& g = h.s->bootstrap().setup().guids;
+    const repl::Subobject* owner = h.s->bootstrap().pawn().find(g.owner_info);
+    const repl::Value* v = owner ? owner->obj.state.get(*owner->obj.schema, "NodeItemContainers") : nullptr;
+    const auto* arr = v ? v->get_if<repl::ArrayValue>() : nullptr;
+    if (!arr) return out;
+    for (const auto& e : arr->elements) {
+        const auto it = e.values.find(1);
+        const auto* o = it == e.values.end() ? nullptr : it->second.get_if<emit::FIntrepidNetworkGUID>();
+        if (o) out.push_back(*o);
+    }
+    return out;
+}
+
+/// The chains got[from..] on `channel` that hold the 128 bits of `guid`, in order, left out the ones that carry one of the calls `calls` (the call that targets the container names it too):
+/// the pawn's update that makes the component and the pawn's update that lists it.
+static std::vector<size_t> updates_naming(const Harness& h, const emit::FIntrepidNetworkGUID& guid, uint32_t channel, size_t from, const std::vector<Seen>& calls) {
+    std::vector<size_t> out;
+    for (size_t i = from; i < h.got.size(); ++i) {
+        if (h.got[i].channel != channel || !chain_names(h.got[i], guid)) continue;
+        const bool is_call = std::any_of(calls.begin(), calls.end(), [&](const Seen& s) { return s.chain == i; });
+        if (!is_call) out.push_back(i);
+    }
+    return out;
+}
+
+}  // namespace chunks
+
+// A chunk the character bought is its own in every town: the summary of a town below the chunk's level still marks it available.  The client hides a chunk row that is not available before it asks
+// whether the character owns it, so a bought chunk marked closed loses its icon in the window while its slots stay in the grid.  Rows the character did not buy are judged as before.
+static void test_summary_keeps_the_bought_chunks_available_in_a_lower_town() {
+    std::printf("the storage clerk: the bought chunks stay available in a town below their level\n");
+    chunks::Data d;
+    if (!d.ok) { std::printf("  [FAIL] the real data does not load: %s\n", d.why.c_str()); g_fail++; return; }
+    chunks::Save both, first_only;
+    {   // Joeva (a Town, level 4): the Level 3 and the Level 4 General chunks
+        chunks::ClerkHarness h(d, chunks::kJoeva, chunks::ClerkHarness::record_in(d, chunks::kJoeva, 20 * chunks::kGold));
+        h.play();
+        h.run(milliseconds(1500));
+        h.open_window();
+        h.client_request(chunks::purchase_request(chunks::kLevel3), h.pc_ch);
+        h.client_request(chunks::purchase_request(chunks::kLevel4), h.pc_ch);
+        CHECK(h.s->warehouse_storage().bought_chunks() == std::vector<int64_t>({chunks::kLevel3, chunks::kLevel4}) && h.s->wallet().copper() == 5 * chunks::kGold, "(both chunks are bought in Joeva: 15 Gold)");
+        CHECK(chunks::chunk_availability(chunks::summary_of(h, chunks::kJoeva)) == "101010000", "in Joeva the Default, Level 3 General and Level 4 General rows are available, the Citizen rows and the rows above are not");
+        h.s->finish("the test");
+        both = h.last_save();
+    }
+    {   // Joeva: the Level 3 General chunk only
+        chunks::ClerkHarness h(d, chunks::kJoeva, chunks::ClerkHarness::record_in(d, chunks::kJoeva, 20 * chunks::kGold));
+        h.play();
+        h.run(milliseconds(1500));
+        h.open_window();
+        h.client_request(chunks::purchase_request(chunks::kLevel3), h.pc_ch);
+        CHECK(h.s->warehouse_storage().bought_chunks() == std::vector<int64_t>({chunks::kLevel3}), "(the Level 3 chunk is bought in Joeva)");
+        h.s->finish("the test");
+        first_only = h.last_save();
+    }
+    {   // Halcyon (a Village, level 3), a relog with both chunks: a town below the Level 4 chunk's level
+        chunks::ClerkHarness h(d, chunks::kHalcyon, chunks::relog_in(d, chunks::kHalcyon, both));
+        h.play();
+        h.run(milliseconds(1500));
+        CHECK(h.s->warehouse_storage().bought_chunks() == std::vector<int64_t>({chunks::kLevel3, chunks::kLevel4}), "(the relog brings both chunks back)");
+        h.open_window();
+        const auto summary = chunks::summary_of(h, chunks::kHalcyon);
+        CHECK(summary && summary->chunks.size() == 9 && summary->chunks[2].record == chunks::kLevel3 && summary->chunks[4].record == chunks::kLevel4, "Halcyon's summary lists the nine chunks in order");
+        CHECK(summary && summary->chunks.size() == 9 && summary->chunks[2].available, "the Level 3 General chunk, bought, is available in Halcyon");
+        CHECK(summary && summary->chunks.size() == 9 && summary->chunks[4].available, "the Level 4 General chunk, bought in a Town, is available in a Village");
+        CHECK(chunks::chunk_availability(summary) == "101010000", "and the rows the character did not buy stay as they were: the Citizen rows and Level 5 and 6 are closed");
+        // the purchase is judged as before: a chunk owned is refused with 1, whatever the summary says of it, and the summary sent again after the refusal agrees
+        const size_t from = h.got.size();
+        h.client_request(chunks::purchase_request(chunks::kLevel4), h.pc_ch);
+        CHECK(chunks::errors_since(h, from) == std::vector<int64_t>({1}) && h.s->wallet().copper() == 5 * chunks::kGold && h.s->warehouse_purchases() == 0,
+              "buying the Level 4 chunk again is refused with 1 (storage already owned), nothing taken");
+        const auto sums = chunks::named(chunks::calls_of(h, "AoCPlayerControllerBP_C", h.pc_ch, from), "ClientReceiveWarehouseSummary");
+        const auto resent = sums.empty() ? std::optional<repl::WarehouseSummary>() : repl::parse_warehouse_summary(sums[0].call);
+        CHECK(sums.size() == 1 && chunks::chunk_availability(resent) == "101010000", "the summary sent again after the refusal keeps the bought chunks available too");
+        const size_t beyond = h.got.size();
+        h.client_request(chunks::purchase_request(chunks::kLevel5), h.pc_ch);
+        CHECK(chunks::errors_since(h, beyond) == std::vector<int64_t>({8}) && h.s->wallet().copper() == 5 * chunks::kGold, "a Village sells no chunk past them: 8, nothing taken");
+    }
+    {   // Halcyon, a relog with the Level 3 chunk only: the Level 4 row stays closed
+        chunks::ClerkHarness h(d, chunks::kHalcyon, chunks::relog_in(d, chunks::kHalcyon, first_only));
+        h.play();
+        h.run(milliseconds(1500));
+        h.open_window();
+        const auto summary = chunks::summary_of(h, chunks::kHalcyon);
+        CHECK(chunks::chunk_availability(summary) == "101000000", "a character with the Level 3 chunk only has the Level 4 row closed in Halcyon: only what it bought is opened");
+    }
+}
+AOC_REGISTER_TEST(test_summary_keeps_the_bought_chunks_available_in_a_lower_town);
+
+// A chunk bought at an open window shows its slots at once.  The client draws a container's slots from the slot count its data carries, at the moment OwnerInfo's list names the container, so the
+// data goes after the pawn update that makes the component and before the update that lists it; the client's own request for the data is answered as before.
+static void test_chunk_purchase_sends_the_new_chunks_data_before_it_is_listed() {
+    std::printf("the storage clerk: the new chunk's data goes out before the chunk is listed\n");
+    chunks::Data d;
+    if (!d.ok) { std::printf("  [FAIL] the real data does not load: %s\n", d.why.c_str()); g_fail++; return; }
+    {
+        chunks::ClerkHarness h(d, chunks::kJoeva, chunks::ClerkHarness::record_in(d, chunks::kJoeva, 20 * chunks::kGold));
+        h.play();
+        h.run(milliseconds(1500));
+        h.open_window();
+        const emit::FIntrepidNetworkGUID base = h.s->warehouse_guid(chunks::chunk_key(chunks::kBase));
+        const auto payloads_since = [&](size_t from) { return chunks::named(chunks::calls_of(h, "PlayerPawn_C", h.pawn_ch, from), "ClientReceiveStoragePayload"); };
+
+        // the Level 3 chunk, and no data request from the client
+        const size_t from = h.got.size();
+        h.client_request(chunks::purchase_request(chunks::kLevel3), h.pc_ch);
+        const emit::FIntrepidNetworkGUID guid = h.s->warehouse_guid(chunks::chunk_key(chunks::kLevel3));
+        CHECK(h.s->warehouse_purchases() == 1 && !chunks::null_guid(guid), "the Level 3 chunk is bought and the pawn has its component");
+        const auto payloads = payloads_since(from);
+        const auto data = payloads.empty() ? std::nullopt : repl::parse_storage_payload(payloads[0].call);
+        CHECK(payloads.size() == 1 && data && data->target == guid && data->maximum_items == 8 && data->storage.size() == 8, "with no data request from the client, one ClientReceiveStoragePayload goes out for the new chunk: 8 slots, all empty");
+        const auto updates = chunks::updates_naming(h, guid, h.pawn_ch, from, payloads);
+        CHECK(payloads.size() == 1 && updates.size() == 2 && updates[0] < payloads[0].chain && payloads[0].chain < updates[1],
+              "it comes after the pawn update that makes the component and before the pawn update that lists it");
+        const auto callouts = chunks::named(chunks::calls_of(h, "AoCPlayerControllerBP_C", h.pc_ch, from), "ClientShowCurrencyCallout");
+        CHECK(callouts.size() == 1 && !updates.empty() && callouts[0].chain < updates[0], "the callout is still the first of the answer");
+        CHECK(chunks::listed_chunks(h) == std::vector<emit::FIntrepidNetworkGUID>({base, guid}) && chunks::errors_since(h, from).empty(), "OwnerInfo lists the base chunk, then the new one, and no error is reported");
+
+        // the Level 4 chunk: its own data before its own list, and nothing more for the Level 3 chunk
+        const size_t second_from = h.got.size();
+        h.client_request(chunks::purchase_request(chunks::kLevel4), h.pc_ch);
+        const emit::FIntrepidNetworkGUID second = h.s->warehouse_guid(chunks::chunk_key(chunks::kLevel4));
+        CHECK(h.s->warehouse_purchases() == 2 && !chunks::null_guid(second) && !(second == guid), "the Level 4 chunk is bought, with a component of its own");
+        const auto second_payloads = payloads_since(second_from);
+        const auto second_data = second_payloads.empty() ? std::nullopt : repl::parse_storage_payload(second_payloads[0].call);
+        CHECK(second_payloads.size() == 1 && second_data && second_data->target == second && second_data->maximum_items == 8 && second_data->storage.size() == 8,
+              "one payload goes out, for the Level 4 chunk: 8 slots, and none again for the Level 3 chunk");
+        const auto second_updates = chunks::updates_naming(h, second, h.pawn_ch, second_from, second_payloads);
+        CHECK(second_payloads.size() == 1 && second_updates.size() == 2 && second_updates[0] < second_payloads[0].chain && second_payloads[0].chain < second_updates[1],
+              "and it comes after the update that makes the Level 4 component and before the update that lists it");
+        CHECK(chunks::listed_chunks(h) == std::vector<emit::FIntrepidNetworkGUID>({base, guid, second}), "OwnerInfo lists the three chunks in the order bought");
+
+        // the client's own request for the data is still answered, once each
+        const size_t asked = h.got.size();
+        h.client_request(chunks::data_request(guid), h.pawn_ch);
+        h.client_request(chunks::data_request(second), h.pawn_ch);
+        const auto answers = payloads_since(asked);
+        const auto first_answer = answers.size() == 2 ? repl::parse_storage_payload(answers[0].call) : std::nullopt;
+        const auto second_answer = answers.size() == 2 ? repl::parse_storage_payload(answers[1].call) : std::nullopt;
+        CHECK(answers.size() == 2 && first_answer && first_answer->target == guid && first_answer->maximum_items == 8 && second_answer && second_answer->target == second && second_answer->maximum_items == 8,
+              "the client's own requests for the data of the two chunks each get one payload");
+    }
+    {   // a tab's grid is built when its button is chosen, after its data: a tab purchase sends no data unasked
+        chunks::ClerkHarness h(d, chunks::kJoeva, chunks::ClerkHarness::record_in(d, chunks::kJoeva, 20 * chunks::kGold));
+        h.play();
+        h.run(milliseconds(1500));
+        h.open_window();
+        const size_t from = h.got.size();
+        h.client_request(chunks::tab_purchase_request(chunks::kTabLevel3), h.pc_ch);
+        CHECK(h.s->warehouse_purchases() == 1 && chunks::errors_since(h, from).empty(), "the Level 3 General tab is bought");
+        CHECK(chunks::named(chunks::calls_of(h, "PlayerPawn_C", h.pawn_ch, from), "ClientReceiveStoragePayload").empty(), "and no ClientReceiveStoragePayload goes out for it unasked");
+    }
+    {   // a purchase that is refused makes no component and sends no data of a new chunk (the refusal sends the open containers' data again, as before)
+        chunks::ClerkHarness h(d, chunks::kJoeva, chunks::ClerkHarness::record_in(d, chunks::kJoeva, 20 * chunks::kGold));
+        h.play();
+        h.run(milliseconds(1500));
+        h.open_window();
+        const size_t from = h.got.size();
+        h.client_request(chunks::purchase_request(chunks::kLevel4), h.pc_ch);   // Level 3 comes first
+        CHECK(chunks::errors_since(h, from) == std::vector<int64_t>({0}) && chunks::null_guid(h.s->warehouse_guid(chunks::chunk_key(chunks::kLevel4))) && h.s->warehouse_purchases() == 0,
+              "the Level 4 chunk before the Level 3 chunk is refused, and no component is made");
+        bool new_chunk_data = false;
+        for (const chunks::Seen& p : chunks::named(chunks::calls_of(h, "PlayerPawn_C", h.pawn_ch, from), "ClientReceiveStoragePayload")) {
+            const auto data = repl::parse_storage_payload(p.call);
+            new_chunk_data = new_chunk_data || !data || data->maximum_items == 8;   // (the base chunk holds 40, the base tab 128: only a bought chunk holds 8)
+        }
+        CHECK(!new_chunk_data, "and none of the data the refusal sends is a new chunk's");
+    }
+}
+AOC_REGISTER_TEST(test_chunk_purchase_sends_the_new_chunks_data_before_it_is_listed);
+
 // A citizen of the town: the summary and the purchase judge the Citizen rows the same way, by the rank with the town (Commoner opens the Level 3 row, Liege the Level 4 row), and the
 // rows are bought in the summary's order with the General ones.  A town the character is no citizen of shows and sells none of them.
 static void test_chunk_purchase_judges_the_citizen_rows_as_the_summary_does() {

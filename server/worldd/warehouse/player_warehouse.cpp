@@ -20,8 +20,9 @@
 //
 //  The purchases.  The Upgrade button of the item storage (ServerPurchaseWarehouseStorageItemChunk) and each material tab's own button (ServerPurchaseWarehouseStorageMaterialTab) send the record
 //  and nothing else; the town is the one the open window is for.  Both are judged whole by the same checks (storage_deal) and the book (Book::buy_chunk, Book::buy_tab).  A purchase that holds takes
-//  the Gold from the purse, adds the container to the character's list, gives the pawn its component and answers as the game does: the callout, then one pawn update with the new component, OwnerInfo's
-//  list and the purse (the client then asks for the container's data and the summary itself); one save carries the purse and the list with the bags.  One that does not is refused with the game's storage
+//  the Gold from the purse, adds the container to the character's list, gives the pawn its component and answers: the callout, then one pawn update with the new component, OwnerInfo's list and the purse (the client then
+//  asks for a tab's data and the summary itself).  A chunk's answer has its data in the middle: the update that makes the component, the chunk's data, then the update that lists it and carries the
+//  purse, for the window draws a chunk's slots when the list names it, from the slot count the data sets.  One save carries the purse and the list with the bags.  A purchase that does not hold is refused with the game's storage
 //  error and the summary and the open containers' data sent again, and nothing changes.
 // ============================================================================
 
@@ -302,7 +303,7 @@ void PlayerSession::refuse_storage_purchase(Connection& conn, const char* what, 
         // Node citizenship: contributed by MrJambix in #19.
         facts.citizen_node = pb_.setup().citizen_node;
         facts.reputation_rank = reputation_rank_at(wh_window_.node);
-        if (const auto summary = book->summary(wh_window_.node, facts)) {
+        if (const auto summary = book->summary(wh_window_.node, facts, wh_storage_.bought_chunks())) {
             const repl::WarehouseSummary s = *summary;
             queue("ClientReceiveWarehouseSummary", [s](bootstrap::PlayerBootstrap& pb) { return pb.warehouse_summary(s); }, conn, /*must_build=*/true);
         }
@@ -367,15 +368,34 @@ void PlayerSession::complete_storage_purchase(Connection& conn, const char* what
     }
     inventory_dirty_ = true;
     inventory_changed_ = true;
-    pb_.set_currency(items::kCopperCurrency, wallet_.copper());
+    const bool chunk = deal.spec.key.area == warehouse::Area::Items;
+    const int64_t purse = wallet_.copper();
+    if (!chunk) pb_.set_currency(items::kCopperCurrency, purse);
     std::vector<bootstrap::WarehouseComponent> comps;
     for (const WhComponent& w : wh_components_) comps.push_back(w.comp);
-    // retail's answer: the callout, then one pawn update with the new component, OwnerInfo's list of its kind and the purse (the client then asks for the container's data and the summary itself)
+    // the answer: the callout, then one pawn update with the new component, OwnerInfo's list of its kind and the purse (the client then asks for a tab's data and the summary itself)
     if (deal.copper > 0) {
         const int64_t shown = -deal.copper;
         queue("ClientShowCurrencyCallout", [shown](bootstrap::PlayerBootstrap& pb) { return pb.currency_callout(items::kMoneyTier, shown); }, conn, /*must_build=*/true);
     }
-    queue("the bought container", [comps](bootstrap::PlayerBootstrap& pb) -> std::optional<bootstrap::Send> {
+    if (chunk) {
+        // The window draws a chunk's slots at the moment OwnerInfo's list names it, from the slot count that only the chunk's data carries (a new component has none).  So the chunk's data goes between
+        // two pawn updates: the one that makes the component, not listed yet, then the data, then the one that lists it.  The client's own request for the data is answered as well.
+        std::vector<bootstrap::WarehouseComponent> made = comps;
+        repl::StoragePayload data = warehouse::payload_of(deal.spec, wh_storage_);
+        for (bootstrap::WarehouseComponent& c : made) {
+            if (c.kind != bootstrap::WarehouseComponent::Kind::ItemChunk || c.record != deal.spec.key.record) continue;
+            c.listed = false;
+            data.target = c.guid;
+        }
+        queue("the bought container, not listed", [made](bootstrap::PlayerBootstrap& pb) -> std::optional<bootstrap::Send> {
+            if (!pb.set_warehouse_components(made)) return std::nullopt;
+            return pb.warehouse_update();
+        }, conn, /*must_build=*/true);
+        queue("ClientReceiveStoragePayload", [data](bootstrap::PlayerBootstrap& pb) { return pb.container_payload(data); }, conn, /*must_build=*/true);
+    }
+    queue("the bought container", [comps, chunk, purse](bootstrap::PlayerBootstrap& pb) -> std::optional<bootstrap::Send> {
+        if (chunk) pb.set_currency(items::kCopperCurrency, purse);   // (a chunk's purse goes with its list, after its data)
         if (!pb.set_warehouse_components(comps)) return std::nullopt;
         return pb.warehouse_update();
     }, conn, /*must_build=*/true);
@@ -478,7 +498,7 @@ void PlayerSession::on_warehouse_request(Connection& conn, const repl::ClientRpc
     // Node citizenship: contributed by MrJambix in #19.
     facts.citizen_node = pb_.setup().citizen_node;
     facts.reputation_rank = reputation_rank_at(wh_window_.node);
-    const auto summary = book->summary(wh_window_.node, facts);
+    const auto summary = book->summary(wh_window_.node, facts, wh_storage_.bought_chunks());
     if (!summary) return;
     const repl::WarehouseSummary s = *summary;
     queue("ClientReceiveWarehouseSummary", [s](bootstrap::PlayerBootstrap& pb) { return pb.warehouse_summary(s); }, conn, /*must_build=*/true);
