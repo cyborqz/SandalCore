@@ -3,7 +3,7 @@
 > [!NOTE]
 > This roadmap reflects the ongoing development progress of SandalCore. SandalCore is a work in progress, not a final product. Features and milestones evolve continuously as the protocol is worked out and the server emulation advances.
 
-**Last updated:** 30 November 2026
+**Last updated:** 1 December 2026
 
 ---
 
@@ -93,6 +93,7 @@ Phases 1-5 (the network protocol, login, entering the world, stats and mounts) a
 - The node's stores and buy orders: the goods and money a node starts with and the node inventory window, the mayor's buy orders for a commodity paid from the node's treasury, and the players' deliveries at the Buy Order Manager, which put the commodity into the node's stores and roll the order's reward.
 - Node reputation and node levels: a reputation with each node whose rank changes the shop and repair taxes and decays toward zero, node experience from the kills, harvests, crafts, processing jobs and quest rewards in a node's zone, a level-up after a 5-second countdown within its lord's vassal rules, and atrophy that can take a level away.
 - Service buildings: a building bought on an empty plot of a node and paid from the node's treasury and stores, the crates the players bring to the Construction Foreman within the construction phase, then the running building; expansions bought with the node's skill points after a citizens' vote, removal by vote, demolition, the weekly upkeep with Disarray when it is not paid, the hourly income into the node's stores, and the boons of the running buildings on the players in the node's zone and on its citizens.
+- World server tests: test_worldd_items_session is split into shared fixture, rig, and helper modules plus separate compiled translation units linked into the same test binary, keeping every object file well under the COFF section limit while running all checks identically.
 
 ### In progress
 - Node stages: building sites below Village, and the Wilderness camp.

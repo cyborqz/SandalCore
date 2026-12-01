@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Cyb and contributors. Developed by Cyb; thanks to Hatemost and CoA (Creation of Ashes).
+// GNU AGPL v3 with additional terms under section 7: see LICENSE and NOTICE.
+// ============================================================================
+//  items_session_registered_consumables.cpp: registered consumables, interruption and remap suites compiled in their own TU
+// ============================================================================
+#include "items_session_fixture.h"
+
+#include "items_session_consumables_tests.inc"
+#include "items_session_interruption_tests.inc"   // #21 (war-drayv)
+#include "items_session_remaps_tests.inc"   // #22 (war-drayv)

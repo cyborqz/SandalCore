@@ -86,282 +86,317 @@ public:
     std::vector<CoupledCall> coupled_log;
     int coupled = 0;   // calls made
 
+    FakeNodeStore();
+    ~FakeNodeStore() override;
+
     std::mutex& mu() { return mu_; }
 
-    svc::NodeLoadResult load_nodes() override {
-        std::lock_guard<std::mutex> lock(mu_);
-        ++loads;
-        call_threads.push_back(std::this_thread::get_id());
-        if (down || fail_loads > 0) {
-            if (fail_loads > 0) --fail_loads;
-            return {svc::CallStatus::Unavailable, "the store is down", {}};
-        }
-        svc::NodeLoadResult r;
-        r.status = svc::CallStatus::Ok;
-        std::map<int64_t, svc::NodeState> all = nodes;
-        for (auto& [node, s] : all) {
-            const auto c = citizens.find(node);
-            s.citizens = c == citizens.end() ? std::vector<svc::NodePerson>{} : c->second;
-        }
-        for (const auto& [node, list] : citizens) {
-            if (all.count(node) == 0) {
-                svc::NodeState s;
-                s.node = node;
-                s.citizens = list;
-                all[node] = s;
-            }
-        }
-        for (auto& [node, s] : all) r.nodes.push_back(s);
-        return r;
-    }
-
-    svc::NodeVersionsResult list_node_versions() override {
-        std::lock_guard<std::mutex> lock(mu_);
-        ++versions_asked;
-        call_threads.push_back(std::this_thread::get_id());
-        if (down) return {svc::CallStatus::Unavailable, "the store is down", {}};
-        svc::NodeVersionsResult r;
-        r.status = svc::CallStatus::Ok;
-        for (const auto& [node, s] : nodes) r.versions.emplace_back(node, s.version);
-        return r;
-    }
-
-    svc::NodeSaveResult save_node(int64_t node, int64_t expected, uint32_t parts, const svc::NodeState& state) override {
-        if (before_save) before_save(node);
-        std::lock_guard<std::mutex> lock(mu_);
-        ++saves;
-        call_threads.push_back(std::this_thread::get_id());
-        SaveCall call{node, expected, parts, std::this_thread::get_id(), svc::CallStatus::Ok, false};
-        svc::NodeSaveResult r;
-        const auto done = [&](svc::CallStatus status, const char* why, bool stale) {
-            call.answer = status;
-            call.stale = stale;
-            save_log.push_back(call);
-            r.status = status;
-            r.reason = why;
-            r.stale = stale;
-            return r;
-        };
-        if (down || fail_saves > 0) {
-            if (fail_saves > 0) --fail_saves;
-            return done(svc::CallStatus::Unavailable, "the store is down", false);
-        }
-        if (refuse_saves > 0) {
-            --refuse_saves;
-            return done(svc::CallStatus::Refused, "the node breaks a rule of the store", false);
-        }
-        if (parts == 0 || (parts & ~svc::kNodeAllParts) != 0 || state.node != node) return done(svc::CallStatus::Refused, "no such parts", false);
-        const auto it = nodes.find(node);
-        if (expected == 0) {
-            if ((parts & svc::kNodeCore) == 0) return done(svc::CallStatus::Refused, "making a node needs its core part", false);
-            if (it != nodes.end()) return done(svc::CallStatus::Failed, "stale", true);
-        } else {
-            if (it == nodes.end()) return done(svc::CallStatus::NotFound, "no row", false);
-            if (it->second.version != expected) return done(svc::CallStatus::Failed, "stale", true);
-        }
-        svc::NodeState& dst = nodes[node];
-        if (expected == 0) {
-            dst = svc::NodeState{};
-            dst.node = node;
-            dst.version = 0;
-        }
-        apply_parts(dst, state, parts);
-        dst.citizens.clear();
-        r.new_version = ++dst.version;
-        call.answer = svc::CallStatus::Ok;
-        save_log.push_back(call);
-        r.status = svc::CallStatus::Ok;
-        return r;
-    }
-
-    svc::NodeTreasuryResult add_treasury(int64_t node, int64_t delta) override {
-        std::lock_guard<std::mutex> lock(mu_);
-        ++treasuries;
-        call_threads.push_back(std::this_thread::get_id());
-        const auto it = nodes.find(node);
-        if (down) return {svc::CallStatus::Unavailable, "the store is down", 0, 0};
-        if (it == nodes.end()) return {svc::CallStatus::NotFound, "no row", 0, 0};
-        it->second.treasury = std::max<int64_t>(0, it->second.treasury + delta);
-        return {svc::CallStatus::Ok, "", ++it->second.version, it->second.treasury};
-    }
-
-    svc::NodeCoupledResult save_inventory_and_node(const svc::NodeCoupledRequest& r) override {
-        if (before_coupled) before_coupled();
-        std::lock_guard<std::mutex> lock(mu_);
-        ++coupled;
-        call_threads.push_back(std::this_thread::get_id());
-        CoupledCall call;
-        call.character = r.character_id;
-        call.key = r.action_key;
-        call.thread = std::this_thread::get_id();
-        call.write_bags = r.write_bags;
-        call.node = r.node;
-        call.treasury_node = r.treasury_node;
-        call.treasury_delta = r.treasury_delta;
-        svc::NodeCoupledResult out;
-        const auto done = [&](svc::CallStatus status, const char* why) {
-            call.answer = status;
-            out.status = status;
-            out.reason = why;
-            coupled_log.push_back(call);
-            return out;
-        };
-        if (down || fail_coupled > 0) {
-            if (fail_coupled > 0) --fail_coupled;
-            return done(svc::CallStatus::Unavailable, "the store is down");
-        }
-        if (refuse_coupled > 0) {
-            --refuse_coupled;
-            return done(svc::CallStatus::Refused, "the store refuses it");
-        }
-        const auto versions_of = [&] {
-            std::vector<std::pair<int64_t, int64_t>> v;
-            if (r.node != 0) v.emplace_back(r.node, nodes.count(r.node) ? nodes[r.node].version : 0);
-            if (r.treasury_node != 0 && r.treasury_node != r.node) v.emplace_back(r.treasury_node, nodes.count(r.treasury_node) ? nodes[r.treasury_node].version : 0);
-            return v;
-        };
-        if (keys[r.character_id].count(r.action_key) != 0) {   // the key was used before: nothing is written now
-            call.duplicate = true;
-            out.duplicate = true;
-            out.versions = versions_of();
-            out.treasury = r.treasury_node != 0 && nodes.count(r.treasury_node) ? nodes[r.treasury_node].treasury : 0;
-            return done(svc::CallStatus::Ok, "");
-        }
-        // every rule is looked at before anything is written: a refusal leaves the character and the nodes as they were
-        if (r.node != 0) {
-            const auto it = nodes.find(r.node);
-            if (r.expected_version == 0 ? it != nodes.end() : (it == nodes.end() || it->second.version != r.expected_version)) {
-                call.stale = true;
-                out.stale = true;
-                return done(svc::CallStatus::Failed, "stale");
-            }
-            if (r.parts == 0 || (r.parts & ~svc::kNodeAllParts) != 0 || (r.expected_version == 0 && (r.parts & svc::kNodeCore) == 0)) return done(svc::CallStatus::Refused, "no such parts");
-        }
-        if (r.treasury_node != 0 && (r.treasury_delta <= 0 || nodes.count(r.treasury_node) == 0)) return done(svc::CallStatus::NotFound, "no row");
-        // the transaction
-        if (r.write_bags) bags[r.character_id] = Bags{r.items, r.wallet, r.jobs, r.known_recipes, r.warehouse};
-        if (r.set_citizenship) {
-            citizenship[r.character_id] = r.citizenship;
-            // the node's citizens are the account citizenships joined with the characters (the real service does it in its read): the account of a character a test told this store about
-            const auto who = characters.find(r.character_id);
-            if (who != characters.end()) {
-                const int64_t account = who->second.first;
-                for (auto& [n, list] : citizens) {
-                    list.erase(std::remove_if(list.begin(), list.end(), [&](const svc::NodePerson& p) { return p.account == account; }), list.end());
-                }
-                if (r.citizenship.node_guid != 0) {
-                    const std::string primary = r.citizenship.primary_character_id.empty() ? r.character_id : r.citizenship.primary_character_id;
-                    const auto named = characters.find(primary);
-                    citizens[r.citizenship.node_guid].push_back(svc::NodePerson{account, primary, named != characters.end() ? named->second.second : who->second.second, r.citizenship.joined_ms});
-                }
-            }
-        }
-        if (r.node != 0) {
-            svc::NodeState& dst = nodes[r.node];
-            if (r.expected_version == 0) {
-                dst = svc::NodeState{};
-                dst.node = r.node;
-            }
-            apply_parts(dst, r.state, r.parts);
-            dst.citizens.clear();
-            ++dst.version;
-        }
-        if (r.treasury_node != 0) {
-            svc::NodeState& dst = nodes[r.treasury_node];
-            dst.treasury += r.treasury_delta;
-            ++dst.version;
-            out.treasury = dst.treasury;
-        }
-        if (r.set_reputation) reputation[{r.character_id, r.reputation.node_guid}] = r.reputation;
-        if (r.set_progress) progress[r.character_id] = Progress{r.level, r.leveling_type_guid, r.xp, r.debt};
-        keys[r.character_id].insert(r.action_key);
-        call.committed = true;
-        out.versions = versions_of();
-        if (lose_answers > 0) {   // committed, and the answer never came
-            --lose_answers;
-            return done(svc::CallStatus::Unavailable, "the deadline passed");
-        }
-        return done(svc::CallStatus::Ok, "");
-    }
-
-    svc::NodeImportResult import_nodes(const std::vector<svc::NodeState>& list) override {
-        std::lock_guard<std::mutex> lock(mu_);
-        ++imports;
-        call_threads.push_back(std::this_thread::get_id());
-        if (down || fail_imports > 0) {
-            if (fail_imports > 0) --fail_imports;
-            return {svc::CallStatus::Unavailable, "the store is down", 0, false};
-        }
-        if (!nodes.empty()) return {svc::CallStatus::Refused, "the database holds nodes already", 0, true};
-        for (svc::NodeState s : list) {
-            s.version = 1;
-            s.citizens.clear();
-            nodes[s.node] = s;
-        }
-        return {svc::CallStatus::Ok, "", static_cast<int32_t>(list.size()), false};
-    }
+    svc::NodeLoadResult load_nodes() override;
+    svc::NodeVersionsResult list_node_versions() override;
+    svc::NodeSaveResult save_node(int64_t node, int64_t expected, uint32_t parts, const svc::NodeState& state) override;
+    svc::NodeTreasuryResult add_treasury(int64_t node, int64_t delta) override;
+    svc::NodeCoupledResult save_inventory_and_node(const svc::NodeCoupledRequest& r) override;
+    svc::NodeImportResult import_nodes(const std::vector<svc::NodeState>& list) override;
 
     /// Another world server changes a node: its treasury grows by `copper` and its version goes up by 1.
-    void change_behind(int64_t node, int64_t copper) {
-        std::lock_guard<std::mutex> lock(mu_);
-        nodes[node].node = node;
-        nodes[node].treasury += copper;
-        ++nodes[node].version;
-    }
+    void change_behind(int64_t node, int64_t copper);
 
     /// Puts a node in the store as it is (version as given), for a test's start.
-    void put(const svc::NodeState& s) {
-        std::lock_guard<std::mutex> lock(mu_);
-        nodes[s.node] = s;
-    }
+    void put(const svc::NodeState& s);
 
     /// A copy of the store's nodes.
-    std::map<int64_t, svc::NodeState> snapshot() {
-        std::lock_guard<std::mutex> lock(mu_);
-        return nodes;
-    }
+    std::map<int64_t, svc::NodeState> snapshot();
 
-    int save_calls() {
-        std::lock_guard<std::mutex> lock(mu_);
-        return saves;
-    }
+    int save_calls();
 
     /// How many calls were made on `thread`.
-    size_t calls_on(std::thread::id thread) {
-        std::lock_guard<std::mutex> lock(mu_);
-        size_t n = 0;
-        for (const std::thread::id& t : call_threads) n += t == thread ? 1 : 0;
-        return n;
-    }
+    size_t calls_on(std::thread::id thread);
 
     /// The parts of `src` that `parts` names, written into `dst` (a part is replaced whole).
-    static void apply_parts(svc::NodeState& dst, const svc::NodeState& src, uint32_t parts) {
-        if (parts & svc::kNodeCore) {
-            dst.election_state = src.election_state;
-            dst.phase_started_ms = src.phase_started_ms;
-            dst.phase_ends_ms = src.phase_ends_ms;
-            dst.first = src.first;
-            dst.dues_disabled = src.dues_disabled;
-            dst.dues_anchor_ms = src.dues_anchor_ms;
-            dst.treasury = src.treasury;
-            dst.stocked = src.stocked;
-            dst.buy_order_serial = src.buy_order_serial;
-            dst.next_upkeep_ms = src.next_upkeep_ms;
-            dst.next_income_ms = src.next_income_ms;
-            dst.mayor = src.mayor;
-            dst.mayor_message = src.mayor_message;
-        }
-        if (parts & svc::kNodeTaxes) dst.taxes = src.taxes;
-        if (parts & svc::kNodeStores) dst.stores = src.stores;
-        if (parts & svc::kNodeNews) dst.news = src.news;
-        if (parts & svc::kNodeCandidates) dst.candidates = src.candidates;
-        if (parts & svc::kNodeBallots) dst.ballots = src.ballots;
-        if (parts & svc::kNodeOrders) dst.buy_orders = src.buy_orders;
-        if (parts & svc::kNodePlots) dst.plots = src.plots;
-    }
+    static void apply_parts(svc::NodeState& dst, const svc::NodeState& src, uint32_t parts);
 
 private:
     std::mutex mu_;
 };
+
+#if !defined(AOC_FAKE_NODE_STORE_EXTERN) || defined(AOC_FAKE_NODE_STORE_IMPL)
+#ifdef AOC_FAKE_NODE_STORE_IMPL
+#define AOC_FNS_INLINE
+#else
+#define AOC_FNS_INLINE inline
+#endif
+
+AOC_FNS_INLINE FakeNodeStore::FakeNodeStore() = default;
+AOC_FNS_INLINE FakeNodeStore::~FakeNodeStore() = default;
+
+AOC_FNS_INLINE svc::NodeLoadResult FakeNodeStore::load_nodes() {
+    std::lock_guard<std::mutex> lock(mu_);
+    ++loads;
+    call_threads.push_back(std::this_thread::get_id());
+    if (down || fail_loads > 0) {
+        if (fail_loads > 0) --fail_loads;
+        return {svc::CallStatus::Unavailable, "the store is down", {}};
+    }
+    svc::NodeLoadResult r;
+    r.status = svc::CallStatus::Ok;
+    std::map<int64_t, svc::NodeState> all = nodes;
+    for (auto& [node, s] : all) {
+        const auto c = citizens.find(node);
+        s.citizens = c == citizens.end() ? std::vector<svc::NodePerson>{} : c->second;
+    }
+    for (const auto& [node, list] : citizens) {
+        if (all.count(node) == 0) {
+            svc::NodeState s;
+            s.node = node;
+            s.citizens = list;
+            all[node] = s;
+        }
+    }
+    for (auto& [node, s] : all) r.nodes.push_back(s);
+    return r;
+}
+
+AOC_FNS_INLINE svc::NodeVersionsResult FakeNodeStore::list_node_versions() {
+    std::lock_guard<std::mutex> lock(mu_);
+    ++versions_asked;
+    call_threads.push_back(std::this_thread::get_id());
+    if (down) return {svc::CallStatus::Unavailable, "the store is down", {}};
+    svc::NodeVersionsResult r;
+    r.status = svc::CallStatus::Ok;
+    for (const auto& [node, s] : nodes) r.versions.emplace_back(node, s.version);
+    return r;
+}
+
+AOC_FNS_INLINE svc::NodeSaveResult FakeNodeStore::save_node(int64_t node, int64_t expected, uint32_t parts, const svc::NodeState& state) {
+    if (before_save) before_save(node);
+    std::lock_guard<std::mutex> lock(mu_);
+    ++saves;
+    call_threads.push_back(std::this_thread::get_id());
+    SaveCall call{node, expected, parts, std::this_thread::get_id(), svc::CallStatus::Ok, false};
+    svc::NodeSaveResult r;
+    const auto done = [&](svc::CallStatus status, const char* why, bool stale) {
+        call.answer = status;
+        call.stale = stale;
+        save_log.push_back(call);
+        r.status = status;
+        r.reason = why;
+        r.stale = stale;
+        return r;
+    };
+    if (down || fail_saves > 0) {
+        if (fail_saves > 0) --fail_saves;
+        return done(svc::CallStatus::Unavailable, "the store is down", false);
+    }
+    if (refuse_saves > 0) {
+        --refuse_saves;
+        return done(svc::CallStatus::Refused, "the node breaks a rule of the store", false);
+    }
+    if (parts == 0 || (parts & ~svc::kNodeAllParts) != 0 || state.node != node) return done(svc::CallStatus::Refused, "no such parts", false);
+    const auto it = nodes.find(node);
+    if (expected == 0) {
+        if ((parts & svc::kNodeCore) == 0) return done(svc::CallStatus::Refused, "making a node needs its core part", false);
+        if (it != nodes.end()) return done(svc::CallStatus::Failed, "stale", true);
+    } else {
+        if (it == nodes.end()) return done(svc::CallStatus::NotFound, "no row", false);
+        if (it->second.version != expected) return done(svc::CallStatus::Failed, "stale", true);
+    }
+    svc::NodeState& dst = nodes[node];
+    if (expected == 0) {
+        dst = svc::NodeState{};
+        dst.node = node;
+        dst.version = 0;
+    }
+    apply_parts(dst, state, parts);
+    dst.citizens.clear();
+    r.new_version = ++dst.version;
+    call.answer = svc::CallStatus::Ok;
+    save_log.push_back(call);
+    r.status = svc::CallStatus::Ok;
+    return r;
+}
+
+AOC_FNS_INLINE svc::NodeTreasuryResult FakeNodeStore::add_treasury(int64_t node, int64_t delta) {
+    std::lock_guard<std::mutex> lock(mu_);
+    ++treasuries;
+    call_threads.push_back(std::this_thread::get_id());
+    const auto it = nodes.find(node);
+    if (down) return {svc::CallStatus::Unavailable, "the store is down", 0, 0};
+    if (it == nodes.end()) return {svc::CallStatus::NotFound, "no row", 0, 0};
+    it->second.treasury = std::max<int64_t>(0, it->second.treasury + delta);
+    return {svc::CallStatus::Ok, "", ++it->second.version, it->second.treasury};
+}
+
+AOC_FNS_INLINE svc::NodeCoupledResult FakeNodeStore::save_inventory_and_node(const svc::NodeCoupledRequest& r) {
+    if (before_coupled) before_coupled();
+    std::lock_guard<std::mutex> lock(mu_);
+    ++coupled;
+    call_threads.push_back(std::this_thread::get_id());
+    CoupledCall call;
+    call.character = r.character_id;
+    call.key = r.action_key;
+    call.thread = std::this_thread::get_id();
+    call.write_bags = r.write_bags;
+    call.node = r.node;
+    call.treasury_node = r.treasury_node;
+    call.treasury_delta = r.treasury_delta;
+    svc::NodeCoupledResult out;
+    const auto done = [&](svc::CallStatus status, const char* why) {
+        call.answer = status;
+        out.status = status;
+        out.reason = why;
+        coupled_log.push_back(call);
+        return out;
+    };
+    if (down || fail_coupled > 0) {
+        if (fail_coupled > 0) --fail_coupled;
+        return done(svc::CallStatus::Unavailable, "the store is down");
+    }
+    if (refuse_coupled > 0) {
+        --refuse_coupled;
+        return done(svc::CallStatus::Refused, "the store refuses it");
+    }
+    const auto versions_of = [&] {
+        std::vector<std::pair<int64_t, int64_t>> v;
+        if (r.node != 0) v.emplace_back(r.node, nodes.count(r.node) ? nodes[r.node].version : 0);
+        if (r.treasury_node != 0 && r.treasury_node != r.node) v.emplace_back(r.treasury_node, nodes.count(r.treasury_node) ? nodes[r.treasury_node].version : 0);
+        return v;
+    };
+    if (keys[r.character_id].count(r.action_key) != 0) {   // the key was used before: nothing is written now
+        call.duplicate = true;
+        out.duplicate = true;
+        out.versions = versions_of();
+        out.treasury = r.treasury_node != 0 && nodes.count(r.treasury_node) ? nodes[r.treasury_node].treasury : 0;
+        return done(svc::CallStatus::Ok, "");
+    }
+    // every rule is looked at before anything is written: a refusal leaves the character and the nodes as they were
+    if (r.node != 0) {
+        const auto it = nodes.find(r.node);
+        if (r.expected_version == 0 ? it != nodes.end() : (it == nodes.end() || it->second.version != r.expected_version)) {
+            call.stale = true;
+            out.stale = true;
+            return done(svc::CallStatus::Failed, "stale");
+        }
+        if (r.parts == 0 || (r.parts & ~svc::kNodeAllParts) != 0 || (r.expected_version == 0 && (r.parts & svc::kNodeCore) == 0)) return done(svc::CallStatus::Refused, "no such parts");
+    }
+    if (r.treasury_node != 0 && (r.treasury_delta <= 0 || nodes.count(r.treasury_node) == 0)) return done(svc::CallStatus::NotFound, "no row");
+    // the transaction
+    if (r.write_bags) bags[r.character_id] = Bags{r.items, r.wallet, r.jobs, r.known_recipes, r.warehouse};
+    if (r.set_citizenship) {
+        citizenship[r.character_id] = r.citizenship;
+        // the node's citizens are the account citizenships joined with the characters (the real service does it in its read): the account of a character a test told this store about
+        const auto who = characters.find(r.character_id);
+        if (who != characters.end()) {
+            const int64_t account = who->second.first;
+            for (auto& [n, list] : citizens) {
+                list.erase(std::remove_if(list.begin(), list.end(), [&](const svc::NodePerson& p) { return p.account == account; }), list.end());
+            }
+            if (r.citizenship.node_guid != 0) {
+                const std::string primary = r.citizenship.primary_character_id.empty() ? r.character_id : r.citizenship.primary_character_id;
+                const auto named = characters.find(primary);
+                citizens[r.citizenship.node_guid].push_back(svc::NodePerson{account, primary, named != characters.end() ? named->second.second : who->second.second, r.citizenship.joined_ms});
+            }
+        }
+    }
+    if (r.node != 0) {
+        svc::NodeState& dst = nodes[r.node];
+        if (r.expected_version == 0) {
+            dst = svc::NodeState{};
+            dst.node = r.node;
+        }
+        apply_parts(dst, r.state, r.parts);
+        dst.citizens.clear();
+        ++dst.version;
+    }
+    if (r.treasury_node != 0) {
+        svc::NodeState& dst = nodes[r.treasury_node];
+        dst.treasury += r.treasury_delta;
+        ++dst.version;
+        out.treasury = dst.treasury;
+    }
+    if (r.set_reputation) reputation[{r.character_id, r.reputation.node_guid}] = r.reputation;
+    if (r.set_progress) progress[r.character_id] = Progress{r.level, r.leveling_type_guid, r.xp, r.debt};
+    keys[r.character_id].insert(r.action_key);
+    call.committed = true;
+    out.versions = versions_of();
+    if (lose_answers > 0) {   // committed, and the answer never came
+        --lose_answers;
+        return done(svc::CallStatus::Unavailable, "the deadline passed");
+    }
+    return done(svc::CallStatus::Ok, "");
+}
+
+AOC_FNS_INLINE svc::NodeImportResult FakeNodeStore::import_nodes(const std::vector<svc::NodeState>& list) {
+    std::lock_guard<std::mutex> lock(mu_);
+    ++imports;
+    call_threads.push_back(std::this_thread::get_id());
+    if (down || fail_imports > 0) {
+        if (fail_imports > 0) --fail_imports;
+        return {svc::CallStatus::Unavailable, "the store is down", 0, false};
+    }
+    if (!nodes.empty()) return {svc::CallStatus::Refused, "the database holds nodes already", 0, true};
+    for (svc::NodeState s : list) {
+        s.version = 1;
+        s.citizens.clear();
+        nodes[s.node] = s;
+    }
+    return {svc::CallStatus::Ok, "", static_cast<int32_t>(list.size()), false};
+}
+
+AOC_FNS_INLINE void FakeNodeStore::change_behind(int64_t node, int64_t copper) {
+    std::lock_guard<std::mutex> lock(mu_);
+    nodes[node].node = node;
+    nodes[node].treasury += copper;
+    ++nodes[node].version;
+}
+
+AOC_FNS_INLINE void FakeNodeStore::put(const svc::NodeState& s) {
+    std::lock_guard<std::mutex> lock(mu_);
+    nodes[s.node] = s;
+}
+
+AOC_FNS_INLINE std::map<int64_t, svc::NodeState> FakeNodeStore::snapshot() {
+    std::lock_guard<std::mutex> lock(mu_);
+    return nodes;
+}
+
+AOC_FNS_INLINE int FakeNodeStore::save_calls() {
+    std::lock_guard<std::mutex> lock(mu_);
+    return saves;
+}
+
+AOC_FNS_INLINE size_t FakeNodeStore::calls_on(std::thread::id thread) {
+    std::lock_guard<std::mutex> lock(mu_);
+    size_t n = 0;
+    for (const std::thread::id& t : call_threads) n += t == thread ? 1 : 0;
+    return n;
+}
+
+AOC_FNS_INLINE void FakeNodeStore::apply_parts(svc::NodeState& dst, const svc::NodeState& src, uint32_t parts) {
+    if (parts & svc::kNodeCore) {
+        dst.election_state = src.election_state;
+        dst.phase_started_ms = src.phase_started_ms;
+        dst.phase_ends_ms = src.phase_ends_ms;
+        dst.first = src.first;
+        dst.dues_disabled = src.dues_disabled;
+        dst.dues_anchor_ms = src.dues_anchor_ms;
+        dst.treasury = src.treasury;
+        dst.stocked = src.stocked;
+        dst.buy_order_serial = src.buy_order_serial;
+        dst.next_upkeep_ms = src.next_upkeep_ms;
+        dst.next_income_ms = src.next_income_ms;
+        dst.mayor = src.mayor;
+        dst.mayor_message = src.mayor_message;
+    }
+    if (parts & svc::kNodeTaxes) dst.taxes = src.taxes;
+    if (parts & svc::kNodeStores) dst.stores = src.stores;
+    if (parts & svc::kNodeNews) dst.news = src.news;
+    if (parts & svc::kNodeCandidates) dst.candidates = src.candidates;
+    if (parts & svc::kNodeBallots) dst.ballots = src.ballots;
+    if (parts & svc::kNodeOrders) dst.buy_orders = src.buy_orders;
+    if (parts & svc::kNodePlots) dst.plots = src.plots;
+}
+
+#undef AOC_FNS_INLINE
+#endif
 
 }  // namespace aoc::worldd::tests

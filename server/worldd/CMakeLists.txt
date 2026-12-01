@@ -463,6 +463,33 @@ endforeach()
 # Gathering stage 2: the session tests of the professions and the GM artisan scrolls run on the real content.db of the working tree (they skip without it)
 target_compile_definitions(test_worldd_items_session PRIVATE
     PROFESSIONS_REAL_DB="${PROJECT_SOURCE_DIR}/dist/content/content.db")
+target_sources(test_worldd_items_session PRIVATE
+    tests/items_session_fixture.cpp
+    tests/items_session_mirror.cpp
+    tests/items_session_rigs.cpp
+    tests/items_session_helpers.cpp
+    tests/items_session_node_helpers.cpp
+    tests/items_session_core_tests.cpp
+    tests/items_session_stats_levels_tests.cpp
+    tests/items_session_talents_tests.cpp
+    tests/items_session_bags_tests.cpp
+    tests/items_session_weaponsmithing_tests.cpp
+    tests/items_session_weaponsmithing_review_tests.cpp
+    tests/items_session_tailoring_tests.cpp
+    tests/items_session_registered_part1.cpp
+    tests/items_session_registered_outposts.cpp
+    tests/items_session_registered_consumables.cpp
+    tests/items_session_registered_destiny_tasks.cpp
+    tests/items_session_registered_destiny_rewards.cpp
+    tests/items_session_registered_task_claims.cpp
+    tests/items_session_registered_kept_buffs.cpp
+    tests/items_session_registered_glint.cpp
+    tests/items_session_registered_node_shops.cpp
+    tests/items_session_registered_node_taxes.cpp
+    tests/items_session_registered_node_path.cpp
+    tests/items_session_registered_node_path_restart.cpp
+    tests/items_session_registered_node_path_glint.cpp
+    tests/items_session_registered_node_xp.cpp)
 
 # ============================================================================
 #  the stat engine's test (plan B3): the interpreter, the gear rules and the character's stats on the corpus

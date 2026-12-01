@@ -32,43 +32,17 @@ namespace destiny_task_rig {
 /// The quest service in memory.
 class Api : public aoc::worldd::svc::QuestApi {
 public:
-    aoc::worldd::svc::QuestLogResult load_log(const std::string& id) override {
-        std::lock_guard<std::mutex> lock(mu_);
-        aoc::worldd::svc::QuestLogResult r;
-        r.status = aoc::worldd::svc::CallStatus::Ok;
-        r.log = logs_[id];
-        return r;
-    }
-    aoc::worldd::svc::CallStatus save_log(const std::string& id, const aoc::worldd::svc::SavedQuestLog& log) override {
-        std::lock_guard<std::mutex> lock(mu_);
-        logs_[id] = log;
-        return aoc::worldd::svc::CallStatus::Ok;
-    }
-    aoc::worldd::svc::CallStatus take_commands(const std::string& id, std::vector<aoc::worldd::svc::QuestCommand>& out) override {
-        std::lock_guard<std::mutex> lock(mu_);
-        auto& box = inbox_[id];
-        out.insert(out.end(), box.begin(), box.end());
-        box.clear();
-        return aoc::worldd::svc::CallStatus::Ok;
-    }
+    Api();
+    ~Api() override;
+    aoc::worldd::svc::QuestLogResult load_log(const std::string& id) override;
+    aoc::worldd::svc::CallStatus save_log(const std::string& id, const aoc::worldd::svc::SavedQuestLog& log) override;
+    aoc::worldd::svc::CallStatus take_commands(const std::string& id, std::vector<aoc::worldd::svc::QuestCommand>& out) override;
     /// A game master's command for the character `id`: "give" with the quest's name.
-    void give(const std::string& id, const std::string& quest) { queue(id, "give", quest); }
+    void give(const std::string& id, const std::string& quest);
     /// ... any command (kind "give", "finish", "fail", "abandon", "clear", "set-var"): `quest` is the quest's design name, `name` and `value` a variable's.
-    void queue(const std::string& id, const std::string& kind, const std::string& quest = {}, const std::string& name = {}, int64_t value = 0) {
-        std::lock_guard<std::mutex> lock(mu_);
-        aoc::worldd::svc::QuestCommand c;
-        c.id = ++next_;
-        c.kind = kind;
-        c.quest = quest;
-        c.name = name;
-        c.value = value;
-        inbox_[id].push_back(std::move(c));
-    }
+    void queue(const std::string& id, const std::string& kind, const std::string& quest = {}, const std::string& name = {}, int64_t value = 0);
     /// The quest log the service holds for the character `id` (what the session saved last).
-    aoc::worldd::svc::SavedQuestLog log(const std::string& id) {
-        std::lock_guard<std::mutex> lock(mu_);
-        return logs_[id];
-    }
+    aoc::worldd::svc::SavedQuestLog log(const std::string& id);
 
 private:
     std::mutex                                                    mu_;
@@ -80,8 +54,79 @@ private:
 /// The saved quest log of a character that reached a Destiny milestone before the milestones started their quests (what the first Destiny builds saved): the track's own quest is in the log
 /// with its milestone objective `open_objective` active (hidden and awake, started at 195.4), the milestone's own quest is nowhere and no completion is recorded for it.  The track's
 /// count (the quest variable Destiny_Reward) is `count`; `more` are further variables of the log.
-inline aoc::worldd::svc::SavedQuestLog saved_open_milestone(const aoc::worldd::quest::QuestBook& book, int64_t own, int64_t open_objective, int64_t count,
-                                                           const std::vector<aoc::worldd::svc::SavedVariable>& more = {}) {
+aoc::worldd::svc::SavedQuestLog saved_open_milestone(const aoc::worldd::quest::QuestBook& book, int64_t own, int64_t open_objective, int64_t count,
+                                                     const std::vector<aoc::worldd::svc::SavedVariable>& more = {});
+
+/// A task quest of one objective of the kind `type` that counts `count`: it starts active, and finishing it pays nothing but is seen as a finished quest.
+aoc::worldd::content::QuestRow task(int64_t guid, const std::string& name, const char* type, int64_t count);
+
+/// The quests, the quest worker and what a world needs of both.
+struct Rig {
+    Api                                                      api;
+    std::unique_ptr<aoc::worldd::quest::QuestWorker>         worker;
+    aoc::worldd::content::QuestData                          data;
+
+    Rig();
+    ~Rig();
+    /// The world takes the quests (a game master may give them) before the session joins.
+    void attach(aoc::worldd::PlayerWorld& world, std::vector<aoc::worldd::content::QuestRow> quests);
+    /// The worker polls the inbox: wait for it (the caller then runs ticks, in which the session takes the command).
+    void commands_arrive() const;
+    void flush();
+};
+
+#if !defined(AOC_DESTINY_TASK_RIG_EXTERN) || defined(AOC_DESTINY_TASK_RIG_IMPL)
+#ifdef AOC_DESTINY_TASK_RIG_IMPL
+#define AOC_DTR_INLINE
+#else
+#define AOC_DTR_INLINE inline
+#endif
+
+AOC_DTR_INLINE Api::Api() = default;
+AOC_DTR_INLINE Api::~Api() = default;
+
+AOC_DTR_INLINE aoc::worldd::svc::QuestLogResult Api::load_log(const std::string& id) {
+    std::lock_guard<std::mutex> lock(mu_);
+    aoc::worldd::svc::QuestLogResult r;
+    r.status = aoc::worldd::svc::CallStatus::Ok;
+    r.log = logs_[id];
+    return r;
+}
+
+AOC_DTR_INLINE aoc::worldd::svc::CallStatus Api::save_log(const std::string& id, const aoc::worldd::svc::SavedQuestLog& log) {
+    std::lock_guard<std::mutex> lock(mu_);
+    logs_[id] = log;
+    return aoc::worldd::svc::CallStatus::Ok;
+}
+
+AOC_DTR_INLINE aoc::worldd::svc::CallStatus Api::take_commands(const std::string& id, std::vector<aoc::worldd::svc::QuestCommand>& out) {
+    std::lock_guard<std::mutex> lock(mu_);
+    auto& box = inbox_[id];
+    out.insert(out.end(), box.begin(), box.end());
+    box.clear();
+    return aoc::worldd::svc::CallStatus::Ok;
+}
+
+AOC_DTR_INLINE void Api::give(const std::string& id, const std::string& quest) { queue(id, "give", quest); }
+
+AOC_DTR_INLINE void Api::queue(const std::string& id, const std::string& kind, const std::string& quest, const std::string& name, int64_t value) {
+    std::lock_guard<std::mutex> lock(mu_);
+    aoc::worldd::svc::QuestCommand c;
+    c.id = ++next_;
+    c.kind = kind;
+    c.quest = quest;
+    c.name = name;
+    c.value = value;
+    inbox_[id].push_back(std::move(c));
+}
+
+AOC_DTR_INLINE aoc::worldd::svc::SavedQuestLog Api::log(const std::string& id) {
+    std::lock_guard<std::mutex> lock(mu_);
+    return logs_[id];
+}
+
+AOC_DTR_INLINE aoc::worldd::svc::SavedQuestLog saved_open_milestone(const aoc::worldd::quest::QuestBook& book, int64_t own, int64_t open_objective, int64_t count,
+                                                                    const std::vector<aoc::worldd::svc::SavedVariable>& more) {
     namespace svc = aoc::worldd::svc;
     svc::SavedQuestLog log;
     const aoc::worldd::content::QuestRow* def = book.quest(own);
@@ -117,8 +162,7 @@ inline aoc::worldd::svc::SavedQuestLog saved_open_milestone(const aoc::worldd::q
     return log;
 }
 
-/// A task quest of one objective of the kind `type` that counts `count`: it starts active, and finishing it pays nothing but is seen as a finished quest.
-inline aoc::worldd::content::QuestRow task(int64_t guid, const std::string& name, const char* type, int64_t count) {
+AOC_DTR_INLINE aoc::worldd::content::QuestRow task(int64_t guid, const std::string& name, const char* type, int64_t count) {
     aoc::worldd::content::QuestRow q;
     q.guid = guid;
     q.name = name;
@@ -135,29 +179,27 @@ inline aoc::worldd::content::QuestRow task(int64_t guid, const std::string& name
     return q;
 }
 
-/// The quests, the quest worker and what a world needs of both.
-struct Rig {
-    Api                                                      api;
-    std::unique_ptr<aoc::worldd::quest::QuestWorker>         worker;
-    aoc::worldd::content::QuestData                          data;
+AOC_DTR_INLINE Rig::Rig() = default;
+AOC_DTR_INLINE Rig::~Rig() = default;
 
-    /// The world takes the quests (a game master may give them) before the session joins.
-    void attach(aoc::worldd::PlayerWorld& world, std::vector<aoc::worldd::content::QuestRow> quests) {
-        for (aoc::worldd::content::QuestRow& q : quests) {
-            data.by_name[q.name] = q.guid;
-            data.quests[q.guid] = std::move(q);
-        }
-        aoc::worldd::quest::QuestWorker::Config wc;
-        wc.poll_interval = std::chrono::milliseconds(20);
-        worker = std::make_unique<aoc::worldd::quest::QuestWorker>(api, wc);
-        world.set_dialogue(aoc::worldd::dialogue::Book());
-        world.set_quests(aoc::worldd::quest::QuestBook(data));
-        world.set_quest_worker(worker.get());
-        world.set_gm_commands(true);
+AOC_DTR_INLINE void Rig::attach(aoc::worldd::PlayerWorld& world, std::vector<aoc::worldd::content::QuestRow> quests) {
+    for (aoc::worldd::content::QuestRow& q : quests) {
+        data.by_name[q.name] = q.guid;
+        data.quests[q.guid] = std::move(q);
     }
-    /// The worker polls the inbox: wait for it (the caller then runs ticks, in which the session takes the command).
-    void commands_arrive() const { std::this_thread::sleep_for(std::chrono::milliseconds(150)); }
-    void flush() { if (worker) worker->flush(std::chrono::seconds(3)); }
-};
+    aoc::worldd::quest::QuestWorker::Config wc;
+    wc.poll_interval = std::chrono::milliseconds(20);
+    worker = std::make_unique<aoc::worldd::quest::QuestWorker>(api, wc);
+    world.set_dialogue(aoc::worldd::dialogue::Book());
+    world.set_quests(aoc::worldd::quest::QuestBook(data));
+    world.set_quest_worker(worker.get());
+    world.set_gm_commands(true);
+}
+
+AOC_DTR_INLINE void Rig::commands_arrive() const { std::this_thread::sleep_for(std::chrono::milliseconds(150)); }
+AOC_DTR_INLINE void Rig::flush() { if (worker) worker->flush(std::chrono::seconds(3)); }
+
+#undef AOC_DTR_INLINE
+#endif
 
 }  // namespace destiny_task_rig
