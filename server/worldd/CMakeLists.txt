@@ -512,6 +512,55 @@ set_target_properties(test_worldd_ability_content PROPERTIES FOLDER "Tests/world
 worldd_add_test(test_worldd_area)
 target_compile_definitions(test_worldd_area PRIVATE
     AREA_CONTENT_DB_PATH="${PROJECT_SOURCE_DIR}/dist/content/content.db")
+target_compile_definitions(test_worldd_area_session PRIVATE AOC_FAKE_NODE_STORE_EXTERN)
+target_sources(test_worldd_area_session PRIVATE
+    tests/area_session_rigs.cpp
+    tests/area_session_fixture.cpp
+    tests/area_session_harnesses.cpp
+    tests/area_session_dialogue_helpers.cpp
+    tests/area_session_quest_helpers.cpp
+    tests/area_session_quest_harness.cpp
+    tests/area_session_destiny_helpers.cpp
+    tests/area_session_citizen_helpers.cpp
+    tests/area_session_node_helpers.cpp
+    tests/area_session_market_db.cpp
+    tests/area_session_market_helpers.cpp
+    tests/area_session_market_sales_helpers.cpp
+    tests/area_session_storage_chunks_helpers.cpp
+    tests/area_session_core_tests.cpp
+    tests/area_session_dialogue_tests.cpp
+    tests/area_session_quest_tests.cpp
+    tests/area_session_quest_gm_zone_tests.cpp
+    tests/area_session_quest_handin_tests.cpp
+    tests/area_session_registered_vendor_craft_mail.cpp
+    tests/area_session_registered_certification.cpp
+    tests/area_session_registered_citizenship.cpp
+    tests/area_session_registered_friends.cpp
+    tests/area_session_registered_savers.cpp
+    tests/area_session_registered_market.cpp
+    tests/area_session_registered_market_sell_part1.cpp
+    tests/area_session_registered_market_sell_part2.cpp
+    tests/area_session_registered_market_sell_part3.cpp
+    tests/area_session_registered_market_window.cpp
+    tests/area_session_registered_market_sales_part1.cpp
+    tests/area_session_registered_market_sales_part2.cpp
+    tests/area_session_registered_market_cart.cpp
+    tests/area_session_registered_market_search.cpp
+    tests/area_session_registered_destiny_engine.cpp
+    tests/area_session_registered_destiny_session.cpp
+    tests/area_session_registered_quest_events.cpp
+    tests/area_session_registered_destiny_tasks.cpp
+    tests/area_session_registered_destiny_rewards_engine.cpp
+    tests/area_session_registered_destiny_rewards_session.cpp
+    tests/area_session_registered_destiny_claims.cpp
+    tests/area_session_registered_node_state.cpp
+    tests/area_session_registered_node_actions_part1.cpp
+    tests/area_session_registered_node_actions_part2.cpp
+    tests/area_session_registered_node_coupled_part1.cpp
+    tests/area_session_registered_node_coupled_part2.cpp
+    tests/area_session_registered_node_guards.cpp
+    tests/area_session_registered_storage_chunks.cpp
+    tests/area_session_registered_commission_boards.cpp)
 
 # the harvest of the resource nodes (Gathering stage 2, "Harvesting"): the node state, the wire against the retail capture, the requirements and the rolls, on the real content.db of the working tree
 worldd_add_test(test_worldd_gather)
