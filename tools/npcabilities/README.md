@@ -18,9 +18,15 @@ It writes four tables (six with `--senses-dir`):
   first special attack of the bandits - line of sight, the distance between the centres; a state whose
   list uses `or` or brackets is kept whole, in the order the tree has it). `starts` are the cooldowns the creature starts when it takes the task besides its own: the tasks of the states
   above it may start some. A Blueprint without a tree of its own plays its parent's, and a task below a state the designers switched off is left out.
-  `rotate` is "speed:duration" of the Rotate To task (turn towards the target) that runs with the ability, in its state or one above it: while the ability plays the creature keeps turning to its
+  `rotate` is "speed:duration" of the Rotate To task (turn towards the target) that runs with the ability, in its state, in one above it or in the child state the tree enters with it: while the ability plays the creature keeps turning to its
   target at `speed` degrees a second (-1: the task names none, so the creature's own rotation rate) for `duration` seconds (0: until the ability is over); empty when no such task runs with it (the Grem's
-  Snap and Fury do not turn it; the wolf's bite, the bear's swings and the goblin's swings do).
+  Snap and Fury do not turn it; the wolf's bite, the bear's swings and the goblin's swings do).  The child state is the first, in the tree's order, whose enter conditions hold: a state with none, or one that only
+  asks whether the creature the ability is cast on is not the creature itself (the healer's "Rotate To Target" next to its "No Rotation"); when a condition is not one of those, every child it could lead to must
+  turn the same way for the turn to count.  A child the tree reaches only later, by a transition when a walk state before it is done (the Minotaur's "Move" then "Rotate"), is not entered with the ability and is
+  left out.  RotateToTarget and RotateToTargetRestrictive count (the game turns the creature towards the target actor for both; a state whose way down has both keeps the plain one, as the table always said it); RotateToLocation turns
+  towards a place the task's expression computes, and is left out.  `rotate_target` is empty when the turn is towards the creature's target of the fight and `cast` when it is towards the creature the ability is cast on (the creature the Use Ability task's own target
+  names, as the healer's `Heal Target`); `rotate_if` is `not_self` when the turn happens only while that creature is not the creature itself (the tree enters its "No Rotation" state when it is).  Both come
+  after `next`, and `targeting.py` adds `branches` after them.
   `arrival` is how near its target the creature's approach brings it: the arrival distance of the move-to-target task in a state directly below the Combat state (-1: none). A creature whose attacks
   launch projectiles casts from as far as its tree allows (the largest `max_distance` of those tasks) and closes in to that distance between two casts. A timer of the tree that holds a charge once its seconds have passed since it was emptied (the accumulator tasks: a global cooldown, a special
   attack's) is said as a cooldown named `acc.<identifier>`: the task's `gates` hold it, and `starts` has it as `acc.<identifier>=seconds` (or `=low~high` when the tree rolls the seconds anew each

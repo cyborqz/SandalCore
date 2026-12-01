@@ -5,7 +5,7 @@
 //  combat/npc_ability_data.h
 //
 //  What a creature does when it attacks, from the game's own files (tools/npcabilities writes the three tables):
-//    npc_abilities.tsv   archetype  ability  task  cooldown  stop_movement  order  min_distance  max_distance  max_angle  gates  unknown  fight  conds  why  starts  rotate  arrival  next
+//    npc_abilities.tsv   archetype  ability  task  cooldown  stop_movement  order  min_distance  max_distance  max_angle  gates  unknown  fight  conds  why  starts  rotate  arrival  next  rotate_target  rotate_if  branches
 //                        the ability records the creature Blueprint's state tree uses, the seconds it waits before it uses one again, whether it stands
 //                        still for it, and the conditions the tree puts on using it (the tree is tried in `order`; -1: no such condition); `fight` says the task is one of the
 //                        attacks of the creature's fight, `conds` the other conditions (a roll, its health, the seconds into the fight or the seconds its tree has run, line of sight ...) and `why` what the table
@@ -13,8 +13,11 @@
 //                        when it takes the task (a fixed "name=seconds", or "name=low~high" when the tree rolls the seconds anew each time: the tree's timers that hold a charge once their seconds have
 //                        passed are cooldowns named "acc.<identifier>"), `rotate` ("speed:duration") the turning towards its target that runs with the ability, `arrival` how near its target the
 //                        creature's approach brings it (cm; -1: none), `next` the abilities of the later tasks of the same tree that wait on a cooldown this one starts (the tree plays one of them
-//                        next; a table without the column has no sequences), and `branches` the montages an ability enters on one of its movement events ("event:montage"; the only event the world
-//                        decides is `obstructed`, the moment a body in the ability's freeze box holds the creature that its montage carries; a table without the column has no branches)
+//                        next; a table without the column has no sequences), `rotate_target` whom the turning is towards (empty: the creature's target of the fight; "cast": the creature the
+//                        ability is cast on, a healer's ally; a table without the column turns towards the target of the fight) and `rotate_if` ("not_self": the creature turns only while the
+//                        creature the ability is cast on is another creature; a table without the column has no such turn), and `branches` the montages an ability enters on one of its movement
+//                        events ("event:montage"; the only event the world decides is `obstructed`, the moment a body in the ability's freeze box holds the creature that its montage carries; a
+//                        table without the column has no branches).  The columns after `arrival` are read by name, in whatever order the table has them.
 //    npc_montages.tsv    montage  guid  package  package_guid  length  rate_scale  sections  hits  root_motion  root_unreadable  anim_end  fires  hit_windows  snapshots
 //                        every animation montage beside the Blueprints: its object path, the ids the network layer knows it by, how long it
 //                        plays at a play rate of 1, the hit notifies ("time:key") that tell when each of the ability's hits lands, and how far the
@@ -299,6 +302,8 @@ struct CreatureAbility {
     bool        rotates = false;       // the creature keeps turning towards its target while the ability plays
     double      rotate_speed = -1;     // ... at this many degrees a second (<= 0: its own rate) ...
     double      rotate_seconds = 0;    // ... for this long (0: until the ability is over)
+    bool        rotate_cast = false;   // ... towards the creature the ability is cast on (a healer's ally), not the creature's target of the fight
+    bool        rotate_not_self = false;   // ... and only while that creature is another creature: when the ability is cast on the caster itself, the tree does not turn it
     std::vector<CondGroup> groups; // the other conditions, one group per state of the task's way down: every group has to hold
 };
 
@@ -435,37 +440,34 @@ public:
         std::map<int64_t, std::vector<AbilityBranch>>       branches;
         std::vector<std::vector<std::string>>               rows;
         const std::string abilities_header = "archetype\tability\ttask\tcooldown\tstop_movement\torder\tmin_distance\tmax_distance\tmax_angle\tgates\tunknown\tfight\tconds\twhy\tstarts\trotate\tarrival";
-        const std::string abilities_header_next = abilities_header + "\tnext";
-        const std::string abilities_header_branches = abilities_header + "\tbranches";
-        const std::string abilities_header_next_branches = abilities_header_next + "\tbranches";
-        bool with_next = false, with_branches = false;
+        // The columns after `arrival` are the sequence (`next`), the turning's target and condition (`rotate_target`, `rotate_if`) and the branches: a table has any of them, in any order, each once; a table
+        // made before one of them has none of it.
+        const std::vector<std::string> optional_columns = {"next", "branches", "rotate_target", "rotate_if"};
+        std::map<std::string, size_t> extra_at;   // the place of each optional column in the table's lines
+        std::string ability_header;
         {
-            // the table has the sequence and branch columns or not: a table made before them has none, and every form is read
             std::ifstream probe(abilities_path, std::ios::binary);
             if (!probe) {
                 error = abilities_path + " cannot be opened";
                 return false;
             }
-            std::string head;
-            if (!std::getline(probe, head)) {
+            if (!std::getline(probe, ability_header)) {
                 error = abilities_path + " is empty";
                 return false;
             }
-            if (!head.empty() && head.back() == '\r') head.pop_back();
-            if (head == abilities_header_next_branches) {
-                with_next = with_branches = true;
-            } else if (head == abilities_header_next) {
-                with_next = true;
-            } else if (head == abilities_header_branches) {
-                with_branches = true;
-            } else if (head != abilities_header) {
+            if (!ability_header.empty() && ability_header.back() == '\r') ability_header.pop_back();
+            const std::vector<std::string> base = split(abilities_header, '\t'), head = split(ability_header, '\t');
+            bool known = head.size() >= base.size() && std::equal(base.begin(), base.end(), head.begin());
+            for (size_t i = base.size(); known && i < head.size(); ++i) {
+                known = std::find(optional_columns.begin(), optional_columns.end(), head[i]) != optional_columns.end() && extra_at.emplace(head[i], i).second;
+            }
+            if (!known) {
                 error = abilities_path + ": the header is not the one this build reads";
                 return false;
             }
         }
-        if (!read_table(abilities_path, with_next ? (with_branches ? abilities_header_next_branches : abilities_header_next) : (with_branches ? abilities_header_branches : abilities_header), rows, error)) return false;
-        const std::vector<std::string> ability_columns = split(with_next ? (with_branches ? abilities_header_next_branches : abilities_header_next) : (with_branches ? abilities_header_branches : abilities_header), '\t');
-        const size_t branch_at = with_next ? 18u : 17u;
+        if (!read_table(abilities_path, ability_header, rows, error)) return false;
+        const std::vector<std::string> ability_columns = split(ability_header, '\t');
         for (const auto& r : rows) {
             const auto bad_at = [&](size_t column) { return bad(abilities_path, r[0], ability_columns[column], r[column], error); };   // (the error names the column that does not read)
             CreatureAbility a;
@@ -505,20 +507,28 @@ public:
                 if (colon == std::string::npos || !number(r[15].substr(0, colon), a.rotate_speed) || !number(r[15].substr(colon + 1), a.rotate_seconds)) return bad_at(15);
                 a.rotates = true;
             }
-            if (with_next) {   // the abilities of the later tasks this one readies, ';'-joined
-                for (const std::string& n : split(r[17], ';')) {
+            if (const auto column = extra_at.find("next"); column != extra_at.end()) {   // the abilities of the later tasks this one readies, ';'-joined
+                for (const std::string& n : split(r[column->second], ';')) {
                     if (n.empty()) continue;
                     int64_t id = 0;
-                    if (!number(n, id)) return bad_at(17);
+                    if (!number(n, id)) return bad_at(column->second);
                     a.next.push_back(id);
                 }
             }
-            if (with_branches) {   // "event:montage" entries, ';'-joined: the montages the ability enters on an event of the montage it plays
-                for (const std::string& entry : split(r[branch_at], ';')) {
+            if (const auto column = extra_at.find("rotate_target"); column != extra_at.end()) {   // whom the turning is towards: empty, or "cast"
+                if (!r[column->second].empty() && r[column->second] != "cast") return bad_at(column->second);
+                a.rotate_cast = r[column->second] == "cast";
+            }
+            if (const auto column = extra_at.find("rotate_if"); column != extra_at.end()) {   // when it turns: always (empty), or "not_self"
+                if (!r[column->second].empty() && r[column->second] != "not_self") return bad_at(column->second);
+                a.rotate_not_self = r[column->second] == "not_self";
+            }
+            if (const auto column = extra_at.find("branches"); column != extra_at.end()) {   // "event:montage" entries, ';'-joined: the montages the ability enters on an event of the montage it plays
+                for (const std::string& entry : split(r[column->second], ';')) {
                     if (entry.empty()) continue;
                     const size_t colon = entry.find(':');
                     AbilityBranch b;
-                    if (colon == std::string::npos || colon == 0 || colon + 1 == entry.size()) return bad_at(branch_at);
+                    if (colon == std::string::npos || colon == 0 || colon + 1 == entry.size()) return bad_at(column->second);
                     b.event = entry.substr(0, colon);
                     b.montage = entry.substr(colon + 1);
                     branches[a.ability].push_back(std::move(b));

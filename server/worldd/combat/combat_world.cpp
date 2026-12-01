@@ -1315,20 +1315,32 @@ void CombatWorld::start_attack(Npc& n, uint64_t target, double now, const Attack
         n.next_attack_at = now + plan.seconds;
         n.attack_walk_share = attack_walk_share(a.ability->row.name);
         // The creature turns towards its target while the ability plays: the tree's Rotate To task that runs with it, at its speed and for its time; and the one attack the recordings show
-        // turning it through the whole montage without a Rotate To (the Minotaur's axe strike, which keeps facing a player who runs round it while the montage carries it).
+        // turning it through the whole montage without a Rotate To (the Minotaur's axe strike, which keeps facing a player who runs round it while the montage carries it).  A Rotate To whose
+        // target is the creature the ability is cast on turns the creature towards that creature: the ally a healer heals, as its tree's Heal Target.  When that creature is the caster itself the
+        // tree turns it nowhere (it enters its "No Rotation" state), and a turn towards its own place has no direction either, so the creature holds the facing it has.
         if (a.task && npcs_world_ && (a.task->rotates || attack_keeps_turning(a.ability->row.name))) {
-            const uint64_t who = aim;
-            const double rate = a.task->rotates ? a.task->rotate_speed : 0.0;   // (0: the creature's own rate)
-            const double until = now + (a.task->rotates && a.task->rotate_seconds > 0 ? std::min(a.task->rotate_seconds, plan.seconds) : plan.seconds);
-            npcs_world_->track_target(
-                n.actor_id,
-                [this, who](nav::Vec3& out) {
-                    PlayerPort* p = player(who);
-                    if (!p || !p->fighter().alive()) return false;
-                    out = to_nav(p->fighter().position());
-                    return true;
-                },
-                rate, until);
+            const bool at_ally = a.task->rotates && a.task->rotate_cast && picked_ally != 0;
+            const bool at_itself = at_ally && picked_ally == n.actor_id;
+            if (!at_itself) {
+                const uint64_t who = at_ally ? picked_ally : aim;
+                const double rate = a.task->rotates ? a.task->rotate_speed : 0.0;   // (0: the creature's own rate)
+                const double until = now + (a.task->rotates && a.task->rotate_seconds > 0 ? std::min(a.task->rotate_seconds, plan.seconds) : plan.seconds);
+                npcs_world_->track_target(
+                    n.actor_id,
+                    [this, who, at_ally](nav::Vec3& out) {
+                        if (at_ally) {   // (an ally that has died or left the world is no longer turned to)
+                            const world::WorldActor* ally = dead(who) ? nullptr : registry_.find(who);
+                            if (!ally) return false;
+                            out = nav::Vec3{ally->x, ally->y, ally->z};
+                            return true;
+                        }
+                        PlayerPort* p = player(who);
+                        if (!p || !p->fighter().alive()) return false;
+                        out = to_nav(p->fighter().position());
+                        return true;
+                    },
+                    rate, until);
+            }
         }
     } else {
         const double interval = (n.kit && n.kit->interval_ms > 0 ? n.kit->interval_ms / 1000.0 : cfg_.default_attack_interval);

@@ -3,6 +3,7 @@
 // GNU AGPL v3 with additional terms under section 7: see LICENSE and NOTICE.
 using System.Globalization;
 using System.Text;
+using System.Text.RegularExpressions;
 using CUE4Parse.UE4.Assets;
 using CUE4Parse.UE4.Assets.Exports;
 using CUE4Parse.UE4.Assets.Exports.Animation;
@@ -25,7 +26,7 @@ namespace NpcAbilities;
 /// A creature Blueprint does not list its abilities itself: its StateTree does.  Every "use ability" task of the tree names one ability record, with the
 /// time the creature waits before it uses that ability again, and sits in a state that the creature enters only when the state's conditions hold.  A
 /// Blueprint that sets no tree of its own plays its parent's.  `npc_abilities.tsv` has one line per (Blueprint, task):
-///   archetype  ability  task  cooldown  stop_movement  order  min_distance  max_distance  max_angle  gates  unknown  fight  conds  why  starts  rotate  arrival
+///   archetype  ability  task  cooldown  stop_movement  order  min_distance  max_distance  max_angle  gates  unknown  fight  conds  why  starts  rotate  arrival  next  rotate_target  rotate_if
 /// `archetype` is the Blueprint's default object as npc_motion.tsv names it, `ability` the ability record's guid, `cooldown` seconds and `stop_movement`
 /// whether the creature stands still while the ability plays.  `order` is the task's state in the tree (the creature tries the states in this order and
 /// uses the first whose conditions hold).  The conditions of the states above the task, from the root down: `min_distance` the target must be farther than
@@ -35,8 +36,13 @@ namespace NpcAbilities;
 /// condition, said as atoms (see Conditions.cs): one group per state, ';'-free, groups joined by '|'.  A task below a state the designers switched off (a debug or
 /// retired branch) is left out; `why` is "off" for a task a tree parameter switches off.  `starts` are the cooldowns the creature starts when it takes the task, besides its own
 /// (`cooldown` under the name `task`): the tasks of the states above it may start cooldowns of their own ("name=seconds", joined by ';').  `rotate` is "speed:duration" of the
-/// "Rotate To" task (turn towards the target) that runs with the ability, in its state or in a state above it: the creature keeps turning to its target at `speed` degrees a second
-/// (-1: the task names none, the creature's own rate) for `duration` seconds (0: until the ability is over); empty when no such task runs with the ability.
+/// "Rotate To" task (turn towards the target) that runs with the ability, in its state, in a state above it or in the child state the tree enters with it: the creature keeps turning to its target at
+/// `speed` degrees a second (-1: the task names none, the creature's own rate) for `duration` seconds (0: until the ability is over); empty when no such task runs with the ability.  The child state is
+/// the first, in the tree's order, whose enter conditions hold: a state with no condition, or one that only asks whether the creature the ability is cast on is not the creature itself (the healer's
+/// "Rotate To Target" next to its "No Rotation").  A child the tree only reaches later, when a walk state before it is done, is not one it enters with the ability.  The turn counts for the Rotate To types
+/// that turn the creature towards an actor (RotateToTarget and RotateToTargetRestrictive: the game turns both the same way); RotateToLocation turns towards a place the tree computes, which this table does not say,
+/// so such a task is left out.  `rotate_target` is "" when the turn is towards the creature's target of the fight, and "cast" when it is towards the creature the ability is cast on (the creature the Use
+/// Ability task's own target expression names: a heal's "Heal Target"); `rotate_if` is "not_self" when the creature turns only while that creature is not the creature itself (it enters "No Rotation" otherwise).
 /// `arrival` is how near its target the creature's approach brings it: the arrival distance of the move-to-target task in a state directly below the Combat state (-1: the tree has none; the same on
 /// every line of a Blueprint's fight).  A timer of the tree that holds a charge once its seconds have passed since it was emptied (the accumulator tasks: a global cooldown, a special attack's) is said
 /// as a cooldown named "acc.<identifier>": the task's `gates` hold it, and `starts` has it as "acc.<identifier>=seconds" (or "=low~high" when the tree rolls the seconds anew each time) for the
@@ -73,12 +79,12 @@ public static partial class Reader
 {
     public const string AbilitiesFile = "npc_abilities.tsv";
     public const string MontagesFile = "npc_montages.tsv";
-    public const string AbilitiesHeader = "archetype\tability\ttask\tcooldown\tstop_movement\torder\tmin_distance\tmax_distance\tmax_angle\tgates\tunknown\tfight\tconds\twhy\tstarts\trotate\tarrival\tnext";
+    public const string AbilitiesHeader = "archetype\tability\ttask\tcooldown\tstop_movement\torder\tmin_distance\tmax_distance\tmax_angle\tgates\tunknown\tfight\tconds\twhy\tstarts\trotate\tarrival\tnext\trotate_target\trotate_if";
     public const string MontagesHeader = "montage\tguid\tpackage\tpackage_guid\tlength\trate_scale\tsections\thits\troot_motion\troot_unreadable\tanim_end\tfires\thit_windows\tsnapshots";
 
     public sealed class AbilityRow
     {
-        public string Archetype = "", Task = "", Gates = "", Conds = "", Why = "", Starts = "", Rotate = "";
+        public string Archetype = "", Task = "", Gates = "", Conds = "", Why = "", Starts = "", Rotate = "", RotateTarget = "", RotateIf = "";
         public long Ability;
         public float Cooldown;
         public bool StopMovement, Unknown, Fight;
@@ -599,6 +605,182 @@ public static partial class Reader
         return -1f;
     }
 
+    // ---- the turn that runs with an ability ---------------------------------------------------------------------------------------------------
+
+    /// <summary>A Rotate To task that turns the creature towards an actor: degrees a second (-1: the creature's own rate), seconds (0: until the ability is over), and whom it turns to ("": the creature's
+    /// target of the fight, "cast": the creature the ability is cast on).</summary>
+    sealed record Turn(float Speed, float Duration, string Target);
+
+    /// <summary>The turn the tree gives an ability in one case; `Known` is false when what the tree does there is not something this tool says.</summary>
+    readonly record struct TurnPick(bool Known, Turn? Turn);
+
+    /// <summary>
+    /// Whether a Rotate To task is a turn towards an actor.  The game turns the creature towards its target actor's place for RotateToTarget and for RotateToTargetRestrictive alike (`restrictive`: the
+    /// second kind counts too); RotateToLocation turns towards a place the task's location expression gives, and None turns nothing: those are left out.  A task that sets no type is read as the plain
+    /// turn, as it always was.
+    /// </summary>
+    static bool TurnsToActor(UObject task, bool restrictive)
+    {
+        string type = EnumOf(task, "RotationType");
+        return type.Length == 0 || type == "RotateToTarget" || (restrictive && type == "RotateToTargetRestrictive");
+    }
+
+    /// <summary>
+    /// Whom a Rotate To task turns the creature towards: "" for the creature's target of the fight (the task's target is the tree's primary target), "cast" for the creature the ability is cast on (the task names
+    /// the blackboard variable the Use Ability task's own target reads, or takes the Use Ability task's own target when that is not the primary target).  Null when the tree names it in another way.
+    /// </summary>
+    static string? TurnTarget(TreeInfo info, FStructFallback rotateNode, UObject task, FStructFallback useNode, int abilityState)
+    {
+        string expression = (ExpressionOf(task, "TargetExpression") ?? "").Trim();
+        string useVariable = ReadBlackboard(info, useNode);
+        if (expression.Length > 0)
+        {
+            var named = BlackboardTarget.Match(expression);
+            return named.Success && useVariable.Length > 0 && named.Groups[1].Value == useVariable ? "cast" : null;
+        }
+        if (!BindingsOf(info, rotateNode).TryGetValue("StoredTarget", out var bound)) return null;
+        if (IsPrimaryTarget(bound)) return "";
+        if (bound.Kind == "Task" && bound.Class == "AoCSTT_UseAbility" && bound.Path == "StoredTarget" && bound.State == abilityState)
+        {
+            if (BindingsOf(info, useNode).TryGetValue("StoredTarget", out var own) && IsPrimaryTarget(own)) return "";
+            return useVariable.Length > 0 ? "cast" : null;
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// The deepest Rotate To task (a turn towards an actor) of the given states, which are listed from the root down: the one that runs last turns the creature last, so it names the turning.  `strict` is for
+    /// the states below the ability's: a task whose target is not said leaves the turn unknown, where a task in or above the ability's state keeps counting as a turn towards the creature's target of the fight.
+    /// </summary>
+    static TurnPick TurnIn(TreeInfo info, IEnumerable<int> states, int use, int abilityState, bool strict, bool restrictive)
+    {
+        Turn? turn = null;
+        foreach (int s in states)
+        {
+            int tb = IntOf(info.States[s], "TasksBegin", 0), tn = IntOf(info.States[s], "TasksNum", 0);
+            for (int j = tb; j < tb + tn && j < info.Nodes.Length; j++)
+            {
+                var node = info.Nodes[j];
+                if (j == use || node == null || !string.Equals(ClassOf(node, "TaskClass"), "AocSTT_RotateTo", StringComparison.OrdinalIgnoreCase)) continue;
+                if (node.TryGetValue(out bool enabled, "bTaskEnabled") && !enabled) continue;
+                var task = InstanceOf(node, info.Defaults);
+                if (task == null || !TurnsToActor(task, restrictive)) continue;
+                string? target = TurnTarget(info, node, task, info.Nodes[use], abilityState);
+                if (target == null)
+                {
+                    if (strict) return new TurnPick(false, null);
+                    target = "";
+                }
+                turn = new Turn(task.TryGetValue(out float speed, "RotationSpeed") ? speed : -1f, task.TryGetValue(out float duration, "RotationDuration") ? duration : 0f, target);
+            }
+        }
+        return new TurnPick(true, turn);
+    }
+
+    /// <summary>The expression a condition of class AoCSTC_EvaluateExpression tests (its ExpressionToEvaluate); null when it has none.</summary>
+    static string? ConditionExpression(TreeInfo info, FStructFallback node)
+    {
+        InstanceData(node, info.Shared, out var obj, out _);
+        var holder = obj?.Properties.FirstOrDefault(x => x.Name.Text == "ExpressionToEvaluate")?.Tag?.GenericValue is FScriptStruct es ? es.StructType as FStructFallback : null;
+        return holder != null && holder.TryGetValue(out string expression, "Expression") ? expression : null;
+    }
+
+    /// <summary>The enter condition of a turn that the trees put on it: the creature a blackboard variable names is not the creature itself ("GetBlackboardGuid(GetSource(),"Heal Target") != GetSource()").</summary>
+    static readonly Regex NotSelfCondition = new(@"^\s*GetBlackboardGuid\(\s*GetSource\(\)\s*,\s*""([^""]*)""\s*\)\s*!=\s*GetSource\(\)\s*;?\s*$", RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// Whether a state's enter conditions hold, with the creature the ability is cast on being the creature itself (`selfCast`) or not: 1 they hold, 0 they do not, -1 not said.  The conditions
+    /// the table says are "forced true or false" and the one that asks whether the variable the Use Ability task's target reads is not the creature itself; any other condition, an `Or` or a bracket is not said.
+    /// </summary>
+    static int EnterHolds(TreeInfo info, int state, string useVariable, bool selfCast)
+    {
+        int begin = IntOf(info.States[state], "EnterConditionsBegin", 0), count = IntOf(info.States[state], "EnterConditionsNum", 0);
+        bool anyFalse = false, anyUnknown = false;
+        for (int c = begin; c < begin + count && c < info.Nodes.Length; c++)
+        {
+            var node = info.Nodes[c];
+            if (node == null || (c > begin && TextOf(node, "Operand") != "And") || IntOf(node, "DeltaIndent", 0) != 0) return -1;
+            string mode = TextOf(node, "EvaluationMode");
+            if (mode == "ForcedTrue") continue;
+            if (mode == "ForcedFalse") { anyFalse = true; continue; }
+            var asked = ClassOf(node, "ConditionClass") == "AoCSTC_EvaluateExpression" && useVariable.Length > 0 && ConditionExpression(info, node) is { } text ? NotSelfCondition.Match(text) : null;
+            if (asked == null || !asked.Success || asked.Groups[1].Value != useVariable) anyUnknown = true;
+            else if (selfCast) anyFalse = true;
+        }
+        return anyFalse ? 0 : anyUnknown ? -1 : 1;
+    }
+
+    /// <summary>
+    /// The turn that the child states below `state` add, when the tree enters `state`: the tree enters the first child, in its order, whose enter conditions hold (a state's children are tried in order), and
+    /// the Rotate To task of that child (or of the one it enters in turn) turns the creature.  Where a condition is not said, every child it could leave to is possible, up to the first that holds for sure,
+    /// and the turn counts when it is the same in each of them.  A child the tree reaches only later, by a transition when a state before it is done, is not entered with the ability and is not looked at.
+    /// </summary>
+    static TurnPick ChildTurn(TreeInfo info, int state, int use, int abilityState, string useVariable, bool selfCast, int depth)
+    {
+        var children = new List<int>();
+        for (int c = IntOf(info.States[state], "ChildrenBegin", 0); c < IntOf(info.States[state], "ChildrenEnd", 0) && c < info.States.Length; c++)
+        {
+            if (!(info.States[c].TryGetValue(out FStructFallback parent, "Parent") && IntOf(parent, "Index") == state)) continue;
+            if (info.States[c].TryGetValue(out bool enabled, "bEnabled") && !enabled) continue;   // (a state the designers switched off is never entered)
+            children.Add(c);
+        }
+        if (children.Count == 0) return new TurnPick(true, null);
+        string selection = TextOf(info.States[state], "SelectionBehavior");
+        if (selection == "TryEnterState") return new TurnPick(true, null);
+        if (selection.Length > 0 && selection != "TrySelectChildrenInOrder") return new TurnPick(false, null);   // (a random or scored choice among the children)
+        if (depth > 6) return new TurnPick(false, null);
+        var possible = new List<int>();
+        foreach (int c in children)
+        {
+            int holds = EnterHolds(info, c, useVariable, selfCast);
+            if (holds == 0) continue;
+            possible.Add(c);
+            if (holds == 1) break;
+        }
+        Turn? result = null;
+        bool first = true;
+        foreach (int c in possible)
+        {
+            if (TextOf(info.States[c], "Type") != "State") return new TurnPick(false, null);   // (a linked asset or a subtree plays tasks this tool does not read here)
+            var own = TurnIn(info, new[] { c }, use, abilityState, strict: true, restrictive: true);
+            if (!own.Known) return own;
+            var below = ChildTurn(info, c, use, abilityState, useVariable, selfCast, depth + 1);
+            if (!below.Known) return below;
+            Turn? turn = below.Turn ?? own.Turn;
+            if (first) result = turn;
+            else if (!Equals(result, turn)) return new TurnPick(false, null);
+            first = false;
+        }
+        return new TurnPick(true, result);
+    }
+
+    /// <summary>
+    /// Sets the row's turn: the Rotate To task that runs with the use-ability task `use` of state `si`, in its state, in a state above it or in the child the tree enters with it (the deepest one
+    /// names the turning).  The turn of the child may depend on whether the creature the ability is cast on is the creature itself; it then counts as "not_self" when the creature that is its own
+    /// target has no turn of its own to keep.  A turn the tree decides in a way this tool does not say leaves the row with the turn of its own state and the states above it, as before.
+    /// </summary>
+    static void SetTurn(TreeInfo info, List<int> path, int si, int use, AbilityRow row)
+    {
+        // (a state whose way down has a plain turn keeps it, as the table has always said it: the turns that run together are not merged, so a restrictive one beside it adds nothing)
+        Turn? above = TurnIn(info, path, use, si, strict: false, restrictive: false).Turn ?? TurnIn(info, path, use, si, strict: false, restrictive: true).Turn, turn = above;
+        string variable = ReadBlackboard(info, info.Nodes[use]);
+        var other = ChildTurn(info, si, use, si, variable, selfCast: false, 0);
+        var itself = ChildTurn(info, si, use, si, variable, selfCast: true, 0);
+        if (other.Known && itself.Known)
+        {
+            Turn? whenOther = other.Turn ?? above, whenSelf = itself.Turn ?? above;
+            if (Equals(whenOther, whenSelf)) turn = whenOther;
+            else if (whenSelf == null && whenOther != null)
+            {
+                turn = whenOther;
+                row.RotateIf = "not_self";
+            }
+        }
+        if (turn == null) return;
+        row.Rotate = F(turn.Speed) + ":" + F(turn.Duration);
+        row.RotateTarget = turn.Target;
+    }
+
     /// <summary>
     /// The use-ability tasks of a state tree with the conditions of the states they sit in (the state's own and every parent's, as the creature checks them on the way down).
     /// `prm` holds the values of the tree's parameters for the creature the rows are made for.
@@ -644,14 +826,6 @@ public static partial class Reader
                         if (nodes[j].TryGetValue(out bool otherEnabled, "bTaskEnabled") && !otherEnabled) continue;
                         var other = InstanceOf(nodes[j], taskData);
                         if (other == null) continue;
-                        // a Rotate To task (towards the target) that runs with the ability: the deepest one on the way down names the turning
-                        if (string.Equals(ClassOf(nodes[j], "TaskClass"), "AocSTT_RotateTo", StringComparison.OrdinalIgnoreCase)
-                            && (!other.TryGetValue(out FName rotationType, "RotationType") || rotationType.Text.EndsWith("RotateToTarget", StringComparison.Ordinal)))
-                        {
-                            float speed = other.TryGetValue(out float rotationSpeed, "RotationSpeed") ? rotationSpeed : -1f;
-                            float duration = other.TryGetValue(out float rotationDuration, "RotationDuration") ? rotationDuration : 0f;
-                            row.Rotate = F(speed) + ":" + F(duration);
-                        }
                         string identifier = NameOf(other, "TaskIdentifier");
                         float seconds = CooldownOf(info, nodes[j], other, prm);
                         if (identifier.Length > 0 && seconds > 0f && identifier != row.Task && !identifier.Contains(';') && !identifier.Contains('=')) starts.Add(identifier + "=" + F(seconds));
@@ -668,6 +842,7 @@ public static partial class Reader
                     row.Arrival = ArrivalOf(info, path);
                 }
                 row.Starts = string.Join(";", starts.Distinct());
+                SetTurn(info, path, si, k, row);
                 var why = new SortedSet<string>(StringComparer.Ordinal);
                 PathConditions(info, path, prm, row, why, out bool off);
                 if (Waiting.TryGetValue(row.Ability, out var waits))
@@ -917,7 +1092,7 @@ public static partial class Reader
                 abilities.Add(new AbilityRow
                 {
                     Archetype = archetype, Ability = r.Ability, Task = r.Task, Gates = r.Gates, Cooldown = r.Cooldown, StopMovement = r.StopMovement, Unknown = r.Unknown, Order = r.Order,
-                    MinDistance = r.MinDistance, MaxDistance = r.MaxDistance, MaxAngle = r.MaxAngle, Fight = r.Fight, Conds = r.Conds, Why = r.Why, Starts = r.Starts, Rotate = r.Rotate, Arrival = r.Arrival,
+                    MinDistance = r.MinDistance, MaxDistance = r.MaxDistance, MaxAngle = r.MaxAngle, Fight = r.Fight, Conds = r.Conds, Why = r.Why, Starts = r.Starts, Rotate = r.Rotate, RotateTarget = r.RotateTarget, RotateIf = r.RotateIf, Arrival = r.Arrival,
                     Next = new List<long>(r.Next)
                 });
             }
@@ -937,7 +1112,7 @@ public static partial class Reader
             sb.Append(r.Archetype).Append('\t').Append(r.Ability.ToString(CultureInfo.InvariantCulture)).Append('\t').Append(r.Task).Append('\t').Append(F(r.Cooldown)).Append('\t').Append(r.StopMovement ? "1" : "0").Append('\t')
               .Append(r.Order.ToString(CultureInfo.InvariantCulture)).Append('\t').Append(F(r.MinDistance)).Append('\t').Append(F(r.MaxDistance)).Append('\t').Append(F(r.MaxAngle)).Append('\t')
               .Append(r.Gates).Append('\t').Append(r.Unknown ? "1" : "0").Append('\t').Append(r.Fight ? "1" : "0").Append('\t').Append(r.Conds).Append('\t').Append(r.Why).Append('\t').Append(r.Starts).Append('\t').Append(r.Rotate).Append('\t').Append(F(r.Arrival)).Append('\t')
-              .Append(string.Join(";", r.Next.Select(n => n.ToString(CultureInfo.InvariantCulture)))).Append('\n');
+              .Append(string.Join(";", r.Next.Select(n => n.ToString(CultureInfo.InvariantCulture)))).Append('\t').Append(r.RotateTarget).Append('\t').Append(r.RotateIf).Append('\n');
         return sb.ToString();
     }
 
