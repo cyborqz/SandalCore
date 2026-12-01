@@ -27,9 +27,10 @@ namespace NpcAbilities;
 /// name and seconds, as use-ability tasks have them.  `min_distance`, `max_distance`, `max_angle`, `gates`, `unknown`, `conds` and `why` say the conditions of the states on the task's way down
 /// exactly as npc_abilities.tsv says them (a move is only entered where they hold); a task a parameter of the tree switches off has `why` = "off".  A task whose class or settings this tool does not
 /// read is `unknown` and its `why` says which.  A task of a state the designers switched off is left out.
-/// `starts` are the cooldowns the creature starts when it takes the walk, besides the task's own (`task` under `cooldown` seconds): the timers of the tasks of the states on the task's way down, and of
-/// the state the tree runs just before it under the same parent when that state moves on to it (a cooldown state in front of the step back: "name=seconds" joined by ';', the same way as
-/// npc_abilities.tsv writes them).  A step back (`STT_Backpedal_C`) whose speed multiplier is not 1 is `unknown`: the task is Blueprint bytecode and the multiplier is not read.
+/// `starts` are the cooldowns the creature starts when it takes the walk, besides the task's own (`task` under `cooldown` seconds): the timers of the other tasks of the state that holds the walk (a marker
+/// task; not a use-ability task, whose timer is its move's), and of the state the tree runs just before it under the same parent when that state moves on to it (a cooldown state in front of the step back:
+/// "name=seconds" joined by ';', the same way as npc_abilities.tsv writes them).  A timer of a state above the walk (a marker task of a parent state) is not the walk's: the game sets a timer when the state
+/// of its task succeeds, so the timers of the parent states are set by what succeeds under them, and the abilities' rows start those.  A step back (`STT_Backpedal_C`) whose speed multiplier is not 1 is `unknown`: the task is Blueprint bytecode and the multiplier is not read.
 ///
 /// Both tables are written in sorted order with round-trip floats, so a second read of the same game files is byte for byte the same.
 /// </summary>
@@ -264,14 +265,18 @@ public static partial class Reader
                     row.Task = NameOf(t, "TaskIdentifier");
                     row.Cooldown = CooldownOf(info, nodes[k], t, prm);
                 }
-                // the cooldowns the creature starts when it takes the walk: the timers of the other tasks of the states on its way down, and of the state before it that moves on to it
+                // the cooldowns the creature starts when it takes the walk: the timers of the other tasks of the state that holds the walk, use-ability tasks apart (that state succeeds when the walk does), and of the state
+                // before it that moves on to it.  A timer of a state above the walk (a marker task of a parent state) is not the walk's: the game sets it when that state succeeds, and the rows of the abilities under it
+                // start it; the timer of a use-ability task is its move's, started by the move's own row
                 var started = new List<string>();
-                void AddStarts(int state, int except)
+                void AddStarts(int state, int except, bool skipAbilities)
                 {
                     int sb = IntOf(states[state], "TasksBegin", 0), sn = IntOf(states[state], "TasksNum", 0);
                     for (int j = sb; j < sb + sn && j < nodes.Length; j++)
                     {
                         if (j == except || nodes[j] == null) continue;
+                        // a use-ability task (the class the ability rows are made from) beside the walk holds the move's own timer, which the move's row starts when it is cast: not the walk's
+                        if (skipAbilities && ClassOf(nodes[j], "TaskClass") == "AoCSTT_UseAbility") continue;
                         if (nodes[j].TryGetValue(out bool otherEnabled, "bTaskEnabled") && !otherEnabled) continue;
                         var other = InstanceOf(nodes[j], info.Defaults);
                         if (other == null) continue;
@@ -280,7 +285,7 @@ public static partial class Reader
                         if (identifier.Length > 0 && seconds > 0f && identifier != row.Task && !identifier.Contains(';') && !identifier.Contains('=')) started.Add(identifier + "=" + F(seconds));
                     }
                 }
-                foreach (int ps in path) AddStarts(ps, k);
+                AddStarts(si, k, true);
                 states[si].TryGetValue(out FStructFallback ownParent, "Parent");
                 for (int q = 0; q < states.Length; q++)
                 {
@@ -295,7 +300,7 @@ public static partial class Reader
                         var goes = StructOf(info.Transitions[tr], "State");
                         if (goes != null && IntOf(goes, "Index") == si) leadsHere = true;
                     }
-                    if (leadsHere) AddStarts(q, -1);
+                    if (leadsHere) AddStarts(q, -1, false);
                 }
                 row.Starts = string.Join(";", started.Distinct());
                 // the conditions of the states on the way down

@@ -519,8 +519,8 @@ AOC_REGISTER_TEST(test_a_cultist_casts_bloodbolt_and_rotten_fulmination_at_range
 
 // R5b: the walk.  The cultist's tree has a move into range before its Rotten Eruption (npc_moves.tsv: MoveToTarget, ArrivalDistance 1500, taken once the fight is older than the number the tree rolled, 0.5
 // to 5 s, for a target within 22 m).  A player who stands 18 m away is farther than that, so the cultist stands where it is until the number passes, then walks in to 15 m and stops there; it does not
-// walk to melee.  Its Bloodbolt goes on all the while, and the Rotten Fulmination the walk is for follows: the walk starts the tree's Ability1 cooldown (12 s), so the move is cast after it and then no sooner than
-// 12 s after it was cast.
+// walk to melee.  The Rotten Fulmination the walk is for follows at once, within a few seconds of its arrival: a timer starts when the state of its task succeeds, never when a walk is taken, so the walk starts
+// nothing of the tree's Ability1 cooldown (12 s) and the move is cast as soon as the creature has come in; it then waits 12 s after the cast.  Its Bloodbolt goes on once the walk is over.
 void test_a_cultist_walks_in_from_18_m_to_the_15_m_of_its_trees_move(Fixture& f) {
     std::printf("a cultist with a player 18 m away stands until its tree's number is past, walks in to 15 m by npc_moves.tsv and stops there (it does not walk to melee)\n");
     combat::NpcAbilityData tables;
@@ -566,7 +566,8 @@ void test_a_cultist_walks_in_from_18_m_to_the_15_m_of_its_trees_move(Fixture& f)
         CULT(fulmination.casts >= 1 && fulmination.first > reached, "%s casts Rotten Fulmination once the walk has brought it in (%zu casts, the first at %.2f s, after it was within 17 m at %.2f s)", leaf, fulmination.casts,
              fulmination.first, reached);
         CULT(fulmination.casts < 2 || gap_least >= 12.0 - 1e-6, "its Ability1 cooldown keeps two casts of the move at least 12 s apart (the closest are %.2f s)", gap_least);
-        CULT(walk_began > 0 && fulmination.first >= walk_began + 12.0 - 0.1, "the walk started that cooldown too: the first cast is %.2f s after the walk began (it began at %.2f s)", fulmination.first - walk_began, walk_began);
+        CULT(walk_began > 0 && fulmination.first > reached && fulmination.first <= reached + 6.0, "the walk starts no cooldown of the move it walks in for: the first cast is %.2f s after it was within 17 m (the walk began at %.2f s)",
+             fulmination.first - reached, walk_began);
     }
 }
 AOC_REGISTER_TEST(test_a_cultist_walks_in_from_18_m_to_the_15_m_of_its_trees_move);
