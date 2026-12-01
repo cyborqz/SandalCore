@@ -33,6 +33,105 @@ std::vector<std::string> tags_of(const std::string& csv) {
 
 }  // namespace
 
+size_t cap_corpse_gear(Rolled& rolled, const std::function<bool(int64_t item)>& equipment_of, stats::SplitMix& rng) {
+    if (!equipment_of) return 0;
+    std::vector<RolledItem>* const lists[2] = {&rolled.loot, &rolled.direct};
+    int64_t units = 0;
+    for (const std::vector<RolledItem>* list : lists) {
+        for (const RolledItem& it : *list) units += (it.quantity > 0 && equipment_of(it.item)) ? it.quantity : 0;
+    }
+    if (units <= 1) return static_cast<size_t>(units);
+    // the kept unit: one draw, equal chance for every unit, so no table wins by its place in the list and a stack of 2 counts twice
+    int64_t keep = static_cast<int64_t>(std::floor(rng.rand_double() * static_cast<double>(units)));
+    keep = std::clamp<int64_t>(keep, 0, units - 1);
+    for (std::vector<RolledItem>* list : lists) {
+        std::vector<RolledItem> left;
+        left.reserve(list->size());
+        for (RolledItem& it : *list) {
+            if (it.quantity <= 0 || !equipment_of(it.item)) {
+                left.push_back(it);   // not gear: untouched
+            } else if (keep >= 0 && keep < it.quantity) {
+                it.quantity = 1;      // the chosen unit's stack, as one item
+                left.push_back(it);
+                keep = -1;
+            } else if (keep >= 0) {
+                keep -= it.quantity;  // gear before the chosen unit: dropped
+            }                         // (gear after it: dropped)
+        }
+        *list = std::move(left);
+    }
+    return static_cast<size_t>(units);
+}
+
+TypeCapReport cap_corpse_types(Rolled& rolled, const std::function<LootKind(int64_t item)>& kind_of, stats::SplitMix& rng) {
+    TypeCapReport report;
+    if (!kind_of) return report;
+    std::vector<RolledItem>* const lists[2] = {&rolled.loot, &rolled.direct};
+    struct Line {
+        int      list;
+        size_t   at;
+        size_t   kind;   // index into TypeCapReport::choices
+    };
+    std::vector<Line> lines;
+    for (int l = 0; l < 2; ++l) {
+        for (size_t i = 0; i < lists[l]->size(); ++i) {
+            const RolledItem& it = (*lists[l])[i];
+            if (it.quantity <= 0) continue;
+            const LootKind k = kind_of(it.item);
+            if (k != LootKind::None) lines.push_back({l, i, static_cast<size_t>(k) - 1});
+        }
+    }
+    std::vector<char> drop[2] = {std::vector<char>(rolled.loot.size(), 0), std::vector<char>(rolled.direct.size(), 0)};
+    bool any = false;
+    for (size_t kind = 0; kind < kLootKinds; ++kind) {
+        std::vector<const Line*> mine;
+        for (const Line& line : lines) {
+            if (line.kind == kind) mine.push_back(&line);
+        }
+        if (mine.empty()) continue;
+        // a choice is a type (the same item, in whatever stacks) or the lines of one container: the two ties join
+        std::vector<size_t> label(mine.size());
+        for (size_t a = 0; a < label.size(); ++a) label[a] = a;
+        const auto find = [&](size_t x) {
+            while (label[x] != x) x = label[x] = label[label[x]];
+            return x;
+        };
+        const auto item_of = [&](size_t a) -> const RolledItem& { return (*lists[mine[a]->list])[mine[a]->at]; };
+        for (size_t a = 0; a < mine.size(); ++a) {
+            for (size_t b = a + 1; b < mine.size(); ++b) {
+                const RolledItem& x = item_of(a);
+                const RolledItem& y = item_of(b);
+                if (x.item == y.item || (x.bundle != 0 && x.bundle == y.bundle)) label[find(b)] = find(a);
+            }
+        }
+        std::vector<size_t> choices;   // the root of each choice, by first appearance
+        for (size_t a = 0; a < mine.size(); ++a) {
+            const size_t root = find(a);
+            if (std::find(choices.begin(), choices.end(), root) == choices.end()) choices.push_back(root);
+        }
+        report.choices[kind] = choices.size();
+        if (choices.size() < 2) continue;
+        // one draw, equal chance for every choice, so no table wins by its place in the list
+        size_t keep = static_cast<size_t>(std::floor(rng.rand_double() * static_cast<double>(choices.size())));
+        keep = std::min(keep, choices.size() - 1);
+        for (size_t a = 0; a < mine.size(); ++a) {
+            if (find(a) == choices[keep]) continue;
+            drop[mine[a]->list][mine[a]->at] = 1;
+            any = true;
+        }
+    }
+    if (!any) return report;
+    for (int l = 0; l < 2; ++l) {
+        std::vector<RolledItem> left;
+        left.reserve(lists[l]->size());
+        for (size_t i = 0; i < lists[l]->size(); ++i) {
+            if (!drop[l][i]) left.push_back((*lists[l])[i]);
+        }
+        *lists[l] = std::move(left);
+    }
+    return report;
+}
+
 int Aftermath::rarity_of(int64_t item, int quality) const {
     return rarity_of_ ? rarity_of_(item, quality) : items::default_rarity_facts().rarity_of(static_cast<double>(quality));
 }
@@ -108,6 +207,8 @@ void Aftermath::on_death(const DeathEvent& d) {
     std::string looter_note;   // for the death line: the highest looter's level, the level gap and the data's Loot_Falloff
     std::string roll_note;     // ... and what the rarity rolls did (item rarities, step 1)
     std::string poi_note;      // ... and the reward tables of the point of interest it died in 
+    std::string gear_note;     // ... and the corpse gear cap, when it took gear out
+    std::string type_note;     // ... and the corpse type cap, when it took types out
 
     // who fought it and is here to be rewarded
     std::vector<PlayerPort*> fighters;
@@ -143,6 +244,7 @@ void Aftermath::on_death(const DeathEvent& d) {
             ctx.chance_mult = cfg_.loot_chance_mult;
             ctx.rarity_boost = cfg_.loot_rarity_boost;
             ctx.rng = &rng_;
+            ctx.single_pick = true;   // a mob's kill: every selecting table and container picks one element (a game master's kill too)
             // Loot_Falloff is 1 for a gap of 0 to 9 levels and 0 from 10 (the reward tables' own, settled against retail 2026-10-08): said on the line so a drop that did not come can be read
             const int gap = static_cast<int>(std::lround(std::fabs(max_level - static_cast<double>(d.level))));
             looter_note = ", looter level " + std::to_string(static_cast<int>(std::lround(max_level))) + " (" + std::to_string(gap) + " level" + (gap == 1 ? "" : "s") + " apart: Loot_Falloff " +
@@ -191,6 +293,32 @@ void Aftermath::on_death(const DeathEvent& d) {
             if (huntable) {   // the kill's experience stays; its items (the Glint certificates, the Bezoar roll) are not dropped: the corpse's reward is the hunt's
                 rolled.loot.clear();
                 rolled.direct.clear();
+            }
+            // a corpse holds at most ONE gear item (the owner, 2026-11-30: "cap gear at one"): the tables can still give several (two certification tiers, a named creature's own gear and a BaseLoot table's,
+            // a point of interest's gear on top), so one gear unit is kept, chosen with the kill's own rng; recipes, materials and Glint are not touched
+            if (equipment_of_) {
+                const size_t gear_units = cap_corpse_gear(rolled, equipment_of_, rng_);
+                if (gear_units > 1) {
+                    ++stats_.gear_capped;
+                    gear_note = ", gear cap: kept 1 of " + std::to_string(gear_units) + " gear items";
+                }
+            } else if (!no_equipment_logged_) {
+                no_equipment_logged_ = true;
+                spdlog::warn("[loot] no equipment test is set: the corpse gear cap is off and a corpse keeps every gear item its tables give");
+            }
+            // ... and at most ONE type of an emblem, ONE of a material and ONE of a recipe (the owner: "1 emblem type, 1 piece of gear, 1 type of material (unless explicitly said otherwise)"); a container that
+            // itself lists several types is one choice and stays whole; Glint and the other items are not touched
+            if (loot_kind_of_) {
+                const TypeCapReport capped = cap_corpse_types(rolled, loot_kind_of_, rng_);
+                if (capped.acted()) {
+                    ++stats_.types_capped;
+                    for (size_t kind = 0; kind < kLootKinds; ++kind) {
+                        if (capped.choices[kind] > 1) type_note += ", type cap: kept 1 of " + std::to_string(capped.choices[kind]) + " " + loot_kind_name(static_cast<LootKind>(kind + 1)) + " types";
+                    }
+                }
+            } else if (!no_loot_kind_logged_) {
+                no_loot_kind_logged_ = true;
+                spdlog::warn("[loot] no kind test is set: the corpse type cap is off and a corpse keeps every type of emblem, material and recipe its tables give");
             }
             // what the rarity rolls did, for the death line: the creature's elite rank (a gear roll adds 2 per rank), the qualities rolled, and the Common outcomes the test boost threw back
             if (rolled.quality_rolls > 0 || rolled.quality_failures > 0) {
@@ -291,7 +419,7 @@ void Aftermath::on_death(const DeathEvent& d) {
                  std::string(items::rarity_name(rarity_of(s.item, s.quality)));
     }
     const std::string who = d.gm ? std::to_string(fighters.size()) + " player(s) in the world may take its loot" : std::to_string(fighters.size()) + " fought it";
-    spdlog::info("[loot] {} ({}, level {}) died: {}{}{}{}, {} stack(s) of loot{}{}{}, closes in {:.0f} s{}{}", shown, d.blueprint, d.level, who, looter_note, roll_note, poi_note, c.loot.size(),
+    spdlog::info("[loot] {} ({}, level {}) died: {}{}{}{}{}{}, {} stack(s) of loot{}{}{}, closes in {:.0f} s{}{}", shown, d.blueprint, d.level, who, looter_note, roll_note, poi_note, gear_note, type_note, c.loot.size(),
                  listing.empty() ? "" : " (", listing, listing.empty() ? "" : ")", c.close_at - d.at, respawns_.empty() ? "" : "; its spawn point refills it",
                  huntable ? "; a huntable: its corpse is hunted with a Bow (no loot)" : "");
     corpses_[d.npc] = std::move(c);

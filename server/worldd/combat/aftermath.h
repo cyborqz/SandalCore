@@ -9,7 +9,8 @@
 //    the death frame    CombatWorld::kill wrote Health 0, bIsDead and the cleared combat state in one step and called this module's hook
 //    experience         each player that fought it gets what its Blueprint's reward tables say (combat/rewards.h) after the decay of the level difference:
 //                       the player's session applies it (PlayerPort::receive_kill)
-//    loot               the tables' items are rolled at the death; when there is any, the corpse gets its loot components (world/corpse.h) and the players
+//    loot               the tables' items are rolled at the death (every selecting table picks ONE element, and the corpse keeps at most ONE gear item and ONE type of emblem,
+//                       of material and of recipe: RollContext::single_pick, cap_corpse_gear and cap_corpse_types); when there is any, the corpse gets its loot components (world/corpse.h) and the players
 //                       that fought it may take it through the loot window; a kill with nothing to give gets no components (retail: the first Lancer of
 //                       the retail capture)
 //    the corpse         stays 15.0 s after the death (retail: 7 of 7 with nothing to loot), or 4.0 s after its loot was emptied (11 of 11); a corpse with
@@ -46,6 +47,26 @@
 #include <vector>
 
 namespace aoc::worldd::combat {
+
+/// The corpse gear cap: a mob's corpse holds at most ONE gear or weapon item (the owner, 2026-11-30: "cap gear at one").  Gear is an item `equipment_of` says is equipment (it has an equip slot);
+/// its units are the sum of the quantities of the gear stacks of `rolled.loot` and `rolled.direct`.  With more than one unit it keeps one, chosen with equal chance among all the units
+/// by `rng` (no table wins by its place in the list), as a stack of quantity 1, and takes the other gear stacks out; stacks that are not gear are not touched.  With one unit or none nothing changes.
+/// Returns the gear units the roll held before the cap (0 when `equipment_of` is empty: no cap); a return above 1 means the cap took something out.
+size_t cap_corpse_gear(Rolled& rolled, const std::function<bool(int64_t item)>& equipment_of, stats::SplitMix& rng);
+
+/// What cap_corpse_types did to one corpse: for each kind (emblem, material, recipe) the choices the roll held before the cap.  A choice is a type (one item kind, in whatever stacks) or a bundle (the
+/// lines of one container that lists 2 or more types of the kind); a kind with 2 or more choices was capped to one.
+struct TypeCapReport {
+    size_t choices[kLootKinds] = {0, 0, 0};
+    bool acted() const { return choices[0] > 1 || choices[1] > 1 || choices[2] > 1; }
+};
+
+/// The corpse type cap: a mob's corpse holds at most ONE type of emblem, ONE type of material and ONE type of recipe (the owner, 2026-11-30: "1 emblem type, 1 piece of gear, 1 type of material (unless
+/// explicitly said otherwise)"; the gear is cap_corpse_gear's).  `kind_of` says which kind an item is (loot_kind_of; None for every other item: Glint, quest items ... are not touched).  For each kind with
+/// more than one choice in `rolled.loot` and `rolled.direct`, one choice is kept, chosen with equal chance by `rng` (no table wins by its place in the list), with its whole stacks, and the other choices'
+/// stacks are taken out.  Two stacks are one choice when they are the same item or lines of one container (RolledItem::bundle): a container that itself lists several types is the data's "explicitly said
+/// otherwise" and stays whole.  Separate tables that stack are separate choices.  An empty `kind_of`: nothing changes.
+TypeCapReport cap_corpse_types(Rolled& rolled, const std::function<LootKind(int64_t item)>& kind_of, stats::SplitMix& rng);
 
 struct AftermathConfig {
     bool   enabled = true;                  // the kill switch (worldd --no-loot): no experience, loot or respawn
@@ -101,6 +122,8 @@ public:
     struct Stats {
         uint64_t piles = 0, deaths = 0, corpses_with_loot = 0, corpses_closed = 0, respawns = 0, loot_stacks = 0, loot_taken = 0, xp_awarded = 0;
         uint64_t poi_tables = 0;   // the reward tables the points of interest added to kills 
+        uint64_t gear_capped = 0;  // the kills whose corpse the gear cap acted on (it rolled more than one gear item and kept one)
+        uint64_t types_capped = 0; // the kills whose corpse the type cap acted on (it rolled more than one type of an emblem, a material or a recipe and kept one)
     };
 
     /// `book` may be null (no reward tables: a corpse with nothing and no experience).  Everything outlives the module.
@@ -119,8 +142,11 @@ public:
     /// by the best of its stacks.  Without one the common curve, held by nothing, is read.
     void set_rarity_of(std::function<int(int64_t item, int quality)> fn) { rarity_of_ = std::move(fn); }
     /// Whether an item record is equipment (the loot's CosmeticData.bHasEquipment: the client draws the equipment's embers, spike and ribbon for a pile whose loot has some).  Without one
-    /// every item is not equipment, the retail loot blocks' own value.
+    /// every item is not equipment, the retail loot blocks' own value.  It is also what the corpse gear cap counts as gear (cap_corpse_gear): without one a kill is not capped, and the module says so once.
     void set_equipment_of(std::function<bool(int64_t item)> fn) { equipment_of_ = std::move(fn); }
+    /// Which kind an item is for the corpse type cap (rewards.h loot_kind_of / ContentLootKinds): an emblem, a material, a recipe, or none.  Without one a kill's corpse is not type capped, and the module
+    /// says so once.
+    void set_loot_kind_of(std::function<LootKind(int64_t item)> fn) { loot_kind_of_ = std::move(fn); }
     /// The name of an item record, for the log's death line (without one the record's number is logged).
     void set_name_of(std::function<std::string(int64_t item)> fn) { name_of_ = std::move(fn); }
     /// Glint tiers: the currency kinds that are items.  A kill's Glint is rolled in the smallest kind and paid in kinds, the biggest first, each under its rate (27 rolled is 2 of the second
@@ -222,6 +248,7 @@ private:
     std::function<int(int64_t)> quality_of_;
     std::function<int(int64_t, int)> rarity_of_;
     std::function<bool(int64_t)> equipment_of_;
+    std::function<LootKind(int64_t)> loot_kind_of_;
     std::function<std::string(int64_t)> name_of_;
     const items::CurrencyTable* currencies_ = nullptr;
     HuntablePredicate          huntable_;
@@ -231,6 +258,8 @@ private:
     std::map<uint64_t, Corpse> corpses_;
     std::vector<Respawn>       respawns_;
     stats::SplitMix            rng_;
+    bool                       no_equipment_logged_ = false;   // the "no gear cap without an equipment test" line is said once
+    bool                       no_loot_kind_logged_ = false;   // ... and the "no type cap without a kind test" line
     Stats                      stats_;
 };
 

@@ -14,7 +14,7 @@
 //  The selection rules [modelled: the algorithm names are the data's, what they do is not written down]:
 //    table      its Predicate must hold; its own containers roll; then its sub tables are chosen by the table's algorithm and rolled the same way
 //    All        every element                  None / empty   no sub table (a container: all)
-//    PureRandom                                  NumberToSelect (at least 1) distinct elements, equal chance
+//    PureRandom                                  NumberToSelect (at least 1) distinct elements, equal chance (a kill picks 1: RollContext::single_pick)
 //    PerElementWeightedRandom                    the same, by the weights (WeightsPerSubTable / WeightsPerReward)
 //    PerElementWeightedExpressionRandom          the same, by the weights the expressions give
 //    RollEachByPercent                           each element on its own: the percentage the expression gives (a fraction; none: never)
@@ -39,9 +39,12 @@
 #include <cmath>
 #include <cstdint>
 #include <functional>
+#include <mutex>
 #include <optional>
 #include <map>
+#include <set>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace aoc::worldd::combat {
@@ -74,6 +77,9 @@ struct RolledItem {
     int64_t quantity = 0;
     /// The quality the item's variation rolled: a harvest's (Gathering stage 2) or a kill's (item rarities, step 1); 0: none rolled, the item record's default stands.
     int     quality = 0;
+    /// The loot container (its table and its place in the table) that gave the line; 0: unknown (a line made by hand).  A kill's corpse type cap (aftermath.h cap_corpse_types) reads it: the lines of
+    /// one container that lists 2 or more kinds of one category are one bundle the data gives together on purpose.  Nothing else reads it; a stack that merges lines keeps its first line's.
+    int64_t bundle = 0;
 };
 
 struct RolledXp {
@@ -128,6 +134,10 @@ struct RollContext {
     /// odds among themselves stay the data's.  Never a quantity, a percentage or which Glint tier drops.  1: the data's own odds, the formula runs once and nothing else is drawn
     /// (worldd --loot-rarity-boost / AOC_LOOT_RARITY_BOOST).
     double  rarity_boost = 1.0;
+    /// A mob's kill (never a harvest, a quest, a chest or a buy order): every table and container that selects its elements by PureRandom, PerElementWeightedRandom or
+    /// PerElementWeightedExpressionRandom picks ONE element, whatever NumberOfSubtablesToSelect the data stores (8,171 of 8,197 tables store 2, which gave a gear drop 2 to 4 items).  The weights, chances,
+    /// predicates, quantities and qualities stay the data's, and All, None and RollEachByPercent are not touched.  False: the data's own count (gathering, fishing, quests, chests, loot boxes).
+    bool    single_pick = false;
     stats::SplitMix* rng = nullptr;
     /// Nodes 1, stage 1: where the kill is.  The node reads of the tables' expressions (GetNodeBiome, GetCurrentNode, GetNodeRecord, Node_GetLevel ...) are
     /// answered over `nodes` (null: a world with no nodes) in the zone of influence of the creature's body: `node` is the rank of that zone's node (-1:
@@ -138,6 +148,29 @@ struct RollContext {
     /// An expression the stat programs cannot run (its program is -1) answered another way: the value, or nullopt to count it as "does not run" as before.  Fishing's reward predicates
     /// (fishing/predicate.h) use it; empty for every other roll.
     std::function<std::optional<double>(int64_t expr)> fallback;
+};
+
+/// What a corpse holds ONE type of (the owner, 2026-11-30: "1 emblem type, 1 piece of gear, 1 type of material"): gear is the corpse gear cap's (aftermath.h cap_corpse_gear); these three are the type cap's.
+enum class LootKind { None = 0, Emblem, Material, Recipe };
+inline constexpr size_t kLootKinds = 3;   // Emblem, Material, Recipe
+inline const char* loot_kind_name(LootKind k) { return k == LootKind::Emblem ? "emblem" : k == LootKind::Material ? "material" : k == LootKind::Recipe ? "recipe" : "none"; }
+/// The kind of an item from its record's name and its gameplay tags (lower case, each with its parents: ContentDb::item_sale):
+///   Recipe    the tag item.consumable.recipe
+///   Emblem    the name holds "Emblem" (Resource_Reagent_Emblem_*: the emblems carry the same item.resource.raw.reagent tag as every other reagent, so only the name tells them apart)
+///   Material  a tag under item.resource, except item.resource.cert (the Glint certificates and the node certificates); emblems excluded
+///   None      everything else (Glint, quest items, consumables ...; gear is the gear cap's, not this)
+LootKind loot_kind_of(const std::string& record_name, const std::set<std::string>& tags);
+
+/// loot_kind_of over content.db: the item's name (ContentDb::item) and tags (ContentDb::item_sale), read once per item and kept.  Thread-safe.  `db` outlives it.
+class ContentLootKinds {
+public:
+    explicit ContentLootKinds(const content::ContentDb& db) : db_(db) {}
+    LootKind kind_of(int64_t item) const;
+
+private:
+    const content::ContentDb&                        db_;
+    mutable std::mutex                               mutex_;
+    mutable std::unordered_map<int64_t, LootKind>    kept_;
 };
 
 class RewardBook {

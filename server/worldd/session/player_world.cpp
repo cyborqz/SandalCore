@@ -1637,6 +1637,10 @@ void PlayerWorld::start_aftermath() {
     aftermath_->set_quality_of([this](int64_t item) { return item_quality(item); });
     aftermath_->set_rarity_of([this](int64_t item, int quality) { return item_rarity(item, quality); });
     aftermath_->set_equipment_of([this](int64_t item) { const items::ItemCatalog* catalog = item_catalog(); return catalog && items::is_equipment(*catalog, item); });
+    if (content_) {   // the corpse type cap: which items are an emblem, a material or a recipe (the item's name and tags, read once per item)
+        const auto kinds = std::make_shared<combat::ContentLootKinds>(*content_);
+        aftermath_->set_loot_kind_of([kinds](int64_t item) { return kinds->kind_of(item); });
+    }
     aftermath_->set_name_of([this](int64_t item) { return item_name(item); });
     aftermath_->set_currencies(currencies());   // a kill's Glint is paid in kinds, the biggest first
     aftermath_->set_respawner([this](uint32_t ref, double now) { return respawn_npc(ref, now); });

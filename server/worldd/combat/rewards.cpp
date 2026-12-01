@@ -97,7 +97,7 @@ public:
         if (!t) return;
         if (t->pred != 0 && !truth(t->pred)) return;
         ++out_.tables;
-        for (const content::LootContainer& c : t->containers) container(c);
+        for (size_t i = 0; i < t->containers.size(); ++i) container(t->containers[i], container_id(t->guid, i));
         for (const size_t i : select(t->algo, t->n, t->subs.size(), t->w, t->pct, t->xw, /*empty_is_all=*/false)) table(t->subs[i], depth + 1);
     }
 
@@ -159,7 +159,9 @@ private:
         std::vector<size_t> out;
         if (count == 0) return out;
         const std::string a = algo.empty() || algo == "None" ? (empty_is_all ? "All" : "None") : algo;
-        const size_t pick = static_cast<size_t>(std::max<int64_t>(1, std::min<int64_t>(n, static_cast<int64_t>(count))));
+        // A mob's kill picks ONE element of every table and container that selects (the data stores 2 in 8,171 of 8,197 tables, which gave a gear drop 2 kinds of 2 tiers each).  Only the three
+        // selecting algorithms below read `pick`: All, None, RollEachByPercent and an algorithm this reader does not know return before it.
+        const size_t pick = ctx_.single_pick ? size_t{1} : static_cast<size_t>(std::max<int64_t>(1, std::min<int64_t>(n, static_cast<int64_t>(count))));
         if (a == "None") return out;
         if (a == "All") {
             for (size_t i = 0; i < count; ++i) out.push_back(i);
@@ -206,7 +208,13 @@ private:
     }
 // built by CoA with C-Y-B
 
-    void container(const content::LootContainer& c) {
+    /// The id a container's lines are stamped with (RolledItem::bundle): its table and its place in the table, mixed into one non-zero number.
+    static int64_t container_id(int64_t table, size_t index) {
+        const uint64_t v = static_cast<uint64_t>(table) * 0x9E3779B97F4A7C15ull + static_cast<uint64_t>(index) + 1;
+        return static_cast<int64_t>(v == 0 ? 1 : v);
+    }
+
+    void container(const content::LootContainer& c, int64_t id) {
         if (c.pred != 0 && !truth(c.pred)) return;
         for (const size_t i : select(c.algo, c.n, c.rewards.size(), c.w, c.pct, c.xw, /*empty_is_all=*/true)) {
             const content::LootReward& r = c.rewards[i];
@@ -254,7 +262,7 @@ private:
                 // a line the design data gives no Quantity (the quests' rewards: the medallion a guard hands over, a reward box) is one item; a formula that does not run is none
                 const int64_t qty = it.qty == 0 ? 1 : q ? rolled_quantity(*q) : 0;
                 if (qty <= 0 || it.item == 0) continue;
-                add(c.grant == "Auto" ? out_.direct : out_.loot, {it.item, it.variation, qty, quality});
+                add(c.grant == "Auto" ? out_.direct : out_.loot, {it.item, it.variation, qty, quality, id});
             }
             out_.currency += r.currency.size();
         }
@@ -279,6 +287,29 @@ private:
 };
 
 }  // namespace
+
+LootKind loot_kind_of(const std::string& record_name, const std::set<std::string>& tags) {
+    if (tags.count("item.consumable.recipe")) return LootKind::Recipe;
+    if (record_name.find("Emblem") != std::string::npos) return LootKind::Emblem;
+    if (tags.count("item.resource") && !tags.count("item.resource.cert")) return LootKind::Material;
+    return LootKind::None;
+}
+
+LootKind ContentLootKinds::kind_of(int64_t item) const {
+    if (item == 0) return LootKind::None;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (const auto it = kept_.find(item); it != kept_.end()) return it->second;
+    }
+    std::string error;
+    const auto record = db_.item(item, error);
+    const auto sale = error.empty() ? db_.item_sale(item, error) : std::nullopt;
+    if (!error.empty()) return LootKind::None;   // a query that failed is not kept: it is asked again
+    const LootKind kind = record ? loot_kind_of(record->name, sale ? sale->tags : std::set<std::string>()) : LootKind::None;
+    std::lock_guard<std::mutex> lock(mutex_);
+    kept_[item] = kind;
+    return kind;
+}
 
 int RewardBook::rarity_of(int64_t item, int quality) const {
     return rarity_of_ ? rarity_of_(item, quality) : items::default_rarity_facts().rarity_of(static_cast<double>(quality));

@@ -628,6 +628,9 @@ void test_line_quantity(Fixture& f) {
     CHECKF(book.quantity(0, nobody) == 1, "(a line with no Quantity needs nobody: one item, %lld)", static_cast<long long>(book.quantity(0, nobody)));
 }
 
+#include "rewards_single_pick_tests.inc"
+#include "rewards_type_cap_tests.inc"
+
 int main() {
     if (!real_db_present()) {
         std::printf("test_worldd_rewards: no content.db at %s (set AOC_CONTENT_DB): skipped\n", real_db_path().c_str());
@@ -649,6 +652,16 @@ int main() {
     test_line_quantity(f);
     test_roll_cuts_a_huge_quantity(f);
     test_roll_cuts_a_huge_experience(f);
+    test_single_pick_reader(f);
+    test_single_pick_cleric(f);
+    test_single_pick_named(f);
+    test_single_pick_recipes(f);
+    test_single_pick_poi(f);
+    test_single_pick_count(f);
+    test_loot_kind_rule(f);
+    test_roll_stamps_containers(f);
+    test_type_cap_six_mobs(f);
+    test_type_cap_bundle_real(f);
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }
