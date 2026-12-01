@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Cyb and contributors. Developed by Cyb; thanks to Hatemost and CoA (Creation of Ashes).
+// GNU AGPL v3 with additional terms under section 7: see LICENSE and NOTICE.
+// ============================================================================
+//  combat_reg_clocks_alerts.cpp: registered creature clock, alert, and sequence combat suites
+// ============================================================================
+#include "combat_fixture.h"
+
+namespace combat_tests {
+
+#include "combat_mob_clock_tests.inc"
+#include "combat_tree_clock_tests.inc"
+#include "combat_tree_clock_respawn_tests.inc"
+#include "combat_alert_moves_tests.inc"
+#include "combat_goblin_rally_tests.inc"
+#include "combat_sequence_tests.inc"
+
+}  // namespace combat_tests

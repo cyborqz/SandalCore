@@ -715,6 +715,52 @@ worldd_add_test(test_worldd_combat)
 target_compile_definitions(test_worldd_combat PRIVATE
     ABILITY_CONTENT_DB_PATH="${PROJECT_SOURCE_DIR}/dist/content/content.db"
     NPC_MOTION_PATH="${PROJECT_SOURCE_DIR}/dist/content/npc_motion.tsv")
+target_sources(test_worldd_combat PRIVATE
+    tests/combat_fixture.cpp
+    tests/combat_helpers.cpp
+    tests/combat_shared_helpers.cpp
+    tests/combat_core_tests.cpp
+    tests/combat_reg_basics.cpp
+    tests/combat_reg_burn_casts.cpp
+    tests/combat_reg_forged.cpp
+    tests/combat_reg_creature_grem.cpp
+    tests/combat_reg_creature_gates.cpp
+    tests/combat_reg_creature_swing.cpp
+    tests/combat_reg_humanoid.cpp
+    tests/combat_reg_dots.cpp
+    tests/combat_reg_cc.cpp
+    tests/combat_reg_wake_refund.cpp
+    tests/combat_reg_knockback.cpp
+    tests/combat_reg_a3_resist.cpp
+    tests/combat_reg_clocks_alerts.cpp
+    tests/combat_reg_self_effects.cpp
+    tests/combat_reg_alert_effects.cpp
+    tests/combat_reg_rally_group.cpp
+    tests/combat_reg_names_stealth.cpp
+    tests/combat_reg_hit_checks.cpp
+    tests/combat_reg_ground_circles.cpp
+    tests/combat_reg_fixes.cpp
+    tests/combat_reg_bard_saga.cpp
+    tests/combat_reg_deliverance.cpp
+    tests/combat_reg_three_fixes.cpp
+    tests/combat_reg_mob_children.cpp
+    tests/combat_reg_mob_windows.cpp
+    tests/combat_reg_reactions2.cpp
+    tests/combat_reg_reactions3.cpp
+    tests/combat_reg_mage_fixes.cpp
+    tests/combat_reg_target_pick.cpp
+    tests/combat_reg_camps.cpp
+    tests/combat_reg_zone_actors.cpp
+    tests/combat_reg_arsonist.cpp
+    tests/combat_reg_goblin_shamans.cpp
+    tests/combat_reg_caster_moves.cpp
+    tests/combat_cultists_open.cpp
+    tests/combat_cultists_helpers.cpp
+    tests/combat_reg_cultists_data.cpp
+    tests/combat_reg_cultists_fights.cpp
+    tests/combat_reg_area_spells.cpp
+    tests/combat_reg_spawn_levels.cpp
+    tests/combat_reg_cast_turning.cpp)
 
 # what follows a death (plan E1, stage 3, part 2): the experience, the loot, the corpse and the respawn on the real content.db
 worldd_add_test(test_worldd_aftermath)

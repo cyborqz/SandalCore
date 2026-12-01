@@ -2,18 +2,11 @@
 // Copyright (C) 2026 Cyb and contributors. Developed by Cyb; thanks to Hatemost and CoA (Creation of Ashes).
 // GNU AGPL v3 with additional terms under section 7: see LICENSE and NOTICE.
 // ============================================================================
-//  tests/combat_helpers.inc
-//
-//  the helpers of the combat tests that more than one test file uses: the wolf's archetype, the creature fights' rigs, the wire readers and the plans of the fights.  Included by test_worldd_combat.cpp inside its anonymous namespace, before combat_registered.inc.
+//  combat_helpers.cpp: shared combat test helper implementations
 // ============================================================================
+#include "combat_fixture.h"
 
-// SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Cyb and contributors. Developed by Cyb; thanks to Hatemost and CoA (Creation of Ashes).
-// GNU AGPL v3 with additional terms under section 7: see LICENSE and NOTICE.
-// ============================================================================
-//  tests/combat_tests2.inc: a player's cast and hits on an NPC through the ability runtime, and an NPC's hit on the player
-//  (included by test_worldd_combat.cpp inside its anonymous namespace, after combat_tests.inc)
-// ============================================================================
+namespace combat_tests {
 
 std::string wolf_archetype(Fixture& f) {
     std::string wolf_path;
@@ -24,7 +17,7 @@ std::string wolf_archetype(Fixture& f) {
 }
 
 /// The Health the first hit of a level 10 Wolf takes from a player standing 6 m away, with the NPC damage multiplier at `mult` (NaN: the Wolf never hit).
-static double wolf_first_hit_health(Fixture& f, double mult) {
+double wolf_first_hit_health(Fixture& f, double mult) {
     const double none = std::nan("");
     Rig rig(4, 20, {});
     if (!rig.ok()) return none;
@@ -56,15 +49,6 @@ static double wolf_first_hit_health(Fixture& f, double mult) {
 
 // ---- a Grem against a player who stands still: its own animation, its lunge, its bites and its way back ---------------------------------------------------------------------
 
-/// The cast element of a creature's AbilityComponent as the world wrote it last: which element it is, its ability and its montage (0 once the montage is over).
-struct GremCastView {
-    int32_t  element = 0;
-    int64_t  ability = 0;
-    uint64_t montage = 0;
-    aoc::protocol::emit::FIntrepidNetworkGUID target;       // the first of the element's Targets, in full
-    aoc::protocol::emit::FIntrepidNetworkGUID instigator;   // ... and its Instigator
-};
-
 GremCastView grem_cast_view(world::ActorRegistry& registry, uint64_t actor) {
     GremCastView v;
     world::WorldActor* a = registry.find(actor);
@@ -89,27 +73,9 @@ GremCastView grem_cast_view(world::ActorRegistry& registry, uint64_t actor) {
     return v;
 }
 
-/// One attack with its own animation, as the test saw it begin and end.
-struct GremCast {
-    double      start = 0, duration = 0;
-    int64_t     ability = 0;
-    uint64_t    montage_id = 0;
-    std::string name;
-    int         bites = 0;                              // the hit notifies of its montage that fire a hit of the ability
-    double      surface_before = 0, angle_before = 0;   // the tree's two conditions as the world looked at them (the creature as it stood before it turned)
-    double      facing_error = 0;                       // degrees between the facing the cast locked and the way to the player
-    double      centre_start = 0, centre_end = 0;       // centre distance to the player when it began and when it was over
-    int         delivered = 0;                          // hits of the ability that reached the player during it
-    double      stepped_back = 0;                       // how far the Grem went back from the closest it came to the player during the cast
-    double      closest = 0;                            // the closest it came to the player's centre during the cast
-    bool        settled = true;                         // the player stood where it was for the whole cast
-    int         mode_at_start = -1, mode_after = -1;    // the Grem's ReplicatedMovementMode when the cast began and shortly before it was over (the montage has let go by then)
-    std::vector<double> notifies;                       // seconds after the start at which each bite is due
-};
-
 /// The creature tables the extractor's npcabilities step makes (tools/npcabilities). A tree that has none of the three files has not run that step: the test says so and is skipped. Tables that are
 /// there and do not read are a failure of their own, not a skip: a check that quietly stops looking would pass on the very files it is for.
-static bool load_creature_tables(combat::NpcAbilityData& tables) {
+bool load_creature_tables(combat::NpcAbilityData& tables) {
     std::string dir = NPC_MOTION_PATH;
     dir.erase(dir.find_last_of("/\\") + 1);
     const std::string files[3] = {dir + "npc_abilities.tsv", dir + "npc_montages.tsv", dir + "npc_targeting.tsv"};
@@ -126,22 +92,13 @@ static bool load_creature_tables(combat::NpcAbilityData& tables) {
     return false;
 }
 
-static double wrap180(double a) {
+double wrap180(double a) {
     while (a > 180.0) a -= 360.0;
     while (a < -180.0) a += 360.0;
     return a;
 }
 
 // ---- a creature whose open has the client ignore its movement: every place, turn and montage the world writes reaches a client that applies it ---------------------------------
-
-/// What one update of a creature's actor block says about its movement, as a client reads it.
-struct MoveWire {
-    double t = 0;
-    int    rep_movement = -1;     // bReplicateMovement (-1: not in the block)
-    bool   place = false;         // ReplicatedMovement (where it is, its facing)
-    bool   lunge = false;         // RepRootMotion says a montage carries it
-    double yaw = 0;               // the facing ReplicatedMovement says, in degrees
-};
 
 /// The blocks of the creature's own channel in the update the world has pending, read back as the client's connection would read them.
 void read_move_wire(world::WorldActor& actor, aoc::protocol::repl::ActorShadow& shadow, double now, std::vector<MoveWire>& out) {
@@ -171,32 +128,6 @@ void read_move_wire(world::WorldActor& actor, aoc::protocol::repl::ActorShadow& 
 }
 
 // ---- fix batch 1: the reach of a bite whose record states none, the pause of a lunge, a lunge the AI's walk orders do not cut, a creature with nothing to play ---------------------------
-
-/// What one update of a creature's actor block says about a lunge, as a client reads it.
-struct LungeWire {
-    double  t = 0;
-    int     active = -1;       // RepRootMotion.bIsActive (-1: not in the block)
-    int     obstructed = -1;   // bRootMotionObstructed
-    double  position = -1;     // RepRootMotion.Position
-    bool    has_mv_yaw = false, has_rrm_yaw = false;
-    double  mv_yaw = 0, rrm_yaw = 0;   // the facing ReplicatedMovement (8 or 16 bits) and RepRootMotion.Rotation (16 bits) say, in degrees, as a client reads them
-    bool    has_rrm_vz = false, has_rrm_z = false;
-    double  rrm_vz = 0, rrm_z = 0;     // RepRootMotion.LinearVelocity's vertical part (cm/s) and RepRootMotion.Location's height (cm)
-    bool    has_mv_speed = false;      // ReplicatedMovement names a velocity ...
-    double  mv_speed = 0;              // ... and this is its length along the ground (cm/s)
-    // the update of the creature's stats component (a block of its own): the crowd control state it says and the CurrentEffects items it adds or changes
-    bool    stats_block = false;
-    int     cc_flags = -1;             // CrowdControlState.StatusFlags (-1: the update does not say)
-    bool    has_cc_snare = false;
-    double  cc_snare = 0;              // ... and its SnareValue
-    size_t  effect_items = 0;
-    size_t  cc_fields = 0;             // how many fields of CrowdControlState the update carries (a client is told only what changed)
-    // ... and the rest of the state a root, a freeze, a stun or a trip writes (-1 / false: the update does not say)
-    int     cc_ocam = -1, cc_rooted_by_other = -1, cc_anim_request = -1;   // bOverrideClientAuthMovement, bRootedByOther, CurrentAnimationRequest (Stunned 0, Tripped 1, none 255)
-    bool    has_cc_anim_record = false, has_cc_anim_start = false, has_cc_anim_duration = false, has_cc_anim_end = false;
-    int64_t cc_anim_record = 0;        // CrowdControlRecordToAnimate
-    double  cc_anim_start = 0, cc_anim_duration = 0, cc_anim_end = 0;   // SyncStartAnimTime, Duration, EndAnimTime
-};
 
 void read_lunge_wire(world::WorldActor& actor, aoc::protocol::repl::ActorShadow& shadow, double now, std::vector<LungeWire>& out) {
     std::vector<aoc::protocol::repl::ContentBlock> blocks;
@@ -306,50 +237,7 @@ void read_lunge_wire(world::WorldActor& actor, aoc::protocol::repl::ActorShadow&
     }
 }
 
-/// One tick of a fight between a creature and a player: where the creature was, where the player was, and what a client that has the creature open holds by then (whether a montage carries it,
-/// whether it is held, how far the montage has played).
-struct LungeSample {
-    double   t = 0, wx = 0, wy = 0, px = 0, py = 0, position = -1;
-    int      active = 0, obstructed = 0;
-    int64_t  ability = 0;      // the ability of the cast element the creature's AbilityComponent holds
-    uint64_t montage = 0;      // ... and its montage (0: none is playing)
-    bool     cast_began = false;
-    double   yaw = 0;          // the facing the server has
-    double   mv_yaw = 0, rrm_yaw = 0;   // the facing a client holds by this tick: the last ReplicatedMovement and RepRootMotion.Rotation it was sent
-    bool     has_mv_yaw = false, has_rrm_yaw = false;
-    double   wz = 0;                    // the creature's height (its origin) on the server
-    bool     has_rrm_vz = false;        // this tick's update names RepRootMotion.LinearVelocity ...
-    double   rrm_vz = 0;                // ... and its vertical part (cm/s)
-    // what the creature names by NetGUID at this tick, in full (ObjectId, ServerId, Randomizer): its cast element's first Target and Instigator, its CombatInfo's first ActiveTarget, and its own actor's NetGUID
-    aoc::protocol::emit::FIntrepidNetworkGUID item_target, item_instigator, active_target, creature_guid;
-    // what this tick's updates say of the creature's walk and of the crowd control on it (the stats component's own block): the speed a client is sent (-1: no velocity in this tick's updates), the state's
-    // flags (-1: none said) and snare, the effect items that block adds or changes, and how many effects the world holds on the creature after the tick
-    double   wire_speed = -1;
-    int      cc_flags = -1;
-    bool     has_cc_snare = false;
-    double   cc_snare = 0;
-    size_t   cc_items = 0, held_effects = 0, cc_fields = 0;
-    // the rest of the crowd control state this tick's updates say (see LungeWire): the flags that tell the client its walk is overridden, the animation it plays and for how long
-    int      cc_ocam = -1, cc_rooted_by_other = -1, cc_anim_request = -1;
-    bool     has_cc_anim_record = false, has_cc_anim_start = false, has_cc_anim_duration = false, has_cc_anim_end = false;
-    int64_t  cc_anim_record = 0;
-    double   cc_anim_start = 0, cc_anim_duration = 0, cc_anim_end = 0;
-};
-
-/// What a test may do in a fight between two ticks (land an effect, send the creature home, take the player out of the world ...).  The step is called twice in every tick: first (`after` false, `sample`
-/// null) once the player has been steered and before the worlds move, then (`after` true) once they have moved and the sample of the tick has been made.
-struct LungeStepContext {
-    double now = 0;
-    bool   after = false;
-    const LungeSample*        sample = nullptr;
-    combat::CombatWorld&      world;
-    combat_rig::World&        w;
-    combat_rig::FakePlayer&   player;
-    uint64_t                  creature = 0;
-};
-using LungeStep = std::function<void(LungeStepContext&)>;
-
-static std::string creature_path(Fixture& f, const char* leaf) {
+std::string creature_path(Fixture& f, const char* leaf) {
     std::string found;
     for (const auto& [path, row] : f.motion.rows()) {
         if (path.find(leaf) != std::string::npos) found = path;
@@ -357,14 +245,9 @@ static std::string creature_path(Fixture& f, const char* leaf) {
     return found;
 }
 
-/// A fight of one creature against one player, tick by tick, as the client that watches it would hold it.  `steer` is asked at every tick before the world moves (with the sample of the tick before)
-/// and may put the player somewhere else; it returns true when it did.  `timid` makes the creature one that does not start a fight; `provoke_at` (if >= 0) is when the player starts hitting it;
-/// `leash_cm` (if > 0) is how far from home the creature chases.
-using LungeSteer = std::function<bool(double now, const LungeSample* prev, double& px, double& py, const world::WorldActor& creature)>;
-
-static bool run_lunge_fight(Fixture& f, const combat::NpcAbilityData& tables, const std::string& path, double seconds, double player_x, double player_y, const LungeSteer& steer,
-                            std::vector<LungeSample>& out, std::vector<combat::IncomingHit>* hits = nullptr, bool timid = false, double provoke_at = -1, combat::CombatWorld::Stats* stats = nullptr,
-                            double leash_cm = 0, const spawns::OpenTemplate* made = nullptr, double creature_x = 0, double creature_y = 0, const LungeStep& on_step = nullptr) {
+bool run_lunge_fight(Fixture& f, const combat::NpcAbilityData& tables, const std::string& path, double seconds, double player_x, double player_y, const LungeSteer& steer,
+                            std::vector<LungeSample>& out, std::vector<combat::IncomingHit>* hits, bool timid, double provoke_at, combat::CombatWorld::Stats* stats,
+                            double leash_cm, const spawns::OpenTemplate* made, double creature_x, double creature_y, const LungeStep& on_step) {
     Rig rig(4, 20, {});
     if (!rig.ok()) return false;
     combat_rig::World w;
@@ -501,12 +384,7 @@ static bool run_lunge_fight(Fixture& f, const combat::NpcAbilityData& tables, co
     return true;
 }
 
-/// The lunges in a fight's samples: runs of ticks a montage carries the creature in, `last` being the last of them (the tick after it is the one that wrote the end of the carry).
-struct LungeRun {
-    size_t first = 0, last = 0;
-};
-
-static std::vector<LungeRun> lunge_runs(const std::vector<LungeSample>& s, int64_t ability = 0) {
+std::vector<LungeRun> lunge_runs(const std::vector<LungeSample>& s, int64_t ability) {
     std::vector<LungeRun> runs;
     for (size_t i = 0; i < s.size(); ++i) {
         if (s[i].active != 1 || (i > 0 && s[i - 1].active == 1)) continue;
@@ -518,7 +396,7 @@ static std::vector<LungeRun> lunge_runs(const std::vector<LungeSample>& s, int64
 }
 
 /// The montage data of the montage a cast element named, among the montages of the ability.
-static const combat::MontageData* montage_of_cast(Fixture& f, const combat::NpcAbilityData& tables, int64_t ability, uint64_t montage) {
+const combat::MontageData* montage_of_cast(Fixture& f, const combat::NpcAbilityData& tables, int64_t ability, uint64_t montage) {
     const abilities::AbilityDef* def = f.catalog->ability(ability);
     if (!def) return nullptr;
     for (const content::MontageRow& m : def->montages) {
@@ -530,17 +408,8 @@ static const combat::MontageData* montage_of_cast(Fixture& f, const combat::NpcA
 
 // ---- fix batch 2: the chase of a player who walks away, turning at the creature's rate, and a swing that faces its target -----------------------------------------------------
 
-/// What a fight between a creature and a player who runs away shows: whether the creature stops while it chases, when it is first within reach, what it attacks and what hits.
-struct ChaseReport {
-    size_t halts = 0, attacks = 0, hits = 0, ticks = 0;
-    double first_attack_at = -1, closest_gap = 1e9, worst_turn = 0, run_speed = 0, turn_rate = 0;
-    // the bites of the attacks that began (those whose notify fell due before the fight ended) and what became of them: by the kind of rule of their targeting record
-    size_t any_due = 0, any_landed = 0, any_missed = 0, any_blocked = 0, any_crit = 0;   // records that measure nothing (the target wherever he stands)
-    size_t cone_due = 0, cone_landed = 0;                                                  // records that measure (validity on)
-};
-
 /// The hit notifies of a cast that fire a hit which hurts an enemy: seconds after its start.
-static std::vector<double> cast_bites(Fixture& f, const combat::NpcAbilityData& tables, int64_t ability, uint64_t montage) {
+std::vector<double> cast_bites(Fixture& f, const combat::NpcAbilityData& tables, int64_t ability, uint64_t montage) {
     std::vector<double> out;
     const abilities::AbilityDef* def = f.catalog->ability(ability);
     const combat::MontageData* md = montage_of_cast(f, tables, ability, montage);
@@ -557,7 +426,7 @@ static std::vector<double> cast_bites(Fixture& f, const combat::NpcAbilityData& 
 }
 
 /// The player runs along +y at `run_cm_s` (zig-zagging `zig_degrees` either side of it, the side changing every second, when that is not 0) from 5 m in front of the creature for `seconds`.
-static bool run_chase(Fixture& f, const combat::NpcAbilityData& tables, const std::string& path, double run_cm_s, double zig_degrees, double seconds, ChaseReport& out) {
+bool run_chase(Fixture& f, const combat::NpcAbilityData& tables, const std::string& path, double run_cm_s, double zig_degrees, double seconds, ChaseReport& out) {
     constexpr double kPi = 3.14159265358979323846;
     const auto bp = f.motion.find(path);
     if (!bp) return false;
@@ -623,7 +492,7 @@ static bool run_chase(Fixture& f, const combat::NpcAbilityData& tables, const st
 
 
 /// Which abilities are alerts (a growl, a yawp, a rally: a move that hurts nobody, played with no target in its cast): what a creature's fight may play without naming its target.
-static std::function<bool(int64_t)> alert_abilities(Fixture& f) {
+std::function<bool(int64_t)> alert_abilities(Fixture& f) {
     return [&f](int64_t ability) {
         const abilities::AbilityDef* d = f.catalog->ability(ability);
         return d && combat::is_alert_move(*d, *f.catalog, f.data->ids().health);
@@ -633,7 +502,7 @@ static std::function<bool(int64_t)> alert_abilities(Fixture& f) {
 /// The client finds a creature's target by NetGUID, in full: the Targets of the creature's cast element name the player's collision cylinder and its CombatInfo.ActiveTargets his pawn, each with the ServerId and
 /// Randomizer of his session (a bare ObjectId names nothing the client knows, and its targeting then finds no one to fly a bolt at), and the element's Instigator is the creature's own NetGUID in full.
 /// An alert (a growl, a yawp, a rally: `alert` says which abilities are) names no target at all, as the recorded casts of such moves do; its Instigator is still the creature's own.
-static void check_targets_named_in_full(const std::vector<LungeSample>& samples, const char* name, const std::function<bool(int64_t)>& alert = nullptr) {
+void check_targets_named_in_full(const std::vector<LungeSample>& samples, const char* name, const std::function<bool(int64_t)>& alert) {
     constexpr uint64_t kPlayer = 77;   // (the rig's player)
     const aoc::protocol::emit::FIntrepidNetworkGUID pawn = combat_rig::rig_pawn_guid(kPlayer), cylinder = combat_rig::rig_cylinder_guid(kPlayer);
     size_t element_ticks = 0, wrong_target = 0, wrong_instigator = 0, combat_ticks = 0, wrong_active = 0;
@@ -654,15 +523,7 @@ static void check_targets_named_in_full(const std::vector<LungeSample>& samples,
     CHECKF(combat_ticks > 0 && wrong_active == 0, "the %s's CombatInfo.ActiveTargets names the player's pawn in full (%zu of %zu ticks wrong)", name, wrong_active, combat_ticks);
 }
 
-/// The open the world makes for a bandit Blueprint (spawns::GenericNpcs, as worldd builds it): a recorded guard's open with the abilities of the Blueprint's tree in its list of records.
-struct BanditOpen {
-    std::optional<spawns::CapturedData> captured;
-    std::optional<spawns::GenericNpcs>  generic;
-    const spawns::OpenTemplate*         open = nullptr;
-    spawns::Verdict                     why = spawns::Verdict::Generic;
-};
-
-static bool make_bandit_open(Fixture& f, const combat::NpcAbilityData& tables, const std::string& path, BanditOpen& out, bool with_tree_abilities = true) {
+bool make_bandit_open(Fixture& f, const combat::NpcAbilityData& tables, const std::string& path, BanditOpen& out, bool with_tree_abilities) {
     std::string err;
     out.captured = spawns::CapturedData::load(err);
     if (!out.captured) return false;
@@ -685,15 +546,7 @@ static bool make_bandit_open(Fixture& f, const combat::NpcAbilityData& tables, c
 
 // ---- creature projectiles: the bandit arsonists' fire bolts and the goblin shamans' bomb ----------------------------------------------------------------------------------------
 
-/// The casts of a fight as the client sees them: the start of each montage element (when, its ability and its montage).
-struct ShotCast {
-    double      t;
-    int64_t     ability;
-    uint64_t    montage;
-    std::string name;
-};
-
-static std::vector<ShotCast> shot_casts(Fixture& f, const std::vector<LungeSample>& samples) {
+std::vector<ShotCast> shot_casts(Fixture& f, const std::vector<LungeSample>& samples) {
     std::vector<ShotCast> out;
     for (const LungeSample& s : samples) {
         if (!s.cast_began) continue;
@@ -703,15 +556,7 @@ static std::vector<ShotCast> shot_casts(Fixture& f, const std::vector<LungeSampl
     return out;
 }
 
-/// What the hits of a fight say about its projectiles: each launch notify of each cast (when it leaves) is tied to the first projectile hit that reaches the player after it.
-struct ShotReport {
-    size_t              due = 0, landed = 0, stray = 0, not_projectile = 0;
-    std::vector<double> after_cast;   // seconds from the start of the cast to the hit, for every launch that landed
-    std::vector<double> flight;       // seconds from the launch notify to the hit
-    double              earliest_after_launch = 1e9;
-};
-
-static ShotReport shot_report(Fixture& f, const combat::NpcAbilityData& tables, const std::vector<ShotCast>& casts, const std::vector<combat::IncomingHit>& hits, double seconds, double flight_limit) {
+ShotReport shot_report(Fixture& f, const combat::NpcAbilityData& tables, const std::vector<ShotCast>& casts, const std::vector<combat::IncomingHit>& hits, double seconds, double flight_limit) {
     ShotReport r;
     std::vector<bool> used(hits.size(), false);
     for (const ShotCast& c : casts) {
@@ -749,21 +594,9 @@ static ShotReport shot_report(Fixture& f, const combat::NpcAbilityData& tables, 
 
 // ---- creatures made from a generic Blueprint: their own attacks play ---------------------------------------------------------------------------------------------------------------
 
-/// What a fight of a creature made from a generic Blueprint has to show (check_generic_creature_animates).
-struct GenericFightPlan {
-    const char* leaf;         // the tail of the Blueprint's path (creature_path)
-    const char* name;         // for the messages
-    double      seconds;      // the length of the fight
-    bool        timid;        // it notices nobody: the player hits it a second in to begin the fight
-    size_t      montages;     // at least so many montages among the tasks the world can use, all of them readable
-    double      travel;       // at least one of them carries the creature this far (cm)
-    size_t      casts;        // at least so many casts in the fight
-    size_t      due;          // at least so many hits due at montage notifies
-};
-
 /// A fight of 'plan.seconds' against a player who stands 8 m away, with the creature's open as the world makes it (its tree's abilities in the list of records) and then with the donor's own list:
 /// every usable ability is in the ability data, its montages read, the creature plays them, each hit lands at its notify, the lunges stay inside what the montages carry and it does not drift.
-static void check_generic_creature_animates(Fixture& f, const GenericFightPlan& plan, const std::function<void(const std::map<std::string, size_t>&)>& more = nullptr) {
+void check_generic_creature_animates(Fixture& f, const GenericFightPlan& plan, const std::function<void(const std::map<std::string, size_t>&)>& more) {
     constexpr double kDt = 1.0 / 15.0;
     const double seconds = plan.seconds;
     combat::NpcAbilityData tables;
@@ -1016,13 +849,7 @@ static void check_generic_creature_animates(Fixture& f, const GenericFightPlan& 
 
 // ---- humanoid creatures walk up to a player who stands far away, at their speed, and do not stand and stare -----------------------------------------------------------------------------
 
-/// A chase in numbers: when the creature first moved, when and from how far it first cast, how fast it went while the player was far and nothing was playing.
-struct ChaseNumbers {
-    double first_move = -1, first_cast = -1, gap_at_cast = -1, speed = 0, end_gap = -1;
-    size_t far_ticks = 0;
-};
-
-static ChaseNumbers chase_numbers(const std::vector<LungeSample>& s, double dt) {
+ChaseNumbers chase_numbers(const std::vector<LungeSample>& s, double dt) {
     ChaseNumbers n;
     std::vector<double> speeds;
     for (size_t i = 1; i < s.size(); ++i) {
@@ -1040,7 +867,7 @@ static ChaseNumbers chase_numbers(const std::vector<LungeSample>& s, double dt) 
 }
 
 /// What the world should make of one chase: the creature goes at `speed`, and from the moment it sets off it is at the player (or has cast) within the time the walk takes and two seconds.
-static void check_chase(const char* name, const ChaseNumbers& n, double start_gap, double speed, bool stat_speed) {
+void check_chase(const char* name, const ChaseNumbers& n, double start_gap, double speed, bool stat_speed) {
     CHECKF(n.first_move >= 0 && n.far_ticks >= 10, "%s sets off after the player and walks (first move at %.2f s, %zu ticks far from him)", name, n.first_move, n.far_ticks);
     CHECKF(std::fabs(n.speed - speed) <= 0.02 * speed, "%s walks at %.0f cm/s: its Blueprint's run speed%s (%.0f)", name, speed, stat_speed ? " times its MoveSpeedMult" : "", n.speed);
     const double walk = n.first_cast >= 0 ? (start_gap - n.gap_at_cast) / speed : 1e9;
@@ -1057,3 +884,5 @@ std::string unique_temp_suffix() {
                   static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(&marker)));
     return text;
 }
+
+}  // namespace combat_tests

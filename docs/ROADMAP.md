@@ -95,6 +95,7 @@ Phases 1-5 (the network protocol, login, entering the world, stats and mounts) a
 - Service buildings: a building bought on an empty plot of a node and paid from the node's treasury and stores, the crates the players bring to the Construction Foreman within the construction phase, then the running building; expansions bought with the node's skill points after a citizens' vote, removal by vote, demolition, the weekly upkeep with Disarray when it is not paid, the hourly income into the node's stores, and the boons of the running buildings on the players in the node's zone and on its citizens.
 - World server tests: test_worldd_items_session is split into shared fixture, rig, and helper modules plus separate compiled translation units linked into the same test binary, keeping every object file well under the COFF section limit while running all checks identically.
 - World server tests: test_worldd_area_session is split into shared fixture, harness, and helper modules plus separate compiled translation units linked into the same test binary, keeping every object file well under the COFF section limit while running all checks identically.
+- World server combat tests: test_worldd_combat is split into a shared fixture, compiled helper modules, and separate compiled translation units linked into the same test binary, shrinking test_worldd_combat.cpp below its line limit and keeping every object file well under the COFF section budget while running all checks identically.
 
 ### In progress
 - Node stages: building sites below Village, and the Wilderness camp.
