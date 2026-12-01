@@ -779,6 +779,10 @@ void PlayerSession::on_complete_commission(Connection& conn, const repl::ClientR
     const quest::DestinyMilestoneRef* milestone = qb->destiny_milestone_child(q->record);
     const bool task = milestone == nullptr && qb->destiny_task_child(q->record) != nullptr;
     if (!milestone && !task) {   // a quest of any other kind, a commission of the boards and the three Destiny quests no track starts among them
+        if (qb->commission_child(q->record)) {   // the twin of a commission: its hand-in is the commission boards' next slice
+            refuse_claim("the commission hand-in comes in a later slice", "quest " + std::to_string(q->record) + " is the quest of a commission: it waits in the log, done, and pays nothing yet");
+            return;
+        }
         refuse_claim("not a Destiny milestone or task", "quest " + std::to_string(q->record) + " is no milestone's or task's quest");
         return;
     }

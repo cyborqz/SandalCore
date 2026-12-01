@@ -47,7 +47,8 @@ import (
 // 54 kept the filters of the gathering, skill and finished-quest objectives in the quest data (a harvest's professions, items and rarities, the leveling types of the skills that count, the quest flavors that count and whether the quests finished before count)
 // 55 the nodes' citizenship, elections, stores, buy orders and buildings
 // 56 added poi and poi_reward, the boxes of the points of interest and the reward tables a kill inside one rolls
-const Version = "56"
+// 57 added commission_board, commission and commission_board_instance, the towns' commission boards, their commissions and the board each placed board stands for
+const Version = "57"
 
 // Options say what Build reads and writes.
 type Options struct {
@@ -290,6 +291,9 @@ var keep = map[string]bool{
 	"MasterAttuneRecordBase": true,
 	// The points of interest, their boxes and the reward tables a kill inside one rolls (poi.go)
 	"POIRecordBase": true,
+	// the commission boards (the quests lane): the board records, the commission records and the board a population instance stands for (commissions.go; PopulationInstanceRecordBase is kept above)
+	"CommissionBoardRecordBase": true,
+	"CommissionRecordBase":      true,
 }
 
 // -- C Y B x C.O.A --
@@ -500,6 +504,9 @@ func Build(ctx context.Context, opt Options) (*Summary, error) {
 		return nil, err
 	}
 	if err := buildWarehouse(w, src, &opt, meta); err != nil {
+		return nil, err
+	}
+	if err := buildCommissions(w, src, &opt, meta); err != nil { // after the quests: a commission's twin is a quest
 		return nil, err
 	}
 	if err := buildBadWords(w, &opt, meta); err != nil {

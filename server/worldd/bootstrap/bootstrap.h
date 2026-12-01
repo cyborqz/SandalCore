@@ -62,6 +62,7 @@
 #include "bootstrap/constants.h"
 #include "bootstrap/player_setup.h"
 #include "market/window.h"
+#include "protocol/repl/codecs/commission_board_codec.h"
 #include "protocol/repl/destiny_rpc.h"
 #include "protocol/repl/leveling.h"
 #include "protocol/repl/replicator.h"
@@ -369,7 +370,14 @@ public:
     /// are the setup's, for the join; the caller fills them (quest::sync) before the join's last chain and after every change.
     repl::FastArrays* quest_arrays();
     /// What changed on the quest component since the last update, as one PlayerController chain, reliable; nullopt when nothing did (or before the join's last chain).
-    std::optional<Send> quest_update();
+    /// The update is the whole PlayerController's (the actor and every subobject, as every update here): a change an earlier chain already carried is not in it.
+    /// `info`, when given, says what the call did, for the session's log: `sent` is what the chain carries (per object, the fast-array items written), and `none` is why there is no
+    /// chain (empty when there is one).
+    struct QuestUpdateInfo {
+        repl::SentRecord sent;
+        const char*      none = "";
+    };
+    std::optional<Send> quest_update(QuestUpdateInfo* info = nullptr);
 
     /// Social, step 7: the character's friends and pending requests as the PlayerController's SocialComponent carries them, each list in its
     /// order (oldest first).  Before the component is on the actor the lists are kept for the join; after a change they are brought to the
@@ -472,6 +480,10 @@ public:
     std::optional<Send> destiny_client_data(std::span<const repl::DestinyTrackReply> tracks);
     /// The PlayerController's ClientReceiveDestinyTrackMilestoneRewards: the milestones of the track `track` (its _02_Root quest), one preview each.  The same conditions as destiny_client_data.
     std::optional<Send> destiny_milestone_rewards(int64_t track, std::span<const repl::DestinyMilestonePreview> previews);
+    /// The commission board window (bootstrap/commission_board.cpp): the PlayerController's CurrentCommissionBoard set to `list`, as an update (nothing when it holds that list already), and
+    /// ClientOpenCommissionBoardDialog, which opens the window on what the property holds.  nullopt before the world is sent or when the schema lacks them.
+    std::optional<Send> commission_board(const repl::CommissionBoardList& list);
+    std::optional<Send> open_commission_board_dialog();
 
     /// The reply to ServerUpdateAccountCombatSettings (pkt#620): the PlayerController's
     /// CharacterInGameSettings.CombatSettings.* properties the caller extracted from the client's request, as an update

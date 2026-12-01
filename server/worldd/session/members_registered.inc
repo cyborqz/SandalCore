@@ -48,6 +48,7 @@
 #include "session/members/market.inc"
 #include "session/members/trade.inc"
 #include "session/members/destiny.inc"
+#include "session/members/commissions.inc"
 #include "session/members/quest_events.inc"
 #include "session/members/destiny_events.inc"
 #include "session/members/vendor_window.inc"

@@ -515,13 +515,18 @@ void PlayerSession::pump(Connection& conn) {
             } else {
                 spdlog::debug("[session] {}: nothing to send for {}", name(), step.what);
             }
+            const std::function<void(bool)> done = std::move(step.done);
             replies_.pop_front();
+            if (done) done(false);
             continue;
         }
         switch (send(conn, *built)) {
-            case Outcome::Sent:
+            case Outcome::Sent: {
+                const std::function<void(bool)> done = std::move(step.done);
                 replies_.pop_front();
+                if (done) done(true);   // (the chain is on the connection now; the step is out of the queue first, so `done` may look at the queue)
                 break;
+            }
             case Outcome::Wait:
                 pb_.restore(checkpoint);
                 return;
@@ -782,9 +787,9 @@ void PlayerSession::hand_over_inventory(const char* why, bool periodic) {
 }
 
 void PlayerSession::queue(const char* what, std::function<std::optional<bootstrap::Send>(bootstrap::PlayerBootstrap&)> build,
-                          Connection& conn, bool must_build) {
+                          Connection& conn, bool must_build, std::function<void(bool)> done) {
     if (failed_) return;
-    replies_.push_back({what, std::move(build), must_build});
+    replies_.push_back({what, std::move(build), must_build, std::move(done)});
     pump(conn);
 }
 

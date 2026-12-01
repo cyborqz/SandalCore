@@ -14,6 +14,7 @@
 #include "protocol/repl/block_reader.h"
 #include "protocol/schema/generated/index.h"
 #include "spawns/area_spawns.h"
+#include "spawns/board_donors.h"
 #include "spawns/mount_donors.h"
 #include "spawns/spawn_util.h"
 #include "world/interaction_state.h"
@@ -41,6 +42,9 @@ int OpenTemplate::find(const std::string& cls) const {
 }
 
 namespace {
+
+/// The four words of a quest object's FGuid: handles 19 to 22 of a state-machine actor (a commission board's BoardGuid).
+constexpr const char* kPropGuidWords[4] = {"InteractableBaseGuid.A", "InteractableBaseGuid.B", "InteractableBaseGuid.C", "InteractableBaseGuid.D"};
 
 template <class Link, class Chain>
 repl::ExportChain chain_of(const Link* links, const Chain& c) {
@@ -206,9 +210,46 @@ const OpenTemplate* MountDonors::donor(const std::string& kind) const {
     return it == by_kind_.end() ? nullptr : &opens_[it->second];
 }
 
+std::optional<BoardDonors> BoardDonors::load(std::string& error) {
+    BoardDonors out;
+    out.opens_.reserve(std::size(board_donors::kOpens));
+    for (const board_donors::Open& o : board_donors::kOpens) {
+        OpenTemplate t;
+        if (!read_open(o, board_donors::kBlocks, board_donors::kPayloads, board_donors::kChains, board_donors::kLinks, t, error)) return std::nullopt;
+        t.board = true;
+        out.opens_.push_back(std::move(t));
+    }
+    for (const board_donors::Donor& d : board_donors::kDonors) {
+        if (d.open >= out.opens_.size()) {
+            error = "a board donor names an open that is none";
+            return std::nullopt;
+        }
+        out.by_blueprint_[d.blueprint] = d.open;
+    }
+    for (const board_donors::Link& l : board_donors::kLinks) out.static_ids_.insert(l.id);
+    return out;
+}
+
+const OpenTemplate* BoardDonors::donor(const std::string& blueprint) const {
+    const auto it = by_blueprint_.find(blueprint);
+    return it == by_blueprint_.end() ? nullptr : &opens_[it->second];
+}
+
 double CapturedData::area_center_x() const { return captured::kAreaCenterX; }
 double CapturedData::area_center_y() const { return captured::kAreaCenterY; }
 double CapturedData::area_radius_cm() const { return captured::kAreaRadiusCm; }
+
+std::optional<repl::GuidValue> prop_guid_of(const repl::Actor& actor) {
+    if (!actor.obj.schema) return std::nullopt;
+    uint32_t words[4] = {0, 0, 0, 0};
+    for (size_t i = 0; i < 4; ++i) {
+        const repl::Value* v = actor.obj.state.get(*actor.obj.schema, kPropGuidWords[i]);
+        const auto* n = v ? v->get_if<int64_t>() : nullptr;
+        if (!n) return std::nullopt;
+        words[i] = static_cast<uint32_t>(*n);   // the int32's own 32 bits (the open writes the low 32 bits of the value)
+    }
+    return repl::GuidValue{words[0], words[1], words[2], words[3]};
+}
 
 // ---- instantiate ------------------------------------------------------------------------------------------------
 
@@ -480,17 +521,20 @@ std::optional<world::WorldActor> instantiate(const OpenTemplate& open, const Min
         w.z = p.z;
         w.yaw_degrees = p.yaw_degrees;
         uint64_t seed = p.seed ? p.seed : w.id;
-        const char* const word_paths[4] = {"InteractableBaseGuid.A", "InteractableBaseGuid.B", "InteractableBaseGuid.C", "InteractableBaseGuid.D"};
-        for (const char* path : word_paths) {
+        for (const char* path : kPropGuidWords) {
             if (!set_path(actor, path, repl::Value::i64(static_cast<int32_t>(splitmix(seed) >> 16)), e)) { error = e; return std::nullopt; }
         }
-        if (!set_path(actor, "InteractableActorDefId.Guid", repl::Value::i64(p.actor_def), e)) { error = e; return std::nullopt; }
-        // the actor names its own interactable component (the recorded one's reference means nothing here) and none of the components the template does not carry
-        if (repl::Subobject* ic = sub("UInteractableComponent")) {
-            if (!set_path(actor, "InteractableComponent", repl::Value(ic->guid), e)) { error = e; return std::nullopt; }
-        }
-        for (const char* field : {"SynchronizedMontageComponent", "StatsComponent", "Instigators"}) {
-            if (const schema::RepCommand* c = actor.schema->command(field)) actor.state.erase(c->handle);
+        // A commission board's class has neither of these (see OpenTemplate::board).  Its handle 23 is CommissionBoardId, not an actor definition: the open keeps the retail open's value (none where the Blueprint's
+        // default is the board's own record, the record itself on the Artisan Blueprint), and its handle 26 does not exist (the client closed the connection at it: "Invalid property terminator handle - Handle=26")
+        if (!open.board) {
+            if (!set_path(actor, "InteractableActorDefId.Guid", repl::Value::i64(p.actor_def), e)) { error = e; return std::nullopt; }
+            // the actor names its own interactable component (the recorded one's reference means nothing here) and none of the components the template does not carry
+            if (repl::Subobject* ic = sub("UInteractableComponent")) {
+                if (!set_path(actor, "InteractableComponent", repl::Value(ic->guid), e)) { error = e; return std::nullopt; }
+            }
+            for (const char* field : {"SynchronizedMontageComponent", "StatsComponent", "Instigators"}) {
+                if (const schema::RepCommand* c = actor.schema->command(field)) actor.state.erase(c->handle);
+            }
         }
         // the client offers the interaction only for an input the server allows (CanInputActivate), as for a vendor's or an Emberspring's
         if (!world::allow_inputs(a)) {

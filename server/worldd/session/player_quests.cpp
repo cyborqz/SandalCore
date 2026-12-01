@@ -111,21 +111,57 @@ void PlayerSession::quest_sync(Connection& conn, const char* why) {
         markers.points = &*points;
     }
     const quest::RewardPreview boxes = task_reward_preview();
-    if (!arrays || !quest::sync(*arrays, quest_log_, &err, markers.points ? &markers : nullptr, qb, &boxes)) {
+    std::vector<quest::AddedItem> added;   // (the items new to the client: logged when the chain that carries them is written, note_quest_update)
+    const bool synced = arrays && quest::sync(*arrays, quest_log_, &err, markers.points ? &markers : nullptr, qb, &boxes, &added);
+    quest_new_.insert(quest_new_.end(), added.begin(), added.end());
+    if (!synced) {
         spdlog::warn("[session] {}: the quest component is not brought in line with the log ({}): {}", name(), why, err);
         return;
     }
     log_quest_markers(markers);
-    queue("QuestConsumerComponent", [](bootstrap::PlayerBootstrap& pb) { return pb.quest_update(); }, conn, /*must_build=*/false);
+    queue("QuestConsumerComponent", [this](bootstrap::PlayerBootstrap& pb) { return pb.quest_update(&quest_built_); }, conn, /*must_build=*/false,
+          [this](bool written) { note_quest_update(written); });
 }
 
-void PlayerSession::start_quest(Connection& conn, const content::QuestRow& def, int64_t source, const char* why, Clock::time_point now) {
+void PlayerSession::note_quest_update(bool written) {
+    if (!written) {   // the build gave no chain: the new items (if any were waiting) went out in an earlier chain of the PlayerController, or were not built
+        ++quest_updates_unbuilt_;
+        if (!quest_new_.empty() && !quest_unbuilt_told_) {
+            quest_unbuilt_told_ = true;
+            spdlog::info("[session] {}: the quest update built no chain although {} new quest item(s) were waiting (told once): {}", name(), quest_new_.size(), quest_built_.none);
+        }
+        quest_new_.clear();
+        return;
+    }
+    const quest::QuestBook* qb = world_ ? world_->quests() : nullptr;
+    const uint64_t component = pb_.setup().guids.quest.ObjectId;
+    for (const quest::AddedItem& a : quest_new_) {
+        const content::QuestRow* def = qb ? qb->quest(a.record) : nullptr;
+        const bool carried = quest::carries_cache_item(quest_built_.sent, component, a.cache_id);
+        if (carried) ++quest_items_sent_;
+        spdlog::log(level_for(quest_sent_logged_, 100), "[session] {}: sent the new quest item of {}: record {}, instance {}, preview {}, node {}, replication id {}, in the chain: {}", name(),
+                    def ? def->name : std::string("(not in the data)"), a.record, a.guid.hex(), a.preview.zero() ? std::string("none") : a.preview.hex(), a.node, a.cache_id, carried ? "yes" : "NO");
+    }
+    quest_new_.clear();
+}
+
+void PlayerSession::start_quest(Connection& conn, const content::QuestRow& def, int64_t source, const char* why, Clock::time_point now, std::optional<quest::CommissionOrigin> from) {
     ++quests_taken_;
     spdlog::log(level_for(quests_logged_, 100), "[session] {}: took quest {} ({}), {} objective(s) ({})", name(), def.name, def.guid, def.objectives.size(), why);
     // quests: the quest engine takes the quest (all of its start actions run and the objectives settle) and the client is told in one update
-    quest_engine(conn, now, "a quest was taken", [&](quest::Engine& eng) { eng.start(def, source); });
+    quest_engine(conn, now, "a quest was taken", [&](quest::Engine& eng) {
+        quest::QuestInstance* q = eng.start(def, source);
+        if (q && from) {   // (before the client is told: the item carries the card's guid as its QuestPreviewGuid and the board's node; the instance keeps the guid the log gave it)
+            q->preview = from->card;
+            q->node = from->node;
+        }
+    });
     if (!quest_log_.find(def.guid)) {   // (a world with no conversations' book has no engine: the quest joins the log as it did in the first slice)
-        quest_log_.start(def, quest_clock(now), source);
+        quest::Started s = quest_log_.start(def, quest_clock(now), source);
+        if (s.instance && from) {
+            s.instance->preview = from->card;
+            s.instance->node = from->node;
+        }
         quest_sync(conn, "a quest was taken");
     }
 }

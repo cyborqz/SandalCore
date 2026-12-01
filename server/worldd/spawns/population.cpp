@@ -89,6 +89,10 @@ const OpenTemplate* TemplateSource::find(const content::NpcAssetRow& asset, bool
         if (!t && v == Verdict::NotPawn && instance != nullptr && (quest_component || is_mailbox_path(asset.archetype_path))) {
             t = generic->prop_template(asset, &v);
         }
+        // the commission boards: no pawn and no recorded quest object, but the retail server opened the same Blueprint (spawns/board_donors.h)
+        if (!t && v == Verdict::NotPawn && instance != nullptr && generic->is_board(asset.archetype_path, instance->guid)) {
+            t = generic->board_template(asset, &v);
+        }
         if (why) *why = v;
         if (t && is_generic) *is_generic = true;
         return t;

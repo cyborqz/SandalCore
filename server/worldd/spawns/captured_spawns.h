@@ -62,6 +62,9 @@ struct OpenTemplate {
     std::vector<ParsedBlock>  blocks;          // [0] is the actor's; the rest the subobjects in the order the open sent them
     int                       capture = 0, channel = 0, packet = 0;
     double                    x = 0, y = 0, z = 0;   // the captured location, cm
+    /// A commission board's open (BoardDonors).  The board's native class, ACommissionBulletinBoard, is no AInteractableStateMachineBase: it replicates AActor's 18 properties, BoardGuid (handles 19 to 22) and
+    /// CommissionBoardId (23 to 25) and nothing above, so an instance of the open is sent the handles of the retail open it was made from and none that the quest object's class adds (its InteractableComponent is 26).
+    bool                      board = false;
     const ParsedBlock&        actor_block() const { return blocks.front(); }
     /// The index in `blocks` of the first subobject whose class is `cls` (-1: none).
     int find(const std::string& cls) const;
@@ -123,6 +126,25 @@ private:
     std::unordered_set<uint64_t>         static_ids_;
 };
 
+/// The commission boards' opens of the retail data (the Default, Artisan and Hunting boards), parsed once at start from the generated spawns/board_donors.h
+/// (tools/capture/gen_board_donors.py): one OpenTemplate per Blueprint, which spawns/generic_npc.h makes a board of the world from (a quest object's open: category "prop").
+class BoardDonors {
+public:
+    /// Reads the generated header. nullopt, with `error`, when a payload does not read to its last bit or a class has no schema.
+    static std::optional<BoardDonors> load(std::string& error);
+
+    /// The donor of a Blueprint ("CommissionBoard_NodeDefault"); nullptr when the captures have none.
+    const OpenTemplate* donor(const std::string& blueprint) const;
+    const std::vector<OpenTemplate>& opens() const { return opens_; }
+    /// Every NetGUID of an export link of the table: a NetGUID worldd mints for a Blueprint of its own must not be one.
+    bool static_id_in_use(uint64_t object_id) const { return static_ids_.count(object_id) != 0; }
+
+private:
+    std::vector<OpenTemplate>            opens_;
+    std::map<std::string, size_t>        by_blueprint_;
+    std::unordered_set<uint64_t>         static_ids_;
+};
+
 /// What an instance of an open needs of the world.
 struct InstanceParams {
     double      x = 0, y = 0, z = 0;       // cm
@@ -142,6 +164,10 @@ struct InstanceParams {
     /// A quest object (category "prop"): the definitions its interactable component and its actor name (a definition of 0 leaves the template's)
     int64_t     component_def = 0, interact_def = 0, actor_def = 0;
 };
+
+/// The four words of a quest object's FGuid (handles 19 to 22: the A, B, C and D of its InteractableBaseGuid, which on a commission board is its BoardGuid), as `instantiate` wrote them and the open sends them: each is
+/// an int32 on the wire and the same 32 bits here.  nullopt when the actor holds none of the four.
+std::optional<repl::GuidValue> prop_guid_of(const repl::Actor& actor);
 
 /// Mints the NetGUIDs of an actor: next() returns a fresh FIntrepidNetworkGUID of worldd's allocator.
 using Minter = std::function<protocol::emit::FIntrepidNetworkGUID()>;

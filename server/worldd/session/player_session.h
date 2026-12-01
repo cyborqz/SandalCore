@@ -759,6 +759,9 @@ public:
     /// Whether the character's quest log loaded (or it has none): the quests work.  False: no quest service, or it did not answer at the login.
     bool     quests_on() const { return quests_on_; }
     size_t   quests_taken() const { return quests_taken_; }
+    /// The quest items that were new to the client and went out in a chain the server wrote (each one was logged), and the quest updates that built no chain.
+    size_t   quest_items_sent() const { return quest_items_sent_; }
+    size_t   quest_updates_unbuilt() const { return quest_updates_unbuilt_; }
     size_t   quests_finished() const { return quests_finished_; }
     size_t   quest_objectives_done() const { return quest_objectives_done_; }
     /// Quests: the two entry points of the construction crates (the crates' code calls them; they only note the event, the quests count it on the next tick).
@@ -926,6 +929,7 @@ private:
         const char* what;
         std::function<std::optional<bootstrap::Send>(bootstrap::PlayerBootstrap&)> build;
         bool must_build = false;   // a step that builds nothing is a warning, not a debug line (the phase-in)
+        std::function<void(bool)> done;   // when set: called with true once the step's chain was written to the connection, with false when the build gave none
     };
 
     /// What an AckEvent of a chain needs: the GUIDs of each export bunch.
@@ -939,7 +943,7 @@ private:
     void pump(Connection& conn);
     Outcome send(Connection& conn, bootstrap::Send& send);
     void queue(const char* what, std::function<std::optional<bootstrap::Send>(bootstrap::PlayerBootstrap&)> build,
-               Connection& conn, bool must_build = false);
+               Connection& conn, bool must_build = false, std::function<void(bool)> done = {});
     /// Like queue(), but the step goes out purchase_delay_ after `now` (at once when that is 0 and nothing waits): the steps of one request
     /// keep their order, and run_timers() moves each to the replies when its time has come.
     void queue_later(const char* what, std::function<std::optional<bootstrap::Send>(bootstrap::PlayerBootstrap&)> build, Connection& conn,
@@ -983,10 +987,14 @@ private:
     void init_quests(PlayerWorld& world, const svc::Character& character);
     /// Brings the quest component in line with the log, queues the update and marks the log to be saved.
     void quest_sync(Connection& conn, const char* why);
+    /// The quest update's reply step is done (the chain was written to the connection, or the build gave none): the new quest items it carried are logged with the numbers the game reads them
+    /// by, or, once for the session, why nothing was built.
+    void note_quest_update(bool written);
     /// Every tick: the GM commands that arrived, the zone the character stands in, and the save when the log changed.
     void run_quests(Connection& conn, Clock::time_point now);
     /// Takes a quest: the log, the client's component, the save.  The caller has checked quest::QuestLog::can_start (or is a GM).
-    void start_quest(Connection& conn, const content::QuestRow& def, int64_t source, const char* why, Clock::time_point now);
+    /// `from`: a commission taken from a board's card (the card's guid and the board's node, which the item sends as QuestPreviewGuid and NodeId); the instance has a guid of its own either way.
+    void start_quest(Connection& conn, const content::QuestRow& def, int64_t source, const char* why, Clock::time_point now, std::optional<quest::CommissionOrigin> from = std::nullopt);
     /// The player answered the quest panel (SubDialogue / Accept, Decline).
     void on_quest_offer(Connection& conn, uint8_t response, Clock::time_point now);
     /// Quests: ServerRequestItemDelivery(QuestRecordId, DeliveryItems): the items the player picked in the hand-in panel (quest/session_handin.cpp).
@@ -1785,6 +1793,11 @@ private:
     size_t               quests_taken_ = 0, quests_refused_ = 0, quests_abandoned_ = 0, quests_logged_ = 0;
     size_t               hand_ins_ = 0, hand_ins_refused_ = 0, hand_in_items_ = 0;   // quests: deliveries taken and refused, and the items they took
     std::set<std::string> quest_told_;               // what a quest's start skipped, told once for each text
+    // quests: what the client was sent (quest_sync makes the items, the update's reply step writes them and note_quest_update logs them)
+    std::vector<quest::AddedItem>                     quest_new_;      // items quest_sync made new to the client, whose chain is not written yet
+    bootstrap::PlayerBootstrap::QuestUpdateInfo       quest_built_;    // what the last build of the quest update carried, or why it built none
+    size_t               quest_items_sent_ = 0, quest_updates_unbuilt_ = 0, quest_sent_logged_ = 0;
+    bool                 quest_unbuilt_told_ = false;
     // quests: objectives, hand-in and rewards
     stats::SplitMix      quest_rng_{0x51e57a11d0fe5eedull};   // the dice of the reward tables (their weights and chances)
     Clock::time_point    quest_checked_{};          // the last once-a-second quest tick

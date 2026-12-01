@@ -112,6 +112,12 @@ struct GenericConfig {
     /// Quests part 3, slice 1: the interactable definitions of the quest objects (content::ObjectData).  A Blueprint that is no pawn and whose instance names one of them is a quest object
     /// (a body, a crate, a root, a building site): it is made from a recorded one.  Empty: no quest object is made.
     std::set<int64_t>        prop_components;
+    /// The commission boards' opens (the Default, Artisan and Hunting boards): a board's Blueprint is no pawn, and the board is made from the open the retail server sent for the same
+    /// Blueprint.  Null: no board is made.  Must outlive the GenericNpcs.
+    const BoardDonors*       board_donors = nullptr;
+    /// The population instances that stand for a board record (commission_board_instance): only a point of one of them stands a board (an instance of a board's Blueprint that names no record
+    /// has no list to show).
+    std::set<int64_t>        board_instances;
     /// The ability records of the Blueprint with this archetype path: the abilities of its state tree, which its open lists as the ones its AbilityComponent loads (the client plays only the
     /// abilities it has the record of).  Empty (or null): the Blueprint has none of its own to list, and a hostile humanoid is then not made from a guard's open (see fighting_humanoid).
     std::function<std::vector<int64_t>(const std::string& archetype_path)> abilities_of;
@@ -153,6 +159,12 @@ public:
     /// definitions are put in when it is made (spawns::instantiate).  nullptr with `why` when the captures hold none.  The pointer is valid as long as this object.
     const OpenTemplate* prop_template(const content::NpcAssetRow& asset, Verdict* why = nullptr) const;
     size_t props_made() const { return props_made_; }
+    /// The commission boards: is `archetype_path` the Blueprint of a board that is stood (the Default, Artisan or Hunting board), with a donor open, and `instance` an instance that names a board
+    /// record?
+    bool is_board(const std::string& archetype_path, int64_t instance) const;
+    /// The open of a board: the retail open of the same Blueprint (category "prop": an AInteractableStateMachineBase actor, its interactable component and its node plot).  nullptr with `why` when
+    /// the Blueprint is no stood board or no donor holds it.  The pointer is valid as long as the donors.
+    const OpenTemplate* board_template(const content::NpcAssetRow& asset, Verdict* why = nullptr) const;
 
     /// A captured open for an NPC whose data does not make it the crate seller the open was recorded from: `open` itself when its interactable offers no crate sale, when the data names its
     /// component (the instance's InteractComponentDefId, else the asset's), or when the captures hold no plain conversation; else a copy with the interactable of a plain conversation.
@@ -206,6 +218,15 @@ private:
 
 /// Whether `archetype_path` is the warehouse mailbox's package: the one quest object the allowlist takes by its path.
 bool is_mailbox_path(const std::string& archetype_path);
+
+/// Whether `archetype_path` is the Blueprint of a commission board a town stands: CommissionBoard_NodeDefault, CommissionBoard_NodeArtisan or CommissionBoard_NodeHunting.  (The mayor's
+/// board, the Dunir test boards and Commission_Board_Lionhold_Temp are not stood.)
+bool is_board_path(const std::string& archetype_path);
+
+/// The interactable definition and the player interaction the commission boards' instances name (ICD_PID_CommissionBoard and PID_CommissionBoard): a board's instance that names neither
+/// (six of the 29 name one of the two, or none) is given them.
+constexpr int64_t kBoardComponent = 6064633962143220279ll;
+constexpr int64_t kBoardInteraction = 6064630678546284548ll;
 
 /// The last actor handle a mailbox reads: the recorded quest object's `AActor` properties (1 to 18) and its four `InteractableBaseGuid` words (19 to 22).
 constexpr uint16_t kMailboxLastActorHandle = 22;

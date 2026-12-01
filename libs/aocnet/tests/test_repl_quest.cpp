@@ -18,12 +18,15 @@
 #include "recordings.h"
 #include "test_support.h"
 
+#include "protocol/repl/codecs/commission_board_codec.h"
 #include "protocol/repl/dialogue_rpc.h"
 #include "protocol/repl/fast_array.h"
 #include "protocol/repl/quest_codec.h"
 #include "protocol/repl/rep_block.h"
 #include "protocol/repl/rpc.h"
+#include "protocol/repl/struct_codec_registry.h"
 
+#include <bit>
 #include <cstdio>
 #include <fstream>
 #include <map>
@@ -530,8 +533,150 @@ void test_recorded() {
 
 }  // namespace
 
+// ---- the commission board's list ---------------------------------------------------------------------------------------------------
+
+/// FCommissionBoardList through the registered codec, bit for bit (codecs/commission_board_codec.h has the layout; no recording holds a list, so these are the serializer's own sizes).
+void test_commission_board_list() {
+    std::printf("-- FCommissionBoardList: the board window's list\n");
+    const StructCodecOps* ops = find_registered_struct_codec("FCommissionBoardList");
+    CHECK(ops != nullptr, "the codec is registered under the client's struct name");
+    if (!ops) return;
+    const auto round = [&](const CommissionBoardList& list, Bits& bits_out) -> std::optional<CommissionBoardList> {
+        BunchWriter w;
+        if (!ops->write(Value(list), w, CodecOptions{})) return std::nullopt;
+        bits_out = Bits(w);
+        return with_exact(bits_out, [&](const uint8_t* d, size_t bytes, size_t n) -> std::optional<CommissionBoardList> {
+            wire::PacketReader r(d, bytes, n);
+            const std::optional<Value> v = ops->read(r, CodecOptions{});
+            if (!v || r.pos() != n) return std::nullopt;
+            const auto* back = v->get_if<CommissionBoardList>();
+            return back ? std::optional<CommissionBoardList>(*back) : std::nullopt;
+        });
+    };
+    {   // an empty list: NodeGuid 64, Guid 128, TimeOfLastRefresh 64, CommissionBoardRecordId 64, the count 32 = 352 bits
+        CommissionBoardList empty;
+        empty.node = 108646121231993LL;
+        empty.guid = {0x11111111u, 0x22222222u, 0x33333333u, 0x44444444u};
+        empty.refreshed_at = 13471234.5;
+        empty.record = 6064631047146700800LL;
+        Bits bits;
+        const auto back = round(empty, bits);
+        CHECK(bits.size() == 352, "an empty list is 352 bits (64 + 128 + 64 + 64 + 32)");
+        CHECK(bits.get(0, 64) == 108646121231993ULL && bits.get(64, 32) == 0x11111111u && bits.get(160, 32) == 0x44444444u && bits.get(192, 64) == std::bit_cast<uint64_t>(13471234.5) &&
+                  bits.get(256, 64) == 6064631047146700800ULL && bits.get(320, 32) == 0,
+              "... the node, the four words of the guid, the double, the record id and the count 0, in that order");
+        CHECK(back && *back == empty, "it reads back");
+    }
+    {   // a list of 8 cards: the first with two objectives and a reward, the rest plain
+        CommissionBoardList list;
+        list.node = 108646121231993LL;
+        list.guid = {1, 2, 3, 4};
+        list.refreshed_at = 99.25;
+        list.record = 6064633023379275776LL;
+        for (uint32_t i = 0; i < 8; ++i) {
+            CommissionCard c;
+            c.instance = {100 + i, 200 + i, 300 + i, 400 + i};
+            c.node = list.node;
+            c.quest = 6064634349883364296LL + i;
+            c.quest_type = 5949882024684912047LL;
+            c.completed_already = i == 3;
+            if (i == 0) {
+                c.initial_objectives = {{6064632150017507328LL, 1120337494274161717LL}, {6064632228957520191LL, 1120337494274161717LL}};
+                c.rewards.node_activity_experience = 250;
+            }
+            list.commissions.push_back(std::move(c));
+        }
+        Bits bits;
+        const auto back = round(list, bits);
+        CHECK(bits.size() == 352 + 8 * 576 + 2 * 128, "8 cards are 352 + 8 x 576 bits and each objective adds 128 (a card: 128 + 32 + 192 + 64 + 128 + 32)");
+        CHECK(back && *back == list, "it reads back, every card, objective, reward word and flag");
+        // the first card, field by field, in the client's order: QuestId (guid, type) at 352, the objective count, the objectives, the six reward words, NodeId, the instance guid, the flag word
+        const size_t at = 352;
+        CHECK(bits.get(at, 64) == 6064634349883364296ULL && bits.get(at + 64, 64) == 5949882024684912047ULL && bits.get(at + 128, 32) == 2 && bits.get(at + 160, 64) == 6064632150017507328ULL &&
+                  bits.get(at + 224, 64) == 1120337494274161717ULL,
+              "the first card: its QuestId (Guid, then TypeId), the objective count 2 and the first objective (its Guid, then its TypeId)");
+        const size_t reward_at = at + 128 + 32 + 2 * 128;
+        CHECK(bits.get(reward_at, 32) == 0 && bits.get(reward_at + 32, 32) == 250,
+              "... then the reward: no items, 250 node activity experience");
+        const size_t node_at = reward_at + 192;
+        CHECK(bits.get(node_at, 64) == static_cast<uint64_t>(list.node) && bits.get(node_at + 64, 32) == 100 && bits.get(node_at + 96, 32) == 200 && bits.get(node_at + 128, 32) == 300 &&
+                  bits.get(node_at + 160, 32) == 400 && bits.get(node_at + 192, 32) == 0,
+              "... NodeId, the instance guid (its four words) and bCompletedAlready (0), in that order");
+        const size_t fourth = at + (576 + 256) + 2 * 576;   // the fourth card follows the first (with its objectives) and two plain ones
+        CHECK(bits.get(fourth + 576 - 32, 32) == 1, "the fourth card's bCompletedAlready is 1");
+        // a list the reader must refuse: a count the bits cannot hold, an overlong objective list, a truncated list
+        Bits big = bits;
+        big.set(320, 0x7fffffffu, 32);
+        const auto refused = with_exact(big, [&](const uint8_t* d, size_t bytes, size_t n) { wire::PacketReader r(d, bytes, n); return ops->read(r, CodecOptions{}); });
+        CHECK(!refused, "a count the bits cannot hold is refused");
+        Bits cut = bits.slice(0, bits.size() - 40);
+        const auto truncated = with_exact(cut, [&](const uint8_t* d, size_t bytes, size_t n) { wire::PacketReader r(d, bytes, n); return ops->read(r, CodecOptions{}); });
+        CHECK(!truncated, "a list that stops inside its last card is refused");
+        CommissionBoardList many = list;
+        many.commissions.resize(kMaxCommissionCards + 1, list.commissions[1]);
+        BunchWriter w;
+        CHECK(!ops->write(Value(many), w, CodecOptions{}), "a list of more cards than the limit is not written");
+    }
+}
+
+/// The order of one card's fields on the wire.  The client's own element serializer reads an FQuestPreview as QuestId (its Guid, then its TypeId), InitialObjectives, BaseQuestRewards, NodeId, InstanceGuid (the
+/// FGuid) and bCompletedAlready (a 32-bit word): the QuestId comes FIRST and the InstanceGuid after the NodeId, not the struct's order.  Every field here has a value of its own, so a swap cannot hide.
+void test_commission_card_order() {
+    std::printf("-- FCommissionBoardList: the order of a card's fields is the client's\n");
+    const StructCodecOps* ops = find_registered_struct_codec("FCommissionBoardList");
+    CHECK(ops != nullptr, "the codec is registered under the client's struct name");
+    if (!ops) return;
+    CommissionBoardList list;
+    list.node = 108646121231993LL;
+    list.guid = {0x11111111u, 0x22222222u, 0x33333333u, 0x44444444u};
+    list.refreshed_at = 77.5;
+    list.record = 6064633023379275776LL;
+    CommissionCard c;
+    c.instance = {0xA0A0A0A1u, 0xB0B0B0B2u, 0xC0C0C0C3u, 0xD0D0D0D4u};
+    c.initial_objectives = {{6064632150017507328LL, 1120337494274161717LL}};
+    c.rewards.node_activity_experience = 250;
+    c.node = 108646121231993LL + 7;
+    c.quest = 6064634349883364296LL;
+    c.quest_type = 6732126019658962568LL;
+    c.completed_already = true;
+    list.commissions.push_back(c);
+    BunchWriter w;
+    CHECK(ops->write(Value(list), w, CodecOptions{}), "a list of one card is written");
+    const Bits bits(w);
+    // the header is 352 bits, ending with the count; then the card: QuestId 128, the count 32 and one objective 128, the reward 192, NodeId 64, InstanceGuid 128, the flag 32 = 704 bits
+    CHECK(bits.size() == 352 + 704, "one card with one objective is 704 bits (the same fields as before, in the client's order)");
+    CHECK(bits.get(320, 32) == 1, "the count of cards is 1");
+    const size_t quest_at = 352;
+    CHECK(bits.get(quest_at, 64) == static_cast<uint64_t>(c.quest) && bits.get(quest_at + 64, 64) == static_cast<uint64_t>(c.quest_type),
+          "the first 128 bits of a card are its QuestId: the quest's Guid, then its TypeId");
+    const size_t objectives_at = quest_at + 128;
+    CHECK(bits.get(objectives_at, 32) == 1 && bits.get(objectives_at + 32, 64) == 6064632150017507328ULL && bits.get(objectives_at + 96, 64) == 1120337494274161717ULL,
+          "... then InitialObjectives: the count 1 and the objective's Guid and TypeId");
+    const size_t reward_at = objectives_at + 32 + 128;
+    CHECK(bits.get(reward_at, 32) == 0 && bits.get(reward_at + 32, 32) == 250, "... then BaseQuestRewards (no items, 250 node activity experience)");
+    const size_t node_at = reward_at + 192;
+    CHECK(bits.get(node_at, 64) == static_cast<uint64_t>(c.node), "... then NodeId");
+    const size_t instance_at = node_at + 64;
+    CHECK(bits.get(instance_at, 32) == 0xA0A0A0A1u && bits.get(instance_at + 32, 32) == 0xB0B0B0B2u && bits.get(instance_at + 64, 32) == 0xC0C0C0C3u && bits.get(instance_at + 96, 32) == 0xD0D0D0D4u,
+          "... then the 128 bits of InstanceGuid, the words A, B, C, D (what the client sends back to take the commission)");
+    CHECK(bits.get(instance_at + 128, 32) == 1 && bits.size() == instance_at + 160, "... then bCompletedAlready, the last word");
+    // read back, the same card, field by field
+    const auto back = with_exact(bits, [&](const uint8_t* d, size_t bytes, size_t n) -> std::optional<CommissionBoardList> {
+        wire::PacketReader r(d, bytes, n);
+        const std::optional<Value> v = ops->read(r, CodecOptions{});
+        if (!v || r.pos() != n) return std::nullopt;
+        const auto* got = v->get_if<CommissionBoardList>();
+        return got ? std::optional<CommissionBoardList>(*got) : std::nullopt;
+    });
+    CHECK(back && back->commissions.size() == 1 && back->commissions[0] == c && back->commissions[0].instance == c.instance && back->commissions[0].quest == c.quest &&
+              back->commissions[0].quest_type == c.quest_type,
+          "the reader takes the same order: the instance guid and the quest come back each in its own field");
+}
+
 int main() {
     test_codecs();
+    test_commission_board_list();
+    test_commission_card_order();
     test_schema();
     test_recorded();
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);

@@ -4619,6 +4619,69 @@ std::optional<WarehouseData> ContentDb::warehouse_data(std::string& error) const
     return out;
 }
 
+std::optional<CommissionData> ContentDb::commission_data(std::string& error) const {
+    CommissionData out;
+    const auto failed = [&](const char* table) {
+        error = std::string("content.db ") + table + " query failed: " + db_message(db_) + " (the commission tables are the commission boards': rebuild the file with this checkout's contentc)";
+        return std::nullopt;
+    };
+    const auto unread = [&](const char* table, int64_t guid) {
+        error = std::string("content.db ") + table + " row " + std::to_string(guid) + " does not read";
+        return std::nullopt;
+    };
+    {
+        Stmt q(db_, "SELECT guid, name, per_board, refresh_minutes, filter FROM commission_board");
+        if (!q.ok()) return failed("commission_board");
+        int step;
+        while ((step = sqlite3_step(q.get())) == SQLITE_ROW) {
+            sqlite3_stmt* s = q.get();
+            if (!column_is_int(s, 0) || !column_is_int(s, 2) || !column_is_int(s, 3)) return unread("commission_board", 0);
+            CommissionBoardRow b;
+            b.guid = sqlite3_column_int64(s, 0);
+            b.name = column_text(s, 1);
+            b.per_board = static_cast<int>(sqlite3_column_int64(s, 2));
+            b.refresh_minutes = static_cast<int>(sqlite3_column_int64(s, 3));
+            b.filter = parse_tag_query(column_text(s, 4));
+            out.boards[b.guid] = std::move(b);
+        }
+        if (step != SQLITE_DONE) return failed("commission_board");
+    }
+    {
+        Stmt q(db_, "SELECT guid, name, tags, disabled, quest_guid FROM commission ORDER BY guid");
+        if (!q.ok()) return failed("commission");
+        int step;
+        while ((step = sqlite3_step(q.get())) == SQLITE_ROW) {
+            sqlite3_stmt* s = q.get();
+            if (!column_is_int(s, 0) || !column_is_int(s, 3) || !column_is_int(s, 4)) return unread("commission", 0);
+            CommissionRow c;
+            c.guid = sqlite3_column_int64(s, 0);
+            c.name = column_text(s, 1);
+            const nlohmann::json tags = nlohmann::json::parse(column_text(s, 2), nullptr, false);
+            if (tags.is_discarded() || !tags.is_array()) return unread("commission", c.guid);
+            for (const auto& t : tags) {
+                if (!t.is_string()) return unread("commission", c.guid);
+                c.tags.push_back(lower_case(t.get<std::string>()));
+            }
+            c.disabled = sqlite3_column_int64(s, 3) != 0;
+            c.quest = sqlite3_column_int64(s, 4);
+            out.commissions.push_back(std::move(c));
+        }
+        if (step != SQLITE_DONE) return failed("commission");
+    }
+    {
+        Stmt q(db_, "SELECT instance_guid, board_guid FROM commission_board_instance");
+        if (!q.ok()) return failed("commission_board_instance");
+        int step;
+        while ((step = sqlite3_step(q.get())) == SQLITE_ROW) {
+            sqlite3_stmt* s = q.get();
+            if (!column_is_int(s, 0) || !column_is_int(s, 1)) return unread("commission_board_instance", 0);
+            out.board_of_instance[sqlite3_column_int64(s, 0)] = sqlite3_column_int64(s, 1);
+        }
+        if (step != SQLITE_DONE) return failed("commission_board_instance");
+    }
+    return out;
+}
+
 std::optional<VendorData> ContentDb::vendor_data(std::string& error) const {
     VendorData out;
     const auto failed = [&](const char* table) {

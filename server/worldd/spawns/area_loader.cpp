@@ -82,6 +82,11 @@ std::optional<world::WorldActor> make_data_actor(const DataSpawn& s, const Minte
             // the interaction of the definition's first input is what the component lists (the instance's own response is 0 on a crate or a site)
             if (const auto it = objects->interactables.find(p.component_def); it != objects->interactables.end() && it->second.pid != 0) p.interact_def = it->second.pid;
         }
+        // a commission board's instance may name one of its two definitions or neither (6 of the 29): the board's own stand in
+        if (s.asset && is_board_path(s.asset->archetype_path)) {
+            if (p.component_def == 0) p.component_def = kBoardComponent;
+            if (p.interact_def == 0) p.interact_def = kBoardInteraction;
+        }
         // the shared mailbox instances name no definitions: the warehouse mailbox's own quest object stands in, with or without the object data
         if (s.asset && is_mailbox_path(s.asset->archetype_path)) {
             if (p.component_def == 0) p.component_def = kMailboxComponent;

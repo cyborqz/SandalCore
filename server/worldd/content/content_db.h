@@ -1382,6 +1382,33 @@ struct WarehouseData {
     std::map<int64_t, WarehouseChunkRow>    chunks;
 };
 
+// ---- the commission boards (the quests lane, milestone "commission boards"): the tables commission_board, commission and commission_board_instance ---------------------
+
+/// One board record (CommissionBoardRecordBase): the cards a draw shows, how many minutes it lasts, and the tag query that says which commissions the board lists (a tag matches itself and every
+/// tag below it).  `filter.present` is false for a record with no query: it lists nothing.
+struct CommissionBoardRow {
+    int64_t     guid = 0;
+    std::string name;
+    int         per_board = 0;
+    int         refresh_minutes = 0;
+    TagQuery    filter;
+};
+
+/// One commission record (CommissionRecordBase): its tags (lower case), whether the data disables it, and its twin quest (the quest "zLegacy_<name>", the quest a card of a board is; 0: none).
+struct CommissionRow {
+    int64_t                  guid = 0;
+    std::string              name;
+    std::vector<std::string> tags;
+    bool                     disabled = false;
+    int64_t                  quest = 0;
+};
+
+struct CommissionData {
+    std::map<int64_t, CommissionBoardRow> boards;              // by board record guid
+    std::vector<CommissionRow>            commissions;         // in the order of their guids
+    std::map<int64_t, int64_t>            board_of_instance;   // a population instance that stands for a board -> the board record its CommissionBoardId names
+};
+
 /// One sell filter of a def (vendor_sell_filter): a whitelist of items and a tag query.
 struct VendorSellFilter {
     TagQuery          filter;
@@ -1724,6 +1751,9 @@ public:
     std::optional<VendorData> vendor_data(std::string& error) const;
     /// Storage clerks, step 0 (contentc version 25): the warehouse tables, read whole.  nullopt, with `error` set, for a file of an older version.
     std::optional<WarehouseData> warehouse_data(std::string& error) const;
+    /// The commission boards: the board records, the commission records with their twin quests and the instances that stand for a board, read whole.  nullopt, with `error` set, for a file that has no
+    /// commission tables (a content.db built before them: rebuild it with this checkout's contentc).
+    std::optional<CommissionData> commission_data(std::string& error) const;
     /// Vendors, the selling step (contentc version 19): what a sale or a repair needs of one item.  `known` is false for an item with no item_vendor row; nullopt, with `error` set,
     /// for a file of an older version or a damaged read.
     std::optional<ItemSaleFacts> item_sale(int64_t item, std::string& error) const;

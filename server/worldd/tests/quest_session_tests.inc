@@ -286,8 +286,8 @@ static const repl::FastArrayField* field_named(const std::vector<repl::FastArray
 /// What a quest block says of one quest: its cache item's members and its variables.
 struct SeenQuest {
     int64_t                                      record = 0;
-    std::string                                  instance, parent;
-    int64_t                                      locality = -1;
+    std::string                                  instance, parent, preview;   // (preview: the item's QuestPreviewGuid)
+    int64_t                                      locality = -1, node = INT64_MIN;   // (node: the item's NodeId)
     int32_t                                      cache_id = -1, vars_id = -1;
     std::vector<std::pair<std::string, int64_t>> objectives;      // instance guid, record
     std::vector<std::pair<uint64_t, int32_t>>    variables;       // (hash, value) in the order sent
@@ -311,6 +311,8 @@ static std::vector<SeenQuest> quests_in(const QuestBlock& b) {
         q.record = int_at(lc->element, item, "Quests.RecordId");
         q.instance = guid_at(lc->element, item, "Quests.InstanceGuid");
         q.parent = guid_at(lc->element, item, "Quests.ParentInstanceGuid");
+        q.preview = guid_at(lc->element, item, "Quests.QuestPreviewGuid");
+        q.node = int_at(lc->element, item, "Quests.NodeId");
         q.locality = int_at(lc->element, item, "Quests.Locality");
         if (const repl::Value* ov = value_at(lc->element, item, "Quests.Objectives")) {
             if (const auto* list = ov->get_if<repl::ArrayValue>()) {
@@ -673,6 +675,7 @@ static void test_quest_offer_accept_abandon() {
             CHECK(q.record == kCorruptedMemories && qb.quest(q.record) != nullptr, "K1: the item is the quest of the data");
             CHECK(q.instance.size() == 32 && q.instance != std::string(32, '0') && q.instance != given_guid && q.parent == std::string(32, '0'), "K5: the instance has a guid of its own (not the earlier instance's) and no parent");
             CHECK(q.locality == 1, "the quest is Local (1)");
+            CHECK(q.preview == std::string(32, '0') && q.node == 0, "a quest an NPC gave carries no QuestPreviewGuid and no NodeId (only a commission taken from a board has them)");
             bool same = q.objectives.size() == def->objectives.size();
             std::set<std::string> guids;
             for (size_t i = 0; same && i < q.objectives.size(); ++i) {

@@ -615,6 +615,10 @@ private:
             log_.touch(q);
             return false;
         }
+        if (book_.commission_child(q.record)) {   // the twin of a commission waits in the log, done, for its hand-in (the commission boards' next slice): nothing is paid
+            log_.touch(q);
+            return false;
+        }
         q.status = Status::Completed;
         q.end_time = now_;
         log_.touch(q);

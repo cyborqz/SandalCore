@@ -971,9 +971,20 @@ repl::FastArrays* PlayerBootstrap::quest_arrays() {
     return quest ? &quest->obj.arrays : nullptr;
 }
 
-std::optional<Send> PlayerBootstrap::quest_update() {
-    if (!ok_ || !quest_added_) return std::nullopt;
-    return update(Role::PlayerController, "QuestConsumerComponent", pc_, pc_shadow_);
+std::optional<Send> PlayerBootstrap::quest_update(QuestUpdateInfo* info) {
+    if (info) *info = QuestUpdateInfo{};
+    if (!ok_) {
+        if (info) info->none = "the bootstrap did not build its actors";
+        return std::nullopt;
+    }
+    if (!quest_added_) {
+        if (info) info->none = "the quest component is not on the actor yet (the join has not added it)";
+        return std::nullopt;
+    }
+    bool failed = false;
+    auto emission = repl::update_actor(pc_, pc_shadow_, acks_, &failed, info ? &info->sent : nullptr);
+    if (!emission && info) info->none = failed ? "the update did not assemble (a value the codecs cannot carry, or an export that does not fit a bunch)" : "nothing differs from what the client has (an earlier chain carried the change, or none was made)";
+    return finish(Role::PlayerController, false, "QuestConsumerComponent", std::move(emission));
 }
 
 bool PlayerBootstrap::set_completed_ftues(const std::vector<int64_t>& ids) {

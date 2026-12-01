@@ -36,7 +36,9 @@
 #include "npc/area_npcs.h"
 #include "npc/motion_table.h"
 #include "npc/npc_world.h"
+#include "protocol/repl/block_reader.h"
 #include "protocol/schema/generated/index.h"
+#include "quest/commission_boards.h"
 #include "session/actor_view.h"
 #include "session/player_world.h"
 #include "spawns/captured_spawns.h"
@@ -1522,6 +1524,321 @@ static void test_shopkeepers_node() {
 }
 // CoA captures, C.Y.B code
 
+// ---- the commission boards the world places ---------------------------------------------------------------------------------------------------
+
+/// A Blueprint of a commission board (the data's CommissionBoard_*, Commission_Board_*): the leaf of its archetype path.
+static bool is_board_leaf(const std::string& leaf) { return leaf.rfind("CommissionBoard_", 0) == 0 || leaf.rfind("Commission_Board_", 0) == 0; }
+
+// ---- the open of a commission board: only what the retail open of the same Blueprint carries ---------------------------------------------------------------------------
+
+/// One content block of an open as a connection is sent it, read back from its bits: its kind (0 the actor's, 1 a stably named subobject, 2 a dynamic one), its class and name, and the RepLayout handles it carries
+/// with their values.
+struct OpenBlock {
+    int                     kind = 0;
+    std::string             cls, name;
+    std::set<uint16_t>      handles;
+    std::string             shape;     // the element handles of the arrays it carries
+    repl::RepState          state;
+};
+
+/// The handles of the elements of the arrays a state carries ("5[{1,6,}{1,6,}]": handle 5 is an array of two elements with handles 1 and 6): an element's handle is read by the client as a property's is.
+static std::string shape_of(const repl::Value& v) {
+    const auto* arr = v.get_if<repl::ArrayValue>();
+    if (!arr) return "";
+    std::string out = "[";
+    for (const repl::ElementState& e : arr->elements) {
+        out += "{";
+        for (const auto& [handle, value] : e.values) out += std::to_string(handle) + shape_of(value) + ",";
+        out += "}";
+    }
+    return out + "]";
+}
+
+static std::string shape_of(const repl::RepState& state) {
+    std::string out;
+    for (const auto& [handle, value] : state.values()) {
+        const std::string s = shape_of(value);
+        if (!s.empty()) out += std::to_string(handle) + s + ";";
+    }
+    return out;
+}
+
+static std::string handle_list(const std::set<uint16_t>& h) {
+    std::string out = "{";
+    for (const uint16_t x : h) out += (out.size() > 1 ? "," : "") + std::to_string(x);
+    return out + "}";
+}
+
+static std::set<uint16_t> handles_of(const repl::RepState& state) {
+    std::set<uint16_t> out;
+    for (const auto& [handle, value] : state.values()) out.insert(handle);
+    return out;
+}
+
+/// The open of `actor` the way the actor view makes it for a connection that has nothing of it (a fresh shadow: repl::collect_open_blocks and then repl::assemble_open, the two halves of repl::open_actor), each
+/// block read back from the bits it writes.  False, with `why`, when the open does not build or a block does not read.
+static bool open_blocks_of(const repl::Actor& actor, std::vector<OpenBlock>& out, std::string& why) {
+    repl::ActorShadow shadow;
+    std::vector<repl::ContentBlock> blocks;
+    if (!repl::collect_open_blocks(actor, shadow, blocks)) { why = "the blocks of the open do not collect"; return false; }
+    if (!repl::assemble_open(actor, blocks, repl::ExportAcks{})) { why = "the open does not assemble"; return false; }
+    for (const repl::ContentBlock& b : blocks) {
+        const repl::ObjectState& obj = b.sub ? b.sub->obj : actor.obj;
+        OpenBlock o;
+        o.kind = !b.sub ? 0 : (b.sub->dynamic_class ? 2 : 1);
+        o.cls = obj.schema ? obj.schema->name : "";
+        o.name = b.sub ? b.sub->name : "";
+        if (obj.schema && b.payload.bit_pos() > 0) {
+            auto read = repl::load_object_state(*obj.schema, b.payload.data(), b.payload.bit_pos(), b.has_rep_layout, &why);
+            if (!read) return false;
+            o.state = read->state;
+            o.handles = handles_of(read->state);
+            o.shape = shape_of(read->state);
+        }
+        out.push_back(std::move(o));
+    }
+    return true;
+}
+
+/// What the retail server sent in the actor's block of each board Blueprint (the three retail opens of spawns/board_donors.h, read bit by bit under AInteractableStateMachineBase's handles).  The board's native
+/// class, ACommissionBulletinBoard, replicates AActor's 18 properties, BoardGuid (19-22) and CommissionBoardId (23-25), and nothing above 25.
+static std::set<uint16_t> retail_board_actor_handles(const std::string& blueprint) {
+    std::set<uint16_t> h = {1, 2, 7, 8, 16, 19, 20, 21, 22};
+    if (blueprint == "CommissionBoard_NodeArtisan") h.insert(23);   // the Artisan Blueprint's own default names no board of the ten: its instances send theirs
+    return h;
+}
+
+/// The board record each Blueprint stands for (what its default object's CommissionBoardId holds, but for the Artisan Blueprint's, which names a record that is none of the ten).
+static const char* board_record_of(const std::string& blueprint) {
+    if (blueprint == "CommissionBoard_NodeDefault") return "CommissionBoard_Adventure";
+    if (blueprint == "CommissionBoard_NodeArtisan") return "CommissionBoard_Artisan";
+    if (blueprint == "CommissionBoard_NodeHunting") return "CommissionBoard_Hunting";
+    return "";
+}
+
+/// The commission boards' open (the playtest of 2026-11-30: the client closed its connection at the first board it was sent, "Invalid property terminator handle - Handle=26"): for every board actor the world
+/// stands, the actor's block carries only handles of the retail open's, and each subobject's block has the retail open's place, kind, class and handles.
+static void test_commission_board_opens(PlayerWorld& world, const content::CommissionData& boards) {
+    std::printf("the commission boards' open: only what the retail open of the same Blueprint carries\n");
+    std::string why;
+    const auto donors = spawns::BoardDonors::load(why);
+    CHECK(donors.has_value(), "the board donors load");
+    if (!donors) return;
+    size_t checked = 0, negative_words = 0;
+    std::set<std::string> blueprints, guids;
+    const quest::CommissionBoards* made = world.commission_boards();
+    world.registry().for_each([&](const world::WorldActor& a) {
+        if (a.kind != world::ActorKind::Prop || !spawns::is_board_path(a.npc.archetype)) return;
+        const std::string blueprint = spawns::archetype_leaf(a.npc.archetype);
+        const spawns::OpenTemplate* donor = donors->donor(blueprint);
+        char who[256];
+        std::snprintf(who, sizeof who, "board actor %llu (%s, instance %lld)", static_cast<unsigned long long>(a.id), blueprint.c_str(), static_cast<long long>(a.prop.instance));
+        CHECKF(donor != nullptr, "%s has a donor", who);
+        if (!donor) return;
+        ++checked;
+        blueprints.insert(blueprint);
+        std::vector<OpenBlock> open;
+        std::string error;
+        const bool built = open_blocks_of(a.actor, open, error);
+        CHECKF(built && !open.empty(), "%s: its open builds and reads back (%s)", who, error.c_str());
+        if (!built || open.empty()) return;
+        // the actor's block: handles of the retail block only, and none of the quest object's own (26 to 29)
+        const std::set<uint16_t> donor_actor = handles_of(donor->actor_block().state.state);
+        const std::set<uint16_t> retail = retail_board_actor_handles(blueprint);
+        CHECKF(donor_actor == retail, "%s: the donor's actor block carries %s, the retail open's %s", who, handle_list(donor_actor).c_str(), handle_list(retail).c_str());
+        const std::set<uint16_t>& ours = open.front().handles;
+        std::set<uint16_t> extra;
+        for (const uint16_t h : ours) {
+            if (donor_actor.count(h) == 0) extra.insert(h);
+        }
+        CHECKF(open.front().kind == 0 && extra.empty(), "%s: the actor's block carries %s, the donor's %s: only handles of the donor's (extra: %s)", who, handle_list(ours).c_str(), handle_list(donor_actor).c_str(),
+               handle_list(extra).c_str());
+        CHECKF(ours.count(26) == 0 && ours.count(24) == 0 && ours.count(25) == 0 && ours.count(27) == 0 && ours.count(28) == 0 && ours.count(29) == 0, "%s: no handle of 24 to 29 in the actor's block (%s)", who,
+               handle_list(ours).c_str());
+        // the subobjects: the same blocks in the same order, each with the donor's handles.  One handle is ours alone, the interactable component's CanInputActivate (10): the client offers the interaction only for
+        // an input the server allows (world::allow_inputs), and the retail open does not carry it.  It is a property of UInteractableComponent, whose layout every quest object's component shares, not of the board's class.
+        constexpr uint16_t kCanInputActivate = 10;
+        bool same = open.size() == donor->blocks.size();
+        bool offered = false;
+        std::string differs;
+        for (size_t i = 1; i < open.size() && i < donor->blocks.size(); ++i) {
+            const spawns::ParsedBlock& d = donor->blocks[i];
+            repl::RepState held = open[i].state;
+            if (open[i].cls == "UInteractableComponent") {
+                const repl::Value* can = held.get(kCanInputActivate);
+                const auto* inputs = can ? can->get_if<repl::ArrayValue>() : nullptr;
+                offered = inputs && inputs->elements.size() == 4;
+                for (size_t k = 0; offered && k < inputs->elements.size(); ++k) {
+                    const auto flag = inputs->elements[k].values.find(1);
+                    const bool* on = flag == inputs->elements[k].values.end() ? nullptr : flag->second.get_if<bool>();
+                    offered = on && *on;
+                }
+                held.erase(kCanInputActivate);
+            }
+            const std::set<uint16_t> want = handles_of(d.state.state);
+            const std::string want_shape = shape_of(d.state.state);
+            const bool block_same = open[i].kind == d.kind && open[i].cls == d.cls && open[i].name == d.name && handles_of(held) == want && shape_of(held) == want_shape;
+            if (!block_same) {
+                differs += " [block " + std::to_string(i) + ": ours kind " + std::to_string(open[i].kind) + " " + open[i].cls + " \"" + open[i].name + "\" " + handle_list(handles_of(held)) + " " + shape_of(held) +
+                           ", the donor's kind " + std::to_string(d.kind) + " " + d.cls + " \"" + d.name + "\" " + handle_list(want) + " " + want_shape + "]";
+            }
+            same = same && block_same;
+        }
+        CHECKF(same, "%s: %zu blocks, as many as the donor's (%zu), in its order, each with its kind, class, name and handles (and its arrays' element handles), but for the component's CanInputActivate%s", who,
+               open.size(), donor->blocks.size(), differs.c_str());
+        CHECKF(offered, "%s: the interactable component allows its 4 inputs (CanInputActivate), so the client offers the board's interaction", who);
+        // BoardGuid (handles 19 to 22: the FGuid's A, B, C, D, each 32 bits on the wire) is the board's own guid, the one CurrentCommissionBoard.Guid carries and the client finds the board by: the words are read back
+        // from the bits of the actor's open and must be the Board's guid word for word (a word is an int32 on the wire, a uint32 in quest::Guid128: the same 32 bits)
+        const quest::Board* board = made ? made->find(a.id) : nullptr;
+        quest::Guid128 sent;
+        bool words = true;
+        uint32_t* const slots[4] = {&sent.a, &sent.b, &sent.c, &sent.d};
+        for (uint16_t k = 0; k < 4; ++k) {
+            const repl::Value* v = open.front().state.get(19 + k);
+            const int64_t* n = v ? v->get_if<int64_t>() : nullptr;
+            words = words && n != nullptr;
+            *slots[k] = n ? static_cast<uint32_t>(*n) : 0;
+            if (n && *n < 0) ++negative_words;
+        }
+        CHECKF(board != nullptr && words && !sent.zero() && board->guid == sent, "%s: the board's guid %s is the four words of BoardGuid in the actor's open (%s)", who, board ? board->guid.hex().c_str() : "-",
+               sent.hex().c_str());
+        guids.insert(sent.hex());
+        // CommissionBoardId (handle 23): the retail open sends it for the Artisan board, and then it is the board's own record; the other two Blueprints' defaults are their record, and the open does not send it
+        const auto record = boards.board_of_instance.find(a.prop.instance);
+        const auto named = record == boards.board_of_instance.end() ? boards.boards.end() : boards.boards.find(record->second);
+        CHECKF(named != boards.boards.end() && named->second.name == board_record_of(blueprint), "%s: its instance names the board %s, the Blueprint's", who,
+               named == boards.boards.end() ? "-" : named->second.name.c_str());
+        if (ours.count(23) != 0 && named != boards.boards.end()) {
+            const repl::Value* id = open.front().state.get(23);
+            const int64_t* guid = id ? id->get_if<int64_t>() : nullptr;
+            CHECKF(guid && *guid == named->second.guid, "%s: CommissionBoardId.Guid is the record %lld (%s), not %lld", who, static_cast<long long>(named->second.guid), named->second.name.c_str(),
+                   guid ? static_cast<long long>(*guid) : -1ll);
+        }
+    });
+    CHECK(checked == 6 && blueprints.size() == 3, "the world's 6 boards were checked, of all three Blueprints (Default, Artisan, Hunting)");
+    CHECK(guids.size() == 6, "the 6 boards have 6 different guids");
+    CHECK(negative_words > 0, "some of the 24 words are negative int32s (high bit set): the check covers the sign, which is the same 32 bits in a uint32 word");
+}
+
+/// The board actors the world places (the commission boards, the first check): the real content.db's 29 population instances that stand for a board, against the actors of the Riverlands with the towns' people
+/// (the world as worldd starts it: PlayerWorld::load_area and start_node_people), and against every node at every level (what the towns' data would place if the nodes grew).  Every board actor is
+/// listed with its Blueprint, its instance, its board record, its place and its node.
+static void test_commission_boards_placed() {
+    std::printf("the commission boards the world places (the real content.db and captures: the Riverlands, and each node at each level)\n");
+    std::string error;
+    const auto boards = g_env.db->commission_data(error);
+    CHECK(boards.has_value(), "content.db's commission tables read");
+    if (!boards) {
+        std::printf("    %s\n", error.c_str());
+        return;
+    }
+    CHECK(boards->boards.size() == 10 && boards->commissions.size() == 1180 && boards->board_of_instance.size() == 29, "the data has 10 boards, 1,180 commissions and 29 population instances that stand for a board");
+
+    // the world as it starts
+    aoc::protocol::ServerGuidAllocator guids{60, 0x6ee87ee4u};
+    PlayerWorld world(&*g_env.db, "", bs::GameStateMode::Tier3, 60, guids);
+    CHECK(world.ready(), "a PlayerWorld on the real content.db is ready");
+    if (!world.ready()) return;
+    auto nodes = fresh_nodes();
+    world.set_spawn_context(g_env.base);
+    CHECK(world.load_blueprints(motion_path(), error), "the Blueprint table loads");
+    world.set_city_nodes(nodes.get());
+    world.set_node_wire(g_env.wire.get());
+    world.set_node_population_data(g_env.data.get());
+    CHECK(world.load_area(spawns::AreaConfig::riverlands(), error), "the Riverlands load");
+    spawns::NodePopulations::Config cfg;
+    CHECK(world.start_node_people(cfg) > 0, "the towns' and the outposts' people start");
+    size_t actors = 0, by_kind[16] = {};
+    std::vector<std::string> lines;
+    std::map<std::string, size_t> standing;   // "town/Blueprint" -> how many board actors stand there
+    world.registry().for_each([&](const world::WorldActor& a) {
+        ++actors;
+        int64_t instance = 0;
+        if (a.kind == world::ActorKind::Npc) instance = a.npc.instance_guid;
+        if (a.kind == world::ActorKind::Prop) instance = a.prop.instance;
+        const auto board = boards->board_of_instance.find(instance);
+        const bool by_leaf = a.kind == world::ActorKind::Npc && is_board_leaf(spawns::archetype_leaf(a.npc.archetype));
+        if (board == boards->board_of_instance.end() && !by_leaf) return;
+        ++by_kind[static_cast<size_t>(a.kind) % 16];
+        const world::NodeSite site = nodes->node_at(a.x, a.y);
+        const world::CityNodeInfo* node = nodes->by_rank(site.node_rank);
+        const auto record = board == boards->board_of_instance.end() ? boards->boards.end() : boards->boards.find(board->second);
+        char line[512];
+        std::snprintf(line, sizeof line, "actor %llu kind %d %s instance %lld board %s at (%.0f, %.0f, %.0f) node %s", static_cast<unsigned long long>(a.id), static_cast<int>(a.kind),
+                      spawns::archetype_leaf(a.npc.archetype).c_str(), static_cast<long long>(instance), record == boards->boards.end() ? "-" : record->second.name.c_str(), a.x, a.y, a.z,
+                      node ? node->display_name.c_str() : "none");
+        lines.push_back(line);
+        ++standing[std::string(node ? node->display_name : "none") + "/" + spawns::archetype_leaf(a.npc.archetype)];
+    });
+    std::printf("    [info] the world holds %zu actors; %zu of them are commission board actors\n", actors, lines.size());
+    for (const std::string& l : lines) std::printf("    [board] %s\n", l.c_str());
+
+    // the data, node by node and level by level, with the world's own templates (the boards' donors): how many board points spawn, and which are lost for want of a template
+    size_t spawned = 0, lost = 0, other_record = 0;
+    std::map<std::string, size_t> spawned_by_leaf, lost_by_leaf;
+    const spawns::TemplateSource real{&*g_env.captured, world.generic_npcs()};
+    for (size_t i = 0; i < tests::kNodePopCaseCount; ++i) {
+        const tests::NodePopCase& c = tests::kNodePopCases[i];
+        const world::CityNodeInfo* info = g_env.nodes->by_name(c.node);
+        if (!info) continue;
+        const spawns::NodeSite site = spawns::node_site_of(*g_env.nodes, *g_env.wire, *info, c.level);
+        const spawns::SpawnContext ctx = spawns::node_spawn_context(g_env.base, site, g_env.shown);
+        const spawns::SpawnFilter filter(ctx, &g_env.table);
+        spawns::NodePopStats st;
+        for (const spawns::NodeSpawn& n : spawns::select_node_spawns(*g_env.pop, real, *g_env.data, *g_env.wire, site, spawns::AreaConfig::riverlands(), filter, st)) {
+            if (n.spawn.instance && boards->board_of_instance.count(n.spawn.instance->guid)) {
+                ++spawned;
+                const std::string leaf = spawns::archetype_leaf(n.spawn.asset->archetype_path);
+                ++spawned_by_leaf[leaf];
+                // the open sends no CommissionBoardId for the Default and Hunting Blueprints (the client has its default, their own record), so an instance must name that record
+                const auto record = boards->boards.find(boards->board_of_instance.at(n.spawn.instance->guid));
+                if (record == boards->boards.end() || record->second.name != board_record_of(leaf)) ++other_record;
+            }
+        }
+        for (const auto& [leaf, n] : st.pop.missing) {
+            if (is_board_leaf(leaf)) {
+                lost += n;
+                lost_by_leaf[leaf] += n;
+            }
+        }
+    }
+    const spawns::AreaReport* report = world.area_report();
+    size_t area_lost = 0;
+    if (report) {
+        for (const auto& [leaf, n] : report->population.missing) area_lost += is_board_leaf(leaf) ? n : 0;
+    }
+    // The boards the live world stands (the towns' people at the seed's levels): Joeva (a Town) has the Adventure board of its layout (the Default Blueprint), two Artisan boards (its layout's and
+    // its marketplace's) and the hunting lodge's board, Halcyon the Artisan board of its marketplace and the hunting lodge's.  They are made from the retail opens of the same Blueprints
+    // (spawns/board_donors.h).  The mayor's board (NodeMayoral) and the two Lionhold_Temp boards (Aven's End and Briarmoor Workshops) are not stood.
+    CHECK(lines.size() == 6 && by_kind[static_cast<size_t>(world::ActorKind::Prop) % 16] == 6, "the live world stands 6 commission boards, all of them quest objects (Prop actors)");
+    CHECK(standing["Joeva/CommissionBoard_NodeArtisan"] == 2 && standing["Joeva/CommissionBoard_NodeHunting"] == 1 && standing["Joeva/CommissionBoard_NodeDefault"] == 1 &&
+              standing["Halcyon/CommissionBoard_NodeArtisan"] == 1 && standing["Halcyon/CommissionBoard_NodeHunting"] == 1 && standing.size() == 5,
+          "Joeva stands 2 Artisan, 1 Hunting and 1 Default board and Halcyon 1 Artisan and 1 Hunting board");
+    const quest::CommissionBoards* made = world.commission_boards();
+    bool full = made != nullptr && made->size() == lines.size();
+    if (made) {
+        for (const auto& [actor, b] : made->boards()) full = full && b.draw.cards.size() == 8 && b.node != 0 && !b.guid.zero();
+    }
+    CHECK(full, "each has its board: 8 commissions drawn, a guid of its own and the node it stands in");
+    CHECK(spawned == 41 && spawned_by_leaf["CommissionBoard_NodeArtisan"] == 18 && spawned_by_leaf["CommissionBoard_NodeDefault"] == 13 && spawned_by_leaf["CommissionBoard_NodeHunting"] == 10,
+          "the towns' data over the golden's 70 node-and-level cases stands 41 boards (Artisan 18, Default 13, Hunting 10)");
+    CHECK(area_lost == 0, "no point of the Riverlands' own placements reaches the template step with a board");
+    CHECK(other_record == 0, "every board point of the towns' data names the board its Blueprint stands for (Default: Adventure, Artisan: Artisan, Hunting: Hunting)");
+    // the pools the world draws from (the tag queries, the enabled records and the enabled twin quests): contentc's counts for the enabled records are 339, 85, 137, 54, 11, 9 for the six boards
+    // the world stands and 478, 13, 5, 0 for the others; the data disables the twin quests of the 54 StartingArea records and of 2 Adventure ones (the Generic board lists them all: 478 - 56)
+    std::map<std::string, size_t> pool_sizes;
+    if (made) {
+        for (const auto& [record, b] : boards->boards) pool_sizes[b.name] = made->pool(record).size();
+    }
+    CHECK(pool_sizes["CommissionBoard_Adventure"] == 337 && pool_sizes["CommissionBoard_Artisan"] == 85 && pool_sizes["CommissionBoard_Hunting"] == 137 && pool_sizes["CommissionBoard_StartingArea"] == 0 &&
+              pool_sizes["CommissionBoard_StartingArea_AvensEnd"] == 0 && pool_sizes["CommissionBoard_StartingArea_Briarmoor"] == 0 && pool_sizes["CommissionBoard_Generic"] == 422 &&
+              pool_sizes["CommissionBoard_Harbor"] == 13 && pool_sizes["CommissionBoard_Religion"] == 5 && pool_sizes["CommissionBoard_Bounty"] == 0,
+          "the pools of the 10 boards (enabled records with an enabled twin quest): 337, 85, 137, 0, 0, 0 and 422, 13, 5, 0");
+    // the boards that are not stood: the mayor's (10 points over the 70 cases) and the two Lionhold_Temp boards (2) are lost for want of a template, as before
+    CHECK(lost_by_leaf["CommissionBoard_NodeMayoral_C"] == 10 && lost_by_leaf["Commission_Board_Lionhold_Temp_C"] == 2, "the mayor's board and the Lionhold_Temp boards are not stood");
+    test_commission_board_opens(world, *boards);
+}
+
 static void test_roads() {
     std::printf("roads by node level\n");
     world::RoadMap m;
@@ -1769,14 +2086,19 @@ static void test_bowl_world() {
     CHECK(!world.town_ground_at(500, 500) && world.town_floor().towns() == 0, "before the node people exist, no point is in a bowl");
     spawns::NodePopulations::Config cfg;
     const size_t made = world.start_node_people(cfg);
-    size_t props = 0;
+    size_t props = 0, boards = 0;
     const world::WorldActor* mailbox = nullptr;
     world.registry().for_each([&](const world::WorldActor& a) {
         if (a.kind != world::ActorKind::Prop || a.npc.spawn_ref < spawns::kNodeRefBase) return;
+        if (spawns::is_board_path(a.npc.archetype)) {   // the commission boards stand in the town too: the oracle's list has none
+            ++boards;
+            return;
+        }
         ++props;
         if (spawns::is_mailbox_path(a.npc.archetype)) mailbox = &a;
     });
-    CHECK(made == golden_npcs("Verra_RVR_Joeva", 4) + props && props == 1 && mailbox != nullptr, "the town's people are made on the adopted ground, and the warehouse mailbox with them");
+    CHECK(made == golden_npcs("Verra_RVR_Joeva", 4) + props + boards && props == 1 && boards > 0 && mailbox != nullptr,
+          "the town's people are made on the adopted ground, and the warehouse mailbox and the commission boards with them");
     // what the floor must be, worked out here from the people: their heights over the baked ground under them (the town's z is 11,000 + the layout's)
     const auto terrain = [&](double x, double y) {
         double t = 0;
@@ -2062,21 +2384,26 @@ static void test_real_town_buildings() {
         }
         const size_t made = world.start_node_people({});
         const std::vector<uint64_t> ids = world.node_people()->actors_of(rt.node);
-        size_t props = 0, mailboxes = 0;
+        size_t props = 0, mailboxes = 0, boards = 0;
         const world::WorldActor* mailbox = nullptr;
         for (const uint64_t id : ids) {
             const world::WorldActor* a = world.registry().find(id);
             if (!a || a->kind != world::ActorKind::Prop) continue;
+            if (spawns::is_board_path(a->npc.archetype)) {   // the commission boards stand in the town too: the oracle's list has none
+                ++boards;
+                continue;
+            }
             ++props;
             if (spawns::is_mailbox_path(a->npc.archetype)) {
                 ++mailboxes;
                 mailbox = a;
             }
         }
-        std::printf("    %s level %d: made %zu, oracle %zu, props %zu (%zu mailbox)\n", real->name.c_str(), rt.level, made, golden_npcs(real->name, rt.level), props, mailboxes);
-        // both towns' level sets hold one warehouse mailbox in the data (Halcyon's at level 3 comes from its layout prop), so the count is the golden's plus one each
-        CHECK(made == golden_npcs(real->name, rt.level) + mailboxes && mailboxes == 1 && mailbox != nullptr,
-              "the town's people are made, and Joeva's warehouse mailbox with them");
+        std::printf("    %s level %d: made %zu, oracle %zu, props %zu (%zu mailbox), %zu commission boards\n", real->name.c_str(), rt.level, made, golden_npcs(real->name, rt.level), props, mailboxes, boards);
+        // both towns' level sets hold one warehouse mailbox in the data (Halcyon's at level 3 comes from its layout prop), so the count is the golden's plus one each, and plus the commission
+        // boards the town's sets hold (the oracle's list has none)
+        CHECK(made == golden_npcs(real->name, rt.level) + mailboxes + boards && mailboxes == 1 && mailbox != nullptr,
+              "the town's people are made, and the warehouse mailbox and the commission boards with them");
         npc::NpcWorld& npcs = *world.npcs();
         const nav::AreaNav& map = *world.nav();
 
@@ -2084,7 +2411,7 @@ static void test_real_town_buildings() {
         const npc::NpcWorld::StandReport rep = npcs.stand_report(ids);
         std::printf("    %zu people: %zu on a floor within %.0f cm of where the data puts them, %zu on a floor up to %.0f cm from it, %zu with none (%zu of them with no walkable ground within %.0f cm; %zu would walk), %zu waiting\n",
                     rep.people, rep.on_floor, npc::NpcWorld::kStandNearCm, rep.moved, rep.max_moved_cm, rep.no_floor, rep.blocked, npc::NpcWorld::kBlockedCm, rep.stuck, rep.waiting);
-        CHECK(rep.people == made - props && rep.waiting == 0, "all of them have their ground (the area's chunks are resident)");
+        CHECK(rep.people == made - props - boards && rep.waiting == 0, "all of them have their ground (the area's chunks are resident)");
         {
             // who has no floor and would walk (a person the data gives a life, left standing for want of ground)
             std::map<std::string, size_t> stuck_by_kind;
@@ -2341,6 +2668,7 @@ int main() {
     test_pending();
     test_world();
     test_shopkeepers_node();
+    test_commission_boards_placed();
     test_roads();
     test_town_floor_class();
     test_bowl_world();

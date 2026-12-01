@@ -8,6 +8,7 @@
 #include "quest/destiny.h"
 #include "protocol/schema/generated/index.h"
 
+#include <algorithm>
 #include <string_view>
 
 namespace aoc::worldd::quest {
@@ -93,6 +94,8 @@ std::optional<ElementState> cache_item(const repl::FastArrayLayout& layout, cons
     ok = top.set(es, "Quests.QuestObjectiveMarker.bCompletesGoToObjective", Value::boolean(true)) && ok;
     ok = top.set_guid(es, "Quests.InstanceGuid", q.guid) && ok;
     if (!q.parent.zero()) ok = top.set_guid(es, "Quests.ParentInstanceGuid", q.parent) && ok;   // a quest a SubQuest objective started names the quest that started it
+    if (!q.preview.zero()) ok = top.set_guid(es, "Quests.QuestPreviewGuid", q.preview) && ok;   // a commission taken from a board: the card's guid (the quest's own InstanceGuid is another)
+    if (q.node != 0) ok = top.set(es, "Quests.NodeId", Value::i64(q.node)) && ok;               // ... and the node the board stands in
     ok = top.set(es, "Quests.RecordId", Value::i64(q.record)) && ok;
     if (reward) ok = top.set(es, "Quests.RewardInstance", Value(*reward)) && ok;   // (the Destiny window's Rewards box lists a task's reward from here)
     const auto objectives = top.sub("Quests.Objectives");
@@ -174,7 +177,20 @@ std::optional<ElementState> giver_item(const repl::FastArrayLayout& layout, int6
     return es;
 }
 
-bool sync(repl::FastArrays& arrays, QuestLog& log, std::string* error, MarkerContext* markers, const QuestBook* book, const RewardPreview* rewards) {
+bool carries_cache_item(const repl::SentRecord& sent, uint64_t component_object, int32_t cache_id) {
+    const schema::ClassSchema* cls = component_schema();
+    const schema::NetField* field = cls ? cls->field("ReplicatedQuestCache") : nullptr;
+    if (!field) return false;
+    for (const repl::SentObject& o : sent.objects) {
+        if (o.is_actor || o.id != component_object) continue;
+        for (const repl::SentObject::Fast& f : o.fast) {
+            if (f.field == field->index && std::find(f.changed.begin(), f.changed.end(), cache_id) != f.changed.end()) return true;
+        }
+    }
+    return false;
+}
+
+bool sync(repl::FastArrays& arrays, QuestLog& log, std::string* error, MarkerContext* markers, const QuestBook* book, const RewardPreview* rewards, std::vector<AddedItem>* added) {
     const auto fail = [&](const char* why) {
         if (error) *error = why;
         return false;
@@ -193,12 +209,13 @@ bool sync(repl::FastArrays& arrays, QuestLog& log, std::string* error, MarkerCon
         std::optional<repl::RewardInstance> box;
         if (book && rewards && *rewards && book->destiny_task_child(q.record)) box = (*rewards)(q);
         const auto ci = cache_item(cache->layout(), q, box ? &*box : nullptr);
-        const auto vi = variables_item(vars->layout(), q, book && destiny_held(*book, q));
+        const auto vi = variables_item(vars->layout(), q, book && done_and_waiting(*book, q));
         if (!ci || !vi) return fail("a quest does not fit the layout of the quest component's arrays");
         if (q.cache_id == repl::kIndexNone) {
             const auto id = cache->add(*ci);
             if (!id) return fail("the quest cache refused an item");
             q.cache_id = *id;
+            if (added) added->push_back({q.record, q.guid, q.preview, q.node, *id});
         } else if (!cache->change(q.cache_id, *ci)) {
             return fail("the quest cache refused a changed item");
         }

@@ -12,6 +12,7 @@
 # ============================================================================
 target_sources(worldd_core PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/bootstrap/between_players.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/bootstrap/commission_board.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/bootstrap/observer_actor.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/bootstrap/observer_rider.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/combat/combat_pack_aggro.cpp
@@ -27,6 +28,7 @@ target_sources(worldd_core PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/world/duels.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/world/duels.h
     ${CMAKE_CURRENT_SOURCE_DIR}/net/endpoint_phases.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/quest/session_commissions.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/quest/session_destiny_events.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/quest/session_givers.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/quest/session_handin.cpp

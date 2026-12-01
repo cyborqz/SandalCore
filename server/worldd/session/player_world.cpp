@@ -435,6 +435,25 @@ bool PlayerWorld::load_area(const spawns::AreaConfig& area, std::string& error) 
     }
     captured_ = std::move(*captured);
     gm_ = std::move(*gm);
+    {   // the commission boards: a board's Blueprint is no pawn, and the retail open of the same Blueprint is what it is made from
+        std::string be;
+        auto donors = spawns::BoardDonors::load(be);
+        if (!donors) {
+            error = "the commission board donors do not load: " + be;
+            return false;
+        }
+        board_donors_ = std::move(*donors);
+        generic_config_.board_donors = &*board_donors_;
+        std::string ce;
+        if (auto data = content_->commission_data(ce)) {
+            commission_data_ = std::move(*data);
+            for (const auto& [instance, board] : commission_data_->board_of_instance) generic_config_.board_instances.insert(instance);
+            spdlog::info("[world] commission boards: {} boards, {} commissions, {} instances that stand for a board", commission_data_->boards.size(), commission_data_->commissions.size(),
+                         commission_data_->board_of_instance.size());
+        } else {
+            spdlog::warn("[world] the commission tables do not load, so no board stands: {}", ce);
+        }
+    }
     {   // quests, slice 0: the NPC conversations; a content.db of an older version has none and the NPCs keep their answer
         std::string de;
         if (auto data = content_->dialogue_data(de)) {
@@ -577,6 +596,19 @@ bool PlayerWorld::load_area(const spawns::AreaConfig& area, std::string& error) 
             line += (line.empty() ? "" : ", ") + std::string(spawns::region::kZois[z].name) + " " + std::to_string(it == area_report_->population.by_zoi.end() ? 0 : it->second);
         }
         spdlog::info("[area] data NPCs by zone of influence: {}", line);
+    }
+    if (commission_data_ && quests_) {   // the commission boards: one board for each board actor the area placed (the towns' people add theirs when they start)
+        boards_.emplace(*commission_data_, *quests_, board_seed_);
+        std::vector<uint64_t> found;
+        registry_.for_each([&](const world::WorldActor& a) {
+            if (a.kind == world::ActorKind::Prop && boards_->is_board_instance(a.prop.instance)) found.push_back(a.id);
+        });
+        for (const uint64_t id : found) {
+            const world::WorldActor* a = registry_.find(id);
+            const world::CityNodeInfo* node = a && city_nodes_ ? city_nodes_->by_rank(city_nodes_->node_at(a->x, a->y).node_rank) : nullptr;
+            note_board(id, node ? node->guid : 0);
+        }
+        spdlog::info("[area] commission boards: {} stand in the area", boards_->size());
     }
     spdlog::info("[area] GM vendors: {} PTR vendor defs, {} item records in their stock; of the {} GM/PTR item records, {} are in a stock and {} are in none",
                  gm_->vendors().size(), gm_->stocked_records(), gm_->gm_item_count(), gm_->gm_items_stocked(), gm_->unstocked().size());
@@ -1382,6 +1414,7 @@ void PlayerWorld::tick_world(double now_seconds) {
     // before the NPC world's step: an NPC made now goes into the NPC world at once (grounded if its chunk is resident, else waiting for it, pending, as the area's NPCs do), and an NPC
     // removed now is gone from the step that follows.  The world is one thread: the citynode feed only bumps CityNodes::version().
     if (node_pops_) node_pops_->tick(now_seconds);
+    if (boards_) boards_->tick(now_seconds);   // the commission boards that are due draw their next 8 (each player's window follows on the session's tick)
     if (!placed_stations_.empty() && city_nodes_ && placed_seen_version_ != city_nodes_->version()) reap_placed_stations();
     if (city_nodes_ && roads_.level_roads() != 0 && roads_seen_version_ != city_nodes_->version()) apply_road_levels();
     const double people_ms = ms(t);
@@ -1486,6 +1519,21 @@ bool PlayerWorld::start_foliage(const foliage::Config& config, std::string& erro
     return true;
 }
 
+void PlayerWorld::note_board(uint64_t id, int64_t node) {
+    if (!boards_) return;
+    const world::WorldActor* a = registry_.find(id);
+    if (!a || a->kind != world::ActorKind::Prop) return;
+    // the board is the actor's: its guid is the four words of the actor's BoardGuid, the ones its open sends
+    const std::optional<protocol::repl::GuidValue> words = spawns::prop_guid_of(a->actor);
+    if (!words) {
+        spdlog::warn("[boards] the board actor {} holds no BoardGuid: it has no board", id);
+        return;
+    }
+    if (const quest::Board* b = boards_->add(id, a->prop.instance, quest::Guid128{words->a, words->b, words->c, words->d}, node, a->x, a->y, a->z, world_clock_)) {
+        spdlog::debug("[boards] {} ({}) stands at ({:.0f}, {:.0f}) in node {}: {} commission(s) drawn", b->name, id, a->x, a->y, node, b->draw.cards.size());
+    }
+}
+
 size_t PlayerWorld::start_node_people(const spawns::NodePopulations::Config& config_in) {
     if (node_pops_ || !config_in.enabled || !city_nodes_ || !node_wire_ || !node_pop_data_ || !area_report_ || !area_report_->data || !captured_ || !generic_) return 0;
     spawns::NodePopulations::Config config = config_in;
@@ -1526,6 +1574,16 @@ size_t PlayerWorld::start_node_people(const spawns::NodePopulations::Config& con
                 });
             }
         }
+        // a commission board of the town: its plot component names the node it stands in (the recorded board's is another town's)
+        if (const world::WorldActor* board = registry_.find(id); board && board->kind == world::ActorKind::Prop && node.guid != 0 && spawns::is_board_path(board->npc.archetype)) {
+            registry_.modify(id, world::Change::State, [&](world::WorldActor& w) {
+                for (protocol::repl::Subobject& s : w.actor.subobjects) {
+                    if (s.obj.schema && std::string(s.obj.schema->name) == "UAoCNodePlotComponent") s.obj.state.set(*s.obj.schema, "NodeRecordGuid", protocol::repl::Value::i64(node.guid));
+                }
+            });
+            note_board(id, node.guid);
+            return;
+        }
         // crafting, step 0: a station of the node's buildings names its town, plot and building, and stands on the ground like the people
         if (const world::WorldActor* st = registry_.find(id); st && st->kind == world::ActorKind::Station) {
             finish_station(id, node, plot);
@@ -1541,6 +1599,7 @@ size_t PlayerWorld::start_node_people(const spawns::NodePopulations::Config& con
     };
     hooks.despawned = [this](uint64_t id) {
         if (combat_) combat_->forget(id);   // (the NPC world forgets it by itself: the registry's removal listener)
+        if (boards_) boards_->remove(id);   // (a commission board of a town whose level changed)
     };
     const spawns::TemplateSource templates{&*captured_, &*generic_, looks_.get()};
     node_pops_ = std::make_unique<spawns::NodePopulations>(registry_, *city_nodes_, *node_wire_, *node_pop_data_, area_report_->data, templates, spawn_context_,

@@ -288,7 +288,7 @@ const ClassCatalog& aaoc_player_controller_catalog() {
         add(10, "SummonCooldownTimer",          FPropertyType::Float,   0x3174); // float ("Timer" suffix)
         add(11, "Name",                         FPropertyType::String,  0x3178); // ✓ FString (RandomChar in wire)
         add(12, "DefaultRespawnInfo",           FPropertyType::Struct,  0x3188); // struct
-        add(13, "CurrentCommissionBoard",       FPropertyType::Object,  0x31A8); // UCommissionBoard*
+        add(13, "CurrentCommissionBoard",       FPropertyType::Struct,  0x31A8); // FCommissionBoardList (NodeGuid 0x31A8, Guid 0x31B0, TimeOfLastRefresh 0x31C0, RecordId 0x31C8, Commissions 0x31D0)
         add(14, "PuppetComponentReference",     FPropertyType::Object,  0x33E0); // UComponent*
         add(15, "CharacterInGameSettings",      FPropertyType::Struct,  0x33E8); // struct
         add(16, "MarkedTargets",                FPropertyType::Array,   0x34B8); // array (plural + RepNotify)

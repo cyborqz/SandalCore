@@ -90,10 +90,20 @@ struct QuestInstance {
     double  end_time = 0;           // quests, slice 2: when it was completed or failed (not saved: a quest found done at the login is taken out of the log at once)
     int64_t source = 0;             // the NPC (population instance) that gave it, 0: none
     Guid128 parent;                 // the instance of the quest whose SubQuest objective started it (zero: none in the log); found from the data, never saved (QuestLog::link_parents)
+    /// A commission taken from a board (quest/session_commissions.cpp): the guid of the card that was clicked and the node of the board it stands in.  The cache item sends them as the game's server
+    /// does, as QuestPreviewGuid and NodeId (the instance has a guid of its own).  Zero for a quest no card started.  Not saved: after a relog the commission has neither.
+    Guid128 preview;
+    int64_t node = 0;
     std::vector<ObjectiveState> objectives;
     // what the client was told: the replication ids of its two items (kIndexNone while it was not sent), and whether it has to be sent again
     int32_t cache_id = -1, vars_id = -1;
     bool    wire_dirty = true;
+};
+
+/// Where a taken commission came from: the card of a board that was clicked, and the node the board stands in (QuestInstance::preview and ::node).
+struct CommissionOrigin {
+    Guid128 card;
+    int64_t node = 0;
 };
 
 /// What taking a quest did.

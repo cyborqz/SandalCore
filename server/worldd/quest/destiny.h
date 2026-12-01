@@ -118,6 +118,22 @@ inline bool destiny_held(const QuestBook& book, const QuestInstance& q) {
     return true;
 }
 
+/// Whether `q` is the twin quest of a commission that is started and active with every objective that is not optional done: it waits in the log, done, and pays nothing (the commission
+/// boards' first slice: the hand-in and its pay come later).  The client is sent such a quest as done, as a Destiny quest that waits for its claim is.
+inline bool commission_held(const QuestBook& book, const QuestInstance& q) {
+    if (q.status != Status::Active || q.objectives.empty() || !book.commission_child(q.record)) return false;
+    const content::QuestRow* d = book.quest(q.record);
+    if (!d) return false;
+    for (size_t i = 0; i < q.objectives.size(); ++i) {
+        const bool optional = i < d->objectives.size() && d->objectives[i].optional;
+        if (!optional && !q.objectives[i].completed) return false;
+    }
+    return true;
+}
+
+/// A quest that waits, done, in the log: a Destiny milestone's or task's for its Claim button, or a commission's for its hand-in.  What the client is told of its state.
+inline bool done_and_waiting(const QuestBook& book, const QuestInstance& q) { return destiny_held(book, q) || commission_held(book, q); }
+
 /// One milestone of a track, as the window's milestone list shows it.
 struct DestinyMilestone {
     int64_t objective = 0;     // the milestone objective of the track's own quest

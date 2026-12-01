@@ -144,6 +144,12 @@ public:
     const std::vector<DestinyTaskRef>& destiny_tasks() const { return task_list_; }
     /// Whether a quest waits for the Claim button when it is done: the quest of a milestone or of a track's task.
     bool destiny_claim_child(int64_t quest) const { return children_.count(quest) != 0 || tasks_.count(quest) != 0; }
+    /// Whether a quest is the twin of a commission record (the commission boards): a quest of flavor Commission named "zLegacy_<the record's name>".  Such a quest that is done waits in the
+    /// log, done, paying nothing, until the commission's hand-in (quest/destiny.h commission_held).
+    bool commission_child(int64_t quest) const {
+        const content::QuestRow* q = this->quest(quest);
+        return q && q->flavor == "Commission" && q->name.rfind("zLegacy_", 0) == 0;
+    }
     size_t quests() const { return d_.quests.size(); }
     const content::QuestData& data() const { return d_; }
 

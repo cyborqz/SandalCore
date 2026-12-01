@@ -35,6 +35,7 @@ PlayerSession::TickPlan PlayerSession::tick_logic(Connection& conn, Clock::time_
     run_props(conn, now);          // quests part 3: a use of a quest object that takes time
     run_dialogue(conn, now);
     run_quests(conn, now);
+    run_commission_boards(conn, now);   // the commission board window follows its board's refresh and the quests the player does
     run_warehouse(conn, now);
     run_crafting(conn, now);
     run_quick_make(conn, now);

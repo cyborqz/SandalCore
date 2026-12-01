@@ -54,6 +54,7 @@
 #include "nav/area_nav.h"
 #include "npc/area_npcs.h"
 #include "protocol/server_guid_allocator.h"
+#include "quest/commission_boards.h"
 #include "quest/quest_book.h"
 #include "quest/quest_service.h"
 #include "session/ability_catalog.h"
@@ -319,6 +320,17 @@ public:
     void                          set_dialogue(dialogue::Book book) { dialogue_ = std::move(book); }
     /// Quests, slice 1: the quests of the data (quest/quest_book.h), read with the area; null for a content.db older than contentc version 21 (the NPCs offer nothing).
     const quest::QuestBook*       quests() const { return quests_ ? &*quests_ : nullptr; }
+    /// The commission boards (quest/commission_boards.h): the boards of the board actors the world stands, made with the area and the towns' people; null when the content.db has no commission
+    /// tables or no quests.  The world's tick draws them again when their refresh has passed.
+    quest::CommissionBoards*       commission_boards() { return boards_ ? &*boards_ : nullptr; }
+    const quest::CommissionBoards* commission_boards() const { return boards_ ? &*boards_ : nullptr; }
+    /// A test's boards: made over the world's quests (set them first), in place of the ones the area makes.
+    quest::CommissionBoards& set_commission_boards(content::CommissionData data, uint64_t seed) {
+        boards_.emplace(std::move(data), *quests_, seed);
+        return *boards_;
+    }
+    /// The seed of the boards' draws (0: random); a test gives one.  Set before the area is loaded.
+    void set_board_seed(uint64_t seed) { board_seed_ = seed; }
     /// A test's quests (load_area reads the real ones).
     void                          set_quests(quest::QuestBook book) { quests_ = std::move(book); }
     /// Quests part 3, slice 1: the definitions of the quest objects (content::ObjectData), read with the area; null for a content.db older than contentc version 36 (no quest object is made).
@@ -858,6 +870,8 @@ private:
     std::shared_ptr<trade::TradeBook>    trade_book_ = std::make_shared<trade::TradeBook>(&registry_);
     spawns::AreaConfig                   area_;
     std::optional<spawns::CapturedData>  captured_;
+    std::optional<spawns::BoardDonors>   board_donors_;   // the commission boards' opens (spawns/board_donors.h): generic_config_ names them
+    std::optional<content::CommissionData> commission_data_;   // the boards, the commissions and the instances that stand for a board (content.db); none for a file without them
     std::optional<vendor::GmVendors>     gm_;
     std::optional<spawns::AreaReport>    area_report_;
     bool                                 gm_garden_ = false;
@@ -939,6 +953,10 @@ private:
     world::NodeControl*                  node_control_ = nullptr;
     std::optional<dialogue::Book>        dialogue_;
     std::optional<quest::QuestBook>      quests_;          // quests, slice 1
+    std::optional<quest::CommissionBoards> boards_;        // the commission boards of the board actors (made after the area is loaded; their pools read quests_)
+    uint64_t                             board_seed_ = 0;
+    /// Makes the board of the board actor `id` (a Prop of a board instance) in node `node`; nothing for an actor that is no board.
+    void note_board(uint64_t id, int64_t node);
     std::optional<content::ObjectData>   objects_;         // quests part 3, slice 1: the quest objects' definitions
     struct PropSlot { uint64_t actor = 0; double due = 0; };   // actor 0: gone, made again at `due`
     mutable std::vector<PropSlot>        prop_slots_;      // by PropRecipe (spawns::AreaReport::props)

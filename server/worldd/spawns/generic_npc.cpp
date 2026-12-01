@@ -171,6 +171,31 @@ bool is_mailbox_path(const std::string& archetype_path) {
     return archetype_path.rfind(kMailboxFolder, 0) == 0;
 }
 
+bool is_board_path(const std::string& archetype_path) {
+    const std::string leaf = blueprint_leaf(archetype_path);
+    return archetype_path.rfind("/Game/DesignAssets/Quests/Commissions/", 0) == 0 &&
+           (leaf == "CommissionBoard_NodeDefault" || leaf == "CommissionBoard_NodeArtisan" || leaf == "CommissionBoard_NodeHunting");
+}
+
+bool GenericNpcs::is_board(const std::string& archetype_path, int64_t instance) const {
+    return config_.board_donors && config_.board_instances.count(instance) != 0 && is_board_path(archetype_path) && config_.board_donors->donor(blueprint_leaf(archetype_path)) != nullptr;
+}
+
+const OpenTemplate* GenericNpcs::board_template(const content::NpcAssetRow& asset, Verdict* why) const {
+    if (why) *why = Verdict::Generic;
+    if (asset.archetype_path.empty()) {
+        if (why) *why = Verdict::NoPath;
+        return nullptr;
+    }
+    if (!is_board_path(asset.archetype_path) || !config_.board_donors) {
+        if (why) *why = Verdict::NotPawn;
+        return nullptr;
+    }
+    const OpenTemplate* t = config_.board_donors->donor(blueprint_leaf(asset.archetype_path));
+    if (!t && why) *why = Verdict::NoDonor;
+    return t;
+}
+
 void keep_mailbox_actor_properties(repl::ObjectState& state) {
     if (!state.schema) return;
     for (const auto& c : state.schema->commands) {
@@ -346,7 +371,7 @@ const repl::ExportChain* GenericNpcs::archetype_export(const std::string& path) 
     const size_t dot = path.rfind('.');
     if (dot == std::string::npos) return nullptr;
     const std::string package = path.substr(0, dot), object = path.substr(dot + 1);
-    const auto taken = [&](uint64_t id) { return captured_->static_id_in_use(id) || minted_.count(id) != 0; };
+    const auto taken = [&](uint64_t id) { return captured_->static_id_in_use(id) || (config_.board_donors && config_.board_donors->static_id_in_use(id)) || minted_.count(id) != 0; };
     repl::ExportLink obj, pkg;
     obj.guid = FIntrepidNetworkGUID::from_u64(static_object_id(path, taken));
     minted_.insert(obj.guid.ObjectId);
