@@ -40,6 +40,7 @@
 
 #include <cstdint>
 #include <map>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <string>
@@ -100,6 +101,10 @@ public:
     static std::optional<MountBook> load(const content::ContentDb& db, std::string& error);
     /// A book from parts (the tests').
     MountBook(content::MountData data, MountDonors donors) : data_(std::move(data)), donors_(std::move(donors)) {}
+    MountBook(const MountBook& other);
+    MountBook& operator=(const MountBook& other);
+    MountBook(MountBook&& other);
+    MountBook& operator=(MountBook&& other);
 
     const content::MountData& data() const { return data_; }
     const MountDonors&        donors() const { return donors_; }
@@ -158,16 +163,18 @@ public:
 
     /// Makes the mount actor of `row` (the layout and the values above). `mint` gives the NetGUIDs (the actor's, then every second one, as the allocator does).
     /// nullopt, with `error`, when the captures have no donor of its kind, or a value is refused.
+    /// Once loaded (`load_speeds` / `load_riders` finished), `make`, `archetype_of`, and `rider_anim_export` are safe to call concurrently on a shared const MountBook.
     std::optional<MountMade> make(const content::MountRow& row, const MountParams& p, const Minter& mint, std::string& error) const;
 
 private:
     content::MountData                       data_;
     MountDonors                              donors_;
-    mutable std::map<std::string, repl::ExportChain> made_;     // by the CDO's path
-    mutable std::set<uint64_t>               minted_;
+    mutable std::mutex                       cache_mu_;
+    mutable std::map<std::string, repl::ExportChain> made_;     // by the CDO's path (guarded by cache_mu_)
+    mutable std::set<uint64_t>               minted_;           // guarded by cache_mu_
     std::map<std::string, Speeds>            speeds_;
     std::map<std::string, std::string>       riders_;     // Blueprint name -> the rider AnimBP's class path
-    mutable std::map<std::string, repl::ExportChain> rider_exports_;   // by the class path
+    mutable std::map<std::string, repl::ExportChain> rider_exports_;   // by the class path (guarded by cache_mu_)
 };
 
 /// The values of an ObjectState (and its fast arrays' items) with the four words of `from` replaced by `to`, wherever they stand as an FGuid, as the four

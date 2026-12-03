@@ -495,7 +495,8 @@ void test_shared_updates_verify_finds_a_damaged_update() {
 AOC_REGISTER_TEST(test_shared_updates_verify_finds_a_damaged_update);
 
 void test_shared_updates_cost() {
-    if (!std::getenv("AOC_BENCH")) return;
+    const char* bench = std::getenv("AOC_BENCH");
+    if (!bench || !*bench || std::string(bench) == "0") return;
     using namespace shared_checks;
     Stopwatch watch;
     std::printf("shared updates: what an update costs with 40 players holding the same mobs (the work of the server for the views, not a count of players)\n");

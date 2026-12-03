@@ -150,6 +150,46 @@ std::optional<MountBook> MountBook::load(const content::ContentDb& db, std::stri
     return MountBook(std::move(*data), std::move(*donors));
 }
 
+MountBook::MountBook(const MountBook& other) : data_(other.data_), donors_(other.donors_), speeds_(other.speeds_), riders_(other.riders_) {
+    std::lock_guard<std::mutex> lock(other.cache_mu_);
+    made_ = other.made_;
+    minted_ = other.minted_;
+    rider_exports_ = other.rider_exports_;
+}
+
+MountBook& MountBook::operator=(const MountBook& other) {
+    if (this == &other) return *this;
+    std::scoped_lock lock(cache_mu_, other.cache_mu_);
+    data_ = other.data_;
+    donors_ = other.donors_;
+    made_ = other.made_;
+    minted_ = other.minted_;
+    speeds_ = other.speeds_;
+    riders_ = other.riders_;
+    rider_exports_ = other.rider_exports_;
+    return *this;
+}
+
+MountBook::MountBook(MountBook&& other) : data_(std::move(other.data_)), donors_(std::move(other.donors_)), speeds_(std::move(other.speeds_)), riders_(std::move(other.riders_)) {
+    std::lock_guard<std::mutex> lock(other.cache_mu_);
+    made_ = std::move(other.made_);
+    minted_ = std::move(other.minted_);
+    rider_exports_ = std::move(other.rider_exports_);
+}
+
+MountBook& MountBook::operator=(MountBook&& other) {
+    if (this == &other) return *this;
+    std::scoped_lock lock(cache_mu_, other.cache_mu_);
+    data_ = std::move(other.data_);
+    donors_ = std::move(other.donors_);
+    made_ = std::move(other.made_);
+    minted_ = std::move(other.minted_);
+    speeds_ = std::move(other.speeds_);
+    riders_ = std::move(other.riders_);
+    rider_exports_ = std::move(other.rider_exports_);
+    return *this;
+}
+
 bool MountBook::load_speeds(const std::string& path, std::string& error) {
     std::ifstream in(path);
     if (!in) {
@@ -249,6 +289,7 @@ std::string MountBook::rider_anim_of(const content::MountRow& row) const {
 repl::ExportChain MountBook::rider_anim_export(const std::string& class_path) const {
     std::string package, klass;
     if (!split_class_path(class_path, package, klass)) return {};
+    std::lock_guard<std::mutex> lock(cache_mu_);
     if (const auto it = rider_exports_.find(class_path); it != rider_exports_.end()) return it->second;
     const auto taken = [&](uint64_t id) { return donors_.static_id_in_use(id) || minted_.count(id) != 0; };
     repl::ExportLink cls, pkg;
@@ -287,6 +328,7 @@ repl::ExportChain MountBook::archetype_of(const content::MountRow& row, const Op
     if (!split_class_path(row.blueprint_path, package, klass)) return {};
     const std::string path = cdo_path(package, klass);
     if (path == donor.archetype_path) return donor.archetype;   // the Blueprint a capture exported keeps its retail export
+    std::lock_guard<std::mutex> lock(cache_mu_);
     if (const auto it = made_.find(path); it != made_.end()) return it->second;
     const auto taken = [&](uint64_t id) { return donors_.static_id_in_use(id) || minted_.count(id) != 0; };
     repl::ExportLink obj, pkg;

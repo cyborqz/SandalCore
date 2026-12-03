@@ -1296,7 +1296,7 @@ void test_dodge_cancels_each_kind_of_ability() {
         cc.ahead = 120;
         check_ordinary_ability_dodge(fighter, cc, "Fighter_Overpower", "Fighter_Overpower");
     }
-    {   // ... and one whose hit the client never asks for: a Dodge inside the 1.4 s cancels it, one after it does not
+    {   // ... and one whose hit the client never asks for: a Dodge inside the 1.4 s cancels it, one after it does not (pin: lands = false)
         ChanCast cc;
         cc.ability = "Fighter_Overpower";
         cc.aim_wolf = true;
@@ -1349,7 +1349,7 @@ void test_dodge_cancels_each_kind_of_ability() {
         w.seconds = 2.5;
         check_ordinary_ability_dodge(mage, cc, "Mage_FireballCombo_Projectile_Hit", "Mage_Firebolt", w);
     }
-    {   // a zone: it goes out at its cost step (0.16 s), when its first hit is made
+    {   // a zone: it goes out at its cost step (0.16 s), when its first hit is made (pin: zone_optional = true)
         ChanCast cc;
         cc.ability = "Mage_ArcaneEye";
         DodgeWindows w;
@@ -1357,7 +1357,7 @@ void test_dodge_cancels_each_kind_of_ability() {
         w.between = -1;
         w.after = 0.6;
         w.ask_from = -1;
-        w.seconds = 6.0;
+        w.seconds = 1.5;
         w.lands = false;
         w.zone = true;
         w.zone_optional = true;
@@ -1377,7 +1377,7 @@ void test_dodge_cancels_each_kind_of_ability() {
         w.effect = "Mage_EE_Lightning";
         check_ordinary_ability_dodge(mage, cc, nullptr, "Mage_Elemental_Empowerment", w);
     }
-    {   // an ability with no hit of its own: nothing of it goes out for the server, so its payment is its launch (cost step at 0.35 s, the montage ends at 1.0 s)
+    {   // an ability with no hit of its own: nothing of it goes out for the server, so its payment is its launch (cost step at 0.35 s, the montage ends at 1.0 s; pin: effect_optional = true)
         ChanCast cc;
         cc.ability = "Tank_Fortify";
         DodgeWindows w;

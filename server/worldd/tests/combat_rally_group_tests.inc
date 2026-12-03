@@ -357,26 +357,18 @@ void test_the_state_groups_of_the_ability_table(Fixture& f) {
     ALERT_EFFECT(outside == 27, "in 27 of them the 0 s rows are outside the fight (the bears' rear-up chain and the Reaper's soultheft): the world never plays them and they are left as they are (%zu)", outside);
     ALERT_EFFECT(switched_off == 9, "in 9 of them the tree switches the 0 s row off (the bandit musicians that do not use the song): left as they are (%zu)", switched_off);
     ALERT_EFFECT(pre_linked == 10, "in 10 of them the rows already link through their own cooldown (the shamans' RallyLastUsed): the pair and the 40 s timer already work (%zu)", pre_linked);
-    // (the table's reading of the base Shambler's post-Lunge Maw: the corrected table switches it off; the older table keeps it held, and the pass copies its 4 s timer)
-    const bool timed_off_data = maw_b && maw_b->off;
-    const size_t expect_timed_off = timed_off_data ? 1 : 0;
-    const size_t expect_changed = timed_off_data ? 15 : 16;
-    const size_t expect_different = timed_off_data ? 12 : 13;
-    ALERT_EFFECT(timed_off == expect_timed_off, "in %zu of them the timed row is switched off for the creature (the base Withered Shambler's post-Lunge Maw): the fallback row is left as the file has it, with no 4 s timer and no chain (%zu)", expect_timed_off, timed_off);
-    ALERT_EFFECT(changed == expect_changed, "in %zu of them the untimed row starts the timed row's timer (%zu)", expect_changed, changed);
+    ALERT_EFFECT(timed_off == 1, "in 1 of them the timed row is switched off for the creature (the base Withered Shambler's post-Lunge Maw): the fallback row is left as the file has it, with no 4 s timer and no chain (%zu)", timed_off);
+    ALERT_EFFECT(changed == 15, "in 15 of them the untimed row starts the timed row's timer (%zu)", changed);
     ALERT_EFFECT(unplayable == 3, "three of those are a heal the world does not play (the bandit musician's Lustful Serenade): their timer changes nothing the player sees (%zu)", unplayable);
-    ALERT_EFFECT(changed - unplayable == expect_different, "%zu Blueprints cast differently: the 9 goblin shamans' Rally groups, the 2 Withered Shambler ranks' Maw (the base's pair counts only while its post-Lunge row reads as held) and the one development Blueprint's spears (%zu)",
-                 expect_different, changed - unplayable);
+    ALERT_EFFECT(changed - unplayable == 12, "12 Blueprints cast differently: the 9 goblin shamans' Rally groups, the 2 Withered Shambler ranks' Maw and the one development Blueprint's spears (%zu)",
+                 changed - unplayable);
     ALERT_EFFECT(flame_a && flame_b && flame_a->starts.size() == 1 && flame_a->starts[0].name == "Rally" && near(flame_a->starts[0].low, 40.0, 1e-6) &&
                      flame_b->cooldown == 40.0f && std::find(flame_a->next.begin(), flame_a->next.end(), flame_aura->row.guid) != flame_a->next.end(),
                  "the Flamespeaker's untimed Rally starts the aura's 40 s timer once and readies the aura (the aura also starts its own 40 s cooldown).");
     ALERT_EFFECT(shaman_a && shaman_b && std::find(shaman_a->next.begin(), shaman_a->next.end(), shaman_aura->row.guid) != shaman_a->next.end(),
                  "a shaman whose Rally already starts RallyLastUsed leaves it to that cooldown: its pair was already linked and is not changed");
-    const bool maw_right = maw_a && maw_b && (timed_off_data ? (maw_a->starts.empty() && maw_a->next.empty())
-                                                             : (maw_b->unknown && maw_a->starts.size() == 1 && maw_a->starts[0].name == "Maw" && near(maw_a->starts[0].low, 4.0, 1e-6) && maw_a->next.empty()));
-    ALERT_EFFECT(maw_right, "the Withered Shambler's fallback Maw follows the table's reading of the post-Lunge row: %s (%s)",
-                 timed_off_data ? "the row is switched off for the base, so the fallback keeps no 4 s timer and no chain" : "the row is held, so the fallback carries the old 4 s timer and no chain",
-                 timed_off_data ? "the corrected reading" : "the older reading");
+    const bool maw_right = maw_a && maw_b && maw_b->off && maw_a->starts.empty() && maw_a->next.empty();
+    ALERT_EFFECT(maw_right, "the base Withered Shambler's post-Lunge Maw row is switched off, so its fallback keeps no 4 s timer and no chain");
     ALERT_EFFECT(basic_a && basic_b && basic_a->starts.size() == 1 && basic_a->starts[0].name == "Basic" && near(basic_a->starts[0].low, 1.0, 1e-6) &&
                      std::find(basic_a->next.begin(), basic_a->next.end(), thrust->row.guid) != basic_a->next.end(),
                  "the development Blueprint's Spear Sweep starts the timed Spear Thrust's 1 s timer and readies it");
@@ -500,8 +492,7 @@ struct PassRow {
 
 constexpr int64_t kRallyAbility = 6064629982192795650, kFlameAura = 6064631997786095616, kShamanTwin = 6064629982195220483, kSweep = 6064632228125671424, kThrust = 6064632227747004416;
 constexpr int64_t kMaw = 6064633610525802509, kSerenade = 6064632138952278043;
-/// The rows the pass changes for a corrected table (the base Shambler's post-Lunge row is switched off there, so its fallback is not in this list).  A table that still
-/// keeps that row held adds the base fallback in the test, because the pass then copies its 4 s timer.
+/// The 15 rows the pass changes (the base Shambler's post-Lunge row is switched off, so its fallback is left as the file has it).
 const PassRow kPassRows[] = {
     {"Goblin_FlameShaman", kRallyAbility, 15, "Rally", 40, kFlameAura},
     {"Goblin_FlameShaman1_Dreadtide", kRallyAbility, 15, "Rally", 40, kFlameAura},
@@ -523,20 +514,18 @@ const PassRow kPassRows[] = {
 }  // namespace rally_group
 
 void test_the_state_group_pass_changes_exactly_the_rows_it_names(Fixture& f) {
-    std::printf("the state groups' pass: the rows the creature table's reading lists carry the timer of the timed state after them, 10 of them chain to it, and every other row loads as its file says\n");
+    std::printf("the state groups' pass: the 15 rows carry the timer of the timed state after them, 10 of them chain to it, and every other row loads as its file says\n");
     combat::NpcAbilityData tables;
     if (!load_creature_tables(tables)) return;
-    // the base Shambler's post-Lunge row: the corrected table switches it off and the pass leaves the fallback alone; the older table keeps it held and the pass copies
-    // the 4 s timer, so that fallback row is one of the rows the pass changes there.
     const std::string maw_path = creature_path(f, "/Shambler/Withered_Shambler.Default__Withered_Shambler_C");
-    bool base_maw_held = false;
+    bool base_maw_off = false;
     if (const std::vector<combat::CreatureAbility>* maw_rows = tables.abilities_of(maw_path); maw_rows) {
         for (const combat::CreatureAbility& t : *maw_rows) {
-            if (t.ability == rally_group::kMaw && t.order == 26) base_maw_held = t.unknown;
+            if (t.ability == rally_group::kMaw && t.order == 26) base_maw_off = t.off && !t.unknown;
         }
     }
-    std::vector<rally_group::PassRow> pass_rows(std::begin(rally_group::kPassRows), std::end(rally_group::kPassRows));
-    if (base_maw_held) pass_rows.push_back({"Withered_Shambler", rally_group::kMaw, 30, "Maw", 4, 0});
+    ALERT_EFFECT(base_maw_off, "the base Withered Shambler's post-Lunge Maw row is switched off, not held");
+    const std::vector<rally_group::PassRow> pass_rows(std::begin(rally_group::kPassRows), std::end(rally_group::kPassRows));
     std::string dir = NPC_MOTION_PATH;
     dir.erase(dir.find_last_of("/\\") + 1);
     std::map<std::string, rally_group::FileRow> file;

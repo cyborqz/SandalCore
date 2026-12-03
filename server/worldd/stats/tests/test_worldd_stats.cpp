@@ -697,8 +697,12 @@ void test_fuzz_parity(const Corpus& c) {
         uint64_t h = 0;
         fuzz_parity(it->second, f.seed, f.n, acc, h);
         CHECKF(acc == f.accepted && h == f.hash, "the differential fuzz matches the Go engine's verdicts and hashes");
-        if (acc == f.accepted && h == f.hash) std::printf("  [ok ] the differential fuzz matches the Go engine's verdicts and hashes\n");
-        std::printf("  %s: %d damaged bundles, %zu accepted and run, the verdicts and results hash alike\n", f.bundle.c_str(), f.n, acc);
+        if (acc == f.accepted && h == f.hash) {
+            std::printf("  [ok ] the differential fuzz matches the Go engine's verdicts and hashes\n");
+        } else {
+            std::printf("    %s: accepted %zu (Go %zu), hash %016llx (Go %016llx)\n", f.bundle.c_str(), acc, f.accepted,
+                        static_cast<unsigned long long>(h), static_cast<unsigned long long>(f.hash));
+        }
         std::printf("  %s: %d damaged bundles, %zu accepted and run, the verdicts and results hash alike\n", f.bundle.c_str(), f.n, acc);
     }
     CHECK(c.fuzzes.size() >= 3, "the corpus has its differential fuzz");

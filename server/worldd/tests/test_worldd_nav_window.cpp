@@ -90,7 +90,7 @@ static void settle_until(AreaNav& n, const std::function<bool()>& done, double s
     const auto t0 = Clock::now();
     while (!done() && ms_since(t0) < seconds * 1000) {
         n.pump(50.0);
-        std::this_thread::yield();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     n.pump(50.0);
 }

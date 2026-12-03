@@ -106,6 +106,7 @@ Phases 1-5 (the network protocol, login, entering the world, stats and mounts) a
 - Town commission boards: the towns' commission boards offer commissions that players take into their journal and hand in for their rewards (the mayor's commissions are next).
 - Mob camps, pack aggro and area spells: bandit rangers, healers and arsonists (Flame Throw, Flame Burst, Flame Ring), goblin shamans (bombs, shields, flee) and assassins, cultists (Bloodbolt, Corrupt Sacrifice), ravens' Divebomb, pack aggro, and ground fire AoE effects are in place.
 - Recipe vendors and POI loot rules: outpost Laboratory/Stoneworks recipe vendors, Town Hall citizen recipe vendors, mob and POI recipe drops, POI set gear drops, and the single-gear-item-per-corpse loot cap are live.
+- Mount data safety: the mount data the server keeps for every world is safe to read from several server threads at once, and several tests are tighter and faster.
 
 ### In progress
 - Node stages: building sites below Village, and the Wilderness camp.

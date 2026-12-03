@@ -1329,13 +1329,13 @@ static void test_ground(const content::ContentDb& db) {
           "a missing navmesh file: no ground, no NPC world, a message");
     bool same = true;
     w->registry().for_each([&](const world::WorldActor& a) { same = same && before[a.id] == std::array<double, 3>{a.x, a.y, a.z}; });
-    CHECK(same, "...and every actor is where it was");
+    CHECK(!before.empty() && same, "...and every actor is where it was");
     w->tick_world(10.0);
     w->note_player(1, area.center_x, area.center_y);
     w->forget_player(1);
     bool still_same = true;
     w->registry().for_each([&](const world::WorldActor& a) { still_same = still_same && before[a.id] == std::array<double, 3>{a.x, a.y, a.z}; });
-    CHECK(still_same && w->npcs() == nullptr && w->nav() == nullptr,
+    CHECK(!before.empty() && still_same && w->npcs() == nullptr && w->nav() == nullptr,
           "tick_world, note_player and forget_player without a ground leave every actor where it was and make no NPC world");
     {
         FILE* f = std::fopen(nav_path.c_str(), "rb");

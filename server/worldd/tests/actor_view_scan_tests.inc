@@ -344,7 +344,8 @@ void test_view_scan_tracks_the_creatures() {
 AOC_REGISTER_TEST(test_view_scan_tracks_the_creatures);
 
 void test_view_scan_cost() {
-    if (!std::getenv("AOC_BENCH")) return;
+    const char* bench = std::getenv("AOC_BENCH");
+    if (!bench || !*bench || std::string(bench) == "0") return;
     using namespace scan_checks;
     std::printf("the view: what one pass costs at 650 creatures (the work of the server for one view; not a count of players)\n");
     char text[400];

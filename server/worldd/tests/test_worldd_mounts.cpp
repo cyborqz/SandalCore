@@ -35,6 +35,7 @@
 #include "world/interaction_state.h"
 
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <cmath>
 #include <cstdio>
@@ -43,6 +44,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <thread>
 #include <vector>
 
 using namespace aoc::worldd;
@@ -1475,6 +1477,115 @@ static void test_world_loads(const content::ContentDb& db) {
     }
 }
 
+static void test_concurrent_exports(const content::ContentDb& db) {
+    std::printf("concurrent MountBook reads: shared const book builds stable exports across threads without races\n");
+    std::string error;
+    auto fresh_opt = spawns::MountBook::load(db, error);
+    CHECK(fresh_opt.has_value(), "a fresh MountBook loads for concurrency checks");
+    if (!fresh_opt) return;
+    const spawns::MountBook& fresh = *fresh_opt;
+
+    std::vector<const content::MountRow*> rows;
+    std::set<std::string> seen_paths;
+    for (const content::MountRow& r : fresh.data().mounts) {
+        const spawns::OpenTemplate* donor = fresh.donor_of(r);
+        if (!donor || r.blueprint_path.empty()) continue;
+        if (!seen_paths.insert(r.blueprint_path).second) continue;
+        rows.push_back(&r);
+        if (rows.size() >= 24) break;
+    }
+    CHECK(rows.size() >= 8, "content.db provides distinct mount blueprints to exercise concurrent export minting");
+    if (rows.empty()) return;
+
+    std::vector<std::string> rider_paths;
+    for (int i = 0; i < 8; ++i) {
+        rider_paths.push_back("/Game/Characters/Animations/Mounts_Rider/ConcurrentTest" + std::to_string(i) + "/ABP_Test" + std::to_string(i) + ".ABP_Test" + std::to_string(i) + "_C");
+    }
+
+    constexpr int kWorkers = 6;
+    std::vector<std::vector<repl::ExportChain>> got_arch(kWorkers, std::vector<repl::ExportChain>(rows.size()));
+    std::vector<std::vector<repl::ExportChain>> got_rider(kWorkers, std::vector<repl::ExportChain>(rider_paths.size()));
+    std::atomic<int> ready{0};
+    std::atomic<bool> start{false};
+    std::atomic<size_t> make_failures{0};
+    std::atomic<size_t> copy_ok{0};
+
+    std::vector<std::thread> threads;
+    threads.reserve(kWorkers + 1);
+    for (int w = 0; w < kWorkers; ++w) {
+        threads.emplace_back([&, w] {
+            ready.fetch_add(1, std::memory_order_release);
+            while (!start.load(std::memory_order_acquire)) std::this_thread::yield();
+            uint64_t next_id = 0x4000000ull + static_cast<uint64_t>(w) * 0x100000ull;
+            auto local_mint = [&]() {
+                const uint64_t id = next_id;
+                next_id += 2;
+                return FIntrepidNetworkGUID::from_u64(id);
+            };
+            for (int round = 0; round < 3; ++round) {
+                for (size_t i = 0; i < rows.size(); ++i) {
+                    const size_t idx = (i + static_cast<size_t>(w * 3 + round)) % rows.size();
+                    const content::MountRow* row = rows[idx];
+                    const spawns::OpenTemplate* donor = fresh.donor_of(*row);
+                    const repl::ExportChain c = fresh.archetype_of(*row, *donor);
+                    if (round == 0) got_arch[w][idx] = c;
+                    else if (!same_chain(got_arch[w][idx], c)) make_failures.fetch_add(1, std::memory_order_relaxed);
+                    if (round == 0 && idx < 4) {
+                        spawns::MountParams p = plain_params();
+                        std::string err;
+                        if (!fresh.make(*row, p, local_mint, err)) make_failures.fetch_add(1, std::memory_order_relaxed);
+                    }
+                }
+                for (size_t i = 0; i < rider_paths.size(); ++i) {
+                    const size_t idx = (i + static_cast<size_t>(w + round)) % rider_paths.size();
+                    const repl::ExportChain c = fresh.rider_anim_export(rider_paths[idx]);
+                    if (round == 0) got_rider[w][idx] = c;
+                    else if (!same_chain(got_rider[w][idx], c)) make_failures.fetch_add(1, std::memory_order_relaxed);
+                }
+            }
+        });
+    }
+    threads.emplace_back([&] {
+        ready.fetch_add(1, std::memory_order_release);
+        while (!start.load(std::memory_order_acquire)) std::this_thread::yield();
+        for (int i = 0; i < 6; ++i) {
+            spawns::MountBook snap(fresh);
+            const spawns::OpenTemplate* donor = snap.donor_of(*rows[0]);
+            if (donor && !snap.archetype_of(*rows[0], *donor).empty() && !snap.rider_anim_export(rider_paths[0]).empty()) {
+                copy_ok.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+    });
+    while (ready.load(std::memory_order_acquire) < kWorkers + 1) std::this_thread::yield();
+    start.store(true, std::memory_order_release);
+    for (std::thread& t : threads) t.join();
+
+    bool all_same = true;
+    std::set<uint64_t> unique_ids;
+    for (size_t i = 0; i < rows.size(); ++i) {
+        const repl::ExportChain& ref = got_arch[0][i];
+        if (ref.size() < 2) all_same = false;
+        for (int w = 1; w < kWorkers; ++w) all_same = all_same && same_chain(ref, got_arch[w][i]);
+        const spawns::OpenTemplate* donor = fresh.donor_of(*rows[i]);
+        if (donor && !same_chain(ref, donor->archetype) && !ref.empty()) {
+            all_same = all_same && unique_ids.insert(ref[0].guid.ObjectId).second;
+        }
+    }
+    for (size_t i = 0; i < rider_paths.size(); ++i) {
+        const repl::ExportChain& ref = got_rider[0][i];
+        if (ref.size() != 2) all_same = false;
+        for (int w = 1; w < kWorkers; ++w) all_same = all_same && same_chain(ref, got_rider[w][i]);
+        if (!ref.empty()) all_same = all_same && unique_ids.insert(ref[0].guid.ObjectId).second;
+    }
+    spawns::MountBook copied(fresh);
+    spawns::MountBook moved(std::move(copied));
+    const spawns::OpenTemplate* donor0 = moved.donor_of(*rows[0]);
+    const bool copy_move_same = donor0 && same_chain(moved.archetype_of(*rows[0], *donor0), got_arch[0][0]) &&
+                                same_chain(moved.rider_anim_export(rider_paths[0]), got_rider[0][0]);
+    CHECK(make_failures.load() == 0 && all_same, "all worker threads receive identical, non-colliding mount archetype and rider exports");
+    CHECK(copy_ok.load() == 6 && copy_move_same, "copying a MountBook during concurrent cache reads and moving it afterwards preserve its exports");
+}
+
 int main() {
     std::string error;
     auto db = content::ContentDb::open(db_path(), error);
@@ -1492,6 +1603,7 @@ int main() {
     test_open_golden(*book);
     test_guids(*book);
     test_archetypes(*book);
+    test_concurrent_exports(*db);
     test_owner(*book);
     test_book(*book);
     test_health_values(*book);
