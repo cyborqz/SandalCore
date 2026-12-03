@@ -62,13 +62,16 @@ public:
     };
     GmCooldownResult gm_clear_cooldowns(Connection& conn, Clock::time_point now, const std::string& by);
 
-    /// A quest command's answer: the quest it found and the completions the character has of it now.
+    /// A quest command's answer: the quest it found and the completions the character has of it now.  A commission's complete-quest counts the objectives it completed (`objectives`) and says whether
+    /// the commission waits, done, for its hand-in now (`held`); it is the only quest whose complete-quest sets them.
     struct GmQuestResult {
         bool        ok = false;
         std::string refusal;
         std::string quest;
         int64_t     quest_guid = 0;
         int32_t     completions = 0;
+        int32_t     objectives = 0;
+        bool        held = false;
     };
     GmQuestResult gm_start_quest(Connection& conn, const std::string& quest, bool bypass, Clock::time_point now, const std::string& by);
     GmQuestResult gm_complete_quest(Connection& conn, const std::string& quest, Clock::time_point now, const std::string& by);

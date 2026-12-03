@@ -88,6 +88,16 @@ public:
         std::lock_guard<std::mutex> lock(mu_);
         return logs_[id];
     }
+    /// The character service's coupled save (bags, experience and quest log in one transaction) stored this log: the quest tables hold it, as after a save of the worker's.
+    void store(const std::string& id, const svc::SavedQuestLog& log) {
+        std::lock_guard<std::mutex> lock(mu_);
+        logs_[id] = log;
+        ++coupled_;
+    }
+    size_t coupled_saves() {
+        std::lock_guard<std::mutex> lock(mu_);
+        return coupled_;
+    }
     /// While held, a save waits (the worker's thread is inside it): the quest service is slow.  Release it before the test ends.
     void hold_saves(bool on) { hold_.store(on); }
     size_t saves() {
@@ -99,7 +109,7 @@ private:
     std::mutex mu_;
     std::map<std::string, svc::SavedQuestLog> logs_;
     std::map<std::string, std::vector<svc::QuestCommand>> inbox_;
-    size_t  saves_ = 0;
+    size_t  saves_ = 0, coupled_ = 0;
     int64_t next_ = 0;
     std::atomic<bool> hold_{false};
 };
@@ -162,6 +172,7 @@ struct QuestHarness : Harness {
         fx.world->set_dialogue(*data.book);
         fx.world->set_quests(qs::QuestBook(tasks_without_tables(data.quests)));
         fx.world->set_quest_worker(worker.get());
+        sink.keeps_quest_log = [this](const std::string& id, const svc::SavedQuestLog& log) { api.store(id, log); };   // (the coupled save writes the quest tables, as the quest service's own does)
         fx.world->set_gm_commands(gm);
         const spawns::OpenTemplate* vendor_t = fx.captured->template_for(spawns::kGmVendorArchetype);
         if (!vendor_t) { std::printf("  [FAIL] no vendor template\n"); std::exit(2); }

@@ -207,7 +207,7 @@ bool sync(repl::FastArrays& arrays, QuestLog& log, std::string* error, MarkerCon
     for (QuestInstance& q : log.instances_for_wire()) {
         if (q.cache_id != repl::kIndexNone && q.vars_id != repl::kIndexNone && !q.wire_dirty) continue;
         std::optional<repl::RewardInstance> box;
-        if (book && rewards && *rewards && book->destiny_task_child(q.record)) box = (*rewards)(q);
+        if (book && rewards && *rewards && (book->destiny_task_child(q.record) || book->commission_child(q.record))) box = (*rewards)(q);
         const auto ci = cache_item(cache->layout(), q, box ? &*box : nullptr);
         const auto vi = variables_item(vars->layout(), q, book && done_and_waiting(*book, q));
         if (!ci || !vi) return fail("a quest does not fit the layout of the quest component's arrays");

@@ -81,8 +81,8 @@ inline constexpr int64_t kMapRegistrationTypeId = 5551905168185487477LL;
 /// The item of the quest giver array for the NPC `instance`: the flavor of the quest on offer and the map registration the NPC shows (registration 0, flavor kGiverFlavorNone: nothing on offer).
 std::optional<protocol::repl::ElementState> giver_item(const protocol::repl::FastArrayLayout& layout, int64_t instance, uint8_t flavor, int64_t registration);
 
-/// What the reward of a quest is, as its cache item lists it: asked for the quests of the Destiny tracks' tasks only (the box of the Destiny window lists a task's reward from the moment the
-/// task starts); nullopt: none (the member stays empty).
+/// What the reward of a quest is, as its cache item lists it: asked for the quests of the Destiny tracks' tasks (the box of the Destiny window lists a task's reward from the moment the
+/// task starts) and for the twin quests of commissions (the Rewards panel lists what the hand-in pays); nullopt: none (the member stays empty).
 using RewardPreview = std::function<std::optional<protocol::repl::RewardInstance>(const QuestInstance&)>;
 
 /// A quest item sync made new to the client (its cache item was added, not changed): what the session logs when the chain that carries it is written.
@@ -99,7 +99,7 @@ bool carries_cache_item(const protocol::repl::SentRecord& sent, uint64_t compone
 /// Brings `arrays` (the component's fast arrays) in line with `log`.  False, with `error`, when an item does not fit; the arrays may then hold part of the change.  With `markers`, an
 /// active objective that has places to mark and no item yet gets its item in the marker array (an item is never changed or deleted).  With `book`, a quest that is a Destiny milestone's
 /// or task's and held (destiny_held) is sent as Completed and Active (instance_variables); without it every quest is sent as its status says.  With `book` and `rewards`, the cache item of
-/// a Destiny task lists the reward `rewards` gives; every other quest's item is made as it was.  With `added`, each item made new to the client is appended to it (not the changed ones).
+/// a Destiny task or a commission lists the reward `rewards` gives; every other quest's item is made as it was.  With `added`, each item made new to the client is appended to it (not the changed ones).
 bool sync(protocol::repl::FastArrays& arrays, QuestLog& log, std::string* error = nullptr, MarkerContext* markers = nullptr, const QuestBook* book = nullptr, const RewardPreview* rewards = nullptr,
           std::vector<AddedItem>* added = nullptr);
 

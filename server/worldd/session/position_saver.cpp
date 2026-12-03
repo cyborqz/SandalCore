@@ -587,6 +587,31 @@ svc::CitizenshipSaveResult CharacterSaver::save_inventory_and_citizenship_now(co
     }
 }
 
+svc::QuestSaveResult CharacterSaver::save_inventory_and_quests_now(const std::string& character_id, std::vector<svc::InventoryItem> items, std::vector<svc::WalletEntry> wallet,
+                                                                   std::vector<svc::ProcessingJob> jobs, std::vector<int64_t> known_recipes, std::vector<svc::WarehouseItem> warehouse,
+                                                                   const svc::QuestXp* xp, const svc::SavedQuestLog& log) {
+    svc::QuestSaveResult stopping;
+    stopping.status = svc::CallStatus::Unavailable;
+    stopping.reason = "the saver is stopping";
+    // the call writes the whole bags and the level and experience row: a running write of those kinds ends first, and the queued older ones are dropped (the session writes its progress
+    // again after the call, as it does after a node action's)
+    if (!claim_character_writes(character_id, /*bags=*/true, /*progress=*/xp != nullptr)) return stopping;
+    try {
+        const svc::QuestSaveResult result = api_.save_inventory_and_quests(character_id, items, wallet, jobs, known_recipes, warehouse, xp, log);
+        if (result.status == svc::CallStatus::Ok) {
+            std::lock_guard<std::mutex> lock(mu_);
+            ++inventories_saved_;
+        }
+        return result;
+    } catch (const std::exception& e) {
+        spdlog::error("[saver] the quest save of {} threw {}", character_id, e.what());
+        svc::QuestSaveResult threw;
+        threw.status = svc::CallStatus::Unavailable;
+        threw.reason = "the call threw";
+        return threw;
+    }
+}
+
 svc::BuyResult CharacterSaver::buy_listing_now(const svc::BuyRequest& request) {
     svc::BuyResult result;
     result.status = svc::CallStatus::Unavailable;

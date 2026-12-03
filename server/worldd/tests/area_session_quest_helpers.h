@@ -56,6 +56,9 @@ public:
     svc::CallStatus take_commands(const std::string& id, std::vector<svc::QuestCommand>& out) override;
     void queue(const std::string& id, std::string kind, std::string quest = {}, std::string name = {}, int64_t value = 0);
     svc::SavedQuestLog log(const std::string& id);
+    /// The character service's coupled save (bags, experience and quest log in one transaction) stored this log: the quest tables hold it, as after a save of the worker's.
+    void store(const std::string& id, const svc::SavedQuestLog& log);
+    size_t coupled_saves();
     void hold_saves(bool on);
     size_t saves();
 
@@ -63,7 +66,7 @@ private:
     std::mutex mu_;
     std::map<std::string, svc::SavedQuestLog> logs_;
     std::map<std::string, std::vector<svc::QuestCommand>> inbox_;
-    size_t  saves_ = 0;
+    size_t  saves_ = 0, coupled_ = 0;
     int64_t next_ = 0;
     std::atomic<bool> hold_{false};
 };

@@ -32,27 +32,22 @@ private:
     /// ServerGetDestinyTrackMilestoneRewards: one ClientReceiveDestinyTrackMilestoneRewards for the track the client names (an empty one for a quest that is no track; none for a call that does not
     /// read): a preview for each milestone with its reward table rolled to its items.  Changes nothing; the requests are budgeted.
     void on_destiny_milestones(Connection& conn, const protocol::repl::ClientRpc& rpc, Clock::time_point now);
-    /// ServerNCSCompleteCommission: the Claim button.  The instance guid names the quest of a milestone or of a track's task that is held: it is completed (its reward table is paid once, the
-    /// objective of the track's quest that started it is done: a task counts for its track now), and the window is told.  Anything else (no such instance, a quest that is neither's, one that is
-    /// not held, a claim that cannot be paid now, a task whose items the bags cannot take) pays nothing and changes nothing.
+    /// ServerNCSCompleteCommission: the Claim button of the Destiny window, the Complete button of a commission's Rewards panel and the Journal's collect-all (one call for each done commission).  The
+    /// instance guid names the quest of a milestone or of a track's task that is held, or the twin quest of a commission that is done: it is completed and paid in ONE save (pay_claim: its reward is
+    /// paid once, the objective of the track's quest that started it is done: a task counts for its track now), and the window is told.  Anything else (no such instance, a quest that is none of
+    /// those, one that is not held or not done, a claim that cannot be paid now, items the bags cannot take, a save the character service refuses) pays nothing and changes nothing.
     void on_complete_commission(Connection& conn, const protocol::repl::ClientRpc& rpc, Clock::time_point now);
-    /// The claim of the track's task `record` (held; `on_complete_commission` has checked that): refused with a callout and its cache item sent again when the bags cannot take its items.
-    void claim_destiny_task(Connection& conn, int64_t record, Clock::time_point now);
     /// What a task's reward is without a roll: the shared work of the Rewards box (the task's cache item) and of the claim's room check.  The two types are defined in quest/session_quests2.cpp.
     struct TaskReward;
     struct TaskRewardRun;
     bool resolve_task_reward(const content::QuestRow& def, TaskRewardRun& run, TaskReward& out);
     /// The reward the cache item of a Destiny task lists (the Rewards box reads it): handed to quest::sync, which asks it for each task it makes an item for.
     quest::RewardPreview task_reward_preview();
-    /// Whether the bags can take the items of the reward of the task `def` (a stack tops up the stacks the character has, a new one needs room).  True for a task that gives no item.
-    bool task_reward_fits(const content::QuestRow& def);
     /// The previews of a track's milestones, as the client is told.
     std::vector<protocol::repl::DestinyMilestonePreview> destiny_previews(const content::DestinyTrackRow& track);
     void send_destiny_milestones(Connection& conn, const content::DestinyTrackRow& track);
     /// The milestone answer again for each track the window asked for whose milestones changed (one became claimable, one was claimed): the client reads its Claim button on every answer.
     void push_destiny_milestones(Connection& conn);
-    /// Whether the claim of the quest `quest` can be paid now: nothing waits for room in the reply queue, the queue has room, and the tables of its reward are in a reward book.
-    bool claim_can_pay(int64_t quest);
     void refuse_claim(const char* kind, const std::string& what);
     /// Whether the quest `quest` is in the log as the quest of a Destiny milestone or task that waits for the Claim button: a game master's finish or fail of it is refused (nothing counts as
     /// claimed without a payout), and the player cannot abandon it.

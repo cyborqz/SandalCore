@@ -6,6 +6,7 @@
 
 #include "aoc/quest/v1/quest.grpc.pb.h"
 #include "svc/grpc_services.h"
+#include "svc/quest_log_proto.h"
 #include "svc/service_token.h"
 
 #include <grpcpp/grpcpp.h>
@@ -50,6 +51,8 @@ svc::QuestLogResult GrpcQuestApi::load_log(const std::string& character_id) {
         s.status = q.status();
         s.start_time = q.start_time();
         s.source_guid = q.source_guid();
+        s.preview_guid = q.preview_guid();
+        s.node_id = q.node_id();
         for (const auto& o : q.objectives()) {
             svc::SavedObjective so;
             so.instance_guid = o.instance_guid();
@@ -77,38 +80,7 @@ svc::CallStatus GrpcQuestApi::save_log(const std::string& character_id, const sv
     ctx.AddMetadata(svc::kAuthorizationMetadata, "Bearer " + token_);
     questv1::SaveLogRequest req;
     req.set_character_id(character_id);
-    questv1::QuestLog* out = req.mutable_log();
-    for (const svc::SavedQuest& s : log.instances) {
-        questv1::QuestInstance* q = out->add_instances();
-        q->set_instance_guid(s.instance_guid);
-        q->set_record_id(s.record_id);
-        q->set_status(s.status);
-        q->set_start_time(s.start_time);
-        q->set_source_guid(s.source_guid);
-        for (const svc::SavedObjective& so : s.objectives) {
-            questv1::ObjectiveState* o = q->add_objectives();
-            o->set_instance_guid(so.instance_guid);
-            o->set_record_id(so.record_id);
-            o->set_active(so.active);
-            o->set_awake(so.awake);
-            o->set_hidden(so.hidden);
-            o->set_completed(so.completed);
-            o->set_succeeded(so.succeeded);
-            o->set_failed(so.failed);
-            o->set_count(so.count);
-            o->set_start_time(so.start_time);
-        }
-    }
-    for (const svc::SavedCompleted& c : log.completed) {
-        questv1::CompletedQuest* o = out->add_completed();
-        o->set_record_id(c.record_id);
-        o->set_count(c.count);
-    }
-    for (const svc::SavedVariable& v : log.variables) {
-        questv1::PlayerVariable* o = out->add_variables();
-        o->set_name(v.name);
-        o->set_value(v.value);
-    }
+    svc::fill_quest_log(req.mutable_log(), log);
     questv1::SaveLogResponse resp;
     return svc::map_grpc_status(stubs_->quest->SaveLog(&ctx, req, &resp));
 }
@@ -177,6 +149,16 @@ std::vector<svc::QuestCommand> QuestWorker::take(const std::string& character_id
     return out;
 }
 
+bool QuestWorker::claim(const std::string& character_id, std::chrono::milliseconds max_wait) {
+    std::unique_lock<std::mutex> lock(mu_);
+    // a save of this character that is running now finishes first (it answers, or gives up), so its older log cannot land after the call's commit
+    if (!idle_cv_.wait_for(lock, max_wait, [&] { return stop_ || !(in_flight_ && in_flight_id_ == character_id); })) return false;
+    // the call's log is the newer: a log of this character that waits is dropped, so the worker cannot write it after the commit
+    entries_.erase(character_id);
+    order_.erase(std::remove(order_.begin(), order_.end(), character_id), order_.end());
+    return true;
+}
+
 bool QuestWorker::flush(std::chrono::milliseconds max_wait) {
     std::unique_lock<std::mutex> lock(mu_);
     return idle_cv_.wait_for(lock, max_wait, [this] { return entries_.empty() && !in_flight_; });
@@ -217,10 +199,13 @@ void QuestWorker::run() {
             if (it == entries_.end()) continue;
             Entry entry = it->second;
             in_flight_ = true;
+            in_flight_id_ = id;
             lock.unlock();
             const svc::CallStatus st = api_.save_log(id, entry.log);
             lock.lock();
             in_flight_ = false;
+            in_flight_id_.clear();
+            idle_cv_.notify_all();   // (a claim of this character waits for the save to end)
             const auto cur = entries_.find(id);
             const bool newer = cur != entries_.end() && !(cur->second.log == entry.log);   // a newer log came in while this one was in flight
             if (st == svc::CallStatus::Ok) {

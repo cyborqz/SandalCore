@@ -123,7 +123,8 @@ svc::CommitTradeResult RecordingSink::commit_player_trade_now(const svc::CommitT
     return on_commit ? on_commit(request) : PositionSink::commit_player_trade_now(request);
 }
 
-svc::DropWorldCrateResult RecordingSink::drop_world_crate_now(const svc::DropWorldCrateRequest&) {
+svc::DropWorldCrateResult RecordingSink::drop_world_crate_now(const svc::DropWorldCrateRequest& request) {
+    if (on_drop) return on_drop(request);
     return svc::DropWorldCrateResult{svc::CallStatus::Ok, false, {}};
 }
 
@@ -141,6 +142,22 @@ svc::CitizenshipSaveResult RecordingSink::save_inventory_and_citizenship_now(con
     if (citizenship_status != svc::CallStatus::Ok) return svc::CitizenshipSaveResult{citizenship_status, "the test's service says no"};
     citizenship_saves.push_back({std::move(items), citizenship});
     return svc::CitizenshipSaveResult{svc::CallStatus::Ok, {}};
+}
+
+svc::QuestSaveResult RecordingSink::save_inventory_and_quests_now(const std::string& id, std::vector<svc::InventoryItem> items, std::vector<svc::WalletEntry>, std::vector<svc::ProcessingJob>,
+                                                                  std::vector<int64_t>, std::vector<svc::WarehouseItem>, const svc::QuestXp* xp, const svc::SavedQuestLog& log) {
+    ++quest_asked;
+    if (on_quest_save) on_quest_save();
+    if (quest_status != svc::CallStatus::Ok) return svc::QuestSaveResult{quest_status, "the test's service says no", false};
+    quest_saves.push_back({id, items, xp != nullptr, xp ? *xp : svc::QuestXp{}, log});
+    save_inventory(id, std::move(items));
+    svc::QuestSaveResult r;
+    r.status = svc::CallStatus::Ok;
+    if (keeps_quest_log) {
+        keeps_quest_log(id, log);
+        r.log_stored = true;
+    }
+    return r;
 }
 
 const fs::path& items_small_db_path() {

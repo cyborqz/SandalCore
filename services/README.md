@@ -799,6 +799,20 @@ DELETE FROM schema_migrations WHERE version = 41;
 COMMIT;
 ```
 
+**Rolling back migration 0042.** It drops the two columns character_quests.preview_guid and character_quests.node_id with their checks, so a commission that was taken from a board loses its card and its town (the quest itself, its objectives and its guid stay), and the migration applies again. Stop the quest service and the character service first.
+
+```sql
+-- rollback of migration 0042 (the card and the town a commission was taken with)
+BEGIN;
+ALTER TABLE character_quests
+    DROP CONSTRAINT character_quests_preview_guid,
+    DROP CONSTRAINT character_quests_node_id,
+    DROP COLUMN preview_guid,
+    DROP COLUMN node_id;
+DELETE FROM schema_migrations WHERE version = 42;
+COMMIT;
+```
+
 **Rolling back migration 0043.** Migration 0043 (ground crates) adds ONE table, `world_crates`, and its expiry index `world_crates_expires_at_idx`; it writes nowhere else, backfills nothing, and touches no existing table or column. The rollback drops the table with whatever dropped crates it holds and removes version 43 from `schema_migrations`; characters and their inventories are untouched and the migration applies again. Stop `worldd` and the character service first before rolling back.
 
 ```sql

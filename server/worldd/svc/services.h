@@ -273,6 +273,8 @@ struct SavedQuest {
     double      start_time = 0;
     int64_t     source_guid = 0;
     std::vector<SavedObjective> objectives;
+    std::string preview_guid;                // a commission taken from a board: the card's guid, 32 lower-case hex digits ('' for any other quest; migration 0042)
+    int64_t     node_id = 0;                 // ... and the city node of the board (0: none)
     bool operator==(const SavedQuest&) const = default;
 };
 
@@ -538,6 +540,20 @@ struct StorefrontResult {
 struct CitizenshipSaveResult {
     CallStatus status = CallStatus::Failed;
     std::string reason;   // the service's message when status is not Ok; empty for Ok
+};
+
+/// Quests: what SaveInventoryAndQuests answers.  Ok: the bags, the experience and the quest log are all stored.  Anything else: none of them was.  `log_stored`: the sink wrote the quest
+/// log in that call (a sink that keeps nothing answers Ok with it false: the session saves the log the usual way).
+struct QuestSaveResult {
+    CallStatus  status = CallStatus::Failed;
+    std::string reason;          // the service's message when status is not Ok; empty for Ok
+    bool        log_stored = false;
+};
+
+/// The part of a character's progress a hand-in's reward changes: its level and its Adventuring experience row (SaveInventoryAndQuests).
+struct QuestXp {
+    int32_t level = 1;
+    int64_t leveling_type_guid = 0, xp = 0, debt = 0;
 };
 
 struct MarketSaveResult {
@@ -1032,6 +1048,23 @@ public:
         (void)known_recipes;
         (void)warehouse;
         (void)citizenship;
+        return {};
+    }
+    /// Quests, the hand-in of a commission and the Claim of a Destiny milestone or task: SaveInventoryAndQuests writes the character's whole bags, wallet, processing jobs, known recipes
+    /// and warehouse exactly as save_inventory with them does, its level and Adventuring experience row (`xp`, when given) AND its whole quest log, in ONE transaction: the reward and
+    /// the quest's completion are stored together or not at all.  Ok; Refused: a bag, an experience row or a quest log the store's rules refuse; NotFound: no such character;
+    /// Unsupported: the service keeps no such call.  Blocks; the caller may make it from the network thread.
+    virtual QuestSaveResult save_inventory_and_quests(const std::string& character_id, const std::vector<InventoryItem>& items, const std::vector<WalletEntry>& wallet,
+                                                      const std::vector<ProcessingJob>& jobs, const std::vector<int64_t>& known_recipes, const std::vector<WarehouseItem>& warehouse,
+                                                      const QuestXp* xp, const SavedQuestLog& log) {
+        (void)character_id;
+        (void)items;
+        (void)wallet;
+        (void)jobs;
+        (void)known_recipes;
+        (void)warehouse;
+        (void)xp;
+        (void)log;
         return {};
     }
     /// Marketplace: every listed row of the world with its seller's name, oldest first (the character service's order), and the rate of every node that has one. Blocks; the

@@ -305,11 +305,53 @@ PlayerSession::GmQuestResult PlayerSession::gm_complete_quest(Connection& conn, 
     }
     r.quest = def->name;
     r.quest_guid = def->guid;
-    if (!quest_log_.find(def->guid)) {
+    const quest::QuestInstance* taken = quest_log_.find(def->guid);
+    if (!taken) {
         r.refusal = name() + " has not taken " + def->name;
         return r;
     }
     r.completions = static_cast<int32_t>(quest_log_.completions(def->guid));
+    const quest::QuestBook* book = world_ ? world_->quests() : nullptr;
+    if (book && book->commission_child(def->guid)) {
+        // The twin of a commission waits in the log, done, for its hand-in (Engine::complete_quest holds it): finishing it like a plain quest would take it out of the log unpaid and with no hand-in
+        // to make.  Its objectives are completed through the quest engine instead, as complete-objective does, and the engine's own rule holds it.
+        if (taken->status != quest::Status::Active) {
+            r.refusal = def->name + (taken->status == quest::Status::Completed ? " was handed in already" : " is not active");
+            return r;
+        }
+        if (quest::commission_held(*book, *taken)) {
+            r.refusal = def->name + " is done already and waits for its hand-in";
+            return r;
+        }
+        const int64_t guid = def->guid;
+        int32_t completed = 0;
+        quest_engine(conn, now, "a GM completed the objectives of a commission", [&](quest::Engine& eng) {
+            // a done objective may wake the next one (its success actions): go on until a pass completes none (a quest has a few dozen objectives at most)
+            for (int pass = 0; pass < 64; ++pass) {
+                const quest::QuestInstance* q = quest_log_.find(guid);
+                if (!q || q->status != quest::Status::Active) break;
+                std::vector<int64_t> todo;
+                for (const quest::ObjectiveState& o : q->objectives) {
+                    if (o.active && !o.completed && !o.failed) todo.push_back(o.record);
+                }
+                int32_t done = 0;
+                for (const int64_t objective : todo) done += eng.succeed(guid, objective) ? 1 : 0;
+                completed += done;
+                if (done == 0) break;
+            }
+        });
+        if (completed == 0) {
+            r.refusal = def->name + " has no objective that is active and not done";
+            return r;
+        }
+        const quest::QuestInstance* after = quest_log_.find(guid);
+        r.objectives = completed;
+        r.held = after && quest::commission_held(*book, *after);
+        r.ok = true;
+        spdlog::info("[gm] {}: completed {} objective(s) of commission {} ({}) by {}: {}", name(), completed, def->name, def->guid, by,
+                     r.held ? "it is done and waits for its hand-in" : "it is not done yet (an objective of it is not active)");
+        return r;
+    }
     if (!end_quest(conn, def->guid, "finish", now)) {
         r.refusal = def->name + " is not in " + name() + "'s quest log";
         return r;

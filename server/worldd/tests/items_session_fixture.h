@@ -193,6 +193,8 @@ struct RecordingSink : PositionSink {
 
     std::function<svc::CommitTradeResult(const svc::CommitTradeRequest&)> on_commit;
     svc::CommitTradeResult commit_player_trade_now(const svc::CommitTradeRequest& request) override;
+    /// A test's own answer to a crate drop (it runs on the crate worker's thread, so it may wait: a drop that is in flight); empty: the drop is stored.
+    std::function<svc::DropWorldCrateResult(const svc::DropWorldCrateRequest&)> on_drop;
     svc::DropWorldCrateResult drop_world_crate_now(const svc::DropWorldCrateRequest&) override;
     svc::ListWorldCratesResult list_world_crates(int64_t) override;
     svc::ExpireWorldCratesResult expire_world_crates_now(int64_t) override;
@@ -206,6 +208,23 @@ struct RecordingSink : PositionSink {
     svc::CallStatus              citizenship_status = svc::CallStatus::Ok;
     svc::CitizenshipSaveResult save_inventory_and_citizenship_now(const std::string&, std::vector<svc::InventoryItem> items, std::vector<svc::WalletEntry>, std::vector<svc::ProcessingJob>,
                                                                   std::vector<int64_t>, std::vector<svc::WarehouseItem>, const svc::Citizenship& citizenship) override;
+
+    // Quests: the bags, the experience and the quest log in one call.  A test makes the service say no with `quest_status`; a harness that has a quest service gives `keeps_quest_log`, and the
+    // call then stores the log there as the character service's transaction does (a sink with none keeps no log: the session saves it the usual way).
+    struct QuestSave {
+        std::string                     id;
+        std::vector<svc::InventoryItem> items;
+        bool                            has_xp = false;
+        svc::QuestXp                    xp;
+        svc::SavedQuestLog              log;
+    };
+    std::vector<QuestSave>                                             quest_saves;   // the calls the service stored
+    size_t                                                             quest_asked = 0;
+    svc::CallStatus                                                    quest_status = svc::CallStatus::Ok;
+    std::function<void(const std::string&, const svc::SavedQuestLog&)> keeps_quest_log;
+    std::function<void()>                                              on_quest_save;   // a test's look at the moment the call is made
+    svc::QuestSaveResult save_inventory_and_quests_now(const std::string& id, std::vector<svc::InventoryItem> items, std::vector<svc::WalletEntry>, std::vector<svc::ProcessingJob>,
+                                                       std::vector<int64_t>, std::vector<svc::WarehouseItem>, const svc::QuestXp* xp, const svc::SavedQuestLog& log) override;
 };
 
 const fs::path& items_small_db_path();

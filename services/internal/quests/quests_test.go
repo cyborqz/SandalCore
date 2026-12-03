@@ -246,3 +246,39 @@ func TestTheCommandInbox(t *testing.T) {
 		t.Errorf("one take returns at most 64 commands: %d, %v", len(taken), err)
 	}
 }
+
+// A commission keeps the card it was taken from and the node of the board (migration 0042): both are saved with the log and read back as they were, a quest of no card keeps neither, and a
+// log whose preview guid is no guid or whose node is negative is refused with the stored log left as it was.
+func TestACommissionKeepsItsCardAndItsNode(t *testing.T) {
+	s, id := setup(t)
+	ctx := context.Background()
+	want := sampleLog()
+	want.Instances[0].PreviewGuid = guid(0xcafe)
+	want.Instances[0].NodeId = 6064633652044300331
+	if err := s.SaveLog(ctx, id, want); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.LoadLog(ctx, id)
+	if err != nil || !proto.Equal(got, want) {
+		t.Fatalf("the log read back differs (%v):\n got %v\nwant %v", err, got, want)
+	}
+	if got.Instances[0].GetPreviewGuid() != guid(0xcafe) || got.Instances[0].GetNodeId() != 6064633652044300331 || got.Instances[1].GetPreviewGuid() != "" || got.Instances[1].GetNodeId() != 0 {
+		t.Errorf("the commission has card %q and node %d, the other quest card %q and node %d; want the card and the node of the first and none for the second",
+			got.Instances[0].GetPreviewGuid(), got.Instances[0].GetNodeId(), got.Instances[1].GetPreviewGuid(), got.Instances[1].GetNodeId())
+	}
+	for name, bad := range map[string]func(*questv1.QuestLog){
+		"a preview that is no guid": func(l *questv1.QuestLog) { l.Instances[0].PreviewGuid = "not a guid" },
+		"a preview of capitals":     func(l *questv1.QuestLog) { l.Instances[0].PreviewGuid = strings.ToUpper(guid(0xcafe)) },
+		"a preview of zeros":        func(l *questv1.QuestLog) { l.Instances[0].PreviewGuid = guid(0) },
+		"a negative node":           func(l *questv1.QuestLog) { l.Instances[0].NodeId = -1 },
+	} {
+		l := proto.Clone(want).(*questv1.QuestLog)
+		bad(l)
+		if err := s.SaveLog(ctx, id, l); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: %v, want ErrInvalid", name, err)
+		}
+	}
+	if again, err := s.LoadLog(ctx, id); err != nil || !proto.Equal(again, want) {
+		t.Errorf("after the refusals the stored log is %v (%v), want it as it was", again, err)
+	}
+}

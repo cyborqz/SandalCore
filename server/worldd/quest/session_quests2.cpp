@@ -601,9 +601,6 @@ repl::ItemInstance reward_preview_item(const combat::RolledItem& it, const conte
     return items::to_instance(item);
 }
 
-/// The full-bag callout of a claim that cannot be paid: the one the harvests show when the bag has no room for what they gave (the retail frame of a harvest whose rest goes to a pile).
-constexpr const char* kClaimNoRoomText = "Unable to loot, not enough inventory space.";
-
 /// One byte for each milestone: 1 when its quest is held (the Claim button is lit), 2 when it was claimed.
 std::vector<uint8_t> milestone_flags(const quest::QuestBook& qb, const quest::QuestLog& log, const content::DestinyTrackRow& track) {
     std::vector<uint8_t> out;
@@ -734,34 +731,10 @@ void PlayerSession::refuse_claim(const char* kind, const std::string& what) {
     if (quest_told_.insert(std::string("claim refused: ") + kind).second) spdlog::info("[session] {}: ServerNCSCompleteCommission is refused ({}): {} (told once for each kind)", name(), kind, what);
 }
 
-bool PlayerSession::claim_can_pay(int64_t quest) {
-    const quest::QuestBook* qb = world_ ? world_->quests() : nullptr;
-    const content::QuestRow* def = qb ? qb->quest(quest) : nullptr;
-    if (!def || !quest_rewards_waiting_.empty() || !room_for(16 + world_->auto_grants().size() + 4)) return false;
-    std::vector<int64_t> tables = def->rewards;   // (what the finished quest pays: its own tables and its objectives')
-    for (const content::QuestObjectiveRow& o : def->objectives) tables.insert(tables.end(), o.rewards.begin(), o.rewards.end());
-    if (tables.empty()) return true;   // a quest that pays nothing
-    const combat::RewardBook* book = world_->rewards();
-    std::optional<combat::RewardBook> local_book;
-    if (!book) {
-        std::string why_not;
-        if (auto made = world_->reward_book_of(tables, why_not)) {
-            local_book.emplace(std::move(*made));
-            book = &*local_book;
-        }
-    }
-    if (!book) return false;
-    for (const int64_t t : tables) {
-        if (!book->table(t)) return false;   // (a table the book lacks pays nothing)
-    }
-    std::string err;
-    return gather_run(err) != nullptr;
-}
-
 void PlayerSession::on_complete_commission(Connection& conn, const repl::ClientRpc& rpc, Clock::time_point now) {
     const quest::QuestBook* qb = world_ ? world_->quests() : nullptr;
-    if (!quests_on_ || !qb || !world_->destiny_tracks()) {
-        refuse_claim("quests are off", "quests or the Destiny tracks are off for this character");
+    if (!quests_on_ || !qb) {
+        refuse_claim("quests are off", "quests are off for this character");
         return;
     }
     if (!within_budget(destiny_claim_budget_, "ServerNCSCompleteCommission", now)) return;
@@ -779,11 +752,20 @@ void PlayerSession::on_complete_commission(Connection& conn, const repl::ClientR
     const quest::DestinyMilestoneRef* milestone = qb->destiny_milestone_child(q->record);
     const bool task = milestone == nullptr && qb->destiny_task_child(q->record) != nullptr;
     if (!milestone && !task) {   // a quest of any other kind, a commission of the boards and the three Destiny quests no track starts among them
-        if (qb->commission_child(q->record)) {   // the twin of a commission: its hand-in is the commission boards' next slice
-            refuse_claim("the commission hand-in comes in a later slice", "quest " + std::to_string(q->record) + " is the quest of a commission: it waits in the log, done, and pays nothing yet");
+        if (qb->commission_child(q->record)) {   // the twin of a commission: its hand-in pays its reward (quest/session_quest_pay.cpp)
+            if (!quest::commission_held(*qb, *q)) {
+                const bool active = q->status == quest::Status::Active;
+                refuse_claim(active ? "commission not done yet" : "commission handed in already", "the commission's quest " + std::to_string(q->record) + (active ? " is not done" : " was handed in already"));
+                return;
+            }
+            pay_claim(conn, now, q->record, ClaimKind::Commission);
             return;
         }
         refuse_claim("not a Destiny milestone or task", "quest " + std::to_string(q->record) + " is no milestone's or task's quest");
+        return;
+    }
+    if (!world_->destiny_tracks()) {   // (a commission's hand-in needs no Destiny track: only a milestone's or a task's claim does)
+        refuse_claim("the Destiny tracks are off", "the Destiny tracks are off in this world");
         return;
     }
     if (!quest::destiny_held(*qb, *q)) {
@@ -792,25 +774,7 @@ void PlayerSession::on_complete_commission(Connection& conn, const repl::ClientR
                      std::string("the ") + (task ? "task's" : "milestone's") + " quest " + std::to_string(q->record) + (active ? " is not done" : " is done"));
         return;
     }
-    const int64_t record = q->record;
-    if (task) {
-        claim_destiny_task(conn, record, now);
-        return;
-    }
-    if (!claim_can_pay(record)) {   // (the client hides its button when it sends the claim: the next answer lights it again)
-        const auto asked = destiny_milestones_told_.find(qb->destiny_tracks()[milestone->track].track_quest);
-        if (asked != destiny_milestones_told_.end()) asked->second.clear();
-        refuse_claim("cannot be paid now", "the reward of quest " + std::to_string(record) + " cannot be given now (no room in the reply queue, a reward waits, or no reward table)");
-        return;
-    }
-    bool done = false;
-    quest_engine(conn, now, "a Destiny milestone was claimed", [&](quest::Engine& eng) { done = eng.claim(record); });
-    if (!done) {
-        refuse_claim("the engine refused", "the milestone of quest " + std::to_string(record) + " is not open in the character's own quest of the track");
-        return;
-    }
-    ++destiny_claims_;
-    spdlog::log(level_for(destiny_logged_, 40), "[session] {}: the Destiny milestone of quest {} was claimed", name(), record);
+    pay_claim(conn, now, q->record, task ? ClaimKind::Task : ClaimKind::Milestone);   // (the reward and the quest's completion are stored in one call: quest/session_quest_pay.cpp)
 }
 
 // ---- the tasks' Rewards box and Claim ------------------------------------------------------------------------------------------------------------------------
@@ -884,6 +848,7 @@ quest::RewardPreview PlayerSession::task_reward_preview() {
     return [this, shared](const quest::QuestInstance& q) -> std::optional<repl::RewardInstance> {
         const quest::QuestBook* qb = world_ ? world_->quests() : nullptr;
         const content::QuestRow* def = qb ? qb->quest(q.record) : nullptr;
+        if (def && qb->commission_child(q.record)) return commission_reward_box(*def, q.preview.zero() ? q.guid : q.preview);   // (a commission's box is the roll its hand-in pays)
         TaskReward reward;
         if (!def || !resolve_task_reward(*def, *shared, reward)) return std::nullopt;
         repl::RewardInstance box;
@@ -900,67 +865,6 @@ quest::RewardPreview PlayerSession::task_reward_preview() {
         for (const int64_t t : def->rewards) box.source_reward_tables.emplace_back(static_cast<uint64_t>(t), repl::kRewardTableTypeId);
         return box;
     };
-}
-
-bool PlayerSession::task_reward_fits(const content::QuestRow& def) {
-    if (def.rewards.empty()) return true;
-    TaskRewardRun st;
-    TaskReward reward;
-    if (!resolve_task_reward(def, st, reward)) return false;   // (claim_can_pay asked for a book and a stat run before this: not reached)
-    const content::ContentDb* db = world_->content();
-    const int64_t created = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count() * 1000;
-    std::vector<svc::InventoryItem> fresh;   // the stacks the claim hands to the inventory: the rolled items cut to the record's stack size, as deliver_harvest makes them
-    for (const combat::RolledItem& it : reward.items) {
-        std::string err;
-        const auto rec = db ? db->item(it.item, err) : std::nullopt;
-        const int64_t max_stack = rec ? std::max(1, rec->max_stack_size) : 1;
-        const int quality = it.quality > 0 ? it.quality : (rec ? std::max(1, rec->default_quality) : 1);
-        for (int64_t left = it.quantity; left > 0;) {
-            const int64_t take = std::min(left, max_stack);
-            svc::InventoryItem item;
-            item.container = svc::ItemContainer::Backpack;
-            item.item_record_id = it.item;
-            item.instance_guid = fresh_guid();
-            for (const svc::InventoryItem& other : fresh) {
-                if (other.instance_guid == item.instance_guid) item.instance_guid = fresh_guid();
-            }
-            item.quantity = static_cast<int32_t>(std::min<int64_t>(take, 1 << 20));
-            item.quality = quality;
-            item.durability = rec ? rec->max_durability_at(item.quality) : 0.0f;
-            item.created_at_ms = created;
-            fresh.push_back(std::move(item));
-            left -= take;
-        }
-    }
-    return fresh.empty() || inventory_.can_grant(fresh, item_catalog());
-}
-
-void PlayerSession::claim_destiny_task(Connection& conn, int64_t record, Clock::time_point now) {
-    const quest::QuestBook* qb = world_ ? world_->quests() : nullptr;
-    const content::QuestRow* def = qb ? qb->quest(record) : nullptr;
-    // a refusal sends the task's cache item again: the client's Claim button reads the item, and lights again when it arrives
-    const auto refuse_lit = [&](const char* kind, const std::string& what) {
-        if (quest::QuestInstance* held = quest_log_.find(record)) quest_log_.touch(*held);
-        quest_sync(conn, "a claim of a Destiny task was refused");
-        refuse_claim(kind, what);
-    };
-    if (!def || !claim_can_pay(record) || bags_commit_pending()) {
-        refuse_lit("task cannot be paid now", "the reward of the task " + std::to_string(record) + " cannot be given now (no room in the reply queue, a reward or a trade waits, or no reward table)");
-        return;
-    }
-    if (!task_reward_fits(*def)) {   // (a task that gives no item is never refused for room)
-        quest_toast(conn, kClaimNoRoomText, now);
-        refuse_lit("task: no room in the bags", "the items of the task " + std::to_string(record) + " do not fit the bags: nothing is paid, the task stays claimable");
-        return;
-    }
-    bool done = false;
-    quest_engine(conn, now, "a Destiny task was claimed", [&](quest::Engine& eng) { done = eng.claim(record); });
-    if (!done) {
-        refuse_claim("task: the engine refused", "the task of quest " + std::to_string(record) + " is not held in the character's log");
-        return;
-    }
-    ++destiny_task_claims_;
-    spdlog::log(level_for(destiny_logged_, 40), "[session] {}: the Destiny task of quest {} was claimed", name(), record);
 }
 
 }}  // namespace aoc::worldd

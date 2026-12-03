@@ -194,6 +194,14 @@ type CitizenshipSaveStore interface {
 
 var _ CitizenshipSaveStore = (*character.Store)(nil)
 
+// QuestSaveStore is the part of character.Store that writes the bags, the experience and the quest log in one transaction (the hand-in of a commission, the Claim of a Destiny
+// milestone or task). A store without it refuses the call.
+type QuestSaveStore interface {
+	SaveInventoryAndQuests(ctx context.Context, r character.QuestSave) error
+}
+
+var _ QuestSaveStore = (*character.Store)(nil)
+
 // NodeSaveStore is the part of character.Store that writes the bags and a node's side of an action (a join, the dues, a renounce, a deposit, a delivery, a shop's tax) in one
 // transaction, once per action key. A store without it refuses the call.
 type NodeSaveStore interface {
@@ -904,6 +912,39 @@ func (s *Server) SaveInventoryAndCitizenship(ctx context.Context, r *characterv1
 		return nil, toStatus(ctx, err)
 	}
 	return &characterv1.SaveInventoryAndCitizenshipResponse{}, nil
+}
+
+// SaveInventoryAndQuests writes the character's bags, wallet, jobs, recipes and warehouse, its level and one experience row (when progress is set) AND its whole quest log in one
+// transaction. NotFound for an unknown character; InvalidArgument, with nothing changed, for a bag, a level, an experience row or a quest log the rules refuse, or for no quest log.
+func (s *Server) SaveInventoryAndQuests(ctx context.Context, r *characterv1.SaveInventoryAndQuestsRequest) (*characterv1.SaveInventoryAndQuestsResponse, error) {
+	qs, ok := s.store.(QuestSaveStore)
+	if !ok {
+		return nil, status.Error(codes.Unimplemented, "this character store keeps no quest hand-ins")
+	}
+	if r.GetQuestLog() == nil {
+		return nil, status.Error(codes.InvalidArgument, "no quest log is given")
+	}
+	req := character.QuestSave{CharacterID: r.GetCharacterId(), ProcessingJobs: fromProtoJobs(r.GetProcessingJobs()), KnownRecipes: r.GetKnownRecipes(), QuestLog: r.GetQuestLog()}
+	for i, it := range r.GetItems() {
+		item, err := fromProtoItem(it)
+		if err != nil {
+			return nil, status.Errorf(codes.InvalidArgument, "item %d: %s", i, err)
+		}
+		req.Items = append(req.Items, item)
+	}
+	for _, e := range r.GetWallet() {
+		req.Wallet = append(req.Wallet, character.WalletEntry{CurrencyGuid: e.GetCurrencyGuid(), Amount: e.GetAmount()})
+	}
+	for _, w := range r.GetWarehouseItems() {
+		req.Warehouse = append(req.Warehouse, fromProtoWarehouse(w))
+	}
+	if p := r.GetProgress(); p != nil {
+		req.Progress = &character.NodeActionXP{Level: p.GetLevel(), LevelingTypeGuid: p.GetLevelingTypeGuid(), XP: p.GetXp(), Debt: p.GetDebt()}
+	}
+	if err := qs.SaveInventoryAndQuests(ctx, req); err != nil {
+		return nil, toStatus(ctx, err)
+	}
+	return &characterv1.SaveInventoryAndQuestsResponse{}, nil
 }
 
 // SaveInventoryAndNode does one action of a character with a node in one transaction: the bags (when write_bags is set), the account's citizenship, a node save, a treasury

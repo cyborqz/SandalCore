@@ -91,7 +91,8 @@ struct QuestInstance {
     int64_t source = 0;             // the NPC (population instance) that gave it, 0: none
     Guid128 parent;                 // the instance of the quest whose SubQuest objective started it (zero: none in the log); found from the data, never saved (QuestLog::link_parents)
     /// A commission taken from a board (quest/session_commissions.cpp): the guid of the card that was clicked and the node of the board it stands in.  The cache item sends them as the game's server
-    /// does, as QuestPreviewGuid and NodeId (the instance has a guid of its own).  Zero for a quest no card started.  Not saved: after a relog the commission has neither.
+    /// does, as QuestPreviewGuid and NodeId (the instance has a guid of its own).  Zero for a quest no card started.  Saved with the log (migration 0042): the Journal lists the commission under
+    /// its node after a relog, and its hand-in pays that node.
     Guid128 preview;
     int64_t node = 0;
     std::vector<ObjectiveState> objectives;

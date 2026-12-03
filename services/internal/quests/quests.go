@@ -13,32 +13,30 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"regexp"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	questv1 "aocrop/services/gen/aoc/quest/v1"
+	"aocrop/services/internal/questlog"
 )
 
 // ErrNotFound is returned for a character that is not there; ErrInvalid (wrapped) for input the service refuses.
 var (
 	ErrNotFound = errors.New("quests: no such character")
-	ErrInvalid  = errors.New("invalid")
+	ErrInvalid  = questlog.ErrInvalid
 )
 
-// The bounds of one character's log. The game's own limit of quests at once is 500; the others keep one save small and bounded.
+// The bounds of one character's log (questlog's) and of its inbox.
 const (
-	MaxInstances  = 600
-	MaxObjectives = 64
-	MaxCompleted  = 8192
-	MaxVariables  = 2048
+	MaxInstances  = questlog.MaxInstances
+	MaxObjectives = questlog.MaxObjectives
+	MaxCompleted  = questlog.MaxCompleted
+	MaxVariables  = questlog.MaxVariables
 	MaxCommands   = 256
-	maxName       = 128
+	maxName       = questlog.MaxName
 )
-
-var guidHex = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
 // Service is the quest service.
 type Service struct {
@@ -52,7 +50,7 @@ func invalid(format string, a ...any) error {
 	return fmt.Errorf("%w: %s", ErrInvalid, fmt.Sprintf(format, a...))
 }
 
-// objectiveJSON is how an objective is kept in character_quests.objectives.
+// objectiveJSON is how an objective is kept in character_quests.objectives (questlog writes it; LoadLog reads it).
 type objectiveJSON struct {
 	Guid      string  `json:"guid"`
 	Record    int64   `json:"record"`
@@ -112,7 +110,7 @@ func (s *Service) LoadLog(ctx context.Context, character string) (*questv1.Quest
 		return nil, err
 	}
 	log := &questv1.QuestLog{}
-	rows, err := s.pool.Query(ctx, `SELECT instance_guid, record_id, status, start_time, source_guid, objectives FROM character_quests WHERE character_id = $1 ORDER BY position`, id)
+	rows, err := s.pool.Query(ctx, `SELECT instance_guid, record_id, status, start_time, source_guid, objectives, preview_guid, node_id FROM character_quests WHERE character_id = $1 ORDER BY position`, id)
 	if err != nil {
 		return nil, err
 	}
@@ -120,7 +118,7 @@ func (s *Service) LoadLog(ctx context.Context, character string) (*questv1.Quest
 		q := &questv1.QuestInstance{}
 		var status int16
 		var raw []byte
-		if err := rows.Scan(&q.InstanceGuid, &q.RecordId, &status, &q.StartTime, &q.SourceGuid, &raw); err != nil {
+		if err := rows.Scan(&q.InstanceGuid, &q.RecordId, &status, &q.StartTime, &q.SourceGuid, &raw, &q.PreviewGuid, &q.NodeId); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -172,65 +170,9 @@ func (s *Service) LoadLog(ctx context.Context, character string) (*questv1.Quest
 	return log, rows.Err()
 }
 
-// validate checks a log before anything is stored.
-func validate(log *questv1.QuestLog) error {
-	if len(log.GetInstances()) > MaxInstances {
-		return invalid("%d quests in one log, at most %d", len(log.GetInstances()), MaxInstances)
-	}
-	if len(log.GetCompleted()) > MaxCompleted || len(log.GetVariables()) > MaxVariables {
-		return invalid("a log with %d finished quests and %d variables (at most %d and %d)", len(log.GetCompleted()), len(log.GetVariables()), MaxCompleted, MaxVariables)
-	}
-	guids, records := map[string]bool{}, map[int64]bool{}
-	for i, q := range log.GetInstances() {
-		if !guidHex.MatchString(q.GetInstanceGuid()) || strings.Trim(q.GetInstanceGuid(), "0") == "" {
-			return invalid("quest %d: the instance guid %q is not 32 lower-case hex digits (not all zero)", i, q.GetInstanceGuid())
-		}
-		if guids[q.GetInstanceGuid()] {
-			return invalid("quest %d: the instance guid %s is in the log twice", i, q.GetInstanceGuid())
-		}
-		guids[q.GetInstanceGuid()] = true
-		if q.GetRecordId() <= 0 {
-			return invalid("quest %d: the record id %d", i, q.GetRecordId())
-		}
-		if records[q.GetRecordId()] {
-			return invalid("quest %d: record %d is in the log twice", i, q.GetRecordId())
-		}
-		records[q.GetRecordId()] = true
-		if q.GetStatus() < 0 || q.GetStatus() > 3 {
-			return invalid("quest %d: the status %d", i, q.GetStatus())
-		}
-		if q.GetStartTime() < 0 || q.GetSourceGuid() < 0 {
-			return invalid("quest %d: a negative start time or source", i)
-		}
-		if len(q.GetObjectives()) > MaxObjectives {
-			return invalid("quest %d: %d objectives, at most %d", i, len(q.GetObjectives()), MaxObjectives)
-		}
-		for j, o := range q.GetObjectives() {
-			if !guidHex.MatchString(o.GetInstanceGuid()) || o.GetRecordId() <= 0 || o.GetCount() < 0 || o.GetStartTime() < 0 {
-				return invalid("quest %d objective %d: guid %q, record %d, count %d", i, j, o.GetInstanceGuid(), o.GetRecordId(), o.GetCount())
-			}
-		}
-	}
-	done := map[int64]bool{}
-	for _, c := range log.GetCompleted() {
-		if c.GetRecordId() <= 0 || c.GetCount() <= 0 || done[c.GetRecordId()] {
-			return invalid("finished quest %d x %d (once each, a positive count)", c.GetRecordId(), c.GetCount())
-		}
-		done[c.GetRecordId()] = true
-	}
-	vars := map[string]bool{}
-	for _, v := range log.GetVariables() {
-		if v.GetName() == "" || len(v.GetName()) > maxName || vars[v.GetName()] {
-			return invalid("the variable %q (non-empty, at most %d bytes, once each)", v.GetName(), maxName)
-		}
-		vars[v.GetName()] = true
-	}
-	return nil
-}
-
 // SaveLog replaces a character's whole log in one transaction.
 func (s *Service) SaveLog(ctx context.Context, character string, log *questv1.QuestLog) error {
-	if err := validate(log); err != nil {
+	if err := questlog.Validate(log); err != nil {
 		return err
 	}
 	id, err := s.ResolveCharacter(ctx, character)
@@ -250,35 +192,8 @@ func (s *Service) SaveLog(ctx context.Context, character string, log *questv1.Qu
 		}
 		return err
 	}
-	for _, q := range []string{`DELETE FROM character_quests WHERE character_id = $1`, `DELETE FROM character_quests_completed WHERE character_id = $1`, `DELETE FROM character_quest_variables WHERE character_id = $1`} {
-		if _, err := tx.Exec(ctx, q, id); err != nil {
-			return err
-		}
-	}
-	for i, q := range log.GetInstances() {
-		objs := make([]objectiveJSON, 0, len(q.GetObjectives()))
-		for _, o := range q.GetObjectives() {
-			objs = append(objs, objectiveJSON{Guid: o.GetInstanceGuid(), Record: o.GetRecordId(), Active: o.GetActive(), Awake: o.GetAwake(), Hidden: o.GetHidden(),
-				Completed: o.GetCompleted(), Succeeded: o.GetSucceeded(), Failed: o.GetFailed(), Count: o.GetCount(), Start: o.GetStartTime()})
-		}
-		raw, err := json.Marshal(objs)
-		if err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `INSERT INTO character_quests (character_id, instance_guid, record_id, status, start_time, source_guid, position, objectives) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-			id, q.GetInstanceGuid(), q.GetRecordId(), int16(q.GetStatus()), q.GetStartTime(), q.GetSourceGuid(), i, raw); err != nil {
-			return err
-		}
-	}
-	for _, c := range log.GetCompleted() {
-		if _, err := tx.Exec(ctx, `INSERT INTO character_quests_completed (character_id, record_id, completions) VALUES ($1, $2, $3)`, id, c.GetRecordId(), c.GetCount()); err != nil {
-			return err
-		}
-	}
-	for _, v := range log.GetVariables() {
-		if _, err := tx.Exec(ctx, `INSERT INTO character_quest_variables (character_id, name, value) VALUES ($1, $2, $3)`, id, v.GetName(), v.GetValue()); err != nil {
-			return err
-		}
+	if err := questlog.Write(ctx, tx, id, log); err != nil {
+		return err
 	}
 	return tx.Commit(ctx)
 }

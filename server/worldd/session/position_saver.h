@@ -197,6 +197,26 @@ public:
         (void)citizenship;
         return svc::CitizenshipSaveResult{svc::CallStatus::Unavailable, "this sink keeps no citizenship"};
     }
+    /// Quests, the hand-in of a commission and the Claim of a Destiny milestone or task: the bags, the character's level and Adventuring experience (`xp`, when given) and the whole quest
+    /// log in ONE call of the character service (SaveInventoryAndQuests), answering after the store has all of it or none.  Blocks; the caller is the session's tick (a hand-in is rare,
+    /// and the call has the service's save timeout).  It waits for a same-character bag or progress write in flight and drops the queued older ones, as the node actions' call does; the
+    /// session claims its quest log's own worker the same way.  Ok: all stored (`log_stored` says the log was part of it).  Anything else: none was.  A sink that keeps nothing (a test's)
+    /// answers Ok with `log_stored` false: nothing was stored, and the session saves the log the usual way.
+    virtual svc::QuestSaveResult save_inventory_and_quests_now(const std::string& character_id, std::vector<svc::InventoryItem> items, std::vector<svc::WalletEntry> wallet,
+                                                               std::vector<svc::ProcessingJob> jobs, std::vector<int64_t> known_recipes, std::vector<svc::WarehouseItem> warehouse,
+                                                               const svc::QuestXp* xp, const svc::SavedQuestLog& log) {
+        (void)character_id;
+        (void)items;
+        (void)wallet;
+        (void)jobs;
+        (void)known_recipes;
+        (void)warehouse;
+        (void)xp;
+        (void)log;
+        svc::QuestSaveResult r;
+        r.status = svc::CallStatus::Ok;
+        return r;
+    }
     virtual svc::BuyResult buy_listing_now(const svc::BuyRequest& request) {
         (void)request;
         svc::BuyResult r;
@@ -371,6 +391,10 @@ public:
     svc::CitizenshipSaveResult save_inventory_and_citizenship_now(const std::string& character_id, std::vector<svc::InventoryItem> items, std::vector<svc::WalletEntry> wallet,
                                                                   std::vector<svc::ProcessingJob> jobs, std::vector<int64_t> known_recipes,
                                                                   std::vector<svc::WarehouseItem> warehouse, const svc::Citizenship& citizenship) override;
+    /// Quests: the bags, the experience and the quest log in one call (see PositionSink); it claims the character's bag and progress writes first.
+    svc::QuestSaveResult save_inventory_and_quests_now(const std::string& character_id, std::vector<svc::InventoryItem> items, std::vector<svc::WalletEntry> wallet,
+                                                       std::vector<svc::ProcessingJob> jobs, std::vector<int64_t> known_recipes, std::vector<svc::WarehouseItem> warehouse,
+                                                       const svc::QuestXp* xp, const svc::SavedQuestLog& log) override;
     svc::BuyResult buy_listing_now(const svc::BuyRequest& request) override;
     svc::RemoveResult remove_listing_now(const svc::RemoveRequest& request) override;
     svc::ExpireResult expire_listing_now(const std::string& listing_id, const std::string& item_name) override;

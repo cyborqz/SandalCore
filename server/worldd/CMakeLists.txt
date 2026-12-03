@@ -484,6 +484,7 @@ target_sources(test_worldd_items_session PRIVATE
     tests/items_session_registered_destiny_tasks.cpp
     tests/items_session_registered_destiny_rewards.cpp
     tests/items_session_registered_task_claims.cpp
+    tests/items_session_registered_commission_handin.cpp
     tests/items_session_registered_kept_buffs.cpp
     tests/items_session_registered_glint.cpp
     tests/items_session_registered_node_shops.cpp
@@ -562,7 +563,9 @@ target_sources(test_worldd_area_session PRIVATE
     tests/area_session_registered_node_coupled_part2.cpp
     tests/area_session_registered_node_guards.cpp
     tests/area_session_registered_storage_chunks.cpp
-    tests/area_session_registered_commission_boards.cpp)
+    tests/area_session_registered_commission_boards.cpp
+    tests/area_session_registered_commission_pay.cpp
+    tests/area_session_registered_commission_handin.cpp)
 
 # the harvest of the resource nodes (Gathering stage 2, "Harvesting"): the node state, the wire against the retail capture, the requirements and the rolls, on the real content.db of the working tree
 worldd_add_test(test_worldd_gather)

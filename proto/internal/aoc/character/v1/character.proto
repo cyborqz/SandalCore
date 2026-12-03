@@ -8,6 +8,7 @@ package aoc.character.v1;
 option go_package = "aocrop/services/gen/aoc/character/v1;characterv1";
 
 import "aoc/nodestate/v1/nodestate.proto";
+import "aoc/quest/v1/quest.proto";
 
 // Internal: the runtime writer of character records (the offline charimport
 // tool is the exception). Access control is the caller's: GetCharacter and
@@ -83,6 +84,12 @@ service CharacterService {
   // row is written together or not at all. InvalidArgument, with nothing changed, for a bag or a citizenship the store's rules refuse (a save of no items included);
   // NotFound for an unknown character.
   rpc SaveInventoryAndCitizenship(SaveInventoryAndCitizenshipRequest) returns (SaveInventoryAndCitizenshipResponse);
+  // Quests, the hand-in of a commission and the Claim of a Destiny milestone or task: ONE transaction that holds the reward and the quest's completion. It writes the character's whole
+  // bags (as SaveInventory does), the character's level and one experience row (the Adventuring experience the reward pays; left as it is when progress is not set) and the character's
+  // whole quest log (the same tables as QuestService.SaveLog). The three are written together or not at all, so a hand-in is never paid without being recorded and never recorded without
+  // being paid. InvalidArgument, with nothing changed, for a bag, a level, an experience row or a quest log the store's rules refuse (a save of no items included); NotFound for an
+  // unknown character.
+  rpc SaveInventoryAndQuests(SaveInventoryAndQuestsRequest) returns (SaveInventoryAndQuestsResponse);
   // Step 4 of the nodes in Postgres: ONE transaction that holds a character's bags AND the node's side of an action that moves items or money (a join, the dues, a renounce,
   // a deposit to a construction, a delivery to a buy order, a shop's tax). Whatever the request names is written, all of it or none: the bags (write_bags), the account's
   // citizenship, a SaveNode of one node (node_guid, expected_version, parts, node_state: SaveNode's own rules, a stale version is FailedPrecondition and rolls everything
@@ -768,6 +775,19 @@ message SaveInventoryAndCitizenshipRequest {
   Citizenship citizenship = 7;
 }
 message SaveInventoryAndCitizenshipResponse {}
+
+// Quests: the reward of a hand-in and the quest's completion in one transaction (SaveInventoryAndQuests).
+message SaveInventoryAndQuestsRequest {
+  string character_id = 1;              // the character whose row is locked
+  repeated Item items = 2;              // the character's whole inventory after the reward was put in
+  repeated WalletEntry wallet = 3;
+  repeated ProcessingJob processing_jobs = 4;
+  repeated int64 known_recipes = 5;
+  repeated WarehouseItem warehouse_items = 6;
+  NodeActionXp progress = 7;            // set: the character's level and one experience row become exactly this (the experience the reward paid); unset: the progress is left as it is
+  aoc.quest.v1.QuestLog quest_log = 8;  // the character's whole quest log after the hand-in (required)
+}
+message SaveInventoryAndQuestsResponse {}
 
 // See SaveInventoryAndNode. Every field is optional but character_id and action_key; an empty request (nothing to write) is refused.
 message SaveInventoryAndNodeRequest {

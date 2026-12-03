@@ -113,10 +113,27 @@ svc::CitizenshipSaveResult RecordingSink::save_inventory_and_citizenship_now(con
     return svc::CitizenshipSaveResult{svc::CallStatus::Ok, {}};
 }
 
+svc::QuestSaveResult RecordingSink::save_inventory_and_quests_now(const std::string& id, std::vector<svc::InventoryItem> items, std::vector<svc::WalletEntry>, std::vector<svc::ProcessingJob>,
+                                                                  std::vector<int64_t>, std::vector<svc::WarehouseItem>, const svc::QuestXp* xp, const svc::SavedQuestLog& log) {
+    ++quest_asked;
+    if (on_quest_save) on_quest_save();
+    if (quest_status != svc::CallStatus::Ok) return svc::QuestSaveResult{quest_status, "the test's service says no", false};
+    quest_saves.push_back({id, items, xp != nullptr, xp ? *xp : svc::QuestXp{}, log});
+    save_inventory(id, std::move(items));
+    svc::QuestSaveResult r;
+    r.status = svc::CallStatus::Ok;
+    if (keeps_quest_log) {
+        keeps_quest_log(id, log);
+        r.log_stored = true;
+    }
+    return r;
+}
+
 Fixture::Fixture(const content_fixture::DbOptions& options) {
     dir = cf::make_temp_dir("worldd_area_session_");
     const fs::path db = dir / "content.db";
     if (!cf::make_db(db, options)) std::exit(2);
+    if (on_made) on_made(db);
     std::string error;
     content = content::ContentDb::open(db.string(), error);
     if (!content) {
@@ -124,6 +141,7 @@ Fixture::Fixture(const content_fixture::DbOptions& options) {
         std::exit(2);
     }
     world = std::make_unique<PlayerWorld>(&*content, "", bs::GameStateMode::Tier2, kServerId, guids);
+    if (on_world) on_world(*world);
     captured = spawns::CapturedData::load(error);
     if (!captured) {
         std::printf("  [FAIL] the captured spawns do not load: %s\n", error.c_str());

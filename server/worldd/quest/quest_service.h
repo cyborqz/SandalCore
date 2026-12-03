@@ -67,6 +67,10 @@ public:
     /// The commands taken for the character since the last call, oldest first.
     std::vector<svc::QuestCommand> take(const std::string& character_id);
 
+    /// A coupled save (the hand-in of a commission: the character service writes the bags, the experience AND the quest log in one call) is about to write this character's log: waits
+    /// for a save of it that is running now and drops the one that is queued, so that an older log cannot land after the call's commit.  False when the running save did not end within
+    /// `max_wait` (the call is then not made).  The caller marks its log changed again when the call does not go through.
+    bool claim(const std::string& character_id, std::chrono::milliseconds max_wait);
     /// Waits until no save is queued or running, at most `max_wait`; true when none was.
     bool flush(std::chrono::milliseconds max_wait);
     /// Whether a save of the character's log is queued, running or waiting to try again (a login of the same character has to wait for it: it would read the log from before).
@@ -92,6 +96,7 @@ private:
     std::unordered_map<std::string, std::vector<svc::QuestCommand>> inbox_;
     std::chrono::steady_clock::time_point  next_poll_{};
     bool   in_flight_ = false;
+    std::string in_flight_id_;   // the character whose log the running save is of
     bool   stop_ = false;
     size_t saved_ = 0, failed_ = 0;
     std::thread thread_;

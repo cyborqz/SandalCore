@@ -234,7 +234,7 @@ inline const std::vector<AdminCommand>& admin_commands() {
         {"start-quest", "Starts a quest for a character by its name or Guid, as the game's own debug command does.", "quests", true,
          {character_field(), with_options(text_field("quest", "Quest", true, "the quest's record name or its Guid"), {}, true),
           choice_field("bypass", "Bypass rules", false, "yes: take it even when its start rules do not hold; empty means no", {"yes", "no"})}},
-        {"complete-quest", "Finishes a quest a character has taken, as if its objectives were done.", "quests", true,
+        {"complete-quest", "Finishes a quest a character has taken, as if its objectives were done. A commission is not finished: its objectives are done and it waits for its hand-in.", "quests", true,
          {character_field(), with_options(text_field("quest", "Quest", true, "the quest's record name or its Guid"), {"character"}, true)}},
         {"complete-objective", "Completes one objective of a quest a character has taken, by the objective's Guid.", "quests", true,
          {character_field(), with_options(text_field("quest", "Quest", false, "a quest the character has taken; it narrows the objectives; empty: the objectives of every quest it has taken"), {"character"}, true),

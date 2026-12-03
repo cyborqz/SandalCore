@@ -59,6 +59,7 @@ struct Session {
             w.set_quest_worker(worker.get());
             w.set_destiny_tracks(true);
         });
+        h->sink.keeps_quest_log = [&api](const std::string& id, const aoc::worldd::svc::SavedQuestLog& log) { api.store(id, log); };   // (the coupled save writes the quest tables, as the quest service's own does)
     }
     void flush() { worker->flush(std::chrono::seconds(3)); }
 };

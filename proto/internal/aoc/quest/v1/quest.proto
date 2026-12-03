@@ -47,6 +47,8 @@ message QuestInstance {
   double start_time = 4;      // when the quest started, in the world's seconds
   int64 source_guid = 5;      // the NPC population instance that gave it (0: none)
   repeated ObjectiveState objectives = 6;
+  string preview_guid = 7;    // migration 0042: 32 hex digits, the card a commission was taken from (the quest item's QuestPreviewGuid); empty for any other quest
+  int64 node_id = 8;          // migration 0042: the city node of the board a commission was taken at (the quest item's NodeId); 0: none
 }
 
 // A quest the character finished, and how often.

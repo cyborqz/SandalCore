@@ -43,12 +43,16 @@ public:
     void queue(const std::string& id, const std::string& kind, const std::string& quest = {}, const std::string& name = {}, int64_t value = 0);
     /// The quest log the service holds for the character `id` (what the session saved last).
     aoc::worldd::svc::SavedQuestLog log(const std::string& id);
+    /// The character service's coupled save (bags, experience and quest log in one transaction) stored this log.
+    void store(const std::string& id, const aoc::worldd::svc::SavedQuestLog& log);
+    size_t coupled_saves();
 
 private:
     std::mutex                                                    mu_;
     std::map<std::string, aoc::worldd::svc::SavedQuestLog>        logs_;
     std::map<std::string, std::vector<aoc::worldd::svc::QuestCommand>> inbox_;
     int64_t                                                       next_ = 0;
+    size_t                                                        coupled_ = 0;
 };
 
 /// The saved quest log of a character that reached a Destiny milestone before the milestones started their quests (what the first Destiny builds saved): the track's own quest is in the log
@@ -123,6 +127,17 @@ AOC_DTR_INLINE void Api::queue(const std::string& id, const std::string& kind, c
 AOC_DTR_INLINE aoc::worldd::svc::SavedQuestLog Api::log(const std::string& id) {
     std::lock_guard<std::mutex> lock(mu_);
     return logs_[id];
+}
+
+AOC_DTR_INLINE void Api::store(const std::string& id, const aoc::worldd::svc::SavedQuestLog& log) {
+    std::lock_guard<std::mutex> lock(mu_);
+    logs_[id] = log;
+    ++coupled_;
+}
+
+AOC_DTR_INLINE size_t Api::coupled_saves() {
+    std::lock_guard<std::mutex> lock(mu_);
+    return coupled_;
 }
 
 AOC_DTR_INLINE aoc::worldd::svc::SavedQuestLog saved_open_milestone(const aoc::worldd::quest::QuestBook& book, int64_t own, int64_t open_objective, int64_t count,

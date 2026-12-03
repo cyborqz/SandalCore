@@ -1223,6 +1223,7 @@ GmRunResult GmTravel::run_command(const std::string& command, const std::map<std
             return failed(missing ? GmStatus::NotFound : GmStatus::FailedPrecondition, r.refusal);
         }
         out.message = out.character + ": " + (start ? "started " : "completed ") + r.quest + " (" + std::to_string(r.quest_guid) + ")";
+        if (r.objectives > 0) out.message += r.held ? ": its objectives are done and it waits for its hand-in" : ": " + std::to_string(r.objectives) + " objective(s) done, it is not done yet";   // (a commission)
     } else if (def->name == "complete-objective") {
         if (value("quest") != nullptr) {   // a quest was named: the objective must be one of its own
             const quest::QuestBook* book = world_.quests();

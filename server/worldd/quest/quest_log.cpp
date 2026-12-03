@@ -415,6 +415,8 @@ svc::SavedQuestLog QuestLog::to_saved() const {
         s.status = static_cast<int32_t>(q.status);
         s.start_time = q.start_time;
         s.source_guid = q.source;
+        if (!q.preview.zero()) s.preview_guid = q.preview.hex();   // a commission taken from a board keeps its card and its board's node
+        s.node_id = q.node;
         for (const ObjectiveState& o : q.objectives) {
             svc::SavedObjective so;
             so.instance_guid = o.guid.hex();
@@ -455,6 +457,8 @@ size_t QuestLog::load(const svc::SavedQuestLog& saved, const content::QuestData&
         q.status = static_cast<Status>(s.status);
         q.start_time = std::min(s.start_time, now);
         q.source = s.source_guid;
+        if (const auto preview = Guid128::from_hex(s.preview_guid); preview && !preview->zero()) q.preview = *preview;   // ('' and anything that is no guid: none)
+        q.node = std::max<int64_t>(0, s.node_id);
         // one state per objective of the record, in the record's order: the saved one when there is one, else a fresh one (the data may have changed since)
         for (const content::QuestObjectiveRow& o : def->second.objectives) {
             ObjectiveState st;

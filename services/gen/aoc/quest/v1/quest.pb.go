@@ -151,6 +151,8 @@ type QuestInstance struct {
 	StartTime     float64                `protobuf:"fixed64,4,opt,name=start_time,json=startTime,proto3" json:"start_time,omitempty"`        // when the quest started, in the world's seconds
 	SourceGuid    int64                  `protobuf:"varint,5,opt,name=source_guid,json=sourceGuid,proto3" json:"source_guid,omitempty"`      // the NPC population instance that gave it (0: none)
 	Objectives    []*ObjectiveState      `protobuf:"bytes,6,rep,name=objectives,proto3" json:"objectives,omitempty"`
+	PreviewGuid   string                 `protobuf:"bytes,7,opt,name=preview_guid,json=previewGuid,proto3" json:"preview_guid,omitempty"` // migration 0042: 32 hex digits, the card a commission was taken from (the quest item's QuestPreviewGuid); empty for any other quest
+	NodeId        int64                  `protobuf:"varint,8,opt,name=node_id,json=nodeId,proto3" json:"node_id,omitempty"`               // migration 0042: the city node of the board a commission was taken at (the quest item's NodeId); 0: none
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -225,6 +227,20 @@ func (x *QuestInstance) GetObjectives() []*ObjectiveState {
 		return x.Objectives
 	}
 	return nil
+}
+
+func (x *QuestInstance) GetPreviewGuid() string {
+	if x != nil {
+		return x.PreviewGuid
+	}
+	return ""
+}
+
+func (x *QuestInstance) GetNodeId() int64 {
+	if x != nil {
+		return x.NodeId
+	}
+	return 0
 }
 
 // A quest the character finished, and how often.
@@ -871,7 +887,7 @@ const file_aoc_quest_v1_quest_proto_rawDesc = "" +
 	"\x05count\x18\t \x01(\x05R\x05count\x12\x1d\n" +
 	"\n" +
 	"start_time\x18\n" +
-	" \x01(\x01R\tstartTime\"\xe7\x01\n" +
+	" \x01(\x01R\tstartTime\"\xa3\x02\n" +
 	"\rQuestInstance\x12#\n" +
 	"\rinstance_guid\x18\x01 \x01(\tR\finstanceGuid\x12\x1b\n" +
 	"\trecord_id\x18\x02 \x01(\x03R\brecordId\x12\x16\n" +
@@ -882,7 +898,9 @@ const file_aoc_quest_v1_quest_proto_rawDesc = "" +
 	"sourceGuid\x12<\n" +
 	"\n" +
 	"objectives\x18\x06 \x03(\v2\x1c.aoc.quest.v1.ObjectiveStateR\n" +
-	"objectives\"C\n" +
+	"objectives\x12!\n" +
+	"\fpreview_guid\x18\a \x01(\tR\vpreviewGuid\x12\x17\n" +
+	"\anode_id\x18\b \x01(\x03R\x06nodeId\"C\n" +
 	"\x0eCompletedQuest\x12\x1b\n" +
 	"\trecord_id\x18\x01 \x01(\x03R\brecordId\x12\x14\n" +
 	"\x05count\x18\x02 \x01(\x05R\x05count\":\n" +

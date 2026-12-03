@@ -52,6 +52,17 @@ svc::SavedQuestLog FakeQuestApi::log(const std::string& id) {
     return logs_[id];
 }
 
+void FakeQuestApi::store(const std::string& id, const svc::SavedQuestLog& log) {
+    std::lock_guard<std::mutex> lock(mu_);
+    logs_[id] = log;
+    ++coupled_;
+}
+
+size_t FakeQuestApi::coupled_saves() {
+    std::lock_guard<std::mutex> lock(mu_);
+    return coupled_;
+}
+
 void FakeQuestApi::hold_saves(bool on) { hold_.store(on); }
 
 size_t FakeQuestApi::saves() {
@@ -70,6 +81,7 @@ QuestHarness::QuestHarness(FakeQuestApi& api_, const QuestTestData& data, svc::S
     fx.world->set_dialogue(*data.book);
     fx.world->set_quests(qs::QuestBook(area_tasks_without_tables(data.quests)));
     fx.world->set_quest_worker(worker.get());
+    sink.keeps_quest_log = [this](const std::string& id, const svc::SavedQuestLog& log) { api.store(id, log); };   // (the coupled save writes the quest tables, as the quest service's own does)
     fx.world->set_gm_commands(gm);
     const spawns::OpenTemplate* vendor_t = fx.captured->template_for(spawns::kGmVendorArchetype);
     if (!vendor_t) { std::printf("  [FAIL] no vendor template\n"); std::exit(2); }

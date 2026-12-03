@@ -3,7 +3,7 @@
 > [!NOTE]
 > This roadmap reflects the ongoing development progress of SandalCore. SandalCore is a work in progress, not a final product. Features and milestones evolve continuously as the protocol is worked out and the server emulation advances.
 
-**Last updated:** 2 December 2026
+**Last updated:** 3 December 2026
 
 ---
 
@@ -96,6 +96,16 @@ Phases 1-5 (the network protocol, login, entering the world, stats and mounts) a
 - World server tests: test_worldd_items_session is split into shared fixture, rig, and helper modules plus separate compiled translation units linked into the same test binary, keeping every object file well under the COFF section limit while running all checks identically.
 - World server tests: test_worldd_area_session is split into shared fixture, harness, and helper modules plus separate compiled translation units linked into the same test binary, keeping every object file well under the COFF section limit while running all checks identically.
 - World server combat tests: test_worldd_combat is split into a shared fixture, compiled helper modules, and separate compiled translation units linked into the same test binary, shrinking test_worldd_combat.cpp below its line limit and keeping every object file well under the COFF section budget while running all checks identically.
+- Buff persistence: the buffs of food, drinks, elixirs and scrolls stay through a logout and a server restart (a potion's buff does not).
+- Glint change: purchases priced in Glint accept any Glint tier and return exact change in smaller Glint tiers.
+- Storage upgrades and specialized material tabs: players can expand town item storage, purchase additional material tabs, and specialize empty material tabs by gathering profession for larger stacks.
+- Mail: the towns' mailboxes and the mail window, with read and unread mails and claiming a mail's items and money, kept across logouts (players cannot send mail to each other yet).
+- Marketplace: town storefronts support listing items, searching and filtering listings, buying, delisting, and receiving proceeds through the mail (buy orders are still to come).
+- Node currency: players earn node currency from construction crate contributions and spend it at node vendors.
+- Destiny window: the six Destiny tracks, task tracking, milestone rewards, and claiming rewards from the Player Rewards box are implemented.
+- Town commission boards: the towns' commission boards offer commissions that players take into their journal and hand in for their rewards (the mayor's commissions are next).
+- Mob camps, pack aggro and area spells: bandit rangers, healers and arsonists (Flame Throw, Flame Burst, Flame Ring), goblin shamans (bombs, shields, flee) and assassins, cultists (Bloodbolt, Corrupt Sacrifice), ravens' Divebomb, pack aggro, and ground fire AoE effects are in place.
+- Recipe vendors and POI loot rules: outpost Laboratory/Stoneworks recipe vendors, Town Hall citizen recipe vendors, mob and POI recipe drops, POI set gear drops, and the single-gear-item-per-corpse loot cap are live.
 
 ### In progress
 - Node stages: building sites below Village, and the Wilderness camp.
@@ -107,22 +117,20 @@ Phases 1-5 (the network protocol, login, entering the world, stats and mounts) a
 - Stealth: the full-bag pile on the ground, the client's own Camouflage look pinned on the wire, and creatures that detect a stealthed player by the game's rule.
 
 ### Left
-- Quests: objects that stand in the map itself (the Harbinger quests); the Destiny window, group quests, events and boards.
-- Commissions: the town boards' tasks, their rewards and rerolls, and the mayor's commissions.
+- Quests: objects that stand in the map itself (the Harbinger quests), the few Destiny tasks still open, quests that start from an item, hand-ins by tag or rarity, group quests and events.
+- Commissions: rerolls and the mayor's commissions.
 - Reactions: the Bard's Cheerful, Pensive and Epic melodies at a finisher, the debuffs of its damage melodies, checking the other classes' finisher effects against the game, and the reactions that wait for you being hit or for other events.
-- Consumables: buffs that stay through a logout.
-- Crafting ratings from guild perks (there are no guilds yet).
-- Stacks: paying with change.
-- Storage: buying more room, tab jobs, crates and guild storage.
+- Crafting ratings from guild perks (once guild levels and perks are added).
+- Storage: guild storage and the remaining crate types.
 - Embersprings: the map markers, the respawn effect, and the siege, war and corruption respawns.
 - NPCs: face variety for the people whose records randomize their face (they take one of a small set of recorded faces), names for rare mobs, and the other hostile humanoids.
-- Mobs: the remaining mob families' own fights and abilities (the Goblin Flame Shamans' fire bombs and the arsonists' fire spray, stream and ring among them), smooth movement for goblins and bandits while their attack animations play, damage matched to retail, and flying mobs.
+- Mobs: the remaining mob families' own fights and abilities (summons, blinks, changes of form, heals), smooth movement for goblins and bandits while their attack animations play, damage matched to retail, and flying mobs.
 - Abilities: the bars of Deliverance (a held cast) and Disengage follow the game's recorded timeline.
 - The walking map: walls, fences, water and holes.
 - The world: spawns that follow node levels, mobs that appear and leave at dawn and dusk, lava, world events and weather, treasure hunts, random gatherables, and camp props (tents, totems, caches, doors).
 - Nodes: the Camp's stations, harvesting a node's own trees, and vassals.
-- Economy: player trading, marketplaces and their buy orders, node currency and crates.
-- Social: mail, guild storage, guild levels and perks, the guild board and the calendar.
+- Economy: the Marketplace's buy orders, more ways to earn node currency, selling crates to vendors, the remaining crate types, and currency from coffers.
+- Social: guild storage, guild levels and perks, the guild board and calendar, the patron guild hall, loot rules for parties and raids, raid summons, raid and squad chat, ignoring a guild, and friends' last-online time and guild.
 - Node sieges and territory wars: the siege teams and their invites, the siege weapons, and the war's phases.
 - Caravans and trade routes: buying one, loading its cargo, and raiding it on the road.
 - Conversations: NPC voice and animation while they talk.
@@ -139,14 +147,14 @@ Phases 1-5 (the network protocol, login, entering the world, stats and mounts) a
 3. **3- Into the world** — [Done] Entering the world as your character, with your progress kept across logins.
 4. **4- Stats** — [Done] The game's own stat formulas, updated as your gear changes.
 5. **5- Mounts** — [Done] Ground, flying and swimming mounts, sprinting and roads.
-6. **6- Progression and items** — [In progress] XP and levels, talents, the action bar, bags, item rarities, weapon XP, scrolls and elixirs. Still to come: food and potions.
-7. **7- Combat and abilities** — [In progress] Most classes' abilities, weapon combos and finishers, buffs, death and respawn. Mobs take the Burning debuff, the bleeds, poisons and stat debuffs of a hit, slow down for a slow or a snare, stand still under a root, a freeze, a stun, a trip or a sleep (a sleeper wakes at the first damage), are thrown, pushed or pulled by the abilities that do it, and the Summoner's Guardian, Hunter and Mystic fight at their owner's side. Still to come: mobs resisting CC.
-8. **8- Gathering and professions** — [In progress] Mining, logging, herbalism, hunting and fishing, the artisan certifiers and the recipe items, and processing and crafting at the towns' stations; all 22 professions work at their first tier. Still to come: sport fishing, the shops that sell most recipe items, the node's artisan buildings and their higher-tier stations, and the materials that have no source in the world yet.
-9. **9- Living world** — [In progress] Navigation, and mobs that see, hear, chase and fight with their own attacks, with loot and respawns. Still to come: the other mob families, flying mobs, and day and night spawns.
+6. **6- Progression and items** — [In progress] XP and levels, talents, the action bar, bags, item rarities, weapon XP, food, drinks, potions, salves, scrolls, elixirs, buffs persisting through logout, bigger gathering-bag stacks, paying with Glint change, and chests/coffers. Still to come: weapon experience from quests and gathering.
+7. **7- Combat and abilities** — [In progress] Most classes' abilities, weapon combos and finishers, buffs, death and respawn, mob debuffs, crowd control, throws/pushes/pulls, crowd-control resistance and boss immunities, and Summoner pets. Still to come: fall damage, remaining class ability fixes and reactions, mobs attacking slower when Weakened or Dazed, Summoner pet knockbacks, and Emberspring map markers and siege/war/corruption respawns.
+8. **8- Gathering and professions** — [In progress] Mining, logging, herbalism, hunting and fishing, artisan certifiers, outpost and Town Hall citizen recipe vendors, mob and POI recipe drops, and processing and crafting at the towns' stations; all 22 professions work at their first tier. Still to come: sport fishing, freeholds, the vendors and mob drops of most recipe items, the node's artisan buildings and higher-tier stations, and the materials with no source in the world yet.
+9. **9- Living world** — [In progress] Navigation, pack aggro, cultists, bandit camps, goblin shamans and assassins, arsonists, mob area spells, ravens' Divebomb, loot rules and POI set gear, and respawns. Still to come: retail mob damage tuning, flying mobs, remaining mob moves (summons, blinks, heals, form changes), dawn/dusk and seasonal spawns, node-level spawns, lava, weather, treasure hunts, and camp props.
 10. **10- City nodes** — [In progress] Node levels and XP, and the five towns with their people, buildings and crafting stations; citizenship, mayoral elections and the mayor's taxes, the node's stores and buy orders, node reputation, node experience from what players do in the zone, and the node's service buildings with their expansions. Still to come: the mayor's commissions and vassal nodes.
-11. **11- Quests** — [In progress] NPC conversations, quest offers, objectives, rewards, map markers and the speech bubbles over NPCs, for the first quests of the starting area. Still to come: more quests, the Destiny window, group quests and events, and the towns' commission boards.
-12. **12- Economy** — [In progress] Gold, silver, copper and Glint, the NPC vendors, crates and storage. Still to come: node currencies and more crates, and the marketplace's buy orders.
-13. **13- Social** — [In progress] Players within 150 m of each other see each other as their characters, standing, walking, stopping and riding their mounts, with their gear, weapons in hand, level, live Health and Mana and corruption, their death and their combat stance (the draw, the fight, the PvP key and the name colour of their flag) kept current; a Cleric's Resurrection revives a dead player in place; a player's heals, buffs, cleanses and Resurrection reach other players, harmful abilities between players follow the PvP rules (the combatant flag, corruption and duels), and a party's window shows its members' live health, mana, level and place; a party can become a raid of 2 to 40 players in up to 10 squads of 8. Still to come: suppression areas, guards and pets, guild and node wars, other players' abilities shown to the players who see them, guilds, chat and mail, player trading and the marketplace, guild storage, guild levels and perks, and the guild board and calendar.
+11. **11- Quests** — [In progress] NPC conversations, quest offers, objectives, rewards, map markers, speech bubbles over NPCs, the Destiny window and milestone rewards, and taking and handing in commissions at the towns' commission boards. Still to come: quests from items, tag/rarity hand-ins, Harbinger quests, remaining Destiny tasks, group quests and events, the mayor's commissions, and NPC voices.
+12. **12- Economy** — [In progress] Gold, silver, copper and Glint (with change), NPC vendors, player trading, the Marketplace (storefronts, search, buying, delisting, mail payouts), node currency from construction crates, expanded and specialized node storage, and crafting/dropping crates. Still to come: the Marketplace's buy orders, more ways to earn node currency, selling crates to vendors, remaining crate types, and currency from coffers.
+13. **13- Social** — [In progress] Seeing nearby players (character, gear, mounts, combat stance, animations, projectiles, ground circles, hits, stealth), heals/buffs/resurrections, PvP flag/corruption/duels, chat and ignore lists, emotes, friends, parties and 40-player raids, guilds (ranks, roster, guild chat), and mailboxes/mail. Still to come: guild levels and perks, guild storage, guild board and calendar, patron guild hall, party/raid loot rules, raid summons, raid and squad chat, ignoring a guild, guild and node wars, suppression areas, guards and pets in PvP, and friends' last-online time and guild.
 14. **14- Node sieges** — [Planned] Node sieges and territory wars: the siege teams and their invites, the siege weapons, and the war's phases.
 15. **15- Caravans** — [Planned] Caravans and trade routes: buying one, loading its cargo, and raiding it on the road.
 16. **16- World events** — [Planned] Corruption events and other world events, with their stages, goals and rewards.

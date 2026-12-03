@@ -39,6 +39,7 @@ const (
 	CharacterService_ClaimMailItems_FullMethodName              = "/aoc.character.v1.CharacterService/ClaimMailItems"
 	CharacterService_SaveInventoryAndListing_FullMethodName     = "/aoc.character.v1.CharacterService/SaveInventoryAndListing"
 	CharacterService_SaveInventoryAndCitizenship_FullMethodName = "/aoc.character.v1.CharacterService/SaveInventoryAndCitizenship"
+	CharacterService_SaveInventoryAndQuests_FullMethodName      = "/aoc.character.v1.CharacterService/SaveInventoryAndQuests"
 	CharacterService_SaveInventoryAndNode_FullMethodName        = "/aoc.character.v1.CharacterService/SaveInventoryAndNode"
 	CharacterService_ListMarketListings_FullMethodName          = "/aoc.character.v1.CharacterService/ListMarketListings"
 	CharacterService_BuyListing_FullMethodName                  = "/aoc.character.v1.CharacterService/BuyListing"
@@ -130,6 +131,12 @@ type CharacterServiceClient interface {
 	// row is written together or not at all. InvalidArgument, with nothing changed, for a bag or a citizenship the store's rules refuse (a save of no items included);
 	// NotFound for an unknown character.
 	SaveInventoryAndCitizenship(ctx context.Context, in *SaveInventoryAndCitizenshipRequest, opts ...grpc.CallOption) (*SaveInventoryAndCitizenshipResponse, error)
+	// Quests, the hand-in of a commission and the Claim of a Destiny milestone or task: ONE transaction that holds the reward and the quest's completion. It writes the character's whole
+	// bags (as SaveInventory does), the character's level and one experience row (the Adventuring experience the reward pays; left as it is when progress is not set) and the character's
+	// whole quest log (the same tables as QuestService.SaveLog). The three are written together or not at all, so a hand-in is never paid without being recorded and never recorded without
+	// being paid. InvalidArgument, with nothing changed, for a bag, a level, an experience row or a quest log the store's rules refuse (a save of no items included); NotFound for an
+	// unknown character.
+	SaveInventoryAndQuests(ctx context.Context, in *SaveInventoryAndQuestsRequest, opts ...grpc.CallOption) (*SaveInventoryAndQuestsResponse, error)
 	// Step 4 of the nodes in Postgres: ONE transaction that holds a character's bags AND the node's side of an action that moves items or money (a join, the dues, a renounce,
 	// a deposit to a construction, a delivery to a buy order, a shop's tax). Whatever the request names is written, all of it or none: the bags (write_bags), the account's
 	// citizenship, a SaveNode of one node (node_guid, expected_version, parts, node_state: SaveNode's own rules, a stale version is FailedPrecondition and rolls everything
@@ -317,6 +324,16 @@ func (c *characterServiceClient) SaveInventoryAndCitizenship(ctx context.Context
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(SaveInventoryAndCitizenshipResponse)
 	err := c.cc.Invoke(ctx, CharacterService_SaveInventoryAndCitizenship_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *characterServiceClient) SaveInventoryAndQuests(ctx context.Context, in *SaveInventoryAndQuestsRequest, opts ...grpc.CallOption) (*SaveInventoryAndQuestsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SaveInventoryAndQuestsResponse)
+	err := c.cc.Invoke(ctx, CharacterService_SaveInventoryAndQuests_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -511,6 +528,12 @@ type CharacterServiceServer interface {
 	// row is written together or not at all. InvalidArgument, with nothing changed, for a bag or a citizenship the store's rules refuse (a save of no items included);
 	// NotFound for an unknown character.
 	SaveInventoryAndCitizenship(context.Context, *SaveInventoryAndCitizenshipRequest) (*SaveInventoryAndCitizenshipResponse, error)
+	// Quests, the hand-in of a commission and the Claim of a Destiny milestone or task: ONE transaction that holds the reward and the quest's completion. It writes the character's whole
+	// bags (as SaveInventory does), the character's level and one experience row (the Adventuring experience the reward pays; left as it is when progress is not set) and the character's
+	// whole quest log (the same tables as QuestService.SaveLog). The three are written together or not at all, so a hand-in is never paid without being recorded and never recorded without
+	// being paid. InvalidArgument, with nothing changed, for a bag, a level, an experience row or a quest log the store's rules refuse (a save of no items included); NotFound for an
+	// unknown character.
+	SaveInventoryAndQuests(context.Context, *SaveInventoryAndQuestsRequest) (*SaveInventoryAndQuestsResponse, error)
 	// Step 4 of the nodes in Postgres: ONE transaction that holds a character's bags AND the node's side of an action that moves items or money (a join, the dues, a renounce,
 	// a deposit to a construction, a delivery to a buy order, a shop's tax). Whatever the request names is written, all of it or none: the bags (write_bags), the account's
 	// citizenship, a SaveNode of one node (node_guid, expected_version, parts, node_state: SaveNode's own rules, a stale version is FailedPrecondition and rolls everything
@@ -591,6 +614,9 @@ func (UnimplementedCharacterServiceServer) SaveInventoryAndListing(context.Conte
 }
 func (UnimplementedCharacterServiceServer) SaveInventoryAndCitizenship(context.Context, *SaveInventoryAndCitizenshipRequest) (*SaveInventoryAndCitizenshipResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method SaveInventoryAndCitizenship not implemented")
+}
+func (UnimplementedCharacterServiceServer) SaveInventoryAndQuests(context.Context, *SaveInventoryAndQuestsRequest) (*SaveInventoryAndQuestsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method SaveInventoryAndQuests not implemented")
 }
 func (UnimplementedCharacterServiceServer) SaveInventoryAndNode(context.Context, *SaveInventoryAndNodeRequest) (*SaveInventoryAndNodeResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method SaveInventoryAndNode not implemented")
@@ -934,6 +960,24 @@ func _CharacterService_SaveInventoryAndCitizenship_Handler(srv interface{}, ctx 
 	return interceptor(ctx, in, info, handler)
 }
 
+func _CharacterService_SaveInventoryAndQuests_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SaveInventoryAndQuestsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CharacterServiceServer).SaveInventoryAndQuests(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: CharacterService_SaveInventoryAndQuests_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CharacterServiceServer).SaveInventoryAndQuests(ctx, req.(*SaveInventoryAndQuestsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _CharacterService_SaveInventoryAndNode_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(SaveInventoryAndNodeRequest)
 	if err := dec(in); err != nil {
@@ -1202,6 +1246,10 @@ var CharacterService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "SaveInventoryAndCitizenship",
 			Handler:    _CharacterService_SaveInventoryAndCitizenship_Handler,
+		},
+		{
+			MethodName: "SaveInventoryAndQuests",
+			Handler:    _CharacterService_SaveInventoryAndQuests_Handler,
 		},
 		{
 			MethodName: "SaveInventoryAndNode",

@@ -418,6 +418,16 @@ public:
         return finish_event(true);
     }
 
+    /// The hand-in of a commission (the Complete button of its Rewards panel, the Journal's collect-all): the twin quest of a commission that waits in the log, done (commission_held), is
+    /// completed now: its reward tables are paid (a GrantRewards effect), it is counted as finished (a QuestDone effect, and the Destiny task that asks for finished quests), and it leaves the
+    /// log a moment later like any finished quest.  False (nothing changes, nothing is paid) when `quest` is no commission's quest, is not in the log, is not done yet, or was handed in already.
+    bool hand_in_commission(int64_t quest) {
+        QuestInstance* q = log_.find(quest);
+        if (!q || !commission_held(book_, *q)) return false;
+        complete_quest(*q, /*claimed=*/true);
+        return finish_event(true);
+    }
+
     // ---- actions of a dialogue (the game runs them as the quest's own) -------------------------------------------------------------------------------------------------
 
     /// One action of a conversation line or node: ActivateObjective, RevealObjective or FailObjective on the quest and objective it names, GiveItems (reward tables).  Anything else is not the
@@ -608,14 +618,15 @@ private:
         return true;
     }
 
-    /// `claimed`: the Claim button asked for the quest of a Destiny milestone or task (claim()); any other way to complete one is held back (the quest stays, active, with its objectives done).
+    /// `claimed`: the Claim button asked for the quest of a Destiny milestone or task (claim()), or the hand-in of a commission (hand_in_commission()); any other way to complete one is held back (the
+    /// quest stays, active, with its objectives done).
     bool complete_quest(QuestInstance& q, bool claimed = false) {
         if (q.status != Status::Active) return false;
         if (!claimed && sub_quests_ && book_.destiny_claim_child(q.record)) {   // (a world that does not give the Destiny tracks has no milestone or task)
             log_.touch(q);
             return false;
         }
-        if (book_.commission_child(q.record)) {   // the twin of a commission waits in the log, done, for its hand-in (the commission boards' next slice): nothing is paid
+        if (!claimed && book_.commission_child(q.record)) {   // the twin of a commission waits in the log, done, for its hand-in (hand_in_commission): nothing is paid
             log_.touch(q);
             return false;
         }

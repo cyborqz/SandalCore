@@ -5,6 +5,7 @@
 //  svc/grpc_services.cpp
 // ============================================================================
 #include "svc/grpc_services.h"
+#include "svc/quest_log_proto.h"
 #include "svc/service_token.h"
 #include "aoc/character/v1/character.grpc.pb.h"
 #include "aoc/gateway/v1/gateway.grpc.pb.h"
@@ -813,6 +814,31 @@ CitizenshipSaveResult GrpcServices::save_inventory_and_citizenship(const std::st
     const grpc::Status s = stubs_->character->SaveInventoryAndCitizenship(&ctx, req, &resp);
     r.status = map_grpc_status(s);
     if (r.status != CallStatus::Ok) r.reason = s.error_message();
+    return r;
+}
+
+QuestSaveResult GrpcServices::save_inventory_and_quests(const std::string& character_id, const std::vector<InventoryItem>& items, const std::vector<WalletEntry>& wallet,
+                                                        const std::vector<ProcessingJob>& jobs, const std::vector<int64_t>& known_recipes, const std::vector<WarehouseItem>& warehouse,
+                                                        const QuestXp* xp, const SavedQuestLog& log) {
+    grpc::ClientContext ctx;
+    prepare(ctx, save_timeout_);
+    characterv1::SaveInventoryAndQuestsRequest req;
+    req.set_character_id(character_id);
+    set_bags(req, items, wallet, jobs, known_recipes, warehouse);
+    if (xp) {
+        auto* p = req.mutable_progress();
+        p->set_level(xp->level);
+        p->set_leveling_type_guid(xp->leveling_type_guid);
+        p->set_xp(xp->xp);
+        p->set_debt(xp->debt);
+    }
+    fill_quest_log(req.mutable_quest_log(), log);
+    characterv1::SaveInventoryAndQuestsResponse resp;
+    QuestSaveResult r;
+    const grpc::Status s = stubs_->character->SaveInventoryAndQuests(&ctx, req, &resp);
+    r.status = map_grpc_status(s);
+    if (r.status != CallStatus::Ok) r.reason = s.error_message();
+    r.log_stored = r.status == CallStatus::Ok;
     return r;
 }
 

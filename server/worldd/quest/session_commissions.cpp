@@ -49,7 +49,7 @@ bool PlayerSession::board_card_done(int64_t quest) const {
     return quest_log_.completions(quest) > 0;
 }
 
-repl::CommissionBoardList PlayerSession::board_list(const quest::Board& board) const {
+repl::CommissionBoardList PlayerSession::board_list(const quest::Board& board) {
     const quest::QuestBook* qb = world_ ? world_->quests() : nullptr;
     repl::CommissionBoardList list;
     list.node = board.node;
@@ -68,6 +68,13 @@ repl::CommissionBoardList PlayerSession::board_list(const quest::Board& board) c
             }
         }
         c.completed_already = board_card_done(card.quest);
+        if (const content::QuestRow* def = qb ? qb->quest(card.quest) : nullptr) {   // what the hand-in pays: the same roll as the quest's item and its pay, seeded from the card (kept for the card: the list is built every tick the window is open)
+            if (card_boxes_.size() > 256) card_boxes_.clear();
+            const std::string key = card.instance.hex();
+            auto box = card_boxes_.find(key);
+            if (box == card_boxes_.end()) box = card_boxes_.emplace(key, commission_reward_box(*def, card.instance)).first;
+            if (box->second) c.rewards = *box->second;
+        }
         list.commissions.push_back(std::move(c));
     }
     return list;
