@@ -108,4 +108,7 @@ target_sources(worldd_core PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/world/node_store.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/world/node_store.h
     ${CMAKE_CURRENT_SOURCE_DIR}/svc/node_state.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/svc/node_vassal_tax.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/world/vassal_tax.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/world/vassal_tax.h
 )

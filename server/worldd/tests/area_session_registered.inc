@@ -11,3 +11,4 @@
 #include "area_session_storage_stacks_tests.inc"
 #include "area_session_storage_free_tab_tests.inc"
 #include "area_session_storage_reset_tests.inc"
+#include "area_session_vassal_tax_tests.inc"

@@ -5,5 +5,6 @@
     "craft_rate":  1.0,
     "node_exp_rate": 100.0,
     "node_atrophy_per_hour": 0.01,
-    "node_delevel_grace": 0.25
+    "node_delevel_grace": 0.25,
+    "node_vassal_tax_seconds": 0
 }

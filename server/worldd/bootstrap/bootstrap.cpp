@@ -28,6 +28,7 @@
 #include "protocol/repl/dialogue_rpc.h"
 #include "protocol/repl/hit_rpc.h"
 #include "protocol/schema/generated/index.h"
+#include "world/node_constants.h"
 
 #include <algorithm>
 #include <bit>
@@ -261,6 +262,9 @@ bool PlayerBootstrap::build_actors() {
     if (mode_ == GameStateMode::Tier3) {
         // Nodes 1, stage 2: retail's login order puts the node maps in the GameState's open (the retail capture line 47); the same arrays follow the world's levels later
         if (!repl::sync_node_maps(*gs_.obj.schema, gs_.obj.arrays, setup_.nodes)) all(fail("the node maps do not fit the GameState's fast arrays"));
+        // Nodes 4: the vassalship protection (GameState field 27, the data's kVassalshipProtectionEnabled): retail's login block does not carry it, and the client's only reader of it is the
+        // refusal to declare war on a sovereign node while it is on; the vassal tax is on and so is the protection.
+        all(set(gs_.obj, "bVassalshipProtectionEnabled", Value::boolean(world::node_constants::kVassalshipProtectionEnabled)));
     }
     gs_.open.archetype = game_state_archetype_export();
     gs_.open.level = persistent_level_export();

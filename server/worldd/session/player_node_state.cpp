@@ -21,6 +21,7 @@
 #include "world/citizenship.h"
 #include "world/elections.h"
 #include "world/node_store.h"
+#include "world/vassal_tax.h"
 
 #include <chrono>
 #include <filesystem>
@@ -150,6 +151,28 @@ void PlayerWorld::poll_node_state() {
         elections_->replace_node(node, world::from_node_state(s));
         if (const world::NodeElection* e = elections_->node(node)) node_baseline_[node] = *e;
         show_node_plots(node);
+    }
+    // the vassal tax's call (world/vassal_tax.h): the nodes it was made for were leased, so nothing of theirs was queued or changed since; what it paid is the world's now, and the
+    // lease ends.  The money changes here and only here, from the answer.
+    if (const auto taxed = node_writer_->take_vassal_tax()) {
+        for (const int64_t node : taxed->nodes) node_leases_.erase(node);
+        elections_queued_ = 0;   // (what the leases kept from being saved is looked at again)
+        const auto name_of = [this](int64_t node) { return city_nodes_ && city_nodes_->by_guid(node) ? city_nodes_->by_guid(node)->display_name : std::to_string(node); };
+        if (taxed->result.status != svc::CallStatus::Ok) {
+            spdlog::debug("[nodes] the vassal tax was not run ({}: {}): it is asked for again at the next tick", svc::call_status_name(taxed->result.status), taxed->result.reason);
+        } else {
+            for (const world::VassalPayment& p : world::vassal_payments(taxed->result)) {
+                apply_treasury_delta(p.node, -p.amount);
+                apply_treasury_delta(p.lord, p.amount);
+                spdlog::info("[nodes] vassal tax: {} paid its lord {} {} copper (it holds {}, {} holds {}); its next payment is due at {} ms", name_of(p.node), name_of(p.lord), p.amount,
+                             p.node_treasury, name_of(p.lord), p.lord_treasury, p.due_ms);
+            }
+            const svc::VassalTaxResult& r = taxed->result;
+            if (r.started + r.restarted + r.pulled + r.removed > 0) {
+                spdlog::info("[nodes] vassal tax: {} vassal(s) have their first due time, {} a new lord, {} a due time brought forward, {} no lord (their rows are gone)", r.started, r.restarted,
+                             r.pulled, r.removed);
+            }
+        }
     }
 }
 

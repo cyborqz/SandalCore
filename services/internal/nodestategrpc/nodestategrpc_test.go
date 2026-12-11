@@ -83,6 +83,8 @@ type fake struct {
 	parts    nodestate.Parts
 	delta    int64
 	imported []nodestate.Node
+	run      nodestate.VassalTaxRun
+	taxed    nodestate.VassalTaxResult
 	calls    int
 }
 
@@ -105,6 +107,11 @@ func (f *fake) Import(_ context.Context, nodes []nodestate.Node) (int, error) {
 	f.calls++
 	f.imported = nodes
 	return len(nodes), f.err
+}
+func (f *fake) RunVassalTaxes(_ context.Context, run nodestate.VassalTaxRun) (nodestate.VassalTaxResult, error) {
+	f.calls++
+	f.run = run
+	return f.taxed, f.err
 }
 
 func dial(t *testing.T, store Store) nodestatev1.NodeStateServiceClient {
@@ -228,6 +235,7 @@ func TestAServiceWithNoStoreAnswersUnimplemented(t *testing.T) {
 	_, calls["SaveNode"] = c.SaveNode(ctx, &nodestatev1.SaveNodeRequest{NodeGuid: state.GetNodeGuid(), State: state, Parts: 1})
 	_, calls["AddTreasury"] = c.AddTreasury(ctx, &nodestatev1.AddTreasuryRequest{NodeGuid: 1, Delta: 1})
 	_, calls["ImportNodes"] = c.ImportNodes(ctx, &nodestatev1.ImportNodesRequest{})
+	_, calls["RunVassalTaxes"] = c.RunVassalTaxes(ctx, &nodestatev1.RunVassalTaxesRequest{NowMs: 1, PeriodMs: 1, RatePpm: 1})
 	for name, err := range calls {
 		if status.Code(err) != codes.Unimplemented {
 			t.Errorf("%s of a service with no store = %v, want Unimplemented", name, err)
@@ -280,5 +288,95 @@ func TestTheCallsWorkOverARealDatabase(t *testing.T) {
 	}
 	if _, err := c.ImportNodes(ctx, &nodestatev1.ImportNodesRequest{Nodes: []*nodestatev1.NodeState{{NodeGuid: 9}}}); status.Code(err) != codes.AlreadyExists {
 		t.Errorf("an import into a database that holds a node = %v, want AlreadyExists", err)
+	}
+}
+
+// The vassal tax's request and answer: every value crosses the wire in its own field.
+func TestTheVassalTaxCrossesTheWireAsItself(t *testing.T) {
+	f := &fake{taxed: nodestate.VassalTaxResult{Started: 1, Restarted: 2, Pulled: 3, Removed: 4, States: []nodestate.VassalTaxState{
+		{Node: 11, Lord: 12, DueMs: 13},
+		{Node: 21, Lord: 22, DueMs: 23, Due: true, Amount: 24, NodeTreasury: 25, NodeVersion: 26, LordTreasury: 27, LordVersion: 28},
+	}}}
+	c := dial(t, f)
+	resp, err := c.RunVassalTaxes(context.Background(), &nodestatev1.RunVassalTaxesRequest{NowMs: 1_800_000_000_000, PeriodMs: 2_628_288_000, RatePpm: 100_000,
+		Links: []*nodestatev1.VassalLink{{NodeGuid: 7, LordGuid: 8}, {NodeGuid: 9}}})
+	if err != nil {
+		t.Fatalf("RunVassalTaxes = %v", err)
+	}
+	wantRun := nodestate.VassalTaxRun{NowMs: 1_800_000_000_000, PeriodMs: 2_628_288_000, RatePpm: 100_000, Links: []nodestate.VassalLink{{Node: 7, Lord: 8}, {Node: 9, Lord: 0}}}
+	if !reflect.DeepEqual(f.run, wantRun) {
+		t.Errorf("the store got\n %+v\n want %+v", f.run, wantRun)
+	}
+	if resp.GetStarted() != 1 || resp.GetRestarted() != 2 || resp.GetPulled() != 3 || resp.GetRemoved() != 4 || len(resp.GetStates()) != 2 {
+		t.Fatalf("the counts crossed as %+v", resp)
+	}
+	a, b := resp.GetStates()[0], resp.GetStates()[1]
+	if a.GetNodeGuid() != 11 || a.GetLordGuid() != 12 || a.GetDueMs() != 13 || a.GetDue() || a.GetAmount() != 0 {
+		t.Errorf("the first state crossed as %+v", a)
+	}
+	if b.GetNodeGuid() != 21 || b.GetLordGuid() != 22 || b.GetDueMs() != 23 || !b.GetDue() || b.GetAmount() != 24 || b.GetNodeTreasury() != 25 || b.GetNodeVersion() != 26 ||
+		b.GetLordTreasury() != 27 || b.GetLordVersion() != 28 {
+		t.Errorf("the second state crossed as %+v", b)
+	}
+}
+
+func TestAVassalTaxErrorIsTheStatusTheClientReads(t *testing.T) {
+	req := &nodestatev1.RunVassalTaxesRequest{NowMs: 1, PeriodMs: 1, RatePpm: 1}
+	for name, tc := range map[string]struct {
+		err  error
+		code codes.Code
+	}{
+		"invalid":       {fmt.Errorf("%w: the share is 0", nodestate.ErrInvalid), codes.InvalidArgument},
+		"anything else": {errors.New("connection refused: postgres://user:secret@host/db"), codes.Internal},
+	} {
+		_, err := dial(t, &fake{err: tc.err}).RunVassalTaxes(context.Background(), req)
+		if got := status.Code(err); got != tc.code {
+			t.Errorf("%s: RunVassalTaxes = %v (%v), want %v", name, got, err, tc.code)
+		}
+		if tc.code == codes.Internal && strings.Contains(err.Error(), "secret") {
+			t.Errorf("an internal error leaked the store's message to the client: %v", err)
+		}
+	}
+}
+
+// the vassal tax over a real PostgreSQL: the first call makes the row, the call at the due time moves a tenth of the vassal's treasury to the lord and both versions on, and a save
+// made from the old version is FailedPrecondition.
+func TestTheVassalTaxWorksOverARealDatabase(t *testing.T) {
+	pool := dbtest.Pool(t)
+	ctx := context.Background()
+	if err := db.Migrate(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	store := nodestate.NewStore(pool)
+	const halcyon, joeva = int64(108646610851452), int64(108646121231993)
+	for _, n := range []int64{halcyon, joeva} {
+		if _, err := store.Save(ctx, nodestate.Node{Guid: n, Treasury: 1_525_050, Stocked: true}, 0, nodestate.PartCore); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c := dial(t, store)
+	const now, period = int64(1_800_000_000_000), int64(2_628_288_000)
+	req := func(at int64) *nodestatev1.RunVassalTaxesRequest {
+		return &nodestatev1.RunVassalTaxesRequest{NowMs: at, PeriodMs: period, RatePpm: 100_000, Links: []*nodestatev1.VassalLink{{NodeGuid: halcyon, LordGuid: joeva}}}
+	}
+	first, err := c.RunVassalTaxes(ctx, req(now))
+	if err != nil || first.GetStarted() != 1 || len(first.GetStates()) != 1 || first.GetStates()[0].GetDue() || first.GetStates()[0].GetDueMs() != now+period {
+		t.Fatalf("the first call = %v, %v; want one row started, due one period ahead, nothing paid", first, err)
+	}
+	paid, err := c.RunVassalTaxes(ctx, req(now+period))
+	if err != nil || len(paid.GetStates()) != 1 {
+		t.Fatalf("the call at the due time = %v, %v", paid, err)
+	}
+	st := paid.GetStates()[0]
+	if !st.GetDue() || st.GetAmount() != 152_505 || st.GetNodeTreasury() != 1_372_545 || st.GetLordTreasury() != 1_677_555 || st.GetNodeVersion() != 2 || st.GetLordVersion() != 2 || st.GetDueMs() != now+2*period {
+		t.Errorf("the payment crossed as %+v, want 152,505 from Halcyon (1,372,545, version 2) to Joeva (1,677,555, version 2), the next due time one period on", st)
+	}
+	if _, err := c.SaveNode(ctx, &nodestatev1.SaveNodeRequest{NodeGuid: joeva, ExpectedVersion: 1, Parts: uint32(nodestate.PartCore), State: &nodestatev1.NodeState{NodeGuid: joeva, Treasury: 5}}); status.Code(err) != codes.FailedPrecondition {
+		t.Errorf("a SaveNode made from the version before the tax = %v, want FailedPrecondition", err)
+	}
+	bad := req(now)
+	bad.RatePpm = 0
+	if _, err := c.RunVassalTaxes(ctx, bad); status.Code(err) != codes.InvalidArgument {
+		t.Errorf("a call with no share = %v, want InvalidArgument", err)
 	}
 }

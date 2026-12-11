@@ -65,6 +65,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace bs = aoc::worldd::bootstrap;
@@ -712,6 +713,34 @@ static void test_citizen_node() {
     CHECK(pb.setup().account_characters.empty() || (entries == pb.setup().account_characters.size() && listed), "... and every character of the account names the node");
     PlayerBootstrap tier2 = captured_bootstrap();
     CHECK(!tier2.set_citizen_node(kNode) && tier2.setup().citizen_node == kNode, "a Tier2 join keeps it in setup() alone (its OwnerInfo has no node fields)");
+}
+
+// Nodes 4: GameState field 27 (handle 173), bVassalshipProtectionEnabled: the vassal protection the data turns on (kVassalshipProtectionEnabled).  A Tier 3 join, the default and the one
+// that carries the node data, sends it true; retail's login block does not carry it, so a Tier 1 or Tier 2 join (the captured block, bit for bit) and the Captured one do not.
+static void test_vassalship_protection() {
+    std::printf("GameState field 27, bVassalshipProtectionEnabled\n");
+    const schema::ClassSchema& gs_cls = *class_of_role(Role::GameState);
+    for (const auto& [mode, name, carries] : {std::tuple{bs::GameStateMode::Tier1, "Tier 1", false}, std::tuple{bs::GameStateMode::Tier2, "Tier 2", false},
+                                             std::tuple{bs::GameStateMode::Tier3, "Tier 3", true}}) {
+        PlayerBootstrap pb = captured_bootstrap(mode);
+        const auto seq = sequence_of(pb);
+        CHECK(seq.has_value() && seq->size() == 16, "the join sequence builds");
+        if (!seq || seq->size() != 16) continue;
+        const Decoded d = decode(pb, (*seq)[4]);
+        CHECK(all_read(d) && !d.blocks.empty() && d.blocks[0].rep, "the GameState's open reads to its last bit");
+        if (d.blocks.empty()) continue;
+        const Value* flag = value_of(d.blocks[0], gs_cls, "bVassalshipProtectionEnabled");
+        char msg[160];
+        if (carries) {
+            std::snprintf(msg, sizeof msg, "%s: the GameState carries bVassalshipProtectionEnabled = true", name);
+            CHECK(flag && *flag == Value::boolean(true), msg);
+            std::snprintf(msg, sizeof msg, "%s: and it is the one handle the captured block does not have (34 handles: the 33 of Tier 2 and field 27)", name);
+            CHECK(d.blocks[0].rep->values().size() == 34, msg);
+        } else {
+            std::snprintf(msg, sizeof msg, "%s: the GameState does not carry it (retail's login block does not)", name);
+            CHECK(!flag, msg);
+        }
+    }
 }
 
 // ---- the whole sequence ------------------------------------------------------------------------------------------------
@@ -1998,6 +2027,7 @@ int main() {
     test_warehouse_tab_stack_modifiers();
     test_guids_and_parts();
     test_citizen_node();   // #19 (MrJambix)
+    test_vassalship_protection();
     test_world_clock_measured();
     test_world_clock_cycle();
     test_world_clock_start();

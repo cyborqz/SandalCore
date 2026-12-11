@@ -25,6 +25,7 @@ type Store interface {
 	Save(ctx context.Context, n nodestate.Node, expectedVersion int64, parts nodestate.Parts) (int64, error)
 	AddTreasury(ctx context.Context, node, delta int64) (version, treasury int64, err error)
 	Import(ctx context.Context, nodes []nodestate.Node) (int, error)
+	RunVassalTaxes(ctx context.Context, run nodestate.VassalTaxRun) (nodestate.VassalTaxResult, error)
 }
 
 var _ Store = (*nodestate.Store)(nil)
@@ -120,6 +121,27 @@ func (s *Server) ImportNodes(ctx context.Context, r *nodestatev1.ImportNodesRequ
 		return nil, toStatus(ctx, err)
 	}
 	return &nodestatev1.ImportNodesResponse{Imported: int32(count)}, nil
+}
+
+func (s *Server) RunVassalTaxes(ctx context.Context, r *nodestatev1.RunVassalTaxesRequest) (*nodestatev1.RunVassalTaxesResponse, error) {
+	if err := s.kept(); err != nil {
+		return nil, err
+	}
+	run := nodestate.VassalTaxRun{NowMs: r.GetNowMs(), PeriodMs: r.GetPeriodMs(), RatePpm: r.GetRatePpm()}
+	for _, l := range r.GetLinks() {
+		run.Links = append(run.Links, nodestate.VassalLink{Node: l.GetNodeGuid(), Lord: l.GetLordGuid()})
+	}
+	res, err := s.store.RunVassalTaxes(ctx, run)
+	if err != nil {
+		return nil, toStatus(ctx, err)
+	}
+	out := &nodestatev1.RunVassalTaxesResponse{States: make([]*nodestatev1.VassalTaxState, 0, len(res.States)),
+		Started: int32(res.Started), Restarted: int32(res.Restarted), Pulled: int32(res.Pulled), Removed: int32(res.Removed)}
+	for _, st := range res.States {
+		out.States = append(out.States, &nodestatev1.VassalTaxState{NodeGuid: st.Node, LordGuid: st.Lord, DueMs: st.DueMs, Due: st.Due, Amount: st.Amount,
+			NodeTreasury: st.NodeTreasury, NodeVersion: st.NodeVersion, LordTreasury: st.LordTreasury, LordVersion: st.LordVersion})
+	}
+	return out, nil
 }
 
 // toStatus maps a store error to a gRPC status: ErrInvalid is InvalidArgument, ErrNotFound NotFound, ErrStale FailedPrecondition (its message says the versions) and

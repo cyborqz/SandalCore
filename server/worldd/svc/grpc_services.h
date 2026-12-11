@@ -11,6 +11,7 @@
 #pragma once
 
 #include "svc/node_state.h"
+#include "svc/node_vassal_tax.h"
 #include "svc/services.h"
 #include <chrono>
 #include <memory>
@@ -24,7 +25,7 @@ namespace aoc { namespace worldd { namespace svc {
 /// service token is wrong: a setup error, reported as Failed.
 CallStatus map_grpc_status(const grpc::Status& s);
 
-class GrpcServices : public GatewayApi, public CharacterApi, public MeshApi, public NodeStateApi {
+class GrpcServices : public GatewayApi, public CharacterApi, public MeshApi, public NodeStateApi, public VassalTaxApi {
 public:
     struct Addresses {
         std::string gateway;    // gateway's internal gRPC, e.g. 127.0.0.1:50054
@@ -102,6 +103,8 @@ public:
     NodeTreasuryResult add_treasury(int64_t node, int64_t delta) override;
     NodeImportResult import_nodes(const std::vector<NodeState>& nodes) override;
     NodeCoupledResult save_inventory_and_node(const NodeCoupledRequest& request) override;
+    /// The vassal tax (migration 0046): RunVassalTaxes, one transaction for every vassal that is due; the save deadline.
+    VassalTaxResult run_vassal_taxes(const VassalTaxRequest& request) override;
     RegisterResult register_server(const std::string& address,
                                    const std::vector<std::string>& regions) override;
     CallStatus heartbeat(uint32_t server_id) override;

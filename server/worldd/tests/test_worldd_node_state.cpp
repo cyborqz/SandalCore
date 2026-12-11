@@ -37,6 +37,7 @@
 #include "world/city_nodes.h"
 #include "world/node_constants.h"
 #include "world/node_wire.h"
+#include "world/vassal_tax.h"
 
 #include <grpcpp/grpcpp.h>
 #include <spdlog/sinks/ostream_sink.h>
@@ -325,6 +326,87 @@ static void test_maps() {
 }
 
 // ---- the tests: the summaries ---------------------------------------------------------------------------------------------------------------
+
+// Nodes 4: the vassal tax's numbers are the design data's, and its links are the registry's: on the real content.db the definition the game uses (VassalshipDefinition) says a tenth every
+// 2,628,288 s, the deploy seed's registry has exactly one vassal (Halcyon, Joeva's), and the server's test setting can make the period shorter and never longer.
+static void test_vassal_tax_numbers_and_links() {
+    std::printf("the vassal tax: the data's share and period, the setting, and the registry's links\n");
+    std::string error;
+    const auto rules = world::VassalshipRules::load(db_path(), error);
+    CHECK(rules && rules->rate_ppm == 100000 && rules->period_secs == 2628288, "the VassalshipDefinition of the real content.db: a tenth (100,000 parts per million) every 2,628,288 s");
+    if (!rules) {
+        std::printf("    %s\n", error.c_str());
+        return;
+    }
+    std::string bad_error;
+    CHECK(!world::VassalshipRules::load("no/such/content.db", bad_error) && !bad_error.empty(), "a content.db that cannot be opened is refused, with its reason");
+    svc::VassalTaxApi api;
+    const auto data = world::make_vassal_tax_setup(&api, *rules, 0, error);
+    CHECK(data && data->api == &api && data->rate_ppm == 100000 && data->period_ms == 2'628'288'000 && data->on(), "a setting of 0 is the data's period (2,628,288,000 ms)");
+    const auto test_period = world::make_vassal_tax_setup(&api, *rules, 120, error);
+    CHECK(test_period && test_period->period_ms == 120'000 && test_period->on(), "a setting of 120 is 120 s");
+    const auto longest = world::make_vassal_tax_setup(&api, *rules, 2628288, error);
+    CHECK(longest && longest->period_ms == 2'628'288'000, "a setting of the data's own period is accepted");
+    std::string why;
+    CHECK(!world::make_vassal_tax_setup(&api, *rules, 2628289, why) && !why.empty() && !world::make_vassal_tax_setup(&api, *rules, -1, why), "a setting above the data's period, or below 0, is refused");
+    const world::VassalTaxSetup no_service{nullptr, 100000, 1000}, no_share{&api, 0, 1000}, no_period{&api, 100000, 0};
+    CHECK(!world::VassalTaxSetup{}.on() && !no_service.on() && !no_share.on() && !no_period.on(), "a tax with no service, no share or no period is off");
+
+    std::string load_error;
+    std::unique_ptr<world::CityNodes> reg = world::CityNodes::load(db_path(), load_error);
+    if (!reg) {
+        std::printf("  [FAIL] the registry does not load: %s\n", load_error.c_str());
+        ++g_fail;
+        return;
+    }
+    const std::vector<svc::VassalLink> none = world::vassal_links(*reg);
+    CHECK(none.size() == reg->size() && std::all_of(none.begin(), none.end(), [](const svc::VassalLink& l) { return l.lord == 0 && l.node != 0; }), "a registry at its defaults has every node and no lord");
+    std::string seed_error;
+    CHECK(reg->apply_seed_file(NODES_SEED_PATH, seed_error), "(the deploy seed loads)");
+    const std::vector<svc::VassalLink> links = world::vassal_links(*reg);
+    size_t vassals = 0;
+    int64_t halcyon_lord = -1, joeva_lord = -1;
+    for (const svc::VassalLink& l : links) {
+        vassals += l.lord != 0;
+        if (l.node == kHalcyon) halcyon_lord = l.lord;
+        if (l.node == kJoeva) joeva_lord = l.lord;
+    }
+    CHECK(links.size() == reg->size() && vassals == 1 && halcyon_lord == kJoeva && joeva_lord == 0, "with the seed the registry has ONE vassal: Halcyon, of Joeva (the rest, Joeva included, have none)");
+    CHECK(std::is_sorted(links.begin(), links.end(), [](const svc::VassalLink& a, const svc::VassalLink& b) { return a.node < b.node; }), "the links are in node order");
+    const std::vector<int64_t> money = world::vassal_money_nodes(links);
+    const std::vector<int64_t> both{std::min(kHalcyon, kJoeva), std::max(kHalcyon, kJoeva)};
+    CHECK(money == both, "the nodes a call can move money of are the vassal and its lord, each once, in guid order");
+    // a parent that is no node of the registry, or the node itself, is no lord
+    reg->apply_change(world::LiveNode{kHalcyon, 3, 0, 424242, 0});
+    const auto stranger = world::vassal_links(*reg);
+    CHECK(std::none_of(stranger.begin(), stranger.end(), [](const svc::VassalLink& l) { return l.lord != 0; }), "a lord that is no node of the registry is no lord");
+    reg->apply_change(world::LiveNode{kHalcyon, 3, 0, kHalcyon, 0});
+    const auto itself = world::vassal_links(*reg);
+    CHECK(std::none_of(itself.begin(), itself.end(), [](const svc::VassalLink& l) { return l.lord != 0; }), "a node that is its own lord has none");
+    CHECK(world::vassal_money_nodes(stranger).empty(), "no vassal, no node to lease");
+
+    svc::VassalTaxResult result;
+    result.status = svc::CallStatus::Ok;
+    svc::VassalTaxState quiet, empty_handed, paid;
+    quiet.node = 1;
+    quiet.lord = 2;
+    empty_handed.node = 3;
+    empty_handed.lord = 2;
+    empty_handed.due = true;
+    paid.node = 4;
+    paid.lord = 2;
+    paid.due = true;
+    paid.amount = 77;
+    paid.node_treasury = 700;
+    paid.lord_treasury = 800;
+    paid.due_ms = 99;
+    result.states = {quiet, empty_handed, paid};
+    const std::vector<world::VassalPayment> payments = world::vassal_payments(result);
+    const world::VassalPayment expected_payment{4, 2, 77, 700, 800, 99};
+    CHECK(payments.size() == 1 && payments[0] == expected_payment, "of an answer only the payment that moved money is applied: not a vassal that was not due, nor one with nothing to pay");
+    result.status = svc::CallStatus::Unavailable;
+    CHECK(world::vassal_payments(result).empty(), "an answer that is not Ok applies nothing");
+}
 
 static const schema::RpcSchema& pc_rpc(const char* name) {
     const schema::RpcSchema* r = class_named("AoCPlayerControllerBP_C").rpc(name);
@@ -1260,6 +1342,7 @@ int main() {
         return 2;
     }
     test_maps();
+    test_vassal_tax_numbers_and_links();
     test_summaries();
     test_mayor_in_maps();   // #19 (MrJambix)
     test_join();

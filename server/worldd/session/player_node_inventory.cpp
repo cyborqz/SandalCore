@@ -11,7 +11,9 @@
 //                                       (PlayerWorld::stock_node_stores, at set_elections; Elections::stock)
 //    ServerRequestNodeInventoryData()   the node window's inventory tab (UNodeMaster::HandleRequestNodeInventory, UNodeInventory's refresh: the client keeps the
 //                                       answer a while and asks again only after, or on the refresh button): ClientSendNodeInventoryData(FNodeInventoryData) of
-//                                       the node the account is a citizen of, else of the node the player stands in
+//                                       the node the account is a citizen of, else of the node the player stands in.  The stores are kept by ITEM, and the client resolves each
+//                                       key of FNodeInventoryData.items as a COMMODITY DEF (CommodityDefRecordBase: Commodity_Tools_T1 ...), so each stored good goes out as the
+//                                       def whose CommodityProducedId is the item, with the same quantity; a good no def makes is left out (and said once)
 //    ServerGMAddNodeItem(NodeName, CommodityDefName, StackCount), ServerGMAddAllNodeItems(NodeName, StackCount)
 //                                       a game master's (gm_rpc_admitted): StackCount of the item a commodity makes (CommodityDefRecordBase.CommodityProducedId),
 //                                       or of every commodity's, into the node's stores
@@ -24,6 +26,8 @@
 #include "world/node_inventory_table.h"
 
 #include <algorithm>
+#include <mutex>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -65,6 +69,26 @@ int64_t commodity_item(const std::string& name) {
     return 0;
 }
 
+/// The commodity def (CommodityDefRecordBase) whose CommodityProducedId is `item`: the key the client resolves in FNodeInventoryData.items.  0: no def makes the item.  Two defs make the
+/// item Commodity_T1_Materials (the data's own and a test def of its authors): the first of the table is the data's (the table is sorted by name, the test defs come last).
+int64_t commodity_def_of(int64_t item) {
+    for (const world::node_inventory::Commodity& c : world::node_inventory::kCommodities) {
+        if (c.item == item) return c.def;
+    }
+    return 0;
+}
+
+/// A stored good that no commodity def makes cannot be shown to the client: it is left out of the reply, and said once for each item.
+void say_left_out(int64_t node, int64_t item) {
+    static std::mutex mu;
+    static std::set<int64_t> said;
+    {
+        std::lock_guard<std::mutex> lock(mu);
+        if (!said.insert(item).second) return;
+    }
+    spdlog::warn("[nodes] node {} stores the item {}, which no commodity makes: it is left out of the node inventory the client is sent", node, item);
+}
+
 constexpr int32_t kMaxGmStack = 1'000'000;
 
 }  // namespace
@@ -99,7 +123,10 @@ void PlayerSession::send_node_inventory(Connection& conn, int64_t node) {
     repl::NodeInventoryData d;
     d.node = node;
     if (const auto* stored = el->stored(node)) {
-        for (const auto& [item, quantity] : *stored) d.items.emplace_back(item, quantity);
+        for (const auto& [item, quantity] : *stored) {   // (the stores are kept by item; the client's keys are the commodities that make them)
+            if (const int64_t def = commodity_def_of(item); def != 0) d.items.emplace_back(def, quantity);
+            else say_left_out(node, item);
+        }
     }
     d.money = el->treasury(node);
     ++node_inventories_sent_;

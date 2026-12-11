@@ -850,10 +850,11 @@ void test_node_inventory() {
     h.fx.world->set_elections(world::ElectionRules{}, "");
     world::Elections* el = h.fx.world->elections();
     constexpr int64_t kHalcyon = 108646610851452ll;
+    constexpr int64_t kToolsItem = 6064629286801965307ll, kToolsDef = 6064629297282875402ll;   // Commodity_T1_Tools, the item the stores keep, and Commodity_Tools_T1, the commodity that makes it
     CHECK(el->treasury(kHalcyon) == 1525050 && el->stored(kHalcyon) && el->stored(kHalcyon)->size() == 3 && el->node(kHalcyon) && el->node(kHalcyon)->stocked,
           "the world gives each node what its record starts it with (Halcyon: 1,525,050 copper and three kinds of goods)");
     el->change_node(kTestCitizenNode, [](world::NodeElection& e) {
-        e.stored[77] = 5;
+        e.stored[kToolsItem] = 5;
         e.treasury = 900;
         return true;
     });
@@ -864,8 +865,8 @@ void test_node_inventory() {
     const repl::RpcCall* c = last_call(calls, "ClientSendNodeInventoryData");
     const repl::Value* data = c ? repl::rpcf::value_of(*c->rpc, c->params, "Data") : nullptr;
     const repl::NodeInventoryData* d = data ? data->get_if<repl::NodeInventoryData>() : nullptr;
-    CHECK(d && d->node == kTestCitizenNode && d->items.size() == 1 && d->items[0].first == 77 && d->items[0].second == 5 && d->money == 900,
-          "ClientSendNodeInventoryData: the node, its goods and its money");
+    CHECK(d && d->node == kTestCitizenNode && d->items.size() == 1 && d->items[0].first == kToolsDef && d->items[0].second == 5 && d->money == 900,
+          "ClientSendNodeInventoryData: the node, its goods (named by the commodity that makes each, as the client reads them) and its money");
     // the mayor's view of the node lists its goods
     el->set_citizen(kTestCitizenNode, world::ElectionPerson{h.record.account_id, kCyb, "cyb", 1});
     el->set_mayor(kTestCitizenNode, world::ElectionPerson{h.record.account_id, kCyb, "cyb", 1}, 1);
@@ -880,7 +881,7 @@ void test_node_inventory() {
     const repl::Value* first = list && list->elements.size() == 1 && list->elements[0].values.count(1) ? &list->elements[0].values.at(1) : nullptr;
     const repl::ItemInstance* item = first ? first->get_if<repl::ItemInstance>() : nullptr;
     const repl::Value* gold = c ? repl::rpcf::value_of(*c->rpc, c->params, "InventoryGold") : nullptr;
-    CHECK(item && item->has_item && item->record_id == 77 && item->quantity == 5 && gold && *gold->get_if<int64_t>() == 900,
+    CHECK(item && item->has_item && item->record_id == kToolsItem && item->quantity == 5 && gold && *gold->get_if<int64_t>() == 900,
           "ClientShowMayorInventory lists the node's goods as items, with its gold");
 }
 

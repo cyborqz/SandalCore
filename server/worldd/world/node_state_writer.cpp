@@ -54,6 +54,7 @@ NodeStateWriter::~NodeStateWriter() {
             spdlog::error("[nodes] the change of node {} by character {} was asked for {} time(s) and not answered before worldd stopped: the store may or may not have it (it is not asked again)",
                           a.node, a.character_id, a.attempts);
         }
+        if (tax_job_) spdlog::warn("[nodes] the vassal tax call was not made before worldd stopped: the store's due times are as they were, and the tax runs at the next start");
     }
     cv_.notify_all();
     if (thread_.joinable()) thread_.join();
@@ -116,6 +117,47 @@ bool NodeStateWriter::actions_open(const std::string& character_id) const {
     return false;
 }
 
+bool NodeStateWriter::vassal_tax_wanted(const std::vector<svc::VassalLink>& links, int64_t now_ms) const {
+    std::lock_guard<std::mutex> lock(mu_);
+    if (!config_.vassal_tax.on() || tax_job_ || tax_running_ || tax_outcome_) return false;
+    for (const svc::VassalLink& l : links) {
+        const auto known = tax_dues_.find(l.node);
+        if (l.lord == 0) {
+            if (known != tax_dues_.end()) return true;   // (it had a lord: its row is to go)
+        } else if (known == tax_dues_.end() || known->second.first != l.lord || known->second.second <= now_ms) {
+            return true;   // (no due time known yet, another lord than the due time was made for, or the due time has passed)
+        }
+    }
+    return false;
+}
+
+bool NodeStateWriter::submit_vassal_tax(std::vector<svc::VassalLink> links, int64_t now_ms) {
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        if (!config_.vassal_tax.on() || tax_job_ || tax_running_ || tax_outcome_) return false;
+        svc::VassalTaxRequest request;
+        request.now_ms = now_ms;
+        request.period_ms = config_.vassal_tax.period_ms;
+        request.rate_ppm = config_.vassal_tax.rate_ppm;
+        request.links = std::move(links);
+        tax_job_ = std::move(request);
+    }
+    cv_.notify_all();
+    return true;
+}
+
+std::optional<NodeStateWriter::VassalTaxOutcome> NodeStateWriter::take_vassal_tax() {
+    std::lock_guard<std::mutex> lock(mu_);
+    std::optional<VassalTaxOutcome> out = std::move(tax_outcome_);
+    tax_outcome_.reset();
+    return out;
+}
+
+bool NodeStateWriter::vassal_tax_open() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    return tax_job_.has_value() || tax_running_ || tax_outcome_.has_value();
+}
+
 void NodeStateWriter::request_load(NodeImportSource source, NodeImported imported) {
     {
         std::lock_guard<std::mutex> lock(mu_);
@@ -149,7 +191,9 @@ bool NodeStateWriter::flush(std::chrono::milliseconds max_wait) {
     for (auto& [node, job] : jobs_) job.due = std::min(job.due, now);   // (a save that waits for its retry goes now)
     for (ActionJob& a : retrying_) a.due = std::min(a.due, now);
     cv_.notify_all();
-    const bool done = idle_cv_.wait_for(lock, max_wait, [this] { return jobs_.empty() && actions_.empty() && retrying_.empty() && !running_ && running_action_character_.empty(); });
+    const bool done = idle_cv_.wait_for(lock, max_wait, [this] {
+        return jobs_.empty() && actions_.empty() && retrying_.empty() && !running_ && running_action_character_.empty() && !tax_job_ && !tax_running_;
+    });
     flushing_ = false;
     return done;
 }
@@ -238,6 +282,10 @@ void NodeStateWriter::run() {
         Clock::time_point retry_wake = Clock::time_point::max();
         if (take_due_retry(now, again, retry_wake)) {   // a player's action the service did not answer, whose pause is over
             run_action(lock, std::move(again));
+            continue;
+        }
+        if (tax_job_) {   // the vassal tax: one call, after the players' changes
+            run_vassal_tax(lock);
             continue;
         }
         Job job;
@@ -487,6 +535,56 @@ void NodeStateWriter::run_action(std::unique_lock<std::mutex>& lock, ActionJob a
     action_results_.push_back(std::move(res));
     running_action_character_.clear();
     if (jobs_.empty() && actions_.empty() && retrying_.empty()) idle_cv_.notify_all();
+}
+
+void NodeStateWriter::run_vassal_tax(std::unique_lock<std::mutex>& lock) {
+    svc::VassalTaxRequest request = std::move(*tax_job_);
+    tax_job_.reset();
+    tax_running_ = true;
+    VassalTaxOutcome out;
+    out.now_ms = request.now_ms;
+    out.nodes = vassal_money_nodes(request.links);
+    // the nodes' own waiting saves were queued before the call and go first: the store holds what the world holds when the money moves, and the versions the call bumps are the ones the
+    // saves left (a save that does not get through puts the call off to the next tick)
+    bool earlier_waits = false;
+    for (const int64_t node : out.nodes) {
+        const auto it = jobs_.find(node);
+        if (it == jobs_.end()) continue;
+        Job earlier = std::move(it->second);
+        jobs_.erase(it);
+        order_.erase(std::remove(order_.begin(), order_.end(), node), order_.end());
+        save_waiting(lock, std::move(earlier));
+        earlier_waits = earlier_waits || jobs_.count(node) != 0;
+    }
+    if (earlier_waits) {
+        out.result.status = svc::CallStatus::Unavailable;
+        out.result.reason = "an earlier change of one of the nodes is not saved yet";
+    } else {
+        svc::VassalTaxApi* api = config_.vassal_tax.api;
+        running_ = true;
+        lock.unlock();
+        out.result = api ? api->run_vassal_taxes(request) : svc::VassalTaxResult{svc::CallStatus::Unsupported, "no node state service", {}, 0, 0, 0, 0};
+        lock.lock();
+        running_ = false;
+    }
+    if (out.result.status == svc::CallStatus::Ok) {
+        for (const svc::VassalTaxState& s : out.result.states) {
+            tax_dues_[s.node] = {s.lord, s.due_ms};
+            if (s.amount > 0) {   // the nodes' versions are the call's: the next save of either is made from them (the world leased both, so nothing older is waiting to be saved)
+                versions_[s.node] = std::max(versions_[s.node], s.node_version);
+                versions_[s.lord] = std::max(versions_[s.lord], s.lord_version);
+                ++saved_;
+            }
+        }
+        for (const svc::VassalLink& l : request.links) {
+            if (l.lord == 0) tax_dues_.erase(l.node);   // (its row went with the call)
+        }
+    } else if (tax_failures_++ % 12 == 0) {
+        spdlog::warn("[nodes] the vassal tax was not run ({}: {}): it is asked for again at the next tick", svc::call_status_name(out.result.status), out.result.reason);
+    }
+    tax_outcome_ = std::move(out);
+    tax_running_ = false;
+    if (jobs_.empty() && actions_.empty() && retrying_.empty() && !tax_job_) idle_cv_.notify_all();
 }
 
 }  // namespace aoc::worldd::world

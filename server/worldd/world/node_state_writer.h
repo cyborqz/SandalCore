@@ -24,10 +24,14 @@
 //             that the world's circuit opens while they go on.  The saver's own writes of the character are claimed before the first try (set_claim_hook).
 //    flush    flush() waits until everything queued is saved or the time is up and says which; the destructor stops the worker (it finishes the call it is in: the service's own
 //             deadline bounds it) and logs what it left.
+//    vassals  the vassal tax (world/vassal_tax.h) is one call of its own: submit_vassal_tax() queues it (one at a time), the worker saves the waiting saves of the nodes it names, makes
+//             the call, and keeps what the answer says of each vassal's due time (vassal_tax_wanted() reads it) and of the nodes' new versions; the answer waits in take_vassal_tax()
+//             for the world's thread, which applies it to the nodes it leased for the call.
 // ============================================================================
 #pragma once
 
 #include "svc/node_state.h"
+#include "world/vassal_tax.h"
 
 #include <atomic>
 #include <chrono>
@@ -62,6 +66,7 @@ public:
         std::chrono::milliseconds flush_pause{200};    // a flush asks again this often
         int                       breaker_failures = 3;                  // the world's circuit breaker: this many player saves in a row that the service did not take open it
         std::chrono::milliseconds breaker_open{5000};                    // ... for this long (a player's node action is refused at once; the next one after is the probe)
+        VassalTaxSetup            vassal_tax;                            // the vassal tax: the service to call, the share and the period (no service: the tax is off)
     };
 
     /// One player's change of a node: a save of `parts` of `state` (kind Save), a delta of the treasury (kind Treasury), or an action that also holds the character's bags and/or
@@ -128,6 +133,24 @@ public:
     /// Whether the character has an action queued, running, or answered and not yet taken by take_action_results() (safe to ask from any thread: the log-in's).
     bool actions_open(const std::string& character_id) const;
 
+    /// What the writer's thread made of the vassal tax's call, for the world's thread: the answer, the nodes the world leased for the call and the clock the call was made with.
+    struct VassalTaxOutcome {
+        svc::VassalTaxResult result;       // not Ok: nothing was paid (the call was not answered, or an earlier save of one of the nodes is not stored yet)
+        std::vector<int64_t> nodes;        // the nodes the world leased: every node of the call that has a lord, and the lords
+        int64_t              now_ms = 0;
+    };
+    /// The vassal tax is set up (a service, a share and a period).
+    bool vassal_tax_on() const { return config_.vassal_tax.on(); }
+    /// Whether a call is worth making at `now_ms` with `links` (vassal_links of the registry): none is out or waiting to be taken, and a link has no due time known, has another lord
+    /// than the one the due time was made for, or has a due time that has passed, or a node that has no lord has a due time known (its row is to go).  Reads what the answers said.
+    bool vassal_tax_wanted(const std::vector<svc::VassalLink>& links, int64_t now_ms) const;
+    /// Queues the call for the worker (the setup's share and period).  False when one is out or its answer is not taken yet.  Never blocks on the network.
+    bool submit_vassal_tax(std::vector<svc::VassalLink> links, int64_t now_ms);
+    /// The answer of the call, once, for the world's thread.
+    std::optional<VassalTaxOutcome> take_vassal_tax();
+    /// A call is queued, running, or answered and not taken.
+    bool vassal_tax_open() const;
+
     /// Waits until nothing is queued and no call runs, at most `max_wait` (saves that wait for a retry go at once meanwhile); true when it did.
     bool flush(std::chrono::milliseconds max_wait);
 
@@ -158,6 +181,8 @@ private:
     void save_waiting(std::unique_lock<std::mutex>& lock, Job job);
     /// Does one player's action: the node's own waiting save first, then the one call.  Called with the lock held.
     void run_action(std::unique_lock<std::mutex>& lock, ActionJob job);
+    /// Does the queued vassal tax call: the waiting saves of the nodes it names first, then the one call.  Called with the lock held.
+    void run_vassal_tax(std::unique_lock<std::mutex>& lock);
     std::chrono::milliseconds backoff(int attempts) const;
 
     svc::NodeStateApi&       api_;
@@ -175,6 +200,12 @@ private:
     ClaimHook                claim_hook_;
     std::vector<ActionResult> action_results_;
     std::string              running_action_character_;   // the character whose action runs now ("" : none)
+    // the vassal tax
+    std::optional<svc::VassalTaxRequest> tax_job_;         // the call that waits for the worker
+    bool                     tax_running_ = false;         // the worker is making it
+    std::optional<VassalTaxOutcome> tax_outcome_;          // its answer, not taken yet
+    std::map<int64_t, std::pair<int64_t, int64_t>> tax_dues_;   // by vassal: its lord and its next due time, as the last answer said
+    std::atomic<size_t>      tax_failures_{0};             // calls the service did not answer
     bool                     running_ = false;   // a call of the worker is in flight
     int64_t                  running_node_ = 0;
     uint32_t                 running_parts_ = 0;

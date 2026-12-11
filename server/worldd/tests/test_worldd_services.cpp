@@ -1018,6 +1018,8 @@ struct NodeStates final : nodestatev1::NodeStateService::Service {
     nodestatev1::SaveNodeRequest got_save;
     nodestatev1::AddTreasuryRequest got_treasury;
     nodestatev1::ImportNodesRequest got_import;
+    nodestatev1::RunVassalTaxesRequest got_tax;
+    nodestatev1::RunVassalTaxesResponse to_tax;
     grpc::Status note(grpc::ServerContext* ctx) {
         ++calls;
         auth = auth_of(ctx);
@@ -1053,6 +1055,12 @@ struct NodeStates final : nodestatev1::NodeStateService::Service {
         const grpc::Status st = note(ctx);
         got_import = *req;
         if (st.ok()) resp->set_imported(req->nodes_size());
+        return st;
+    }
+    grpc::Status RunVassalTaxes(grpc::ServerContext* ctx, const nodestatev1::RunVassalTaxesRequest* req, nodestatev1::RunVassalTaxesResponse* resp) override {
+        const grpc::Status st = note(ctx);
+        got_tax = *req;
+        if (st.ok()) *resp = to_tax;
         return st;
     }
 };
@@ -1193,6 +1201,61 @@ static void test_node_state_mapping(svc::GrpcServices& s, NodeStates& ns) {
     CHECK(s.load_nodes().status == svc::CallStatus::Unavailable && s.list_node_versions().status == svc::CallStatus::Unavailable, "Unavailable is Unavailable");
     ns.code = grpc::StatusCode::UNIMPLEMENTED;
     CHECK(s.load_nodes().status == svc::CallStatus::Unsupported, "Unimplemented (a character service that keeps no node state) is Unsupported");
+    ns.code = grpc::StatusCode::OK;
+}
+
+/// The vassal tax (migration 0046): the request goes out with every value in its own field, the answer comes back with each of its values, and each gRPC status is the status worldd
+/// treats it as (an unreachable service is not an answer, a refusal is, and a character service that keeps none of it is Unsupported).
+static void test_vassal_tax_mapping(svc::GrpcServices& s, NodeStates& ns) {
+    std::printf("vassal tax (the node state service's RunVassalTaxes)\n");
+    ns.calls = 0;
+    ns.code = grpc::StatusCode::OK;
+    nodestatev1::RunVassalTaxesResponse& answer = ns.to_tax;
+    answer.Clear();
+    answer.set_started(1);
+    answer.set_restarted(2);
+    answer.set_pulled(3);
+    answer.set_removed(4);
+    nodestatev1::VassalTaxState* quiet = answer.add_states();
+    quiet->set_node_guid(11);
+    quiet->set_lord_guid(12);
+    quiet->set_due_ms(13);
+    nodestatev1::VassalTaxState* paid = answer.add_states();
+    paid->set_node_guid(21);
+    paid->set_lord_guid(22);
+    paid->set_due_ms(23);
+    paid->set_due(true);
+    paid->set_amount(24);
+    paid->set_node_treasury(25);
+    paid->set_node_version(26);
+    paid->set_lord_treasury(27);
+    paid->set_lord_version(28);
+    svc::VassalTaxRequest request;
+    request.now_ms = 1'800'000'000'000;
+    request.period_ms = 2'628'288'000;
+    request.rate_ppm = 100'000;
+    request.links = {{7, 8}, {9, 0}};
+    const auto before = std::chrono::system_clock::now();
+    const svc::VassalTaxResult r = s.run_vassal_taxes(request);
+    CHECK(r.status == svc::CallStatus::Ok && ns.calls == 1, "RunVassalTaxes is answered");
+    CHECK(ns.got_tax.now_ms() == 1'800'000'000'000 && ns.got_tax.period_ms() == 2'628'288'000 && ns.got_tax.rate_ppm() == 100'000 && ns.got_tax.links_size() == 2 &&
+              ns.got_tax.links(0).node_guid() == 7 && ns.got_tax.links(0).lord_guid() == 8 && ns.got_tax.links(1).node_guid() == 9 && ns.got_tax.links(1).lord_guid() == 0,
+          "the request carries the clock, the period, the share and the links, each in its own field (a node with no lord has lord 0)");
+    CHECK(ns.auth == "Bearer " + kToken && ns.deadline > before && ns.deadline <= before + std::chrono::seconds(3), "the call carries the service token and a deadline");
+    CHECK(r.started == 1 && r.restarted == 2 && r.pulled == 3 && r.removed == 4 && r.states.size() == 2, "the answer's counts and its states come back");
+    CHECK(r.states.size() == 2 && r.states[0].node == 11 && r.states[0].lord == 12 && r.states[0].due_ms == 13 && !r.states[0].due && r.states[0].amount == 0,
+          "a vassal that was not due: its due time and nothing paid");
+    CHECK(r.states.size() == 2 && r.states[1].node == 21 && r.states[1].lord == 22 && r.states[1].due_ms == 23 && r.states[1].due && r.states[1].amount == 24 && r.states[1].node_treasury == 25 &&
+              r.states[1].node_version == 26 && r.states[1].lord_treasury == 27 && r.states[1].lord_version == 28,
+          "a vassal that paid: the amount, both treasuries and both versions each in its own field");
+    ns.code = grpc::StatusCode::INVALID_ARGUMENT;
+    CHECK(s.run_vassal_taxes(request).status == svc::CallStatus::Refused, "InvalidArgument is a refusal");
+    ns.code = grpc::StatusCode::UNAVAILABLE;
+    CHECK(s.run_vassal_taxes(request).status == svc::CallStatus::Unavailable, "Unavailable is Unavailable");
+    ns.code = grpc::StatusCode::INTERNAL;
+    CHECK(s.run_vassal_taxes(request).status == svc::CallStatus::Failed, "Internal is Failed");
+    ns.code = grpc::StatusCode::UNIMPLEMENTED;
+    CHECK(s.run_vassal_taxes(request).status == svc::CallStatus::Unsupported, "Unimplemented (a character service that does not run the tax) is Unsupported");
     ns.code = grpc::StatusCode::OK;
 }
 
@@ -1547,6 +1610,7 @@ int main() {
     test_citizenship_save_mapping(s, ch);
     test_node_action_mapping(s, ch);
     test_node_state_mapping(s, node_states);
+    test_vassal_tax_mapping(s, node_states);
     test_market_mapping(s, ch);
     test_kept_effects_mapping(s, ch);
     test_tab_job_mapping(s, ch);

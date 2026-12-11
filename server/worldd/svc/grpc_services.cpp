@@ -1200,6 +1200,46 @@ NodeCoupledResult GrpcServices::save_inventory_and_node(const NodeCoupledRequest
     return r;
 }
 
+VassalTaxResult GrpcServices::run_vassal_taxes(const VassalTaxRequest& request) {
+    grpc::ClientContext ctx;
+    prepare(ctx, save_timeout_);
+    nodestatev1::RunVassalTaxesRequest req;
+    req.set_now_ms(request.now_ms);
+    req.set_period_ms(request.period_ms);
+    req.set_rate_ppm(request.rate_ppm);
+    for (const VassalLink& l : request.links) {
+        nodestatev1::VassalLink* out = req.add_links();
+        out->set_node_guid(l.node);
+        out->set_lord_guid(l.lord);
+    }
+    nodestatev1::RunVassalTaxesResponse resp;
+    VassalTaxResult r;
+    const grpc::Status s = stubs_->nodestate->RunVassalTaxes(&ctx, req, &resp);
+    r.status = map_grpc_status(s);
+    if (r.status != CallStatus::Ok) {
+        r.reason = s.error_message();
+        return r;
+    }
+    for (const nodestatev1::VassalTaxState& st : resp.states()) {
+        VassalTaxState out;
+        out.node = st.node_guid();
+        out.lord = st.lord_guid();
+        out.due_ms = st.due_ms();
+        out.due = st.due();
+        out.amount = st.amount();
+        out.node_treasury = st.node_treasury();
+        out.node_version = st.node_version();
+        out.lord_treasury = st.lord_treasury();
+        out.lord_version = st.lord_version();
+        r.states.push_back(out);
+    }
+    r.started = resp.started();
+    r.restarted = resp.restarted();
+    r.pulled = resp.pulled();
+    r.removed = resp.removed();
+    return r;
+}
+
 NodeImportResult GrpcServices::import_nodes(const std::vector<NodeState>& nodes) {
     grpc::ClientContext ctx;
     prepare(ctx);

@@ -1818,6 +1818,312 @@ func (x *AddTreasuryResponse) GetTreasury() int64 {
 	return 0
 }
 
+// A node of the world and the lord the world sees it with (0: none).
+type VassalLink struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	NodeGuid      int64                  `protobuf:"varint,1,opt,name=node_guid,json=nodeGuid,proto3" json:"node_guid,omitempty"`
+	LordGuid      int64                  `protobuf:"varint,2,opt,name=lord_guid,json=lordGuid,proto3" json:"lord_guid,omitempty"` // 0: the node has no lord now, and its row is deleted
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *VassalLink) Reset() {
+	*x = VassalLink{}
+	mi := &file_aoc_nodestate_v1_nodestate_proto_msgTypes[23]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *VassalLink) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*VassalLink) ProtoMessage() {}
+
+func (x *VassalLink) ProtoReflect() protoreflect.Message {
+	mi := &file_aoc_nodestate_v1_nodestate_proto_msgTypes[23]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use VassalLink.ProtoReflect.Descriptor instead.
+func (*VassalLink) Descriptor() ([]byte, []int) {
+	return file_aoc_nodestate_v1_nodestate_proto_rawDescGZIP(), []int{23}
+}
+
+func (x *VassalLink) GetNodeGuid() int64 {
+	if x != nil {
+		return x.NodeGuid
+	}
+	return 0
+}
+
+func (x *VassalLink) GetLordGuid() int64 {
+	if x != nil {
+		return x.LordGuid
+	}
+	return 0
+}
+
+type RunVassalTaxesRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	NowMs         int64                  `protobuf:"varint,1,opt,name=now_ms,json=nowMs,proto3" json:"now_ms,omitempty"`          // the world's clock, Unix milliseconds
+	PeriodMs      int64                  `protobuf:"varint,2,opt,name=period_ms,json=periodMs,proto3" json:"period_ms,omitempty"` // between two payments of a vassal: at least 1
+	RatePpm       uint32                 `protobuf:"varint,3,opt,name=rate_ppm,json=ratePpm,proto3" json:"rate_ppm,omitempty"`    // the share of the vassal's treasury, in parts per million (100000: a tenth): 1 to 1000000
+	Links         []*VassalLink          `protobuf:"bytes,4,rep,name=links,proto3" json:"links,omitempty"`                        // every node of the world that has a lord, and the nodes that have none; a node at most once
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RunVassalTaxesRequest) Reset() {
+	*x = RunVassalTaxesRequest{}
+	mi := &file_aoc_nodestate_v1_nodestate_proto_msgTypes[24]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RunVassalTaxesRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RunVassalTaxesRequest) ProtoMessage() {}
+
+func (x *RunVassalTaxesRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_aoc_nodestate_v1_nodestate_proto_msgTypes[24]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RunVassalTaxesRequest.ProtoReflect.Descriptor instead.
+func (*RunVassalTaxesRequest) Descriptor() ([]byte, []int) {
+	return file_aoc_nodestate_v1_nodestate_proto_rawDescGZIP(), []int{24}
+}
+
+func (x *RunVassalTaxesRequest) GetNowMs() int64 {
+	if x != nil {
+		return x.NowMs
+	}
+	return 0
+}
+
+func (x *RunVassalTaxesRequest) GetPeriodMs() int64 {
+	if x != nil {
+		return x.PeriodMs
+	}
+	return 0
+}
+
+func (x *RunVassalTaxesRequest) GetRatePpm() uint32 {
+	if x != nil {
+		return x.RatePpm
+	}
+	return 0
+}
+
+func (x *RunVassalTaxesRequest) GetLinks() []*VassalLink {
+	if x != nil {
+		return x.Links
+	}
+	return nil
+}
+
+// What one node with a lord came to: its due time, and when it was due, what it paid.
+type VassalTaxState struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	NodeGuid      int64                  `protobuf:"varint,1,opt,name=node_guid,json=nodeGuid,proto3" json:"node_guid,omitempty"`
+	LordGuid      int64                  `protobuf:"varint,2,opt,name=lord_guid,json=lordGuid,proto3" json:"lord_guid,omitempty"`
+	DueMs         int64                  `protobuf:"varint,3,opt,name=due_ms,json=dueMs,proto3" json:"due_ms,omitempty"`                      // the node's next payment
+	Due           bool                   `protobuf:"varint,4,opt,name=due,proto3" json:"due,omitempty"`                                       // it was due, and this call moved the due time on
+	Amount        int64                  `protobuf:"varint,5,opt,name=amount,proto3" json:"amount,omitempty"`                                 // copper from the vassal to the lord; 0: nothing to pay (the due time moved, no money did)
+	NodeTreasury  int64                  `protobuf:"varint,6,opt,name=node_treasury,json=nodeTreasury,proto3" json:"node_treasury,omitempty"` // when amount > 0: what each holds and its version after this payment
+	NodeVersion   int64                  `protobuf:"varint,7,opt,name=node_version,json=nodeVersion,proto3" json:"node_version,omitempty"`
+	LordTreasury  int64                  `protobuf:"varint,8,opt,name=lord_treasury,json=lordTreasury,proto3" json:"lord_treasury,omitempty"`
+	LordVersion   int64                  `protobuf:"varint,9,opt,name=lord_version,json=lordVersion,proto3" json:"lord_version,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *VassalTaxState) Reset() {
+	*x = VassalTaxState{}
+	mi := &file_aoc_nodestate_v1_nodestate_proto_msgTypes[25]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *VassalTaxState) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*VassalTaxState) ProtoMessage() {}
+
+func (x *VassalTaxState) ProtoReflect() protoreflect.Message {
+	mi := &file_aoc_nodestate_v1_nodestate_proto_msgTypes[25]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use VassalTaxState.ProtoReflect.Descriptor instead.
+func (*VassalTaxState) Descriptor() ([]byte, []int) {
+	return file_aoc_nodestate_v1_nodestate_proto_rawDescGZIP(), []int{25}
+}
+
+func (x *VassalTaxState) GetNodeGuid() int64 {
+	if x != nil {
+		return x.NodeGuid
+	}
+	return 0
+}
+
+func (x *VassalTaxState) GetLordGuid() int64 {
+	if x != nil {
+		return x.LordGuid
+	}
+	return 0
+}
+
+func (x *VassalTaxState) GetDueMs() int64 {
+	if x != nil {
+		return x.DueMs
+	}
+	return 0
+}
+
+func (x *VassalTaxState) GetDue() bool {
+	if x != nil {
+		return x.Due
+	}
+	return false
+}
+
+func (x *VassalTaxState) GetAmount() int64 {
+	if x != nil {
+		return x.Amount
+	}
+	return 0
+}
+
+func (x *VassalTaxState) GetNodeTreasury() int64 {
+	if x != nil {
+		return x.NodeTreasury
+	}
+	return 0
+}
+
+func (x *VassalTaxState) GetNodeVersion() int64 {
+	if x != nil {
+		return x.NodeVersion
+	}
+	return 0
+}
+
+func (x *VassalTaxState) GetLordTreasury() int64 {
+	if x != nil {
+		return x.LordTreasury
+	}
+	return 0
+}
+
+func (x *VassalTaxState) GetLordVersion() int64 {
+	if x != nil {
+		return x.LordVersion
+	}
+	return 0
+}
+
+type RunVassalTaxesResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	States        []*VassalTaxState      `protobuf:"bytes,1,rep,name=states,proto3" json:"states,omitempty"`        // one per link that has a lord, in node order
+	Started       int32                  `protobuf:"varint,2,opt,name=started,proto3" json:"started,omitempty"`     // rows made (a vassal seen with a lord for the first time: due one period from now, nothing paid)
+	Restarted     int32                  `protobuf:"varint,3,opt,name=restarted,proto3" json:"restarted,omitempty"` // vassals whose lord changed: the due time started again
+	Pulled        int32                  `protobuf:"varint,4,opt,name=pulled,proto3" json:"pulled,omitempty"`       // vassals whose due time was more than a period away: it came forward (a shorter period)
+	Removed       int32                  `protobuf:"varint,5,opt,name=removed,proto3" json:"removed,omitempty"`     // rows deleted (nodes with no lord)
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RunVassalTaxesResponse) Reset() {
+	*x = RunVassalTaxesResponse{}
+	mi := &file_aoc_nodestate_v1_nodestate_proto_msgTypes[26]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RunVassalTaxesResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RunVassalTaxesResponse) ProtoMessage() {}
+
+func (x *RunVassalTaxesResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_aoc_nodestate_v1_nodestate_proto_msgTypes[26]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RunVassalTaxesResponse.ProtoReflect.Descriptor instead.
+func (*RunVassalTaxesResponse) Descriptor() ([]byte, []int) {
+	return file_aoc_nodestate_v1_nodestate_proto_rawDescGZIP(), []int{26}
+}
+
+func (x *RunVassalTaxesResponse) GetStates() []*VassalTaxState {
+	if x != nil {
+		return x.States
+	}
+	return nil
+}
+
+func (x *RunVassalTaxesResponse) GetStarted() int32 {
+	if x != nil {
+		return x.Started
+	}
+	return 0
+}
+
+func (x *RunVassalTaxesResponse) GetRestarted() int32 {
+	if x != nil {
+		return x.Restarted
+	}
+	return 0
+}
+
+func (x *RunVassalTaxesResponse) GetPulled() int32 {
+	if x != nil {
+		return x.Pulled
+	}
+	return 0
+}
+
+func (x *RunVassalTaxesResponse) GetRemoved() int32 {
+	if x != nil {
+		return x.Removed
+	}
+	return 0
+}
+
 type ImportNodesRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Nodes         []*NodeState           `protobuf:"bytes,1,rep,name=nodes,proto3" json:"nodes,omitempty"` // versions 0; a node's citizens are not imported
@@ -1827,7 +2133,7 @@ type ImportNodesRequest struct {
 
 func (x *ImportNodesRequest) Reset() {
 	*x = ImportNodesRequest{}
-	mi := &file_aoc_nodestate_v1_nodestate_proto_msgTypes[23]
+	mi := &file_aoc_nodestate_v1_nodestate_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1839,7 +2145,7 @@ func (x *ImportNodesRequest) String() string {
 func (*ImportNodesRequest) ProtoMessage() {}
 
 func (x *ImportNodesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_aoc_nodestate_v1_nodestate_proto_msgTypes[23]
+	mi := &file_aoc_nodestate_v1_nodestate_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1852,7 +2158,7 @@ func (x *ImportNodesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ImportNodesRequest.ProtoReflect.Descriptor instead.
 func (*ImportNodesRequest) Descriptor() ([]byte, []int) {
-	return file_aoc_nodestate_v1_nodestate_proto_rawDescGZIP(), []int{23}
+	return file_aoc_nodestate_v1_nodestate_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *ImportNodesRequest) GetNodes() []*NodeState {
@@ -1871,7 +2177,7 @@ type ImportNodesResponse struct {
 
 func (x *ImportNodesResponse) Reset() {
 	*x = ImportNodesResponse{}
-	mi := &file_aoc_nodestate_v1_nodestate_proto_msgTypes[24]
+	mi := &file_aoc_nodestate_v1_nodestate_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1883,7 +2189,7 @@ func (x *ImportNodesResponse) String() string {
 func (*ImportNodesResponse) ProtoMessage() {}
 
 func (x *ImportNodesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_aoc_nodestate_v1_nodestate_proto_msgTypes[24]
+	mi := &file_aoc_nodestate_v1_nodestate_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1896,7 +2202,7 @@ func (x *ImportNodesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ImportNodesResponse.ProtoReflect.Descriptor instead.
 func (*ImportNodesResponse) Descriptor() ([]byte, []int) {
-	return file_aoc_nodestate_v1_nodestate_proto_rawDescGZIP(), []int{24}
+	return file_aoc_nodestate_v1_nodestate_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *ImportNodesResponse) GetImported() int32 {
@@ -2060,7 +2366,32 @@ const file_aoc_nodestate_v1_nodestate_proto_rawDesc = "" +
 	"\x13AddTreasuryResponse\x12\x1f\n" +
 	"\vnew_version\x18\x01 \x01(\x03R\n" +
 	"newVersion\x12\x1a\n" +
-	"\btreasury\x18\x02 \x01(\x03R\btreasury\"G\n" +
+	"\btreasury\x18\x02 \x01(\x03R\btreasury\"F\n" +
+	"\n" +
+	"VassalLink\x12\x1b\n" +
+	"\tnode_guid\x18\x01 \x01(\x03R\bnodeGuid\x12\x1b\n" +
+	"\tlord_guid\x18\x02 \x01(\x03R\blordGuid\"\x9a\x01\n" +
+	"\x15RunVassalTaxesRequest\x12\x15\n" +
+	"\x06now_ms\x18\x01 \x01(\x03R\x05nowMs\x12\x1b\n" +
+	"\tperiod_ms\x18\x02 \x01(\x03R\bperiodMs\x12\x19\n" +
+	"\brate_ppm\x18\x03 \x01(\rR\aratePpm\x122\n" +
+	"\x05links\x18\x04 \x03(\v2\x1c.aoc.nodestate.v1.VassalLinkR\x05links\"\x9b\x02\n" +
+	"\x0eVassalTaxState\x12\x1b\n" +
+	"\tnode_guid\x18\x01 \x01(\x03R\bnodeGuid\x12\x1b\n" +
+	"\tlord_guid\x18\x02 \x01(\x03R\blordGuid\x12\x15\n" +
+	"\x06due_ms\x18\x03 \x01(\x03R\x05dueMs\x12\x10\n" +
+	"\x03due\x18\x04 \x01(\bR\x03due\x12\x16\n" +
+	"\x06amount\x18\x05 \x01(\x03R\x06amount\x12#\n" +
+	"\rnode_treasury\x18\x06 \x01(\x03R\fnodeTreasury\x12!\n" +
+	"\fnode_version\x18\a \x01(\x03R\vnodeVersion\x12#\n" +
+	"\rlord_treasury\x18\b \x01(\x03R\flordTreasury\x12!\n" +
+	"\flord_version\x18\t \x01(\x03R\vlordVersion\"\xbc\x01\n" +
+	"\x16RunVassalTaxesResponse\x128\n" +
+	"\x06states\x18\x01 \x03(\v2 .aoc.nodestate.v1.VassalTaxStateR\x06states\x12\x18\n" +
+	"\astarted\x18\x02 \x01(\x05R\astarted\x12\x1c\n" +
+	"\trestarted\x18\x03 \x01(\x05R\trestarted\x12\x16\n" +
+	"\x06pulled\x18\x04 \x01(\x05R\x06pulled\x12\x18\n" +
+	"\aremoved\x18\x05 \x01(\x05R\aremoved\"G\n" +
 	"\x12ImportNodesRequest\x121\n" +
 	"\x05nodes\x18\x01 \x03(\v2\x1b.aoc.nodestate.v1.NodeStateR\x05nodes\"1\n" +
 	"\x13ImportNodesResponse\x12\x1a\n" +
@@ -2077,13 +2408,14 @@ const file_aoc_nodestate_v1_nodestate_proto_rawDesc = "" +
 	"\vPART_ORDERS\x10@\x12\x0f\n" +
 	"\n" +
 	"PART_PLOTS\x10\x80\x01\x12\x15\n" +
-	"\x10PART_COMMISSIONS\x10\x80\x022\xde\x03\n" +
+	"\x10PART_COMMISSIONS\x10\x80\x022\xc3\x04\n" +
 	"\x10NodeStateService\x12T\n" +
 	"\tLoadNodes\x12\".aoc.nodestate.v1.LoadNodesRequest\x1a#.aoc.nodestate.v1.LoadNodesResponse\x12i\n" +
 	"\x10ListNodeVersions\x12).aoc.nodestate.v1.ListNodeVersionsRequest\x1a*.aoc.nodestate.v1.ListNodeVersionsResponse\x12Q\n" +
 	"\bSaveNode\x12!.aoc.nodestate.v1.SaveNodeRequest\x1a\".aoc.nodestate.v1.SaveNodeResponse\x12Z\n" +
 	"\vAddTreasury\x12$.aoc.nodestate.v1.AddTreasuryRequest\x1a%.aoc.nodestate.v1.AddTreasuryResponse\x12Z\n" +
-	"\vImportNodes\x12$.aoc.nodestate.v1.ImportNodesRequest\x1a%.aoc.nodestate.v1.ImportNodesResponseB2Z0aocrop/services/gen/aoc/nodestate/v1;nodestatev1b\x06proto3"
+	"\vImportNodes\x12$.aoc.nodestate.v1.ImportNodesRequest\x1a%.aoc.nodestate.v1.ImportNodesResponse\x12c\n" +
+	"\x0eRunVassalTaxes\x12'.aoc.nodestate.v1.RunVassalTaxesRequest\x1a(.aoc.nodestate.v1.RunVassalTaxesResponseB2Z0aocrop/services/gen/aoc/nodestate/v1;nodestatev1b\x06proto3"
 
 var (
 	file_aoc_nodestate_v1_nodestate_proto_rawDescOnce sync.Once
@@ -2098,7 +2430,7 @@ func file_aoc_nodestate_v1_nodestate_proto_rawDescGZIP() []byte {
 }
 
 var file_aoc_nodestate_v1_nodestate_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_aoc_nodestate_v1_nodestate_proto_msgTypes = make([]protoimpl.MessageInfo, 25)
+var file_aoc_nodestate_v1_nodestate_proto_msgTypes = make([]protoimpl.MessageInfo, 29)
 var file_aoc_nodestate_v1_nodestate_proto_goTypes = []any{
 	(Part)(0),                        // 0: aoc.nodestate.v1.Part
 	(*ElectionPerson)(nil),           // 1: aoc.nodestate.v1.ElectionPerson
@@ -2124,8 +2456,12 @@ var file_aoc_nodestate_v1_nodestate_proto_goTypes = []any{
 	(*SaveNodeResponse)(nil),         // 21: aoc.nodestate.v1.SaveNodeResponse
 	(*AddTreasuryRequest)(nil),       // 22: aoc.nodestate.v1.AddTreasuryRequest
 	(*AddTreasuryResponse)(nil),      // 23: aoc.nodestate.v1.AddTreasuryResponse
-	(*ImportNodesRequest)(nil),       // 24: aoc.nodestate.v1.ImportNodesRequest
-	(*ImportNodesResponse)(nil),      // 25: aoc.nodestate.v1.ImportNodesResponse
+	(*VassalLink)(nil),               // 24: aoc.nodestate.v1.VassalLink
+	(*RunVassalTaxesRequest)(nil),    // 25: aoc.nodestate.v1.RunVassalTaxesRequest
+	(*VassalTaxState)(nil),           // 26: aoc.nodestate.v1.VassalTaxState
+	(*RunVassalTaxesResponse)(nil),   // 27: aoc.nodestate.v1.RunVassalTaxesResponse
+	(*ImportNodesRequest)(nil),       // 28: aoc.nodestate.v1.ImportNodesRequest
+	(*ImportNodesResponse)(nil),      // 29: aoc.nodestate.v1.ImportNodesResponse
 }
 var file_aoc_nodestate_v1_nodestate_proto_depIdxs = []int32{
 	1,  // 0: aoc.nodestate.v1.Ballot.voter:type_name -> aoc.nodestate.v1.ElectionPerson
@@ -2148,22 +2484,26 @@ var file_aoc_nodestate_v1_nodestate_proto_depIdxs = []int32{
 	14, // 17: aoc.nodestate.v1.LoadNodesResponse.nodes:type_name -> aoc.nodestate.v1.NodeState
 	17, // 18: aoc.nodestate.v1.ListNodeVersionsResponse.nodes:type_name -> aoc.nodestate.v1.NodeVersion
 	14, // 19: aoc.nodestate.v1.SaveNodeRequest.state:type_name -> aoc.nodestate.v1.NodeState
-	14, // 20: aoc.nodestate.v1.ImportNodesRequest.nodes:type_name -> aoc.nodestate.v1.NodeState
-	15, // 21: aoc.nodestate.v1.NodeStateService.LoadNodes:input_type -> aoc.nodestate.v1.LoadNodesRequest
-	18, // 22: aoc.nodestate.v1.NodeStateService.ListNodeVersions:input_type -> aoc.nodestate.v1.ListNodeVersionsRequest
-	20, // 23: aoc.nodestate.v1.NodeStateService.SaveNode:input_type -> aoc.nodestate.v1.SaveNodeRequest
-	22, // 24: aoc.nodestate.v1.NodeStateService.AddTreasury:input_type -> aoc.nodestate.v1.AddTreasuryRequest
-	24, // 25: aoc.nodestate.v1.NodeStateService.ImportNodes:input_type -> aoc.nodestate.v1.ImportNodesRequest
-	16, // 26: aoc.nodestate.v1.NodeStateService.LoadNodes:output_type -> aoc.nodestate.v1.LoadNodesResponse
-	19, // 27: aoc.nodestate.v1.NodeStateService.ListNodeVersions:output_type -> aoc.nodestate.v1.ListNodeVersionsResponse
-	21, // 28: aoc.nodestate.v1.NodeStateService.SaveNode:output_type -> aoc.nodestate.v1.SaveNodeResponse
-	23, // 29: aoc.nodestate.v1.NodeStateService.AddTreasury:output_type -> aoc.nodestate.v1.AddTreasuryResponse
-	25, // 30: aoc.nodestate.v1.NodeStateService.ImportNodes:output_type -> aoc.nodestate.v1.ImportNodesResponse
-	26, // [26:31] is the sub-list for method output_type
-	21, // [21:26] is the sub-list for method input_type
-	21, // [21:21] is the sub-list for extension type_name
-	21, // [21:21] is the sub-list for extension extendee
-	0,  // [0:21] is the sub-list for field type_name
+	24, // 20: aoc.nodestate.v1.RunVassalTaxesRequest.links:type_name -> aoc.nodestate.v1.VassalLink
+	26, // 21: aoc.nodestate.v1.RunVassalTaxesResponse.states:type_name -> aoc.nodestate.v1.VassalTaxState
+	14, // 22: aoc.nodestate.v1.ImportNodesRequest.nodes:type_name -> aoc.nodestate.v1.NodeState
+	15, // 23: aoc.nodestate.v1.NodeStateService.LoadNodes:input_type -> aoc.nodestate.v1.LoadNodesRequest
+	18, // 24: aoc.nodestate.v1.NodeStateService.ListNodeVersions:input_type -> aoc.nodestate.v1.ListNodeVersionsRequest
+	20, // 25: aoc.nodestate.v1.NodeStateService.SaveNode:input_type -> aoc.nodestate.v1.SaveNodeRequest
+	22, // 26: aoc.nodestate.v1.NodeStateService.AddTreasury:input_type -> aoc.nodestate.v1.AddTreasuryRequest
+	28, // 27: aoc.nodestate.v1.NodeStateService.ImportNodes:input_type -> aoc.nodestate.v1.ImportNodesRequest
+	25, // 28: aoc.nodestate.v1.NodeStateService.RunVassalTaxes:input_type -> aoc.nodestate.v1.RunVassalTaxesRequest
+	16, // 29: aoc.nodestate.v1.NodeStateService.LoadNodes:output_type -> aoc.nodestate.v1.LoadNodesResponse
+	19, // 30: aoc.nodestate.v1.NodeStateService.ListNodeVersions:output_type -> aoc.nodestate.v1.ListNodeVersionsResponse
+	21, // 31: aoc.nodestate.v1.NodeStateService.SaveNode:output_type -> aoc.nodestate.v1.SaveNodeResponse
+	23, // 32: aoc.nodestate.v1.NodeStateService.AddTreasury:output_type -> aoc.nodestate.v1.AddTreasuryResponse
+	29, // 33: aoc.nodestate.v1.NodeStateService.ImportNodes:output_type -> aoc.nodestate.v1.ImportNodesResponse
+	27, // 34: aoc.nodestate.v1.NodeStateService.RunVassalTaxes:output_type -> aoc.nodestate.v1.RunVassalTaxesResponse
+	29, // [29:35] is the sub-list for method output_type
+	23, // [23:29] is the sub-list for method input_type
+	23, // [23:23] is the sub-list for extension type_name
+	23, // [23:23] is the sub-list for extension extendee
+	0,  // [0:23] is the sub-list for field type_name
 }
 
 func init() { file_aoc_nodestate_v1_nodestate_proto_init() }
@@ -2177,7 +2517,7 @@ func file_aoc_nodestate_v1_nodestate_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_aoc_nodestate_v1_nodestate_proto_rawDesc), len(file_aoc_nodestate_v1_nodestate_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   25,
+			NumMessages:   29,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

@@ -9,6 +9,7 @@
 #pragma once
 
 #include "svc/node_state.h"
+#include "svc/node_vassal_tax.h"
 
 #include <algorithm>
 #include <condition_variable>
@@ -25,7 +26,7 @@
 
 namespace aoc::worldd::tests {
 
-class FakeNodeStore : public svc::NodeStateApi {
+class FakeNodeStore : public svc::NodeStateApi, public svc::VassalTaxApi {
 public:
     struct SaveCall {
         int64_t         node = 0, expected = 0;
@@ -86,6 +87,22 @@ public:
     std::vector<CoupledCall> coupled_log;
     int coupled = 0;   // calls made
 
+    // ---- the vassal tax (svc/node_vassal_tax.h): the service's table of due times (node_vassal_tax) and its call, with the rules of the real one (the character process's
+    // nodestate.RunVassalTaxes): a row is made the first time a vassal is seen with a lord (due one period from now), a node with no lord loses it, a new lord starts it again, a shorter
+    // period brings it forward, a vassal that is due pays a share of its treasury (rounded down) to its lord with both versions bumped and its due time moved on, all in the one call
+    std::map<int64_t, std::pair<int64_t, int64_t>> tax_rows;   // by vassal: its lord and its next due time
+    int fail_vassal_tax = 0;                                   // the next calls answer Unavailable and write nothing
+    int vassal_calls = 0;                                      // calls made
+    struct VassalCall {
+        svc::VassalTaxRequest request;
+        svc::CallStatus       answer = svc::CallStatus::Ok;
+        int                   paid = 0;   // payments of more than 0 copper
+        std::thread::id       thread;
+    };
+    std::vector<VassalCall> vassal_log;
+    /// Called with the store's lock NOT held, before the call is looked at (a test makes it wait).
+    std::function<void()> before_vassal_tax;
+
     FakeNodeStore();
     ~FakeNodeStore() override;
 
@@ -97,6 +114,7 @@ public:
     svc::NodeTreasuryResult add_treasury(int64_t node, int64_t delta) override;
     svc::NodeCoupledResult save_inventory_and_node(const svc::NodeCoupledRequest& r) override;
     svc::NodeImportResult import_nodes(const std::vector<svc::NodeState>& list) override;
+    svc::VassalTaxResult run_vassal_taxes(const svc::VassalTaxRequest& request) override;
 
     /// Another world server changes a node: its treasury grows by `copper` and its version goes up by 1.
     void change_behind(int64_t node, int64_t copper);
@@ -340,6 +358,91 @@ AOC_FNS_INLINE svc::NodeImportResult FakeNodeStore::import_nodes(const std::vect
         nodes[s.node] = s;
     }
     return {svc::CallStatus::Ok, "", static_cast<int32_t>(list.size()), false};
+}
+
+AOC_FNS_INLINE svc::VassalTaxResult FakeNodeStore::run_vassal_taxes(const svc::VassalTaxRequest& r) {
+    if (before_vassal_tax) before_vassal_tax();
+    std::lock_guard<std::mutex> lock(mu_);
+    ++vassal_calls;
+    call_threads.push_back(std::this_thread::get_id());
+    VassalCall call;
+    call.request = r;
+    call.thread = std::this_thread::get_id();
+    svc::VassalTaxResult out;
+    const auto done = [&](svc::CallStatus status, const char* why) {
+        call.answer = status;
+        out.status = status;
+        out.reason = why;
+        vassal_log.push_back(call);
+        return out;
+    };
+    if (down || fail_vassal_tax > 0) {
+        if (fail_vassal_tax > 0) --fail_vassal_tax;
+        return done(svc::CallStatus::Unavailable, "the store is down");
+    }
+    if (r.now_ms < 0 || r.period_ms < 1 || r.rate_ppm < 1 || r.rate_ppm > 1000000) return done(svc::CallStatus::Refused, "the run breaks a rule of the store");
+    std::vector<svc::VassalLink> links = r.links;
+    std::sort(links.begin(), links.end(), [](const svc::VassalLink& a, const svc::VassalLink& b) { return a.node < b.node; });
+    for (size_t i = 0; i < links.size(); ++i) {
+        if (links[i].node == 0 || links[i].lord < 0 || links[i].lord == links[i].node || (i > 0 && links[i].node == links[i - 1].node)) return done(svc::CallStatus::Refused, "a link breaks a rule of the store");
+    }
+    const int64_t next = r.now_ms + r.period_ms;
+    for (const svc::VassalLink& l : links) {
+        if (l.lord == 0) out.removed += static_cast<int32_t>(tax_rows.erase(l.node));
+    }
+    std::vector<size_t> owing;
+    for (const svc::VassalLink& l : links) {
+        if (l.lord == 0) continue;
+        svc::VassalTaxState st;
+        st.node = l.node;
+        st.lord = l.lord;
+        const auto row = tax_rows.find(l.node);
+        if (row == tax_rows.end()) {
+            tax_rows[l.node] = {l.lord, next};
+            st.due_ms = next;
+            ++out.started;
+        } else if (row->second.first != l.lord) {
+            row->second = {l.lord, next};
+            st.due_ms = next;
+            ++out.restarted;
+        } else if (row->second.second > next) {
+            row->second.second = next;
+            st.due_ms = next;
+            ++out.pulled;
+        } else {
+            st.due_ms = row->second.second;
+            if (row->second.second <= r.now_ms) owing.push_back(out.states.size());
+        }
+        out.states.push_back(st);
+    }
+    for (const size_t i : owing) {
+        svc::VassalTaxState& st = out.states[i];
+        const auto vassal = nodes.find(st.node);
+        const int64_t held = vassal == nodes.end() ? 0 : vassal->second.treasury;
+        const uint64_t whole = 1000000, t = static_cast<uint64_t>(std::max<int64_t>(held, 0)), p = r.rate_ppm;
+        const int64_t amount = static_cast<int64_t>(t / whole * p + (t % whole) * p / whole);
+        if (amount > 0) {
+            svc::NodeState& lord = nodes[st.lord];
+            lord.node = st.lord;
+            vassal->second.treasury -= amount;
+            ++vassal->second.version;
+            lord.treasury += amount;
+            ++lord.version;
+            st.node_treasury = vassal->second.treasury;
+            st.node_version = vassal->second.version;
+            st.lord_treasury = lord.treasury;
+            st.lord_version = lord.version;
+            ++call.paid;
+        }
+        st.due = true;
+        st.amount = amount;
+        st.due_ms = next;
+        tax_rows[st.node].second = next;
+    }
+    out.status = svc::CallStatus::Ok;
+    call.answer = svc::CallStatus::Ok;
+    vassal_log.push_back(call);
+    return out;
 }
 
 AOC_FNS_INLINE void FakeNodeStore::change_behind(int64_t node, int64_t copper) {

@@ -35,6 +35,7 @@
 #include "protocol/repl/citizenship_codec.h"
 #include "world/citizenship.h"
 #include "world/elections.h"
+#include "world/vassal_tax.h"
 
 #include <chrono>
 #include <filesystem>
@@ -575,6 +576,20 @@ std::vector<world::Elections::Change> PlayerWorld::tick_elections(int64_t now_ms
     auto changes = elections_->advance(now_ms, [rules, registry](int64_t node) { return rules->takes_citizens(registry->level_of(node)); }, nodes,
                                        [this](int64_t node) { return node_leased(node); });   // (a node a player's change of which is being stored waits for the next tick)
     tick_buildings(now_ms);   // Nodes 3: the service buildings' phases, income and upkeep (session/player_node_buildings.cpp)
+    // the vassal tax (world/vassal_tax.h), on this same tick and so once per world: when the writer says a call is worth making (a link it has no due time of, a lord that changed, a due time
+    // that has passed) the nodes it can move money of are leased and the call is queued for the writer's thread.  A node a player's change holds waits for the next tick.  The registry must
+    // have been told its parents (the citynode service's or the seed's): a registry at its defaults sees no lord, and the tax would take every vassal's due time away.
+    if (node_writer_ && node_writer_->vassal_tax_on() && city_nodes_->source() != world::LevelSource::Default) {
+        std::vector<svc::VassalLink> links = world::vassal_links(*city_nodes_);
+        if (node_writer_->vassal_tax_wanted(links, now_ms)) {
+            const std::vector<int64_t> money = world::vassal_money_nodes(links);
+            const bool held = std::any_of(money.begin(), money.end(), [this](int64_t node) { return node_leased(node); });
+            if (!held && node_writer_->submit_vassal_tax(std::move(links), now_ms)) {
+                const uint64_t ticket = node_next_ticket_++;
+                for (const int64_t node : money) node_leases_[node] = ticket;
+            }
+        }
+    }
     for (const world::Elections::Change& c : changes) {
         const world::CityNodeInfo* n = city_nodes_->by_guid(c.node);
         spdlog::info("[nodes] the election of {} enters {}{}", n ? n->display_name : std::to_string(c.node), world::election_state_name(c.state),

@@ -2,7 +2,7 @@
 
 This document lists the known issues of the current SandalCore main in one place: what happens, a workaround when there is one, and the status. What is still to be built is in [ROADMAP.md](ROADMAP.md), under "Achieved and left".
 
-**Last updated:** 11 December 2026
+**Last updated:** 12 December 2026
 
 ---
 
@@ -131,6 +131,7 @@ This document lists the known issues of the current SandalCore main in one place
 | **Mobs / Raven flap back** | A bird whose tree conditions hold while its target is more than 5 m away goes straight into its circle in the game, without flapping back first. Here it walks up to within 5 m of its target first, then flaps back and circles. | None. | Open. |
 | **Mobs / Blood ravens** | The blood raven's and the rare Corvus's flap back and orbit are not played. Their tree starts them from a timer of their melee task and the table cannot say that condition, so both stay held back (a different tree from the other ravens'). | None. | Open. |
 | **Embersprings / Map zoom** | The Emberspring icons on the world map show when the map opens and when it is zoomed out, and vanish when you zoom in to the detailed map. The server already sends everything the icons are drawn from; the client's map places these icons once and does not move them when it switches to the detailed view. | Zoom back out. | Open: the game may keep them on the detailed map; not compared with a recording yet. |
+| **Nodes / Vassal tax** | A vassal node pays its lord a tenth of its treasury, rounded down, every 2,628,288 seconds (30.42 days, the game data's period): Halcyon, Joeva's vassal, pays Joeva 152,505 copper out of a fresh 1,525,050. The next payment date is kept in the database, so a restart neither skips a payment nor makes one twice. A node pays only while it has a lord that is another node; a node with no lord has no date, and a node whose lord changes starts a new period. The game data has no date for when a vassal joined its lord, so the first date is one period after the server first sees the link. A tax that falls due while nobody is online is paid at the next node tick, once: the periods the server was down are not paid again. A vassal with nothing in its treasury only moves its date. The game sends no message for a payment: the new money shows the next time the node's inventory is opened. The node's Treasury menu and inventory window now list the node's goods by name (Tools, Materials, Weapons, Food, Alchemy and the other kinds) instead of blank rows. The game's own protection against war declarations on a lord (the vassalship protection) is switched on for every player at login. A server setting (`--node-vassal-tax-seconds`, or `AOC_NODE_VASSAL_TAX_SECONDS`) makes the period shorter for a test and brings a stored date forward. | A game master cannot force a payment: the game's own forcing and protection commands are not answered yet. | Built, tested on the server: needs a try in the game. |
 
 ---
 

@@ -183,6 +183,9 @@ void test_node_actions_mayor_and_gm_tools_one_call_each() {
         });
     });
     CHECK(r.stored().stores.size() == kinds + 1, "the goods are in the store's stores part");
+    const std::vector<svc::NodeStoreRow> goods = r.stored().stores;
+    CHECK(std::any_of(goods.begin(), goods.end(), [](const svc::NodeStoreRow& g) { return g.item == 6064629286804259073ll && g.quantity == 25; }),
+          "... kept by the ITEM Commodity_Alchemy_T1 makes (6064629286804259073: 25), not by the commodity def the client is told it by");
     // a game master's rate and a game master's message
     act("a game master's rate", [&] {
         r.call("ServerGMSetTaxOverride", [](const schema::RpcSchema& rs, repl::RpcParams& p) {

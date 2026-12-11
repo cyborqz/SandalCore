@@ -41,6 +41,7 @@
 #include "world/node_layout_data.h"
 #include "world/node_scenery.h"
 #include "world/node_wire.h"
+#include "world/vassal_tax.h"
 #include <CLI/CLI.hpp>
 #include <spdlog/sinks/basic_file_sink.h>
 #include <spdlog/sinks/stdout_color_sinks.h>
@@ -349,6 +350,11 @@ int main(int argc, char** argv) {
         ->envname("AOC_ELECTIONS_FILE");
     double node_exp_rate = 100.0;
     app.add_option("--node-exp-rate", node_exp_rate, "Nodes 2: a node gets the base XP its players earn in it times this (config/rates.json node_exp_rate)");
+    int64_t node_vassal_tax_seconds = 0;
+    app.add_option("--node-vassal-tax-seconds", node_vassal_tax_seconds,
+                   "Nodes 4: the seconds between two payments of a vassal node to its lord (config/rates.json node_vassal_tax_seconds). 0 (the default) is the data's period, 2,628,288 s (30.42 days); "
+                   "a test sets a shorter one, 1 to the data's period, and a due date the database holds for the longer period comes forward")
+        ->envname("AOC_NODE_VASSAL_TAX_SECONDS")->check(CLI::NonNegativeNumber)->capture_default_str();
     app.add_flag("--no-loot", no_loot, "the kill switch for what follows a death: no experience, no loot, no respawn (the corpse still goes)")->envname("AOC_NO_LOOT");
     app.add_flag("--no-death-loss", no_death_loss, "a player's death takes no materials (retail: about half of each stack, into a pile where it fell)")->envname("AOC_NO_DEATH_LOSS");
     app.add_flag("--no-respawn", no_respawn, "the kill switch for respawns: a dead NPC stays dead")->envname("AOC_NO_RESPAWN");
@@ -655,7 +661,22 @@ int main(int argc, char** argv) {
                 std::string election_error;
                 auto election_rules = world::ElectionRules::load(content_db_path, election_error);
                 if (!election_rules) spdlog::warn("[nodes] the election rules are the defaults ({})", election_error);
-                players.set_node_state_api(&services);   // the nodes' state in Postgres: read now, before the world opens; the nodes' features stay off until the service answers
+                // Nodes 4: the vassal tax's numbers are the data's (the share and the period of the VassalshipDefinition); the setting makes the period shorter for a test
+                world::NodeStateWriter::Config node_writer_config;
+                std::string vassal_error;
+                if (const auto vassalship = world::VassalshipRules::load(content_db_path, vassal_error)) {
+                    const auto setup = world::make_vassal_tax_setup(&services, *vassalship, node_vassal_tax_seconds, vassal_error);
+                    if (!setup) {
+                        spdlog::error("--node-vassal-tax-seconds: {}", vassal_error);
+                        return 1;
+                    }
+                    node_writer_config.vassal_tax = *setup;
+                    spdlog::info("[nodes] vassal tax: a vassal pays its lord {:.1f} % of its treasury every {} s{}", vassalship->rate_ppm / 10000.0, setup->period_ms / 1000,
+                                 node_vassal_tax_seconds > 0 ? " (--node-vassal-tax-seconds: the test's period, the data's is " + std::to_string(vassalship->period_secs) + " s)" : std::string(" (the data's period)"));
+                } else {
+                    spdlog::warn("[nodes] the vassal tax is off: {}", vassal_error);
+                }
+                players.set_node_state_api(&services, node_writer_config);   // the nodes' state in Postgres: read now, before the world opens; the nodes' features stay off until the service answers
                 players.set_elections(election_rules.value_or(world::ElectionRules{}), elections_file);
             } else {
                 spdlog::warn("[nodes] no citizenship ({}): the Node Administrators' citizenship lines open nothing", citizenship_error);

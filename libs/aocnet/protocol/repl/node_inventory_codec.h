@@ -9,7 +9,8 @@
 //  is 0x60 bytes and has no reflected member).  An archive: raw words, LSB first.
 //
 //    64                        +0x00 int64: the node (the client's cache counts the data as held while it is not 0)
-//    32 + n x (64 + 32)        +0x08 a TMap<int64, int32>: an int32 count, then each key (an item record) and its quantity
+//    32 + n x (64 + 32)        +0x08 a TMap<int64, int32>: an int32 count, then each key and its quantity.  The client resolves each key as a CommodityDefRecordBase (the Treasury
+//                              menu and the node inventory window log "Record not found" for any other record), so a key is a commodity def, not the item it makes
 //    64                        +0x58 int64: the node's Money in copper [modelled: no code of the node window reads it; the data's NodeInventoryContents is CurrencyValues
 //                              (Money) and StoredItems, and this is the one other word]
 // ============================================================================

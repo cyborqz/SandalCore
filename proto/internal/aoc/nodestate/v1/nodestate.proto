@@ -33,6 +33,10 @@ service NodeStateService {
   // Writes every node of the request in ONE transaction, for the import of a file an older server kept. Refused (AlreadyExists) unless the database
   // holds no node yet, so two world servers that start together import once.
   rpc ImportNodes(ImportNodesRequest) returns (ImportNodesResponse);
+  // The vassal tax: for every vassal of the request that is due, takes a share of its treasury (rounded down) and gives it to its lord, bumps both nodes' versions
+  // and moves the vassal's due time on, ALL in ONE transaction. It does not check a version (money moves commute), and a run that finds the due time already moved on
+  // pays nothing. A vassal the table has no row for gets one, due one period from now; a node with no lord loses its row; a new lord starts the due time again.
+  rpc RunVassalTaxes(RunVassalTaxesRequest) returns (RunVassalTaxesResponse);
 }
 
 // The parts of a node that a save replaces whole (a bit set).
@@ -235,6 +239,39 @@ message AddTreasuryResponse {
   int64 treasury = 2;               // what the node holds now
 }
 
+// A node of the world and the lord the world sees it with (0: none).
+message VassalLink {
+  int64 node_guid = 1;
+  int64 lord_guid = 2;              // 0: the node has no lord now, and its row is deleted
+}
+
+message RunVassalTaxesRequest {
+  int64 now_ms = 1;                 // the world's clock, Unix milliseconds
+  int64 period_ms = 2;              // between two payments of a vassal: at least 1
+  uint32 rate_ppm = 3;              // the share of the vassal's treasury, in parts per million (100000: a tenth): 1 to 1000000
+  repeated VassalLink links = 4;    // every node of the world that has a lord, and the nodes that have none; a node at most once
+}
+
+// What one node with a lord came to: its due time, and when it was due, what it paid.
+message VassalTaxState {
+  int64 node_guid = 1;
+  int64 lord_guid = 2;
+  int64 due_ms = 3;                 // the node's next payment
+  bool due = 4;                     // it was due, and this call moved the due time on
+  int64 amount = 5;                 // copper from the vassal to the lord; 0: nothing to pay (the due time moved, no money did)
+  int64 node_treasury = 6;          // when amount > 0: what each holds and its version after this payment
+  int64 node_version = 7;
+  int64 lord_treasury = 8;
+  int64 lord_version = 9;
+}
+
+message RunVassalTaxesResponse {
+  repeated VassalTaxState states = 1;   // one per link that has a lord, in node order
+  int32 started = 2;                // rows made (a vassal seen with a lord for the first time: due one period from now, nothing paid)
+  int32 restarted = 3;              // vassals whose lord changed: the due time started again
+  int32 pulled = 4;                 // vassals whose due time was more than a period away: it came forward (a shorter period)
+  int32 removed = 5;                // rows deleted (nodes with no lord)
+}
 message ImportNodesRequest {
   repeated NodeState nodes = 1;     // versions 0; a node's citizens are not imported
 }

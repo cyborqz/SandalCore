@@ -28,6 +28,7 @@ const (
 	NodeStateService_SaveNode_FullMethodName         = "/aoc.nodestate.v1.NodeStateService/SaveNode"
 	NodeStateService_AddTreasury_FullMethodName      = "/aoc.nodestate.v1.NodeStateService/AddTreasury"
 	NodeStateService_ImportNodes_FullMethodName      = "/aoc.nodestate.v1.NodeStateService/ImportNodes"
+	NodeStateService_RunVassalTaxes_FullMethodName   = "/aoc.nodestate.v1.NodeStateService/RunVassalTaxes"
 )
 
 // NodeStateServiceClient is the client API for NodeStateService service.
@@ -60,6 +61,10 @@ type NodeStateServiceClient interface {
 	// Writes every node of the request in ONE transaction, for the import of a file an older server kept. Refused (AlreadyExists) unless the database
 	// holds no node yet, so two world servers that start together import once.
 	ImportNodes(ctx context.Context, in *ImportNodesRequest, opts ...grpc.CallOption) (*ImportNodesResponse, error)
+	// The vassal tax: for every vassal of the request that is due, takes a share of its treasury (rounded down) and gives it to its lord, bumps both nodes' versions
+	// and moves the vassal's due time on, ALL in ONE transaction. It does not check a version (money moves commute), and a run that finds the due time already moved on
+	// pays nothing. A vassal the table has no row for gets one, due one period from now; a node with no lord loses its row; a new lord starts the due time again.
+	RunVassalTaxes(ctx context.Context, in *RunVassalTaxesRequest, opts ...grpc.CallOption) (*RunVassalTaxesResponse, error)
 }
 
 type nodeStateServiceClient struct {
@@ -120,6 +125,16 @@ func (c *nodeStateServiceClient) ImportNodes(ctx context.Context, in *ImportNode
 	return out, nil
 }
 
+func (c *nodeStateServiceClient) RunVassalTaxes(ctx context.Context, in *RunVassalTaxesRequest, opts ...grpc.CallOption) (*RunVassalTaxesResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RunVassalTaxesResponse)
+	err := c.cc.Invoke(ctx, NodeStateService_RunVassalTaxes_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // NodeStateServiceServer is the server API for NodeStateService service.
 // All implementations must embed UnimplementedNodeStateServiceServer
 // for forward compatibility.
@@ -150,6 +165,10 @@ type NodeStateServiceServer interface {
 	// Writes every node of the request in ONE transaction, for the import of a file an older server kept. Refused (AlreadyExists) unless the database
 	// holds no node yet, so two world servers that start together import once.
 	ImportNodes(context.Context, *ImportNodesRequest) (*ImportNodesResponse, error)
+	// The vassal tax: for every vassal of the request that is due, takes a share of its treasury (rounded down) and gives it to its lord, bumps both nodes' versions
+	// and moves the vassal's due time on, ALL in ONE transaction. It does not check a version (money moves commute), and a run that finds the due time already moved on
+	// pays nothing. A vassal the table has no row for gets one, due one period from now; a node with no lord loses its row; a new lord starts the due time again.
+	RunVassalTaxes(context.Context, *RunVassalTaxesRequest) (*RunVassalTaxesResponse, error)
 	mustEmbedUnimplementedNodeStateServiceServer()
 }
 
@@ -174,6 +193,9 @@ func (UnimplementedNodeStateServiceServer) AddTreasury(context.Context, *AddTrea
 }
 func (UnimplementedNodeStateServiceServer) ImportNodes(context.Context, *ImportNodesRequest) (*ImportNodesResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ImportNodes not implemented")
+}
+func (UnimplementedNodeStateServiceServer) RunVassalTaxes(context.Context, *RunVassalTaxesRequest) (*RunVassalTaxesResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method RunVassalTaxes not implemented")
 }
 func (UnimplementedNodeStateServiceServer) mustEmbedUnimplementedNodeStateServiceServer() {}
 func (UnimplementedNodeStateServiceServer) testEmbeddedByValue()                          {}
@@ -286,6 +308,24 @@ func _NodeStateService_ImportNodes_Handler(srv interface{}, ctx context.Context,
 	return interceptor(ctx, in, info, handler)
 }
 
+func _NodeStateService_RunVassalTaxes_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RunVassalTaxesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(NodeStateServiceServer).RunVassalTaxes(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: NodeStateService_RunVassalTaxes_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(NodeStateServiceServer).RunVassalTaxes(ctx, req.(*RunVassalTaxesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // NodeStateService_ServiceDesc is the grpc.ServiceDesc for NodeStateService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -312,6 +352,10 @@ var NodeStateService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ImportNodes",
 			Handler:    _NodeStateService_ImportNodes_Handler,
+		},
+		{
+			MethodName: "RunVassalTaxes",
+			Handler:    _NodeStateService_RunVassalTaxes_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

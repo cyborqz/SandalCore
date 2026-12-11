@@ -849,6 +849,18 @@ DELETE FROM schema_migrations WHERE version = 45;
 COMMIT;
 ```
 
+**The vassal tax (migration 0046).** `NodeStateService.RunVassalTaxes` runs the tax of the vassal nodes in ONE transaction: the world server (worldd, on its node tick) sends the clock, the period, the share (parts per million: the game data's 0.1 is 100000) and the link of every node of the world (its lord, or 0 for none). For each node with a lord the call keeps one row of `node_vassal_tax` (the lord and the due time, Unix milliseconds): a missing row is made, due one period from now, and nothing is paid; a row whose lord is not the one sent starts again (due one period from now); a row more than one period away comes forward to one period from now (a shorter period, for a test); a node with no lord loses its row. A vassal whose due time has passed pays its lord the share of its treasury (rounded down; the treasury never goes below 0) and its due time moves to one period from now (no catch-up for the periods the server was down): the vassal's and the lord's `node_state` rows get the new treasury and a version one higher per payment, and the move of the due time is a compare-and-set on the old one, so a second caller, or a retry, finds it moved and pays nothing. A vassal with nothing to pay only moves its due time (no money, no version, no error). Every lock is taken in guid order (the tax rows, then the nodes), and a call that fails halfway writes nothing. The call checks no node version (money moves commute, as `AddTreasury`'s do), and a save of a node that was made from the version before the tax is refused as stale. worldd's `--node-vassal-tax-seconds` (`AOC_NODE_VASSAL_TAX_SECONDS`, `config/rates.json` `node_vassal_tax_seconds`; 0, the default, is the data's 2,628,288 s) makes the period shorter for a test.
+
+**Rolling back migration 0046.** Migration 0046 (the vassal tax) adds ONE table, `node_vassal_tax` (one row per vassal node that has a lord: the lord and the time its next payment is due); it writes nowhere else, backfills nothing, and touches no existing table or column. The rollback drops the table and removes version 46 from `schema_migrations`. The nodes' treasuries stay as the payments left them; the due times are lost, so after the migration is applied again every vassal starts a new period from the moment worldd sees it. Stop `worldd` and the character service first: a character service that still runs the call (`RunVassalTaxes`) answers it with an error until it is restarted without it.
+
+```sql
+-- rollback of migration 0046 (the vassal tax)
+BEGIN;
+DROP TABLE node_vassal_tax;
+DELETE FROM schema_migrations WHERE version = 46;
+COMMIT;
+```
+
 **The quest service (quests, slice 1).** `quests` listens on gRPC `127.0.0.1:50058` (`AOC_QUESTS_GRPC_ADDR`) and serves `QuestService`: `LoadLog` and `SaveLog` (a character's whole log: the quests it took,
 the ones it finished and its quest variables, replaced in one transaction), and `QueueCommand` / `TakeCommands` (the inbox of GM commands for a character). `questctl give|finish|fail|abandon <character> <quest>`,
 `questctl clear <character> [quest]`, `questctl set-var <character> <name> <value>` and `questctl log <character>` call it; a quest is named by its record id or its design name, a character by its id or
