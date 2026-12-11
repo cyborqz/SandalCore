@@ -48,6 +48,7 @@ std::vector<LineEvent> Line::advance(double now, stats::SplitMix& rng) {
             if (move_start_ > now + kEps) break;
             move_ = std::min(cfg_.moves - 1, static_cast<int>(rng.rand_double() * cfg_.moves));
             move_started_ = true;
+            ++move_serial_;
             ticks_in_move_ = 0;
             out.push_back({LineStep::MoveStart, move_start_, move_, strain_});
         }
@@ -66,6 +67,30 @@ std::vector<LineEvent> Line::advance(double now, stats::SplitMix& rng) {
             move_started_ = false;
             move_start_ = tick_at;
         }
+    }
+    return out;
+}
+
+std::vector<LineEvent> Line::answer_right(double now, int removed) {
+    std::vector<LineEvent> out;
+    if (!move_active()) return out;
+    out.push_back({LineStep::MoveEnd, now, move_, strain_});
+    move_started_ = false;
+    move_start_ = now + cfg_.stun_seconds;
+    const int before = strain_;
+    strain_ = std::max(0, strain_ - std::max(0, removed));
+    if (strain_ != before) out.push_back({LineStep::Strain, now, move_, strain_});
+    return out;
+}
+
+std::vector<LineEvent> Line::answer_wrong(double now, int added) {
+    std::vector<LineEvent> out;
+    if (!move_active() || added <= 0) return out;
+    strain_ = std::min(cfg_.strain_limit, strain_ + added);
+    out.push_back({LineStep::Strain, now, move_, strain_});
+    if (strain_ >= cfg_.strain_limit) {
+        out.push_back({LineStep::Snap, now, move_, strain_});
+        phase_ = Phase::Done;
     }
     return out;
 }

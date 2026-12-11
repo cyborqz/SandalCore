@@ -1651,7 +1651,7 @@ bool PlayerWorld::start_fishing(const fishing::Config& config, std::string& erro
     return true;
 }
 
-bool PlayerWorld::start_sport_fishing(std::string& error, std::optional<std::pair<double, double>> place) {
+bool PlayerWorld::start_sport_fishing(std::string& error, std::optional<sportfish::GroundArea> area, sportfish::TerrainHeight terrain) {
     error.clear();
     if (sport_) return true;
     if (!fishing_) {
@@ -1662,11 +1662,14 @@ bool PlayerWorld::start_sport_fishing(std::string& error, std::optional<std::pai
         error = "no content.db";
         return false;
     }
-    auto s = sportfish::SportWorld::make(content_->path(), fishing_->water(), registry_, [this] { return mint_guid(); }, server_id_, world_clock_, error, place);
+    if (!terrain && nav_) {   // the landscape's own heights, as the NPCs and the players are grounded by them (the terrain is resident from the start: a height query never waits)
+        terrain = [this](double x, double y, double* z) { return nav_ && nav_->terrain_height(x, y, z) && std::isfinite(*z); };
+    }
+    auto s = sportfish::SportWorld::make(content_->path(), fishing_->water(), registry_, [this] { return mint_guid(); }, server_id_, world_clock_, error, std::move(area), std::move(terrain));
     if (!s) return false;
     sport_ = std::move(s);
-    spdlog::info("[sportfish] on: {} lures, {} species, {} sizes; {}", sport_->data().lures.size(), sport_->data().species.size(), sportfish::kSizes,
-                 sport_->ground() ? "the ground is up" : "no ground is placed");
+    spdlog::info("[sportfish] on: {} lures, {} species, {} sizes; {} of {} fishing grounds are up", sport_->data().lures.size(), sport_->data().species.size(), sportfish::kSizes, sport_->grounds().size(),
+                 sport_->wanted());
     return true;
 }
 

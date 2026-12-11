@@ -686,9 +686,9 @@ std::vector<int64_t> carried_item_abilities(const content::MountData* mounts, co
             const content::MountRow* row = mounts->find(record);
             if (row) ability = row->cast_ability;
         }
-        if (ability == 0 && content) {   // a consumable: its use casts its ability, which the client loads only when it is listed
+        if (ability == 0 && content) {   // a consumable, or a sport chum: its use casts its ability, which the client loads only when it is listed
             std::string error;
-            ability = content->consumable_ability(record, error);
+            ability = content->listed_item_ability(record, error);
         }
         if (ability != 0 && std::find(out.begin(), out.end(), ability) == out.end()) out.push_back(ability);
     }

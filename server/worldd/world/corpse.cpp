@@ -190,7 +190,7 @@ bool build_components(bool pile, bool item_drop, const Minter& mint, const repl:
 std::optional<CorpseLoot> add_loot(ActorRegistry& registry, uint64_t npc, const Minter& mint, const repl::GuidValue& owner,
                                    const std::vector<repl::GuidValue>& may_loot, int top_rarity, bool has_equipment, std::string& error) {
     WorldActor* w = registry.find(npc);
-    if (!w || w->kind != ActorKind::Npc) {
+    if (!w || (w->kind != ActorKind::Npc && w->kind != ActorKind::SportFish)) {   // (a landed sport fish is looted like a creature: sportfish/world.h)
         error = "the NPC is not held";
         return std::nullopt;
     }
@@ -199,7 +199,10 @@ std::optional<CorpseLoot> add_loot(ActorRegistry& registry, uint64_t npc, const 
         return std::nullopt;
     }
     repl::Subobject* secondary = find_sub(w->actor, "UNPCSecondaryInfo");
-    if (!secondary) {
+    // A landed sport fish: its retail open holds no InteractInfo (the donor's blocks have none), and the retail landing update adds one, as a stably named subobject, in the update that adds the three loot
+    // components.  The client finds the loot by its two pointers and does nothing without them.  A mob's open holds its InteractInfo already.
+    const schema::ClassSchema* secondary_schema = gen::find_class_schema("UNPCSecondaryInfo");
+    if (!secondary && (w->kind != ActorKind::SportFish || !secondary_schema || !secondary_schema->command("LootComponent") || !secondary_schema->command("LootContainerComponent"))) {
         error = "the NPC has no InteractInfo to point at its loot";
         return std::nullopt;
     }
@@ -207,13 +210,26 @@ std::optional<CorpseLoot> add_loot(ActorRegistry& registry, uint64_t npc, const 
     Components c;
     if (!build_components(false, false, mint, owner, may_loot, top_rarity, has_equipment, c, error)) return std::nullopt;
     const FIntrepidNetworkGUID loot_guid = c.loot_guid, container_guid = c.container_guid, inter_guid = c.inter_guid;
+    // the new InteractInfo's id is one more from the world's own allocator, which hands out no id twice: retail's fish + 8 is the second of the donor's own subobjects in ours (the donor has no InteractInfo)
+    const FIntrepidNetworkGUID info_guid = secondary ? FIntrepidNetworkGUID{} : mint();
     repl::Subobject loot = std::move(c.loot), container = std::move(c.container), inter = std::move(c.inter);
     bool ok = false;
     ok = registry.modify(npc, Change::State, [&](WorldActor& a) {
         repl::Subobject* sec = find_sub(a.actor, "UNPCSecondaryInfo");
         if (!sec) {
-            ok = false;
-            return;
+            if (a.kind != ActorKind::SportFish || !info_guid.is_valid() || !secondary_schema) {
+                ok = false;
+                return;
+            }
+            repl::Subobject info;
+            info.guid = info_guid;
+            info.name = "InteractInfo";
+            info.checksum = kNpcInteractInfoChecksum;
+            info.obj.schema = secondary_schema;
+            // FIRST among the subobjects, so that its block follows the actor's in the update, before the donor's stable blocks, as the original server sends it: the client shows the loot prompt
+            // only then (with the block after the donor's, the loot beam shows and the prompt does not)
+            a.actor.subobjects.insert(a.actor.subobjects.begin(), std::move(info));
+            sec = &a.actor.subobjects.front();
         }
         ok = sec->obj.state.set(*sec->obj.schema, "LootComponent", repl::Value(loot_guid)) &&
              sec->obj.state.set(*sec->obj.schema, "LootContainerComponent", repl::Value(container_guid));
@@ -230,7 +246,6 @@ std::optional<CorpseLoot> add_loot(ActorRegistry& registry, uint64_t npc, const 
     out.container = container_guid.ObjectId;
     out.interactable = inter_guid.ObjectId;
     out.container_guid = container_guid;
-    (void)secondary;
     if (!registry.set_interact_component(npc, out.interactable)) {
         error = "the interactable's component id is taken";
         return std::nullopt;

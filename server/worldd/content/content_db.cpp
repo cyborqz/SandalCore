@@ -1112,6 +1112,15 @@ int64_t ContentDb::consumable_ability(int64_t item_guid, std::string& error) con
     return 0;
 }
 
+int64_t ContentDb::listed_item_ability(int64_t item_guid, std::string& error) const {
+    const int64_t consumable = consumable_ability(item_guid, error);
+    if (consumable != 0 || !error.empty()) return consumable;
+    // a sport chum: the use casts Economy_SportFishingChum and takes the chum, whatever tags the item carries (none)
+    const auto use = item_use(item_guid, error);
+    if (use && use->activation == "CastAbility" && use->consume_on_use && use->cast_ability == kAbilitySportFishingChum) return use->cast_ability;
+    return 0;
+}
+
 std::optional<ItemUse> ContentDb::item_use(int64_t item_guid, std::string& error) const {
     error.clear();
     ItemUse u;

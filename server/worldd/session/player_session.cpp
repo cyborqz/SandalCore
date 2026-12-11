@@ -629,6 +629,7 @@ void PlayerSession::finish(const char* why) {
     leave_party_on_finish();
     leave_guild_on_finish();   // social, step 9: the roster says the member is offline now, and the other members are told
     leave_duels(last_now_);   // #23 (MrJambix)
+    end_sport(why);   // before the crates are left and the bags handed over: the lure a fish on the line costs is used in the inventory they hand over
     leave_trade(last_now_); leave_crates(why);
     leave_friends(why);   // social, step 7: the sessions that list this character are told it is offline
     clear_pet();

@@ -81,6 +81,11 @@ public:
     /// Takes every other slot that holds the Skill `rank` off the bar but the one at (bank, slot); the slots it freed.
     std::vector<std::pair<int, int>> remove_other_copies(int64_t rank_guid, int bank, int slot);
 
+    /// The first slot (by bank, then slot) that holds `ability_id` as an Ability, on any bank; nullopt when none does.
+    std::optional<std::pair<int, int>> find_ability(int64_t ability_id) const;
+    /// Puts `ability_id` as an Ability of the Player on the first empty slot of `bank` (retail's HookFish does this for the Fishing bar); nullopt when the bank has no empty slot or the bar is full.
+    std::optional<repl::ActionbarSlot> place_ability(int bank, int64_t ability_id);
+
     /// The bar a character has before it ever arranged one: the weapon bank. (The class skills are placed on top of it.)
     static Bar defaults(const WeaponBank& weapon);
 

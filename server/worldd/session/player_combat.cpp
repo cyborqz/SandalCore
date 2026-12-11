@@ -586,7 +586,7 @@ void PlayerSession::on_loot_request(Connection& conn, const repl::ClientRpc& rpc
     items::Outcome all;
     all.ok = true;
     const int64_t created = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count() * 1000;
-    size_t bag_full = 0;
+    size_t bag_full = 0, crate_held = 0;
     for (const size_t slot : slots) {
         const combat::LootStack* stack = after->take(corpse->npc, slot);
         if (!stack) continue;
@@ -612,8 +612,16 @@ void PlayerSession::on_loot_request(Connection& conn, const repl::ClientRpc& rpc
             left -= it.quantity;
             fresh.push_back(std::move(it));
         }
+        // a crate (a landed sport fish's) goes where the game puts one that is picked up, the cargo slot on the back, one at a time: with a crate on the back it stays in the corpse
+        const auto crate_info = item_catalog().info(stack->item);
+        const bool crate = crate_info && crate_info->cargo_crate() && stack->quantity == 1 && fresh.size() == 1;
+        if (crate && inventory_.at(svc::ItemContainer::Equipment, items::equip::CargoHold)) {
+            after->put_back(corpse->npc, slot);
+            ++crate_held;
+            continue;
+        }
         // Gathering stage 3: a stack goes where its kind says (a pile mixes both kinds) and stays in the corpse when that storage has no room for it
-        const items::Outcome got = inventory_.grant(std::move(fresh), item_catalog());
+        const items::Outcome got = crate ? inventory_.grant_cargo(fresh.front(), item_catalog()) : inventory_.grant(std::move(fresh), item_catalog());
         if (!got.ok) {
             after->put_back(corpse->npc, slot);
             ++bag_full;
@@ -630,7 +638,12 @@ void PlayerSession::on_loot_request(Connection& conn, const repl::ClientRpc& rpc
         shown.created_at_ms = created;
         removed.push_back({static_cast<int32_t>(slot), items::to_instance(shown)});
         all.events.insert(all.events.end(), got.events.begin(), got.events.end());
+        all.equipment_changed = all.equipment_changed || got.equipment_changed;
         ++loot_taken_;
+    }
+    if (crate_held > 0) {
+        say(conn, "You are already carrying a crate.", now);
+        spdlog::log(level_for(loot_logged_), "[session] {}: a crate is on his back already: the crate stays in {}", name(), corpse->name);
     }
     if (bag_full > 0) spdlog::log(level_for(loot_logged_), "[session] {}: the bag has no room for {} stack(s): they stay in the corpse", name(), bag_full);
     if (removed.empty()) return;
@@ -646,6 +659,14 @@ void PlayerSession::on_loot_request(Connection& conn, const repl::ClientRpc& rpc
         const std::vector<bootstrap::ItemEvent> part(adds.begin() + static_cast<std::ptrdiff_t>(at2),
                                                      adds.begin() + static_cast<std::ptrdiff_t>(std::min(adds.size(), at2 + bootstrap::kMaxEventsPerChain)));
         queue("ClientReceiveStorageEvent", [part](bootstrap::PlayerBootstrap& pb) { return pb.item_events(part); }, conn, /*must_build=*/true);
+    }
+    if (all.equipment_changed) {   // a crate was put on his back: the worn stats and the visible gear, the crate's effects (Player_CrateEquipped_Effect) and the Drop Crate slot follow the Add
+        apply_gear_stats();
+        size_t marks = 0;
+        for (const items::Event& e : all.events) marks += e.container == svc::ItemContainer::Equipment ? 1 : 0;
+        queue_worn_gear(conn, marks);
+        note_cargo_crate(all);
+        sync_cargo(conn, now);
     }
     spdlog::log(level_for(loot_logged_), "[session] {}: takes {} stack(s) from {}: {} storage event(s) into the bag", name(), removed.size(), corpse->name, all.events.size());
     if (corpse->remaining() == 0) {

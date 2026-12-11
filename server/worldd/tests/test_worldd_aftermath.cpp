@@ -421,8 +421,37 @@ void test_hostile(Fixture& f) {
         const uint64_t id = s.wolf(10, 100);
         std::string why;
         const repl::GuidValue me{1, 2, 3, 4};
-        auto first = world::add_loot(s.w.registry, id, [&] { return s.guids.next(); }, me, {me}, 1, false, why);
+        // A16: a mob's corpse is as it was: its InteractInfo is the one it was opened with, no second one is made, no id beyond the three components' is minted, and its two pointers name the new components
+        const auto infos_of = [&](uint64_t actor) {
+            size_t n = 0;
+            const world::WorldActor* a = s.w.registry.find(actor);
+            for (const repl::Subobject& sub : a ? a->actor.subobjects : std::vector<repl::Subobject>{}) n += (sub.obj.schema && std::string(sub.obj.schema->name) == "UNPCSecondaryInfo") ? 1 : 0;
+            return n;
+        };
+        const auto info_guid_of = [&](uint64_t actor) {
+            const world::WorldActor* a = s.w.registry.find(actor);
+            for (const repl::Subobject& sub : a ? a->actor.subobjects : std::vector<repl::Subobject>{}) {
+                if (sub.obj.schema && std::string(sub.obj.schema->name) == "UNPCSecondaryInfo") return sub.guid.ObjectId;
+            }
+            return uint64_t{0};
+        };
+        const size_t subs0 = s.w.registry.find(id)->actor.subobjects.size();
+        const size_t infos0 = infos_of(id);
+        const uint64_t info_guid0 = info_guid_of(id);
+        // a mob's corpse keeps its movement as it was too (the landed sport fish alone is frozen where it lies: ReplicatedMovementMode 0)
+        const auto movement_of = [&](uint64_t actor) {
+            const world::WorldActor* a = s.w.registry.find(actor);
+            const repl::Value* mode = a && a->actor.obj.schema ? a->actor.obj.state.get(*a->actor.obj.schema, "ReplicatedMovementMode") : nullptr;
+            const repl::Value* move = a && a->actor.obj.schema ? a->actor.obj.state.get(*a->actor.obj.schema, "ReplicatedMovement") : nullptr;
+            return std::make_pair(mode ? *mode : repl::Value(), move ? *move : repl::Value());
+        };
+        const auto movement0 = movement_of(id);
+        int minted = 0;
+        auto first = world::add_loot(s.w.registry, id, [&] { ++minted; return s.guids.next(); }, me, {me}, 1, false, why);
         CHECK(first.has_value(), "loot components can be added to an NPC");
+        CHECK(infos0 == 1 && infos_of(id) == 1 && info_guid_of(id) == info_guid0 && minted == 3 && s.w.registry.find(id)->actor.subobjects.size() == subs0 + 3,
+              "a mob's corpse is as before: its one InteractInfo stays, three ids are minted and three subobjects added");
+        CHECK(movement_of(id) == movement0, "and its ReplicatedMovementMode and ReplicatedMovement are as they were");
         auto second = world::add_loot(s.w.registry, id, [&] { return s.guids.next(); }, me, {me}, 1, false, why);
         CHECK(!second.has_value() && !why.empty(), "but not twice");
         CHECK(!world::add_loot(s.w.registry, 4242424242ull, [&] { return s.guids.next(); }, me, {me}, 1, false, why).has_value(), "nor to an actor that is none");

@@ -420,6 +420,35 @@ static void test_replies() {
     CHECK(group && group->emission.payload.bit_pos() == 527 && rpc_name(group) == "ClientUpdateGroup", "ClientUpdateGroup: the empty group, 527 bits (pkt#606)");
     CHECK(bar && bar->emission.payload.bit_pos() == 2537 && rpc_name(bar) == "ClientReceiveActionbarSlotPayload", "ClientReceiveActionbarSlotPayload: the default action bar, 2537 bits (pkt#77)");
 
+    // a small payload, as the retail server sends one (contract A15: the Fishing bar's entries are sent the same way): one slot of bank 18 for the mount's dash (a recorded capture, packet 19062).
+    // The second parameter is bAutoGranted: false in this payload and in the login's, and false in the original server's call that fills the Fishing bar at a bite; this server's pet bar payload sets it.
+    {
+        repl::ActionbarPayload one;
+        repl::ActionbarSlot dash;
+        dash.bank_index = repl::ActionbarBank::Vehicle;
+        dash.slot_index = 1;
+        dash.use.use_type = repl::ActionbarUseType::Ability;
+        dash.use.instigator = repl::ActionbarInstigator::Mount;
+        dash.use.ability_id = 6064631555335526877ll;
+        one.slots.push_back(dash);
+        const auto sent = pb.action_bar(one);
+        const Ref retail_one{"the retail payload of one bank-18 slot (packet 19062)", 557,
+                             "de205433803000400200002000000020d49d61d648649e4205000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"};
+        CHECK(sent && same_as(sent->emission.payload, retail_one), "ClientReceiveActionbarSlotPayload with one slot (bank 18, slot 1, an Ability of the Mount, bAutoGranted false): retail's 557 bits, bit for bit");
+        // the login's payload as retail sent it (packet 77: 2537 bits): its bAutoGranted is false, as ours sends it
+        const auto login = capture_blocks::bytes_of(captured::kActionBarBlock.hex);
+        const auto views = read_content_blocks(login.data(), captured::kActionBarBlock.bits, 0);
+        std::optional<repl::ActionbarPayload> login_payload;
+        for (const BlockView& v : views ? *views : std::vector<BlockView>{}) {
+            size_t pos = v.payload_pos;
+            const auto calls = read_rpc_fields(*pb.player_controller().obj.schema, login.data(), pos + v.payload_bits, pos);
+            for (const repl::RpcCall& c : calls ? *calls : std::vector<repl::RpcCall>{}) {
+                if (const auto parsed = repl::parse_actionbar_payload(c)) login_payload = *parsed;
+            }
+        }
+        CHECK(login_payload && !login_payload->auto_granted && login_payload->slots.size() == 5, "the login's payload of the capture (packet 77) reads: the five default slots and bAutoGranted false");
+    }
+
     // ClientMoveResponsePacked, the acknowledgement of a good move: the original's three first
     for (const Ref& r : {ref(capture_bootstrap::kMoveResponse1), ref(capture_bootstrap::kMoveResponse2), ref(capture_bootstrap::kMoveResponse3)}) {
         const auto bytes = capture_blocks::bytes_of(r.hex);

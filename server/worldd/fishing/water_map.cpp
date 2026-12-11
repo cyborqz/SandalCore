@@ -264,4 +264,22 @@ std::optional<WaterMap::Near> WaterMap::nearest(double x, double y, double radiu
     return best;
 }
 
+std::optional<WaterMap::Shore> WaterMap::nearest_outline_point(size_t body, double x, double y) const {
+    if (body >= bodies_.size() || !std::isfinite(x) || !std::isfinite(y)) return std::nullopt;
+    const Body& b = bodies_[body];
+    const size_t n = b.outline.size();
+    if (n < 2) return std::nullopt;
+    std::optional<Shore> best;
+    for (size_t i = 0, j = n - 1; i < n; j = i++) {   // the sides: each point to the one before it, the first to the last (the polygon is closed)
+        const auto& [ax, ay] = b.outline[j];
+        const auto& [bx, by] = b.outline[i];
+        const double sx = bx - ax, sy = by - ay, len2 = sx * sx + sy * sy;
+        const double t = len2 > 0 ? std::clamp(((x - ax) * sx + (y - ay) * sy) / len2, 0.0, 1.0) : 0.0;
+        const double qx = ax + sx * t, qy = ay + sy * t;
+        const double d = std::hypot(qx - x, qy - y);
+        if (!best || d < best->distance) best = Shore{qx, qy, d};
+    }
+    return best;
+}
+
 }  // namespace aoc::worldd::fishing

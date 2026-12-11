@@ -408,6 +408,15 @@ void PlayerSession::on_item_used(Connection& conn, const repl::ClientRpc& rpc, C
             }
         }
     }
+    if (sport_) {   // sport fishing: the rod and the lure stay where they are while a line is out (the fight's end finds the lure to use)
+        bool locked = sport_locks_slot(*storage, use->slot);
+        if (const svc::InventoryItem* item = inventory_.at(*storage, use->slot)) {
+            if (const auto info = catalog_->info(item->item_record_id)) {
+                for (const auto slot : info->equip_slots) locked = locked || sport_locks_slot(svc::ItemContainer::Equipment, static_cast<int>(slot));
+            }
+        }
+        if (locked) return refuse_item_request(conn, "ServerItemUsed", "a sport fishing line is out: the rod and the lure stay where they are", now);
+    }
     const items::Outcome outcome = inventory_.use(*storage, use->slot, items::guid_hex(use->expected_item), use->requested_equip_slot, *catalog_);
     if (!outcome.ok) {
         // a resource bag that still holds items stays where it is; the player is told why nothing happened
@@ -552,6 +561,9 @@ void PlayerSession::on_storage_event_request(Connection& conn, const repl::Clien
         } else if (there->instance_guid != target_guid) {
             return refuse_item_request(conn, what, "the item in the target slot is not the instance the client named", now);
         }
+    }
+    if (sport_locks_slot(*from, src.slot) || sport_locks_slot(*to, dst.slot)) {   // sport fishing: the rod and the lure stay where they are while a line is out
+        return refuse_item_request(conn, what, "a sport fishing line is out: the rod and the lure stay where they are", now);
     }
     const std::string guid = items::guid_hex(src.item_guid);
     const items::Outcome outcome = type == repl::StorageEventType::Swap

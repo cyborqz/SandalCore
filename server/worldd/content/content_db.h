@@ -284,6 +284,9 @@ inline constexpr int64_t kTypeSkillTree = 297887639323616934ll;             // t
 inline constexpr int64_t kTypeSkillRank = 4847957796014348780ll;            // the TypeId of a tree list's ranks
 inline constexpr int64_t kTypeItemRecord = 2616523457551378613ll;
 
+/// Economy_SportFishingChum: the ability both sport chum items cast when used (sportfish/data.h names the same record, and sportfish/world.cpp asserts they agree).
+inline constexpr int64_t kAbilitySportFishingChum = 6064634244385472513ll;
+
 /// A row of `item_use` with its `item_action` rows: what using the item does.
 struct ItemUse {
     int64_t              item = 0;
@@ -1733,6 +1736,10 @@ public:
     /// a consumable of a kind that is not modelled yet (a recipe, an enchanting scroll, a tempering kit, a survey pylon, a treasure map) among them.
     /// Using such an item is the ability's work: the item is taken from the bag when the ability's cost is paid.
     int64_t consumable_ability(int64_t item_guid, std::string& error) const;
+    /// The ability the client must have loaded before it can use the item (the client sends the use's trigger only for an ability it has loaded: ReplicatedRecordsToLoad lists them):
+    /// `consumable_ability`'s, and for a sport fishing chum (the item's use casts Economy_SportFishingChum; it carries no item tag, so `consumable_ability` answers 0 for it and the
+    /// server's generic item casts do not run it: sport fishing throws it) that ability.  0 for any other item.  It lists what the client loads; it does not decide which uses the server runs.
+    int64_t listed_item_ability(int64_t item_guid, std::string& error) const;
     /// Plan D1: an ActionResponse; nullopt with `error` empty when there is none.
     std::optional<ActionResponse> action_response(int64_t guid, std::string& error) const;
     /// Plan D1: a RewardTable; nullopt with `error` empty when there is none. A row of another storage class than its column's is an error.

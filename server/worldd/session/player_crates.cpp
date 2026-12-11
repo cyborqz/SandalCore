@@ -320,7 +320,7 @@ void PlayerSession::on_crate_interact(Connection& conn, const world::WorldActor&
         !market_pending_.empty() || !market_queue_.empty() || node_bags_in_flight()) {
         return ignore("another inventory action is in flight");
     }
-    if (gather_.node != 0 || foliage_.row != kNoInstance || quick_active() || fishing_.has_value()) {
+    if (gather_.node != 0 || foliage_.row != kNoInstance || quick_active() || fishing_.has_value() || sport_.has_value()) {
         return ignore("another channel is active");
     }
     if (world_->trade_saving(character_id_) || world_->crate_saving(character_id_) ||
@@ -464,7 +464,7 @@ void PlayerSession::run_crates(Connection& conn, Clock::time_point now) {
 
     if (dead_) return cancel_crate_pickup(&conn, "player died");
     if (mounted()) return cancel_crate_pickup(&conn, "player mounted");
-    if (gather_.node != 0 || foliage_.row != kNoInstance || quick_active() || fishing_.has_value()) {
+    if (gather_.node != 0 || foliage_.row != kNoInstance || quick_active() || fishing_.has_value() || sport_.has_value()) {
         return cancel_crate_pickup(&conn, "another channel started");
     }
     if (trade_commit_pending() || !mail_claim_in_flight_.empty() || !market_pending_.empty() || node_bags_in_flight()) {

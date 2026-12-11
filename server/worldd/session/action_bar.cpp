@@ -104,6 +104,29 @@ std::optional<repl::ActionbarSlot> Bar::place_skill(int64_t ability_guid, int64_
     return s;
 }
 
+std::optional<std::pair<int, int>> Bar::find_ability(int64_t ability_id) const {
+    for (const auto& [key, use] : slots_) {
+        if (use.use_type == repl::ActionbarUseType::Ability && use.ability_id == ability_id) return key;
+    }
+    return std::nullopt;
+}
+
+std::optional<repl::ActionbarSlot> Bar::place_ability(int bank, int64_t ability_id) {
+    if (bank < 0 || bank > kMaxBank || slots_.size() >= kMaxSlots) return std::nullopt;
+    for (int slot = 0; slot <= kMaxSlot; ++slot) {
+        if (slots_.count({bank, slot})) continue;
+        repl::ActionbarSlot s;
+        s.bank_index = bank;
+        s.slot_index = slot;
+        s.use.use_type = repl::ActionbarUseType::Ability;
+        s.use.instigator = repl::ActionbarInstigator::Player;
+        s.use.ability_id = ability_id;
+        slots_[{bank, slot}] = s.use;
+        return s;
+    }
+    return std::nullopt;
+}
+
 std::vector<std::pair<int, int>> Bar::remove_skills(const std::set<int64_t>& ranks) {
     std::vector<std::pair<int, int>> freed;
     for (auto it = slots_.begin(); it != slots_.end();) {

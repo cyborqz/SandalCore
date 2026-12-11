@@ -6,6 +6,7 @@
 // ============================================================================
 #include "combat/aftermath.h"
 
+#include "combat/npc_replicator.h"
 #include "items/rarity.h"
 #include "protocol/repl/value.h"
 
@@ -520,6 +521,47 @@ void Aftermath::tick(double now) {
             ++it;
         }
     }
+}
+
+const Corpse* Aftermath::land_catch(uint64_t npc, const std::string& name, std::vector<LootStack> stacks, uint64_t fisher_pawn, const protocol::repl::GuidValue& fisher, double now,
+                                     std::string& error) {
+    error.clear();
+    const world::WorldActor* a = registry_.find(npc);
+    if (!a || a->kind != world::ActorKind::SportFish) {
+        error = "the actor is no sport fish";
+        return nullptr;
+    }
+    if (corpses_.count(npc)) {
+        error = "the fish is a catch already";
+        return nullptr;
+    }
+    Corpse c;
+    c.npc = npc;
+    c.name = name;
+    c.died_at = now;
+    c.close_at = now + cfg_.corpse_seconds;
+    c.rights.insert(fisher_pawn);
+    if (!stacks.empty()) {
+        const LootLight light = light_of(stacks);
+        const auto parts = world::add_loot(registry_, npc, mint_, fisher, {fisher}, light.top_rarity, light.has_equipment, error);
+        if (!parts) return nullptr;
+        c.parts = *parts;
+        c.loot = std::move(stacks);
+        c.top_rarity = light.top_rarity;
+        c.has_equipment = light.has_equipment;
+        c.close_at = now + cfg_.loot_corpse_seconds;
+        ++stats_.corpses_with_loot;
+        stats_.loot_stacks += c.loot.size();
+    }
+    write_stat(registry_, npc, content::kGuidHealth, 0.0f);
+    write_combat(registry_, npc, false, true, 0);
+    std::string listing;
+    for (const LootStack& s : c.loot) {
+        const std::string n = name_of_ ? name_of_(s.item) : std::string();
+        listing += (listing.empty() ? "" : ", ") + (n.empty() ? "item " + std::to_string(s.item) : n) + " x" + std::to_string(s.quantity);
+    }
+    spdlog::info("[loot] {} was landed: {} stack(s) of loot for its fisher{}{}{}, closes in {:.0f} s", name, c.loot.size(), listing.empty() ? "" : " (", listing, listing.empty() ? "" : ")", c.close_at - now);
+    return &(corpses_[npc] = std::move(c));
 }
 
 const Corpse* Aftermath::corpse_of(uint64_t npc) const {

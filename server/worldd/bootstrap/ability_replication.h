@@ -76,6 +76,7 @@ struct ActiveAbilityItem {
     std::vector<protocol::emit::FIntrepidNetworkGUID> target_actors;
     /// Target positions (cm) when the ability targets other actors or a ground place, mirrored to observer TargetTransforms.
     std::vector<protocol::repl::Vec3d> target_transforms;
+    bool        own_target_transforms = false;   // the item on the player's OWN pawn carries target_transforms too (the sport cast's: retail's holds the point aimed at); every other item keeps the empty array there
     bool        pvp_force = false;        // bPvpForceFlag: the flag the trigger carried
     std::string montage_path;             // the soft path of the montage ("" or one worldd has no export for: Montage unset)
     uint64_t    montage_guid = 0;         // the montage's static NetGUID: the table's where it has one, else the id the server computes for an emote (0: none)

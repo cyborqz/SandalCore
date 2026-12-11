@@ -72,6 +72,13 @@ public:
     };
     std::optional<Near> nearest(double x, double y, double radius_cm) const;
 
+    /// The point of body `body`'s outline that is nearest to (x, y), found over the outline's sides (the closed polygon's segments, not only its vertices), and the distance to it.  nullopt for a body that has no
+    /// outline (a body of swim volumes only) or a body that is not in the file.  Sport fishing's grounds stand a set distance out from it (sportfish/world.h).
+    struct Shore {
+        double x = 0, y = 0, distance = 0;
+    };
+    std::optional<Shore> nearest_outline_point(size_t body, double x, double y) const;
+
 private:
     struct Box {
         double cx = 0, cy = 0, cz = 0, hx = 0, hy = 0, hz = 0, cos_yaw = 1, sin_yaw = 0;

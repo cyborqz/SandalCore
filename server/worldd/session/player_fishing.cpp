@@ -76,6 +76,7 @@ bool PlayerSession::fishing_takes_trigger(Connection& conn, int64_t ability, int
     if (std::find(known_.begin(), known_.end(), ability) == known_.end()) return refuse("not known", "the character does not know the fishing ability");
     if (dead_) return refuse("dead", "the character is dead");
     if (mounted()) return refuse("mounted", "the character is on a mount");
+    if (sport_) return refuse("sport cast", "a sport fishing line is out");
     gather::Gathering* g = npc_world_ ? npc_world_->gathering() : nullptr;
     if (!g || &world_fishing->gathering() != g) return refuse("no gathering", "this world does not harvest");
     if (sec < fishing_cooldown_until_) return refuse("cooldown", "the fishing cooldown has not ended");

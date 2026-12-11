@@ -198,6 +198,7 @@ add_library(worldd_core STATIC
     fishing/water_map.h
     sportfish/data.cpp
     sportfish/data.h
+    sportfish/fight.h
     sportfish/line.cpp
     sportfish/line.h
     sportfish/world.cpp
@@ -625,7 +626,8 @@ target_compile_definitions(test_worldd_fish PRIVATE
 
 worldd_add_test(test_worldd_sportfish_session)
 target_compile_definitions(test_worldd_sportfish_session PRIVATE
-    FISH_CONTENT_DB_PATH="${PROJECT_SOURCE_DIR}/dist/content/content.db")
+    FISH_CONTENT_DB_PATH="${PROJECT_SOURCE_DIR}/dist/content/content.db"
+    NPC_MOTION_PATH="${PROJECT_SOURCE_DIR}/dist/content/npc_motion.tsv")
 
 worldd_add_test(test_worldd_fishing_session)
 target_compile_definitions(test_worldd_fishing_session PRIVATE

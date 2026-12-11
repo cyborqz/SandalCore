@@ -12,7 +12,11 @@
 //                `move_seconds`; the effect ticks every `tick_seconds` (its first tick is ignored, so it ticks move_seconds / tick_seconds times), and each tick is one more stack of
 //                FISH_Strain on the player; at `strain_limit` stacks the line snaps
 //
-//  The draws come from the caller's generator (the world's, so a test can force them).  S1 has no answer: nothing lowers the strain.
+//  the answers  a right answer ends the move at once (its effect goes), takes strain off the line and stuns the fish: its next move starts `stun_seconds` later (FISH_Cautious's duration);
+//                a wrong one adds strain (and snaps the line at the limit).  Each is made at a time the caller has advanced the line to, so the ticks due before it were counted first: a tick that
+//                snaps the line at or before the answer's time is the snap, and the answer finds no line (the landing wins only when the answer that took the fish's last Health came first)
+//
+//  The draws come from the caller's generator (the world's, so a test can force them).
 // ============================================================================
 #pragma once
 
@@ -50,6 +54,7 @@ struct LineConfig {
     double tick_seconds = 0.5;  // data.h Data::problem_tick
     int    strain_limit = 30;   // data.h Data::strain_limit
     int    moves = 5;
+    double stun_seconds = 1.0;  // data.h Data::stun_seconds
 };
 
 class Line {
@@ -71,6 +76,17 @@ public:
     double fight_start() const { return bite_at_; }
     /// The line is over (the session ended it: it left the ground, died, logged out ...): no more events.
     void   end() { phase_ = Phase::Done; }
+    /// The fish was landed: the same, and nothing is left to happen.
+    void   land() { phase_ = Phase::Done; }
+
+    /// A move is going on (as of the last advance): an answer counts only now, not in the fish's stun.
+    bool   move_active() const { return phase_ == Phase::Fighting && move_started_; }
+    /// Which move this is, counted from the first: an answer counts once for each.
+    int    move_serial() const { return move_serial_; }
+    /// A right answer at `now` (the line has been advanced to it): the move ends, `removed` stacks of strain go (not below 0) and the next move starts `stun_seconds` later.  Nothing when no move is going on.
+    std::vector<LineEvent> answer_right(double now, int removed);
+    /// A wrong answer at `now`: `added` stacks of strain (at most the limit); the line snaps at the limit.  Nothing when no move is going on.
+    std::vector<LineEvent> answer_wrong(double now, int added);
 
 private:
     enum class Phase : uint8_t { Casting, Fighting, Done };
@@ -80,6 +96,7 @@ private:
     int        rolls_ = 0;                 // the bite rolls made
     int        strain_ = 0;
     int        move_ = -1;
+    int        move_serial_ = 0;
     int        ticks_in_move_ = 0, ticks_per_move_ = 0;
     double     move_start_ = 0;
     bool       move_started_ = false;

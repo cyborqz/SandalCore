@@ -403,6 +403,19 @@ static void test_water_errors() {
     const auto near = m.nearest(5200, 5100, 400);
     CHECK(near && near->body == 0 && near->distance <= 400 && near->x == 5000 && near->y == 5000, "the nearest water to a point beside the lake's corner is that corner, within the radius");
     CHECK(!m.nearest(8000, 8000, 400), "none within a radius that is too short");
+    // the nearest point of a lake's outline is found over its sides, not only its vertices (sport fishing's grounds stand a set distance out from it)
+    const auto side = m.nearest_outline_point(0, 0, 4000);
+    CHECK(side && std::fabs(side->x - 0) < 1e-9 && std::fabs(side->y - 5000) < 1e-9 && std::fabs(side->distance - 1000) < 1e-9, "from 10 m inside the top side's middle, the nearest outline point is on the side itself (0, 5000), not at a corner");
+    const auto slant = m.nearest_outline_point(0, 1200, -4900);
+    CHECK(slant && std::fabs(slant->x - 1200) < 1e-9 && std::fabs(slant->y + 5000) < 1e-9 && std::fabs(slant->distance - 100) < 1e-9, "a point 1 m inside the bottom side, off its middle: the foot of the perpendicular (1200, -5000)");
+    const auto outside = m.nearest_outline_point(0, 6000, 100);
+    CHECK(outside && std::fabs(outside->x - 5000) < 1e-9 && std::fabs(outside->y - 100) < 1e-9 && std::fabs(outside->distance - 1000) < 1e-9, "a point outside the lake is measured the same way: the foot on the side (5000, 100)");
+    const auto corner = m.nearest_outline_point(0, 7000, 7000);
+    CHECK(corner && std::fabs(corner->x - 5000) < 1e-9 && std::fabs(corner->y - 5000) < 1e-9 && std::fabs(corner->distance - std::hypot(2000.0, 2000.0)) < 1e-9, "past a corner the nearest outline point is the corner, the side's end");
+    CHECK(!m.nearest_outline_point(1, 30000, 0) && !m.nearest_outline_point(7, 0, 0), "a river (swim volumes only) has no outline to measure from, and nor has a body that is not in the file");
+    fishing::WaterMap dup;   // a closed ring whose last point repeats its first has a side of no length: it answers, it does not divide by 0
+    CHECK(dup.parse("body\t0\tlake\tA\t1\t0\t0\t0\noutline\t0\t0,0\t100,0\t100,100\t0,100\t0,0\n", err) && dup.nearest_outline_point(0, 50, 10) && std::fabs(dup.nearest_outline_point(0, 50, 10)->distance - 10) < 1e-9,
+          "an outline that repeats its first point has a side of no length: the nearest point is still found");
     // the errors, one at a time
     const std::pair<const char*, const char*> bad[] = {
         {"body\t0\tlake\tA\t1\t0\t0\n", "a body line has 8 fields"},

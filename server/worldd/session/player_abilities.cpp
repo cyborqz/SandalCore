@@ -703,6 +703,8 @@ void PlayerSession::on_hit_request(Connection& conn, const repl::ClientRpc& rpc,
         if (++hit_unreadable_logged_ <= kLoggedPerKind) spdlog::warn("[session] {}: a RequestHitVerification_Server does not read ({} parameter bits): ignored", name(), rpc.call.param_bits);
         return;
     }
+    // sport fishing: the client asks for the sport cast's own hit (FISH_Hit_IsFishing) 0.2 s after the cast and the retail server answers it with nothing: expected, not "no such cast"
+    if (sport_expects_hit(req->ability_guid, req->hit_guid)) return;
     // what the client says it hit: the caster's own components (its pawn, its collision cylinder, by GUID or named in place) and the NPCs' (named
     // in place: the client has no GUID for a component worldd never exported; E1 stage 3 fix)
     const bootstrap::SessionGuids& g = pb_.setup().guids;

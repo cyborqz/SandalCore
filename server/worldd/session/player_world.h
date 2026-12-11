@@ -43,6 +43,7 @@
 #include "combat/rewards.h"
 #include "content/content_db.h"
 #include "fishing/fishing.h"
+#include "sportfish/fight.h"
 #include "sportfish/line.h"
 #include "sportfish/world.h"
 #include "foliage/foliage.h"
@@ -656,7 +657,8 @@ public:
     const fishing::Fishing*  fishing() const { return fishing_.get(); }
     /// Sport fishing (sportfish/world.h): the Riverlands' fishing ground and the fish on the players' lines.  False, with `error`, when fishing is off or content.db lacks the data;
     /// the world then has no sport fishing and its abilities are the generic runtime's, as before.  After start_fishing (the ground is an actor of the registry).
-    bool start_sport_fishing(std::string& error, std::optional<std::pair<double, double>> place = std::nullopt);
+    /// `terrain`: the heights that put a ground on the real water (contract A7); empty: the world's own baked terrain (the ground loaded by load_ground), and none when it has no ground.
+    bool start_sport_fishing(std::string& error, std::optional<sportfish::GroundArea> area = std::nullopt, sportfish::TerrainHeight terrain = {});
     sportfish::SportWorld*       sport() const { return sport_.get(); }
     /// Gathering stage 2: the stacks of a harvest that a full bag could not take, as a pile where the player stands (the aftermath's public loot pile, the one a death makes).
     /// The pile's actor id; 0, with `error`, when the world has no loot piles (--no-loot, or no area).  `pile_hook` replaces the aftermath in a test that has none.

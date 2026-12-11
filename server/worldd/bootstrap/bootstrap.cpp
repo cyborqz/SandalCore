@@ -2687,7 +2687,17 @@ repl::ElementState ability_state(const PlayerSetup& s, const ActiveAbilityItem& 
         targets.elements.push_back(std::move(t));
     }
     v[3] = Value(std::move(targets));
-    v[4] = Value(repl::ArrayValue{});   // TargetTransforms: none
+    repl::ArrayValue transforms;   // TargetTransforms: none, unless the item carries its place (the sport cast's: one element, rotation 0, the point, scale 1, as retail's)
+    if (a.own_target_transforms) {
+        for (const repl::Vec3d& p : a.target_transforms) {
+            repl::ElementState tt;
+            tt.values[1] = Value(repl::Quat{0.0, 0.0, 0.0});
+            tt.values[2] = Value(p);
+            tt.values[3] = Value(repl::Vec3d{1.0, 1.0, 1.0});
+            transforms.elements.push_back(std::move(tt));
+        }
+    }
+    v[4] = Value(std::move(transforms));
     v[5] = Value::boolean(pvp_force);   // bPvpForceFlag: the flag the trigger carried
     v[6] = Value::i64(0);               // ReplicatedProgressInfo.NumDisruptiveHits
     v[7] = Value::f32(0);               // .TotalDisruptionSeconds

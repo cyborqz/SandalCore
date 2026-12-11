@@ -105,6 +105,18 @@ void PlayerSession::on_interact(Connection& conn, const repl::ClientRpc& rpc, Cl
         }
         return;
     }
+    {   // every request is logged, refused or not: the component, its actor, how far away (3D and across) and the movement mode
+        const world::WorldActor* named = registry_ ? registry_->find_by_component(req->interactable.ObjectId) : nullptr;
+        const GoodPosition here = checker_.good();
+        if (named) {
+            const double across = std::hypot(named->x - here.x, named->y - here.y);
+            spdlog::log(level_for(interact_noted_, kInteractNoted), "[session] {}: ServerInteractWithInteractableComponent: component {} of actor {} ({}, {}), {:.0f} cm away in 3D ({:.0f} across), movement mode {}", name(),
+                        req->interactable.ObjectId, named->id, named->label.empty() ? "no label" : named->label, named->npc.name, std::hypot(across, named->z - here.z), across, move_mode_name(here.movement_mode));
+        } else {
+            spdlog::log(level_for(interact_noted_, kInteractNoted), "[session] {}: ServerInteractWithInteractableComponent: component {} of no actor of this world, movement mode {}", name(), req->interactable.ObjectId,
+                        move_mode_name(here.movement_mode));
+        }
+    }
     if (!within_budget(vendor_budget_, "ServerInteractWithInteractableComponent", now)) return;
     const auto ignore = [&](const std::string& why) {
         ++interact_ignored_;

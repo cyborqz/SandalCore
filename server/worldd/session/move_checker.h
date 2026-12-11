@@ -211,6 +211,20 @@ enum class MoveFault : uint8_t { None, NotFinite, OutOfWorld, TimeStampNotRising
 
 const char* fault_name(MoveFault f);
 
+/// UE's EMovementMode as the logs say it.
+inline const char* move_mode_name(uint8_t mode) {
+    switch (mode) {
+        case 0: return "none";
+        case 1: return "walking";
+        case 2: return "navmesh walking";
+        case 3: return "falling";
+        case 4: return "swimming";
+        case 5: return "flying";
+        case 6: return "custom";
+        default: return "unknown";
+    }
+}
+
 struct MoveVerdict {
     bool      accepted = true;
     MoveFault fault = MoveFault::None;

@@ -149,6 +149,9 @@ constexpr MontageDef kMontages[] = {
     {"/Game/Characters/Animations/00_EMO/All_EMO_M_Dance04_Montage.All_EMO_M_Dance04_Montage",
      "All_EMO_M_Dance04_Montage", 80184083730092395ull, 6184692607877003321ull,
      "/Game/Characters/Animations/00_EMO/All_EMO_M_Dance04_Montage"},   // the recorded dance
+    {"/Game/Characters/Animations/00_ABLT/CM_M_ABLT_SportFishingHooked_Montage.CM_M_ABLT_SportFishingHooked_Montage",
+     "CM_M_ABLT_SportFishingHooked_Montage", 17991671230647245825ull, 8236151596088101721ull,   // the retail export of the sport cast's first bite update
+     "/Game/Characters/Animations/00_ABLT/CM_M_ABLT_SportFishingHooked_Montage"},
 };
 
 /// AnimationIndex -> the Dodge montage (an entry of kMontages), its axis and fixed yaw.

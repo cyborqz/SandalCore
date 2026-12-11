@@ -15,7 +15,11 @@
 //    InteractableComponent  ICD_DefaultLoot with the loot interaction (LootPileInteraction) on its first input, whose CurrentInputStates say the
 //                           interaction is available (state 2) to the players in StateGuids; when the loot is emptied the state is 0
 //
-//  and the NPC's UNPCSecondaryInfo (InteractInfo) points at them (LootComponent, LootContainerComponent).  The three blocks are the retail ones (the bits of
+//  and the NPC's UNPCSecondaryInfo (InteractInfo) points at them (LootComponent, LootContainerComponent).  A landed sport fish has none (its open's donor holds no such block): the same
+//  update gives it one, a stably named subobject "InteractInfo" (checksum kNpcInteractInfoChecksum, outer the fish, a new id from the minter), as the retail landing does, and its block
+//  goes right after the actor's, before the donor's stable blocks (the subobject is put first): the update's blocks are the actor's, the InteractInfo, the donor's changed ones, then the
+//  three.  The client finds the loot component and the container only through those two pointers and opens no loot window without them, and shows the loot prompt only when the
+//  block comes in that order.  The three blocks are the retail ones (the bits of
 //  the retail capture's Lancer kill, spawns/corpse_exports.h) with the players' guids and the new objects' ids put in.  The classes' export chains come with them.
 //  A dynamic subobject cannot be taken off a client (replicator.h), so a corpse keeps its components until its channel closes.
 //
@@ -46,6 +50,9 @@ struct CorpseLoot {
 // built by C.O.A with Cyb
 
 using Minter = std::function<protocol::emit::FIntrepidNetworkGUID()>;
+
+/// The checksum of the stably named subobject "InteractInfo" of the class UNPCSecondaryInfo (every NPC's open names it so; the player's own InteractInfo has another, 3257521646).
+inline constexpr uint32_t kNpcInteractInfoChecksum = 3806965137u;
 
 /// CosmeticData.TopRarity of an emptied loot.
 inline constexpr int kLootEmptied = 7;

@@ -9,7 +9,7 @@ plain creature's replicated properties.  All eight species share the native clas
 one donor serves every `SportFish_<species>`: spawns/captured_spawns.h FishDonors makes the open of a species from it with that species' own archetype path.
 
 Built like gen_board_donors.py (same inputs, same table layout, the same --check):
-  * the actor block is read by ASportFish, the hand-written schema of libs/aocnet/protocol/schema/extra/ (ANPCCharacter's 70 commands, then SportFishInfo's members and ActiveFisher);
+  * the actor block is read by ASportFish, the hand-written schema of server/worldd/spawns/extra_schemas.cpp (ANPCCharacter's 70 commands, then SportFishInfo's members and ActiveFisher);
   * the five subobjects are the creature's: UAlignmentComponent, UNPCInfo (BaseCharacterInfo), UNPCCombatInfo, UAoCAbilityComponent and UAoCStatsComponent.
 test_worldd_fish proves that every block reads to its last bit under those classes.
 

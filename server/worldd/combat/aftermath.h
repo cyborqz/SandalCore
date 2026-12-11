@@ -202,6 +202,11 @@ public:
     /// Whether the creature's spawn point can make it again (a respawner, a spawn point and a rule that allows it).
     bool refills(const world::NpcInfo& info) const;
 
+    /// Sport fishing: the sport fish `npc` was landed by the player whose pawn is `fisher_pawn` (character guid `fisher`).  Its Health is 0 and it is dead for its clients, and, when `stacks` is not
+    /// empty, it gets the loot components of a creature's corpse (the same window, take and close as a kill's) for its fisher alone; it stays loot_corpse_seconds unlooted, corpse_seconds with nothing to
+    /// loot, and goes emptied_seconds after its loot is emptied.  It is no creature of the combat world: no experience, no respawn.  The corpse, or null with `error` (the fish is left as it was).
+    const Corpse* land_catch(uint64_t npc, const std::string& name, std::vector<LootStack> stacks, uint64_t fisher_pawn, const protocol::repl::GuidValue& fisher, double now, std::string& error);
+
     // ---- the loot, for the sessions
     const Corpse* corpse_of(uint64_t npc) const;
     /// The corpse a client's interaction names (the InteractableComponent's object id), null when it names none.
