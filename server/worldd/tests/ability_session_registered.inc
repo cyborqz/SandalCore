@@ -28,3 +28,4 @@
 #include "ability_session_rest_stand_tests.inc"
 #include "ability_session_destiny_tasks_tests.inc"
 #include "ability_session_gm_tests.inc"
+#include "ability_session_pvp_guild_war_tests.inc"

@@ -73,6 +73,8 @@ struct Plan {
     /// Social, step 9: the guild creation scroll (item_use.activation = "OpenGuildCreationMenu"): the use opens the client's create panel, and the
     /// scroll is taken when the guild is made (session/player_guild.inc), not here.
     bool                     open_guild_window = false;
+    /// Guild wars: DeclareGuildWar scroll (item_use.activation = "DeclareGuildWar"): opens the declaration panel for this WarRecordV2 guid without consuming the scroll until Confirm.
+    int64_t                  declare_guild_war_v2_id = 0;
     std::vector<std::string> notes;           // what was skipped
     std::string              summary;         // one line for the log ("+418,410 XP, 19 items")
 };

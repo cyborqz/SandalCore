@@ -96,6 +96,51 @@ static void pvp_rules_flagging() {
 }
 AOC_REGISTER_TEST(pvp_rules_flagging);
 
+static void pvp_rules_guild_war() {
+    using namespace pvp_rules_tests;
+    std::printf("Tier 7 guild war permissions, priority, outsider party-healer flagging and suppression\n");
+    const pvp::Pair none, party{1};
+    const std::array<uint32_t, 4> war1{1, 0, 0, 1};
+    const std::array<uint32_t, 4> guild_a{10, 0, 0, 1}, guild_b{20, 0, 0, 2};
+    pvp::Side a1 = side(1, pvp::Flag::NonCombatant);
+    a1.guild = guild_a;
+    a1.wars = {{war1, true}};
+    pvp::Side a2 = side(2, pvp::Flag::NonCombatant);
+    a2.guild = guild_a;
+    a2.wars = {{war1, true}};
+    pvp::Side b1 = side(3, pvp::Flag::NonCombatant);
+    b1.guild = guild_b;
+    b1.wars = {{war1, false}};
+
+    CHECK(pvp::deciding_tier(a1, b1, none) == pvp::Tier::GuildWarEnemy && pvp::permissions(a1, b1, none, false) == pvp::kHarm,
+          "GuildWarEnemy permits harm without Force Flag");
+    CHECK(!pvp::flags(a1, b1, none, pvp::kAttack), "war enemies attacking each other do not flag Combatant");
+    CHECK(pvp::deciding_tier(a1, a2, none) == pvp::Tier::GuildWarAlly && pvp::permissions(a1, a2, none, false) == pvp::kHelp,
+          "GuildWarAlly permits help only");
+    CHECK(!pvp::flags(a1, a2, none, pvp::kSupport), "war allies healing a NonCombatant ally do not flag Combatant");
+
+    pvp::Side b1_sup = b1;
+    b1_sup.suppressed = true;
+    CHECK(pvp::deciding_tier(a1, b1_sup, none) == pvp::Tier::Suppressed && pvp::permissions(a1, b1_sup, none, true) == pvp::kHelp &&
+              !pvp::flags(a1, b1_sup, none, pvp::kAttack),
+          "suppression overrides GuildWarEnemy and blocks war harm");
+
+    pvp::Side a1_duel = a1, b1_duel = b1;
+    a1_duel.duel = b1_duel.duel = 77;
+    CHECK(pvp::deciding_tier(a1_duel, b1_duel, none) == pvp::Tier::Duel, "Duel outranks Tier 7 GuildWar");
+
+    CHECK(pvp::deciding_tier(a1, b1, party) == pvp::Tier::Group && pvp::permissions(a1, b1, party, false) == pvp::kHelp,
+          "Group (Tier 5/6) outranks Tier 7 GuildWar");
+
+    pvp::Side outsider = side(4, pvp::Flag::NonCombatant);
+    CHECK(pvp::permissions(outsider, a1, party, false) == pvp::kHelp && pvp::flags(outsider, a1, party, pvp::kSupport),
+          "unaffiliated Party mate outside the war heals war participant WITHOUT Force Flag AND flags Combatant");
+    CHECK(pvp::permissions(outsider, a1, none, false) == 0 && pvp::permissions(outsider, a1, none, true) == (pvp::kHarm | pvp::kHelp) &&
+              pvp::flags(outsider, a1, none, pvp::kSupport),
+          "ungrouped outsider requires Force Flag for NonCombatant war participant and flags Combatant on support");
+}
+AOC_REGISTER_TEST(pvp_rules_guild_war);
+
 static void pvp_rules_container() {
     using namespace pvp_rules_tests;
     std::printf("the pawn's Alignments for each flag\n");

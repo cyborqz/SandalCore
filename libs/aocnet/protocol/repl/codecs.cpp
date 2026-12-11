@@ -492,7 +492,9 @@ std::optional<Value> read_guild_data(PacketReader& r) {
     const auto purchased = read_count(r, 0);
     if (!purchased || *purchased != 0) return std::nullopt;
     const auto charges = read_count(r, 64);
-    if (!charges || *charges != 0) return std::nullopt;
+    if (!charges || *charges > 64) return std::nullopt;
+    g.war_charges.reserve(*charges);
+    for (uint32_t i = 0; i < *charges; ++i) g.war_charges.push_back(static_cast<int64_t>(r.read_uint64()));
     const auto groups = read_count(r, 0);
     if (!groups || *groups != 0) return std::nullopt;
     const auto members = read_count(r, 480);
@@ -515,8 +517,36 @@ std::optional<Value> read_guild_data(PacketReader& r) {
         m.online = online != 0;
         g.members.push_back(std::move(m));
     }
-    const auto wars = read_count(r, 0);
-    if (!wars || *wars != 0) return std::nullopt;
+    const auto wars = read_count(r, 872);
+    if (!wars || *wars > 64) return std::nullopt;
+    g.wars.reserve(*wars);
+    for (uint32_t i = 0; i < *wars; ++i) {
+        GuildWarEntry entry;
+        entry.guild_guid = read_guid(r);
+        entry.war.war_guid = read_guid(r);
+        entry.war.war_record_id = static_cast<int64_t>(r.read_uint64());
+        entry.war.current_phase = r.read_uint8();
+        entry.war.date_started = r.read_uint64();
+        entry.war.date_ended = r.read_uint64();
+        entry.war.date_phase_started = r.read_uint64();
+        entry.war.declaring_org_guid = read_guid(r);
+        entry.war.target_org_guid = read_guid(r);
+        entry.war.declaring_org_score = r.read_uint16();
+        entry.war.declaring_org_phase_score = r.read_uint16();
+        entry.war.target_org_score = r.read_uint16();
+        entry.war.target_org_phase_score = r.read_uint16();
+        const auto quests = read_count(r, 256);
+        if (!quests || *quests > 64) return std::nullopt;
+        entry.war.war_quests.reserve(*quests);
+        for (uint32_t j = 0; j < *quests; ++j) {
+            WarQuestDetail q;
+            q.timeslot_guid = read_guid(r);
+            q.active_quest_id = static_cast<int64_t>(r.read_uint64());
+            q.scheduled_timestamp = r.read_uint64();
+            entry.war.war_quests.push_back(std::move(q));
+        }
+        g.wars.push_back(std::move(entry));
+    }
     if (overran(r)) return std::nullopt;
     return Value(std::move(g));
 }
@@ -535,7 +565,8 @@ bool write_guild_data(BunchWriter& out, const GuildData& g) {
     out.write_uint16(g.info.capacity);
     out.write_uint8(g.info.level_cap);
     if (!write_count(out, 0)) return false;   // PurchasedSkillRanks
-    if (!write_count(out, 0)) return false;   // WarDeclarationChargesOnCooldown
+    if (!write_count(out, g.war_charges.size())) return false;   // WarDeclarationChargesOnCooldown
+    for (int64_t ts : g.war_charges) out.write_uint64(static_cast<uint64_t>(ts));
     if (!write_count(out, 0)) return false;   // UnlockedGroups
     if (!write_count(out, g.members.size())) return false;
     for (const GuildMemberData& m : g.members) {
@@ -550,7 +581,29 @@ bool write_guild_data(BunchWriter& out, const GuildData& g) {
         write_guid(out, m.guild_guid);
         out.write_uint32(m.online ? 1u : 0u);
     }
-    return write_count(out, 0);   // GuildGuidToWarData
+    if (!write_count(out, g.wars.size())) return false;   // GuildGuidToWarData
+    for (const GuildWarEntry& entry : g.wars) {
+        write_guid(out, entry.guild_guid);
+        write_guid(out, entry.war.war_guid);
+        out.write_uint64(static_cast<uint64_t>(entry.war.war_record_id));
+        out.write_uint8(entry.war.current_phase);
+        out.write_uint64(entry.war.date_started);
+        out.write_uint64(entry.war.date_ended);
+        out.write_uint64(entry.war.date_phase_started);
+        write_guid(out, entry.war.declaring_org_guid);
+        write_guid(out, entry.war.target_org_guid);
+        out.write_uint16(entry.war.declaring_org_score);
+        out.write_uint16(entry.war.declaring_org_phase_score);
+        out.write_uint16(entry.war.target_org_score);
+        out.write_uint16(entry.war.target_org_phase_score);
+        if (!write_count(out, entry.war.war_quests.size())) return false;
+        for (const WarQuestDetail& q : entry.war.war_quests) {
+            write_guid(out, q.timeslot_guid);
+            out.write_uint64(static_cast<uint64_t>(q.active_quest_id));
+            out.write_uint64(q.scheduled_timestamp);
+        }
+    }
+    return true;
 }
 
 bool guild_data_fits(const GuildData& g) {
@@ -559,11 +612,18 @@ bool guild_data_fits(const GuildData& g) {
         if (!fstring_fits(rank.name)) return false;
         if (rank.permissions >> GuildRankData::kPermissionCount != 0) return false;
     }
+    if (g.war_charges.size() > 64) return false;
     if (g.members.size() > 4096) return false;
     std::set<std::tuple<uint32_t, uint32_t, uint32_t, uint32_t>> seen;
     for (const GuildMemberData& m : g.members) {
         if (!fstring_fits(m.name)) return false;
         if (!seen.insert(guid_key(m.character_guid)).second) return false;   // one row per member
+    }
+    if (g.wars.size() > 64) return false;
+    std::set<std::tuple<uint32_t, uint32_t, uint32_t, uint32_t>> seen_wars;
+    for (const GuildWarEntry& w : g.wars) {
+        if (!seen_wars.insert(guid_key(w.guild_guid)).second) return false;
+        if (w.war.war_quests.size() > 64) return false;
     }
     return true;
 }

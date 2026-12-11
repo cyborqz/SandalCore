@@ -5195,4 +5195,237 @@ std::string ContentGearCatalog::slot_name(int slot) const {
     return it != slots_.end() ? it->second : "Slot" + std::to_string(slot);
 }
 
+namespace {
+
+bool has_war_table(sqlite3* db, const char* name, std::string& error) {
+    Stmt probe(db, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1");
+    if (!probe.ok()) {
+        error = std::string("content.db war table check failed: ") + sqlite3_errmsg(db);
+        return false;
+    }
+    sqlite3_bind_text(probe.get(), 1, name, -1, SQLITE_STATIC);
+    const int step = sqlite3_step(probe.get());
+    if (step == SQLITE_ROW) return true;
+    if (step != SQLITE_DONE) error = std::string("content.db war table check failed: ") + sqlite3_errmsg(db);
+    return false;
+}
+
+bool parse_phase_guid_list(const std::string& text, std::vector<int64_t>& out) {
+    out.clear();
+    if (text.empty()) return true;
+    size_t start = 0;
+    while (start <= text.size()) {
+        const size_t comma = text.find(',', start);
+        const size_t end = comma == std::string::npos ? text.size() : comma;
+        if (end == start) return false;
+        const std::string token = text.substr(start, end - start);
+        char* parsed_end = nullptr;
+        const long long v = std::strtoll(token.c_str(), &parsed_end, 10);
+        if (!parsed_end || *parsed_end != '\0') return false;
+        out.push_back(static_cast<int64_t>(v));
+        if (comma == std::string::npos) break;
+        start = comma + 1;
+    }
+    return true;
+}
+
+}  // namespace
+
+std::optional<WarConstants> ContentDb::war_constants(std::string& error) const {
+    error.clear();
+    if (!has_war_table(db_, "war_constants", error)) return std::nullopt;
+    Stmt q(db_, "SELECT guid, name, max_war_declaration_charges, charge_recovery_seconds FROM war_constants ORDER BY guid LIMIT 1");
+    if (!q.ok()) {
+        error = "content.db war_constants query failed: " + db_message(db_);
+        return std::nullopt;
+    }
+    const int step = sqlite3_step(q.get());
+    if (step == SQLITE_DONE) return std::nullopt;
+    if (step != SQLITE_ROW) {
+        error = "content.db war_constants query failed: " + db_message(db_);
+        return std::nullopt;
+    }
+    if (!column_is_int(q.get(), 0) || !column_is_text(q.get(), 1) || !column_is_int(q.get(), 2) || !column_is_int(q.get(), 3)) {
+        error = "content.db war_constants has a column of the wrong storage class";
+        return std::nullopt;
+    }
+    const int64_t max_charges = sqlite3_column_int64(q.get(), 2);
+    const int64_t recovery = sqlite3_column_int64(q.get(), 3);
+    if (max_charges < 0 || max_charges > 64 || recovery < 0) {
+        error = "content.db war_constants has out-of-range values";
+        return std::nullopt;
+    }
+    WarConstants out;
+    out.guid = sqlite3_column_int64(q.get(), 0);
+    out.name = column_text(q.get(), 1);
+    out.max_war_declaration_charges = static_cast<int32_t>(max_charges);
+    out.charge_recovery_seconds = recovery;
+    return out;
+}
+
+std::optional<WarDef> ContentDb::war_def(int64_t guid, std::string& error) const {
+    error.clear();
+    if (!has_war_table(db_, "war_def", error)) return std::nullopt;
+    Stmt q(db_, "SELECT guid, name, display_name, war_type, cooldown_duration_seconds, apply_cooldown_to, victory_point_table_guid, phase_guids "
+                "FROM war_def WHERE guid = ?1");
+    if (!q.ok()) {
+        error = "content.db war_def query failed: " + db_message(db_);
+        return std::nullopt;
+    }
+    sqlite3_bind_int64(q.get(), 1, guid);
+    const int step = sqlite3_step(q.get());
+    if (step == SQLITE_DONE) return std::nullopt;
+    if (step != SQLITE_ROW) {
+        error = "content.db war_def query failed: " + db_message(db_);
+        return std::nullopt;
+    }
+    for (int col : {0, 3, 4, 6}) {
+        if (!column_is_int(q.get(), col)) {
+            error = "content.db war_def has a column of the wrong storage class";
+            return std::nullopt;
+        }
+    }
+    for (int col : {1, 2, 5, 7}) {
+        if (!column_is_text(q.get(), col)) {
+            error = "content.db war_def has a column of the wrong storage class";
+            return std::nullopt;
+        }
+    }
+    WarDef out;
+    out.guid = sqlite3_column_int64(q.get(), 0);
+    out.name = column_text(q.get(), 1);
+    out.display_name = column_text(q.get(), 2);
+    out.war_type = static_cast<int32_t>(sqlite3_column_int64(q.get(), 3));
+    out.cooldown_duration_seconds = sqlite3_column_int64(q.get(), 4);
+    out.apply_cooldown_to = column_text(q.get(), 5);
+    out.victory_point_table_guid = sqlite3_column_int64(q.get(), 6);
+    if (!parse_phase_guid_list(column_text(q.get(), 7), out.phase_guids)) {
+        error = "content.db war_def phase_guids is malformed";
+        return std::nullopt;
+    }
+    return out;
+}
+
+std::optional<WarPhaseDef> ContentDb::war_phase(int64_t guid, std::string& error) const {
+    error.clear();
+    if (!has_war_table(db_, "war_phase", error)) return std::nullopt;
+    Stmt q(db_, "SELECT guid, name, display_name, duration_ms, completion_condition, flagged_against_each_other, flagged_in_node_zois, "
+                "can_surrender, surrender_available_seconds_after_start, victory_point_table_guid, use_parent_victory_point_table, "
+                "use_global_constant_victory_point_table FROM war_phase WHERE guid = ?1");
+    if (!q.ok()) {
+        error = "content.db war_phase query failed: " + db_message(db_);
+        return std::nullopt;
+    }
+    sqlite3_bind_int64(q.get(), 1, guid);
+    const int step = sqlite3_step(q.get());
+    if (step == SQLITE_DONE) return std::nullopt;
+    if (step != SQLITE_ROW) {
+        error = "content.db war_phase query failed: " + db_message(db_);
+        return std::nullopt;
+    }
+    for (int col : {0, 3, 5, 6, 7, 8, 9, 10, 11}) {
+        if (!column_is_int(q.get(), col)) {
+            error = "content.db war_phase has a column of the wrong storage class";
+            return std::nullopt;
+        }
+    }
+    for (int col : {1, 2, 4}) {
+        if (!column_is_text(q.get(), col)) {
+            error = "content.db war_phase has a column of the wrong storage class";
+            return std::nullopt;
+        }
+    }
+    const int64_t dur_ms = sqlite3_column_int64(q.get(), 3);
+    if (dur_ms < 0) {
+        error = "content.db war_phase has negative duration_ms";
+        return std::nullopt;
+    }
+    WarPhaseDef out;
+    out.guid = sqlite3_column_int64(q.get(), 0);
+    out.name = column_text(q.get(), 1);
+    out.display_name = column_text(q.get(), 2);
+    out.duration_ms = dur_ms;
+    out.completion_condition = column_text(q.get(), 4);
+    out.flagged_against_each_other = sqlite3_column_int64(q.get(), 5) != 0;
+    out.flagged_in_node_zois = sqlite3_column_int64(q.get(), 6) != 0;
+    out.can_surrender = sqlite3_column_int64(q.get(), 7) != 0;
+    out.surrender_available_seconds_after_start = sqlite3_column_int64(q.get(), 8);
+    out.victory_point_table_guid = sqlite3_column_int64(q.get(), 9);
+    out.use_parent_victory_point_table = sqlite3_column_int64(q.get(), 10) != 0;
+    out.use_global_constant_victory_point_table = sqlite3_column_int64(q.get(), 11) != 0;
+    return out;
+}
+
+std::vector<WarPhaseDef> ContentDb::war_phases(int64_t war_guid, std::string& error) const {
+    std::vector<WarPhaseDef> out;
+    const auto def = war_def(war_guid, error);
+    if (!def || !error.empty()) return out;
+    for (int64_t pguid : def->phase_guids) {
+        auto phase = war_phase(pguid, error);
+        if (!error.empty()) {
+            out.clear();
+            return out;
+        }
+        if (!phase) {
+            error = "content.db war_def references missing war_phase " + std::to_string(pguid);
+            out.clear();
+            return out;
+        }
+        out.push_back(std::move(*phase));
+    }
+    return out;
+}
+
+std::optional<VictoryPointTable> ContentDb::victory_point_table(int64_t guid, std::string& error) const {
+    error.clear();
+    if (!has_war_table(db_, "victory_point_table", error)) return std::nullopt;
+    Stmt q(db_, "SELECT guid, name, kill_value FROM victory_point_table WHERE guid = ?1");
+    if (!q.ok()) {
+        error = "content.db victory_point_table query failed: " + db_message(db_);
+        return std::nullopt;
+    }
+    sqlite3_bind_int64(q.get(), 1, guid);
+    const int step = sqlite3_step(q.get());
+    if (step == SQLITE_DONE) return std::nullopt;
+    if (step != SQLITE_ROW) {
+        error = "content.db victory_point_table query failed: " + db_message(db_);
+        return std::nullopt;
+    }
+    if (!column_is_int(q.get(), 0) || !column_is_text(q.get(), 1) || !column_is_int(q.get(), 2)) {
+        error = "content.db victory_point_table has a column of the wrong storage class";
+        return std::nullopt;
+    }
+    VictoryPointTable out;
+    out.guid = sqlite3_column_int64(q.get(), 0);
+    out.name = column_text(q.get(), 1);
+    out.kill_value = static_cast<int32_t>(sqlite3_column_int64(q.get(), 2));
+    return out;
+}
+
+std::optional<ItemUseWar> ContentDb::item_war(int64_t item_guid, std::string& error) const {
+    error.clear();
+    if (!has_war_table(db_, "item_use_war", error)) return std::nullopt;
+    Stmt q(db_, "SELECT item_guid, war_record_id, war_record_v2_id FROM item_use_war WHERE item_guid = ?1");
+    if (!q.ok()) {
+        error = "content.db item_use_war query failed: " + db_message(db_);
+        return std::nullopt;
+    }
+    sqlite3_bind_int64(q.get(), 1, item_guid);
+    const int step = sqlite3_step(q.get());
+    if (step == SQLITE_DONE) return std::nullopt;
+    if (step != SQLITE_ROW) {
+        error = "content.db item_use_war query failed: " + db_message(db_);
+        return std::nullopt;
+    }
+    if (!column_is_int(q.get(), 0) || !column_is_int(q.get(), 1) || !column_is_int(q.get(), 2)) {
+        error = "content.db item_use_war has a column of the wrong storage class";
+        return std::nullopt;
+    }
+    ItemUseWar out;
+    out.item_guid = sqlite3_column_int64(q.get(), 0);
+    out.war_record_id = sqlite3_column_int64(q.get(), 1);
+    out.war_record_v2_id = sqlite3_column_int64(q.get(), 2);
+    return out;
+}
+
 }  // namespace aoc::worldd::content

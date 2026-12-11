@@ -62,6 +62,7 @@ void PlayerSession::pvp_side_of(pvp::Side& out, bool& force) const {
     if (duel_book_) out.duel = duel_book_->fighting_key(pb_.setup().character_guid);   // step 3: the duel he fights (Duel -> Duel: Hostile)
     out.protection = pvp_protected();   // step 4: an opt-in protection (no harm from another player outside a duel)
     out.guild = guild_ ? guild_->id : std::array<uint32_t, 4>{};   // social, step 9: one guild is the Friendly_Guild tier of the rules
+    if (world_ && guild_) out.wars = world_->guild_wars().flagged_wars_for_guild(guild_->id);
 }
 
 bool PlayerSession::pvp_protected() const {
@@ -149,9 +150,9 @@ void PlayerSession::pvp_take_kill(Connection& conn, const combat::PvpKill& kill,
     (void)now;
     ++pvp_kills_;
     spdlog::info("[pvp] {}: killed another player ({}, level {}){}", name(), flag_name(kill.victim_flag), kill.victim_level,
-                 kill.duel ? " in a duel" : kill.grouped ? " of his own group" : "");
-    // a non-combatant's death corrupts his killer (outside a duel, and never a friend's: the rules let no one harm a party member)
-    if (kill.victim_flag != pvp::Flag::NonCombatant || kill.duel || kill.grouped) return;
+                 kill.duel ? " in a duel" : kill.war ? " in a guild war" : kill.grouped ? " of his own group" : "");
+    // a non-combatant's death corrupts his killer (outside a duel or guild war, and never a friend's: the rules let no one harm a party member)
+    if (kill.victim_flag != pvp::Flag::NonCombatant || kill.duel || kill.grouped || kill.war) return;
     const int level = stats_ ? stats_->level() : 1;
     const double gain = pvp::corruption_for_kill(level, kill.victim_level, blight_);
     blight_ = std::min(blight_ + pvp::blight_for_kill(level, kill.victim_level), 999999.0);

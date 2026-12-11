@@ -285,12 +285,43 @@ struct GuildGeneralInfo {
     bool operator==(const GuildGeneralInfo&) const = default;
 };
 
-/// FGuildData (UIntrepidGuildComponent.GuildData, a NetSerialize struct): GeneralGuildInfo, the member rows and the guild-guid-to-war map.  The guilds
-/// of this world keep the data's three ranks and no perks, so the arrays the server never fills (the skill points, the bought ranks, the war charges
-/// and the unlocked groups) are empty, and the war map with them; the codec reads and writes only that form and refuses any other.
+struct WarQuestDetail {
+    GuidValue timeslot_guid{};
+    int64_t   active_quest_id = 0;
+    uint64_t  scheduled_timestamp = 0;
+    bool operator==(const WarQuestDetail&) const = default;
+};
+
+/// FLightweightWarData: war summary in FGuildData::GuildGuidToWarData and ClientShowWarToast.
+struct LightweightWarData {
+    GuidValue                   war_guid{};
+    int64_t                     war_record_id = 0;
+    uint8_t                     current_phase = 0;
+    uint64_t                    date_started = 0;
+    uint64_t                    date_ended = 0;
+    uint64_t                    date_phase_started = 0;
+    GuidValue                   declaring_org_guid{};
+    GuidValue                   target_org_guid{};
+    uint16_t                    declaring_org_score = 0;
+    uint16_t                    declaring_org_phase_score = 0;
+    uint16_t                    target_org_score = 0;
+    uint16_t                    target_org_phase_score = 0;
+    std::vector<WarQuestDetail> war_quests;
+    bool operator==(const LightweightWarData&) const = default;
+};
+
+struct GuildWarEntry {
+    GuidValue          guild_guid{};   // rival organization GUID (GuildGuidToWarData key)
+    LightweightWarData war;
+    bool operator==(const GuildWarEntry&) const = default;
+};
+
+/// FGuildData (UIntrepidGuildComponent.GuildData, a NetSerialize struct): GeneralGuildInfo, the declaration charges on cooldown, the member rows and the guild-guid-to-war map.
 struct GuildData {
     GuildGeneralInfo             info;
+    std::vector<int64_t>         war_charges;
     std::vector<GuildMemberData> members;
+    std::vector<GuildWarEntry>   wars;
     bool operator==(const GuildData&) const = default;
 };
 // Cyb | C O A

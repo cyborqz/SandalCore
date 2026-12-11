@@ -73,6 +73,7 @@
 #include "protocol/repl/vendor_rpc.h"
 #include "protocol/repl/market_rpc.h"
 #include "protocol/repl/trade_rpc.h"
+#include "protocol/repl/guild_war_rpc.h"
 
 #include <array>
 #include <map>
@@ -278,21 +279,33 @@ struct GuildMemberWire {
 /// Social, step 9: what the pawn's guild component (UIntrepidGuildComponent, "GuildComponent") says: the guild's name, the roster (the guild's GUID, its
 /// ranks, level, experience and capacity, and every member), the character's own row (GuildMemberData) and its join cooldown (GuildCooldown, Unix
 /// milliseconds; 0: none).  A character with no guild has an empty name and no member.
+struct GuildWarAlignment {
+    std::array<uint32_t, 4> war_guid{};
+    bool                    instigator = false;
+    bool operator==(const GuildWarAlignment&) const = default;
+};
+
 struct GuildWire {
-    std::array<uint32_t, 4>        guid{};
-    std::string                    name;
-    std::vector<GuildRankWire>     ranks;
-    uint8_t                        level = 1;
-    uint32_t                       experience = 0;
-    uint16_t                       capacity = 0;
-    uint8_t                        level_cap = 1;
-    std::vector<GuildMemberWire>   members;
-    GuildMemberWire                self;
-    int64_t                        cooldown_until = 0;
+    std::array<uint32_t, 4>             guid{};
+    std::string                         name;
+    std::vector<GuildRankWire>          ranks;
+    uint8_t                             level = 1;
+    uint32_t                            experience = 0;
+    uint16_t                            capacity = 0;
+    uint8_t                             level_cap = 1;
+    std::vector<GuildMemberWire>        members;
+    GuildMemberWire                     self;
+    int64_t                             cooldown_until = 0;
+    std::vector<int64_t>                war_charges;
+    std::vector<repl::GuildWarEntry>    wars;
+    std::vector<repl::WarDisplayEntry>  war_display;
+    std::vector<GuildWarAlignment>      war_alignments;
 };
 
 /// Social, step 9: the alignment record that makes two players guildmates (CharacterAlignmentRecordBase "GuildMember", the guild's GUID as its instance).
 inline constexpr uint64_t kAlignmentGuildMember = 6064630560782155776ull;
+inline constexpr uint64_t kAlignmentGuildWarInstigator = 6064630610806636544ull;
+inline constexpr uint64_t kAlignmentGuildWarRecipient = 6064631086261600301ull;
 
 /// The most ClientReceiveStorageEvent calls one chain carries (a Backpack's 70 Adds go out in five).
 inline constexpr size_t kMaxEventsPerChain = 16;
@@ -411,6 +424,10 @@ public:
     /// instances and the flag's, as the game's own alignment container carries the guild instance; every other instance stays.  False when the component is not there
     /// (yet) or a value does not fit.
     bool set_guild_alignment(const std::array<uint32_t, 4>& guild);
+    /// Guild wars: updates GuildWarInstigator / GuildWarRecipient alignment instances on the pawn's AlignmentComponent.
+    bool set_guild_war_alignments(std::span<const GuildWarAlignment> wars);
+    /// BaseCharacterInfo.bShouldSendOrgsAtWarWithToast: set on login when the player's guild has active war(s).
+    bool set_orgs_at_war_toast(bool on);
     /// Social, step 9: ClientGuildRequestSucceeded(RequestType, Message, bChatMessageOnly 0) or ClientGuildRequestFailed(RequestType, Message) on the pawn's
     /// guild component: one for every request the guild answers.  `request_type` is the client's EGuildRequestType value.
     std::optional<Send> guild_reply(bool ok, uint64_t request_type, const std::string& message);
@@ -419,6 +436,14 @@ public:
     /// Social, step 9: the guild creation scroll's use: ClientOpenCreateGuildPanel on the PlayerController (reliable, no parameters), which opens the
     /// client's create panel.  The scroll is taken when ServerCreateGuild makes the guild (session/player_guild.inc).
     std::optional<Send> guild_create_panel();
+
+    // ---- Guild wars ---------------------------------------------------------------------------
+    std::optional<Send> open_guild_war_panel(int64_t war_record_id);
+    std::optional<Send> updated_guilds_list(const std::vector<repl::GuildNameGuidPair>& guilds);
+    std::optional<Send> report_guild_error(uint8_t guild_error);
+    std::optional<Send> show_war_toast(const repl::WarToastData& toast);
+    std::optional<Send> player_at_war_toast_on_login(uint8_t war_type);
+    std::optional<Send> receive_active_wars(const std::vector<repl::WarDisplayEntry>& wars, uint8_t war_type);
 
     // ---- mail (the mailbox's window, its list and detail, the claims, and the social component's unread count) ---------
 
@@ -1178,6 +1203,7 @@ private:
     /// Social, step 9: the guild component is on the pawn, and the values set_guild was given until it was (the join sets them before the possession adds it).
     bool                           guild_added_ = false;
     bool                           guild_written_ = false;   // a guild has been written into the component: no guild is then a change to send
+    bool                           war_data_written_ = false;
     GuildWire                      guild_wire_;
     /// Nodes 1, stage 2: the GameState's node maps as they were before the last node_maps_update that built an update (it changes them before the chain exists); restore()
     /// puts them back, checkpoint() forgets them, so a reply step that is not a node update copies no array

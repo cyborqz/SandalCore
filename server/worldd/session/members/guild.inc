@@ -44,10 +44,13 @@ public:
         int                           level_cap = 10;
         std::vector<GuildMemberRow>   members;
         std::vector<GuildInvite>      invites;
+        std::vector<int64_t>          war_charges_cooldown;   // Unix seconds when spent charges started cooldown
     };
 
     /// The name of the guild the session is in, empty when it is in none (tests).
     const std::string& guild_name() const { return guild_name_; }
+    /// The guild's 128-bit GUID words, or zeros when the session is in no guild (tests).
+    std::array<uint32_t, 4> guild_id() const { return guild_ ? guild_->id : std::array<uint32_t, 4>{}; }
     /// The session's rank in its guild (0 leader, 1 officer, 2 member; -1 when it is in none).
     int guild_rank() const { return guild_rank_; }
     /// The invite the session has waiting (the inviter's name and the guild's), or empty names (tests).
@@ -90,6 +93,15 @@ private:
     void on_guild_get_data(Connection& conn, Clock::time_point now);
     void on_guild_update_hierarchy(Connection& conn, Clock::time_point now);
     void on_guild_message(Connection& conn, const protocol::repl::ClientRpc& rpc, Clock::time_point now);
+    void on_guild_war_scroll_used(Connection& conn, int64_t war_record_v2_id, Clock::time_point now);
+    void on_guild_get_guilds_list(Connection& conn, Clock::time_point now);
+    void on_guild_declare_war(Connection& conn, const protocol::repl::ClientRpc& rpc, Clock::time_point now);
+    void on_guild_get_active_wars(Connection& conn, const protocol::repl::ClientRpc& rpc, Clock::time_point now);
+    void guild_report_error(Connection& conn, uint8_t guild_error);
+    void guild_push_war_updates(Guild& g, const char* why);
+    void guild_close_wars_on_disband(Guild& g, const char* why);
+    void guild_drain_war_toasts(Connection& conn);
+    int64_t guild_war_now_sec() const;
 
     /// The request's answer on the guild component, with the client's request type and the game's text.
     void guild_reply(Connection& conn, bool ok, uint64_t request_type, const std::string& message);
@@ -134,3 +146,5 @@ private:
     std::string    guild_pending_name_, guild_pending_inviter_;   // the invitation this session has waiting
     Clock::time_point guild_pending_expires_{};
     size_t         guild_logged_ = 0, guild_refused_logged_ = 0, guild_unreadable_logged_ = 0;
+    uint64_t       guild_war_seen_version_ = 0;
+    uint64_t       guild_war_toast_seq_ = 0;

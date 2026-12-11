@@ -68,8 +68,10 @@ void CombatWorld::pvp_player_died(uint64_t victim_id, uint64_t killer, double no
             k.victim_guid = victim->character_guid();
             k.victim_flag = b.flag;
             k.victim_level = victim->fighter().level();
-            k.duel = pvp::deciding_tier(a, b, pair) == pvp::Tier::Duel;
+            const pvp::Tier tier = pvp::deciding_tier(a, b, pair);
+            k.duel = tier == pvp::Tier::Duel;
             k.grouped = pair.group >= 1;
+            k.war = tier == pvp::Tier::GuildWarEnemy;
             by->pvp_kill(k, now);
         }
     }

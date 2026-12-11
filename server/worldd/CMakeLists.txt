@@ -362,6 +362,8 @@ add_library(worldd_core STATIC
     world/corpse.h
     world/ground_crates.cpp
     world/ground_crates.h
+    world/guild_wars.cpp
+    world/guild_wars.h
     world/actor_registry.cpp
     world/actor_registry.h
     world/interaction_state.cpp

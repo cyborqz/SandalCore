@@ -268,6 +268,10 @@ void PlayerSession::on_item_activated(Connection& conn, const repl::ItemUse& use
         spdlog::log(level_for(use_logged_), "[session] {}: the guild creation scroll is used: the create panel opens (the scroll is taken when the guild is made)", name());
         return;
     }
+    if (plan.declare_guild_war_v2_id != 0) {
+        on_guild_war_scroll_used(conn, plan.declare_guild_war_v2_id, now);
+        return;
+    }
     // Gathering stage 2, the recipe items (contentc version 44): the recipes are learned, the item consumed as the data says and the client told; the inventory's save carries them
     if (!plan.learn_recipes.empty()) {
         if (const std::string why = learn_recipes_from_use(conn, plan, use, item); !why.empty()) return refuse(why);

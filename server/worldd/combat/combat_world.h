@@ -122,6 +122,7 @@ struct PvpKill {
     int                     victim_level = 0;
     bool                    duel = false;         // the two fought a duel
     bool                    grouped = false;      // the two are in one party (a blow among friends: no corruption)
+    bool                    war = false;          // the two fought an active guild war (no corruption)
 };
 
 /// One hit of an effect a player put on a creature (a burn's damage each second), worked out by the world: the player's session confirms it to the player's client, which draws the

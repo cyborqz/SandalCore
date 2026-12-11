@@ -45,6 +45,12 @@ const (
 	TypeSkillPointType   = 7337271797676719493 // SkillPointTypeRecordBase (what a rank costs: Combat_Archetype, Combat_Stamina, Combat_Weapon)
 	TypeWeaponSkillLines = 7711002412429888222 // WeaponSkillLinesRecordBase (an item's WeaponSkillLineId)
 	TypeSkillTreeSlot    = 5531284426918814767 // SkillTreeSlotRecordBase (a node's SkillSlotId: a talent choice, its SkillsIds the options)
+
+	// Guild wars: war constants, war definitions, phases, and victory point tables.
+	TypeVictoryPointTable = 2273639125439972134 // VictoryPointTableRecordBase
+	TypeWarPhaseV2        = 4248916874496595183 // WarPhaseRecordV2
+	TypeWarConstants      = 4866978429317970547 // WarConstantsRecordBase
+	TypeWarV2             = 6904455205957373543 // WarRecordV2
 )
 
 // -- C-O-A x Cyb --

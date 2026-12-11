@@ -98,6 +98,10 @@ Delivery CombatWorld::apply_hit_to_player(uint64_t target, uint64_t attacker, co
             spdlog::debug("[pvp] {} -> {}: a harmful hit the rules do not allow is dropped", attacker, target);
             return d;
         }
+        if (!harmful && !takes && (perms & pvp::kHelp) == 0) {
+            spdlog::debug("[pvp] {} -> {}: a helpful hit the rules do not allow is dropped", attacker, target);
+            return d;
+        }
         hostile = harmful;
     }
     // #23 review: a helpful hit on another player (a heal, a blessing, a cleanse) goes the ally path main's Saga and Deliverance used: the caster's
@@ -176,6 +180,18 @@ void CombatWorld::apply_effects_to_player(uint64_t target, uint64_t attacker, co
         return std::isfinite(shield) && shield > 0 ? shield : 0.0;
     };
     if (helpful) {
+        PlayerPort* other = attacker != target ? player_pawn(attacker) : nullptr;
+        pvp::Side side_a, side_b;
+        pvp::Pair pair;
+        bool force = false;
+        const bool between_players = other && pvp_pair(*other, *p, side_a, force, side_b, pair);
+        if (between_players) {
+            if ((pvp::permissions(side_a, side_b, pair, force) & pvp::kHelp) == 0) {
+                spdlog::debug("[pvp] {} -> {}: helpful effects the rules do not allow are dropped", attacker, target);
+                return;
+            }
+            if (pvp::flags(side_a, side_b, pair, pvp::kSupport)) other->pvp_flagged(target, pvp::kIntentionSupport, now);
+        }
         // #23 review: a heal's or a blessing's effects: the target's own session puts them on through its ally path (the caster's numbers, and the shield of
         // a TempHealth mod), as main's Saga did
         std::vector<double> shields;

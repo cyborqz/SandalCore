@@ -99,6 +99,8 @@ struct DbOptions {
     /// The points of interest's tables: `poi` and `poi_reward` hold three points of interest (two with reward entries, the entry that names no table left out as the
     /// builder leaves it, one with none), made up by the test.
     bool        poi_tables = false;
+    /// Guild wars: war_constants, war_def, war_phase, victory_point_table and item_use_war with the real Deathmatch V2 scroll records.
+    bool        war_tables = false;
     /// Bigger stacks (contentc version 24): the item.stack_stats column, set on coal, oak, daffodil and the iron ingot (not on the Glint), and their gameplay tags as the real file has them (oak's
     /// in lower case): the materials a gathering bag or a specialized storage tab stacks bigger.  Needs item_tables and stat_tables (item_tag is theirs).
     bool        stack_items = false;
@@ -536,6 +538,27 @@ inline bool make_db(const fs::path& path, const DbOptions& o = {}) {
         ok = exec(db, "INSERT INTO poi VALUES (300, 'Tower', 0, 0, 0, -10.5, -20, -30, 10.5, 20, 30, 1), (100, 'Quiet', 0, 0, 0, 0, 0, 0, 1, 1, 1, 1), (200, 'Pit', 0, 0, 0, 5, 6, 7, 8, 9, 10, 0)") && ok;
         ok = exec(db, "INSERT INTO poi_reward VALUES (300, 2, '', 9002), (300, 0, 'DoesNPCContainTag(\"a.b\") || \r\nDoesNPCContainTag(\"c\") ', 9001), (200, 0, 'true', 9003)") && ok;
     }
+    if (o.war_tables) {
+        ok = exec(db, "CREATE TABLE item_use_war (item_guid INTEGER PRIMARY KEY, war_record_id INTEGER NOT NULL, war_record_v2_id INTEGER NOT NULL)") && ok;
+        ok = exec(db, "CREATE TABLE war_constants (guid INTEGER PRIMARY KEY, name TEXT NOT NULL, max_war_declaration_charges INTEGER NOT NULL, charge_recovery_seconds INTEGER NOT NULL)") && ok;
+        ok = exec(db, "CREATE TABLE war_def (guid INTEGER PRIMARY KEY, name TEXT NOT NULL, display_name TEXT NOT NULL, war_type INTEGER NOT NULL, cooldown_duration_seconds INTEGER NOT NULL, "
+                      "apply_cooldown_to TEXT NOT NULL, victory_point_table_guid INTEGER NOT NULL, phase_guids TEXT NOT NULL)") && ok;
+        ok = exec(db, "CREATE TABLE war_phase (guid INTEGER PRIMARY KEY, name TEXT NOT NULL, display_name TEXT NOT NULL, duration_ms INTEGER NOT NULL, completion_condition TEXT NOT NULL, "
+                      "flagged_against_each_other INTEGER NOT NULL, flagged_in_node_zois INTEGER NOT NULL, can_surrender INTEGER NOT NULL, surrender_available_seconds_after_start INTEGER NOT NULL, "
+                      "victory_point_table_guid INTEGER NOT NULL, use_parent_victory_point_table INTEGER NOT NULL, use_global_constant_victory_point_table INTEGER NOT NULL)") && ok;
+        ok = exec(db, "CREATE TABLE victory_point_table (guid INTEGER PRIMARY KEY, name TEXT NOT NULL, kill_value INTEGER NOT NULL)") && ok;
+        ok = exec(db, "INSERT INTO war_constants VALUES (6064633261002981376, 'WarConstants_Default', 3, 86400)") && ok;
+        ok = exec(db, "INSERT INTO victory_point_table VALUES (6064632622027833344, 'War_All_SpinUp_VictoryPointTable', 0), "
+                      "(6064634127378746617, 'GuildWar_Deathmatch_VictoryPointTable', 1)") && ok;
+        ok = exec(db, "INSERT INTO war_phase VALUES "
+                      "(6064634761318563955, 'War_All_SpinupPhase_5m', 'War Preparations', 300000, 'false', 0, 0, 0, 0, 6064632622027833344, 0, 0), "
+                      "(6064634127392902394, 'NCS_GuildWar_Deathmatch_Phase1', 'Guild War', 7200000, 'War_HasOrgScoredEnough(100)', 1, 0, 0, 0, 0, 1, 0)") && ok;
+        ok = exec(db, "INSERT INTO war_def VALUES (6064634127369637112, 'NCS_GuildWar_Deathmatch', 'Guild War', 1, 0, 'Declaring', "
+                      "6064634127378746617, '6064634761318563955,6064634127392902394')") && ok;
+        ok = exec(db, "INSERT INTO item_use_war VALUES "
+                      "(6064634128053305344, 6064632338175819776, 6064634127369637112), "
+                      "(6064630603457036288, 6064632048353476608, 6064634127369637112)") && ok;
+    }
     if (o.stat_table) {
         ok = exec(db, "CREATE TABLE class_stat_base (class_guid INTEGER NOT NULL, level INTEGER NOT NULL, stat_guid INTEGER NOT NULL, "
                       "stat_name TEXT NOT NULL, value REAL NOT NULL, rounding_ambiguous INTEGER NOT NULL, "
@@ -687,6 +710,16 @@ inline bool make_db(const fs::path& path, const DbOptions& o = {}) {
     if (o.profession_tables && o.progress_tables) ok = write_professions(db) && ok;
     if (o.dialogue_tables) ok = write_certifier_dialogue(db) && ok;
     if (o.recipe_tables && o.item_tables && o.progress_tables) ok = write_recipe_items(db) && ok;
+    if (o.war_tables && o.item_tables) {
+        ok = exec(db, "INSERT OR IGNORE INTO item (guid, name, level, can_equip, occupies_all_equip_slots, display_name) VALUES "
+                      "(6064634128053305344, 'Consumable_GuildScroll_WarDeclaration_Deathmatch', 5, 0, 0, 'Guild War Declaration Scroll'), "
+                      "(6064630603457036288, 'Consumable_GuildScroll_WarDeclaration_T1', 5, 0, 0, 'Guild War Declaration Scroll T1')") && ok;
+    }
+    if (o.war_tables && o.progress_tables) {
+        ok = exec(db, "INSERT OR IGNORE INTO item_use VALUES "
+                      "(6064634128053305344, 'DeclareGuildWar', 1, 0.0, 0, 0), "
+                      "(6064630603457036288, 'DeclareGuildWar', 1, 0.0, 0, 0)") && ok;
+    }
     sqlite3_close(db);
     return ok;
 }

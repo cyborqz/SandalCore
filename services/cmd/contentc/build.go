@@ -51,7 +51,8 @@ import (
 // 58 added warehouse_specialization, the six specializations a material tab can be given (each one's name, its text and the grid it makes the tab)
 // 59 added foliage_type_asset, node_asset_foliage and node_asset_foliage_instance (the FoliageType assets the node definitions list, from mapc's node_foliage_types.tsv, and their instances)
 // 60 a new table, commission_mayoral (the 335 records the mayor can buy: price, region, run and cool-down times, node reputation, the base of the node currency); the commission tables are not changed
-const Version = "60"
+// 61 Added war_constants, war_def, war_phase, victory_point_table, and item_use_war tables for guild war definitions and declaration scrolls.
+const Version = "61"
 
 // Options say what Build reads and writes.
 type Options struct {
@@ -306,6 +307,11 @@ var keep = map[string]bool{
 	// the commission boards (the quests lane): the board records, the commission records and the board a population instance stands for (commissions.go; PopulationInstanceRecordBase is kept above)
 	"CommissionBoardRecordBase": true,
 	"CommissionRecordBase":      true,
+	// Guild and node wars
+	"WarConstantsRecordBase":      true,
+	"WarRecordV2":                 true,
+	"WarPhaseRecordV2":            true,
+	"VictoryPointTableRecordBase": true,
 }
 
 // -- C Y B x C.O.A --
@@ -531,6 +537,9 @@ func Build(ctx context.Context, opt Options) (*Summary, error) {
 		return nil, err
 	}
 	if err := buildPoi(w, src, &opt, meta); err != nil {
+		return nil, err
+	}
+	if err := buildWars(w, src, &opt, meta); err != nil {
 		return nil, err
 	}
 

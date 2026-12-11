@@ -42,6 +42,16 @@ Tier deciding_tier(const Side& self, const Side& target, const Pair& pair) {
     if (self.suppressed || target.suppressed) return Tier::Suppressed;
     if (self.duel != 0 && self.duel == target.duel) return Tier::Duel;
     if (pair.group >= 1) return Tier::Group;
+    bool shared_ally = false;
+    for (const WarSide& sw : self.wars) {
+        for (const WarSide& tw : target.wars) {
+            if (sw.war_guid == tw.war_guid) {
+                if (sw.instigator != tw.instigator) return Tier::GuildWarEnemy;
+                shared_ally = true;
+            }
+        }
+    }
+    if (shared_ally) return Tier::GuildWarAlly;
     const bool guilded = self.guild != std::array<uint32_t, 4>{};
     if (guilded && self.guild == target.guild) return Tier::Guild;
     return Tier::Players;
@@ -49,10 +59,26 @@ Tier deciding_tier(const Side& self, const Side& target, const Pair& pair) {
 
 uint8_t base_permissions(Tier t) {
     switch (t) {
-        case Tier::Duel: return kHarm;                // Duel -> Duel: Hostile
-        case Tier::Players: return kHarm | kHelp;     // Neutral_Player
-        default: return kHelp;                        // the same player, a suppression area, Party/Raid (Friendly), GuildMember (Friendly_Guild)
+        case Tier::Duel:
+        case Tier::GuildWarEnemy:
+            return kHarm;                         // Duel / GuildWarEnemy: Hostile
+        case Tier::Players: return kHarm | kHelp; // Neutral_Player
+        default: return kHelp;                    // Self, Suppressed, Group, GuildWarAlly, Guild
     }
+}
+
+uint8_t unaffiliated_flagging_bits(const Side& self, const Side& target) {
+    for (const WarSide& tw : target.wars) {
+        bool affiliated = false;
+        for (const WarSide& sw : self.wars) {
+            if (sw.war_guid == tw.war_guid) {
+                affiliated = true;
+                break;
+            }
+        }
+        if (!affiliated) return kSupport;
+    }
+    return 0;
 }
 
 uint8_t flagging_bits(const Side& self, const Side& target, const Pair& pair) {
@@ -60,6 +86,7 @@ uint8_t flagging_bits(const Side& self, const Side& target, const Pair& pair) {
     if (t == Tier::Self || t == Tier::Suppressed) return 0;
     uint8_t bits = priority_agnostic_actions(target.flag);
     if (t == Tier::Players) bits |= flagging_actions(target.flag);
+    bits |= unaffiliated_flagging_bits(self, target);
     return bits;
 }
 

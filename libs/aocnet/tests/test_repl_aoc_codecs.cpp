@@ -45,7 +45,9 @@
 #include "capture_aoc_codecs.h"
 #include "protocol/repl/codecs.h"
 #include "protocol/repl/fast_array.h"
+#include "protocol/repl/guild_war_rpc.h"
 #include "protocol/repl/rep_block.h"
+#include "protocol/repl/rpc_fields.h"
 #include "protocol/schema/generated/index.h"
 // [C O A - Cyb]
 
@@ -53,6 +55,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -743,6 +746,123 @@ static void test_guild_permission_order() {
           "the three masks come back as they were");
 }
 
+static void test_guild_war_wire_and_rpcs() {
+    std::printf("FGuildData war charges + war map and guild war RPC round-trips\n");
+    GuildData g;
+    g.info.name = "Ashen Vanguard";
+    g.info.guid = guid(1, 2, 3, 4);
+    g.info.ranks = {{"Leader", (1ull << 35) - 1}, {"Officer", 0x7ffcfc7full}, {"Member", 0x65006014ull}};
+    g.info.level = 1;
+    g.info.capacity = 50;
+    g.info.level_cap = 10;
+    g.war_charges = {1771000000ll, 1771000123ll};
+    GuildWarEntry we;
+    we.guild_guid = guid(9, 8, 7, 6);
+    we.war.war_guid = guid(0xa1, 0xb2, 0xc3, 0xd4);
+    we.war.war_record_id = 6064634127369637112ll;
+    we.war.current_phase = 1;
+    we.war.date_started = 1771000000ull;
+    we.war.date_ended = 0;
+    we.war.date_phase_started = 1771000300ull;
+    we.war.declaring_org_guid = g.info.guid;
+    we.war.target_org_guid = we.guild_guid;
+    we.war.declaring_org_score = 42;
+    we.war.declaring_org_phase_score = 42;
+    we.war.target_org_score = 17;
+    we.war.target_org_phase_score = 17;
+    we.war.war_quests.push_back({guid(0x11, 0x22, 0x33, 0x44), 6064634127413611771ll, 1771000300ull});
+    g.wars.push_back(we);
+    const auto back = trip("FGuildData", Value(g));
+    CHECK(back.whole && back.value && back.value->get_if<GuildData>() && *back.value->get_if<GuildData>() == g,
+          "FGuildData with non-empty war_charges, GuildGuidToWarData and WarQuestDetails round trips identically");
+
+    GuildData dup_wars = g;
+    dup_wars.wars.push_back(we);
+    GuildData too_many_charges = g;
+    too_many_charges.war_charges.assign(65, 1771000000ll);
+    CHECK(!struct_accepts("FGuildData", Value(dup_wars)) && !struct_accepts("FGuildData", Value(too_many_charges)),
+          "duplicate rival guild key or >64 war charges are refused");
+
+    // Replicated GuildWarData dynamic array on UIntrepidGuildComponent
+    const auto& guild_cls = schema_named("UIntrepidGuildComponent");
+    WarDisplayEntry disp;
+    disp.war_record_id = 6064634127369637112ll;
+    disp.current_phase_index = 1;
+    disp.date_started = 1771000000ull;
+    disp.date_ended = 0;
+    disp.date_phase_started = 1771000300ull;
+    disp.declaring_org_name = "Ashen Vanguard";
+    disp.target_org_name = "Iron Pact";
+    disp.declaring_org_score = 12;
+    disp.target_org_score = 9;
+    disp.war_guid = we.war.war_guid;
+    const auto disp_elems = property_elements_of(guild_cls, "GuildWarData");
+    const auto disp_arr = build_war_display_array(disp_elems, {disp});
+    RepState st;
+    CHECK(disp_arr && st.set(guild_cls, "GuildWarData", Value(*disp_arr)), "GuildWarData accepts FWarDisplayData entries");
+    if (disp_arr) {
+        const auto parsed_disp = parse_war_display_array(disp_elems, *disp_arr);
+        CHECK(parsed_disp && parsed_disp->size() == 1 && (*parsed_disp)[0] == disp, "GuildWarData FWarDisplayData entries parse back");
+    }
+
+    // RPC round-trips
+    const auto& pawn_cls = schema_named("PlayerPawn_C");
+    const auto& pc_cls = schema_named("AoCPlayerControllerBP_C");
+    const auto trip_rpc = [](const schema::ClassSchema& cls, const char* name, const RpcParams& in) -> std::optional<RpcCall> {
+        const schema::RpcSchema* rpc = cls.rpc(name);
+        if (!rpc) return std::nullopt;
+        BunchWriter w;
+        bool failed = false;
+        if (write_rpc_field(cls, *rpc, in, w, {}, &failed) == 0 || failed) return std::nullopt;
+        size_t pos = 0;
+        auto calls = read_rpc_fields(cls, w.data(), w.bit_pos(), pos);
+        if (!calls || calls->size() != 1 || pos != w.bit_pos()) return std::nullopt;
+        return std::move((*calls)[0]);
+    };
+
+    const auto panel_p = open_guild_war_panel_params(*pawn_cls.rpc("ClientOpenGuildWarPanel"), 6064634127369637112ll);
+    const auto panel_c = panel_p ? trip_rpc(pawn_cls, "ClientOpenGuildWarPanel", *panel_p) : std::nullopt;
+    CHECK(panel_c && parse_open_guild_war_panel(*panel_c) == 6064634127369637112ll, "ClientOpenGuildWarPanel round-trips WarRecordID");
+
+    const std::vector<GuildNameGuidPair> gl = {{"Ashen Vanguard", g.info.guid}, {"Iron Pact", we.guild_guid}};
+    const auto gl_p = get_updated_guilds_list_params(*guild_cls.rpc("ClientGetUpdatedGuildsList"), gl);
+    const auto gl_c = gl_p ? trip_rpc(guild_cls, "ClientGetUpdatedGuildsList", *gl_p) : std::nullopt;
+    CHECK(gl_c && parse_updated_guilds_list(*gl_c) == gl, "ClientGetUpdatedGuildsList round-trips pairs");
+
+    const auto err_p = report_guild_error_params(*guild_cls.rpc("ClientReportGuildError"), guild_error::kDeclaringOrgOnCooldown);
+    const auto err_c = err_p ? trip_rpc(guild_cls, "ClientReportGuildError", *err_p) : std::nullopt;
+    CHECK(err_c && parse_report_guild_error(*err_c) == guild_error::kDeclaringOrgOnCooldown, "ClientReportGuildError round-trips code 23");
+
+    RpcParams decl_p;
+    set_rpc_param(*guild_cls.rpc("ServerDeclareWar"), decl_p, "TargetGuildGuid.A", Value::i64(static_cast<int32_t>(we.guild_guid.a)));
+    set_rpc_param(*guild_cls.rpc("ServerDeclareWar"), decl_p, "TargetGuildGuid.B", Value::i64(static_cast<int32_t>(we.guild_guid.b)));
+    set_rpc_param(*guild_cls.rpc("ServerDeclareWar"), decl_p, "TargetGuildGuid.C", Value::i64(static_cast<int32_t>(we.guild_guid.c)));
+    set_rpc_param(*guild_cls.rpc("ServerDeclareWar"), decl_p, "TargetGuildGuid.D", Value::i64(static_cast<int32_t>(we.guild_guid.d)));
+    set_rpc_param(*guild_cls.rpc("ServerDeclareWar"), decl_p, "WarRecordID", Value::i64(6064634127369637112ll));
+    const auto decl_c = trip_rpc(guild_cls, "ServerDeclareWar", decl_p);
+    const auto decl_parsed = decl_c ? parse_declare_war(*decl_c) : std::nullopt;
+    CHECK(decl_parsed && decl_parsed->target_guild_guid == we.guild_guid && decl_parsed->war_record_id == 6064634127369637112ll,
+          "ServerDeclareWar round-trips TargetGuildGuid + WarRecordID");
+
+    WarToastData toast{we.war, WarToastType::PhaseProgression, "Ashen Vanguard", "Iron Pact"};
+    const auto toast_p = show_war_toast_params(*pc_cls.rpc("ClientShowWarToast"), toast);
+    const auto toast_c = toast_p ? trip_rpc(pc_cls, "ClientShowWarToast", *toast_p) : std::nullopt;
+    const auto toast_parsed = toast_c ? parse_show_war_toast(*toast_c) : std::nullopt;
+    CHECK(toast_parsed && toast_parsed->war == toast.war && toast_parsed->toast_type == toast.toast_type &&
+              toast_parsed->declaring_org_name == toast.declaring_org_name && toast_parsed->target_org_name == toast.target_org_name,
+          "ClientShowWarToast round-trips full FLightweightWarData + WarQuestDetails");
+
+    const auto login_p = player_at_war_toast_on_login_params(*pc_cls.rpc("ClientSendPlayerAtWarToastOnLogin"), 1);
+    const auto login_c = login_p ? trip_rpc(pc_cls, "ClientSendPlayerAtWarToastOnLogin", *login_p) : std::nullopt;
+    CHECK(login_c && parse_player_at_war_toast_on_login(*login_c) == 1, "ClientSendPlayerAtWarToastOnLogin round-trips EWarType=1");
+
+    const auto act_p = receive_active_wars_params(*pawn_cls.rpc("ClientReceiveActiveWars"), {disp}, 1);
+    const auto act_c = act_p ? trip_rpc(pawn_cls, "ClientReceiveActiveWars", *act_p) : std::nullopt;
+    const auto act_parsed = act_c ? parse_receive_active_wars(*act_c) : std::nullopt;
+    CHECK(act_parsed && act_parsed->first.size() == 1 && act_parsed->first[0] == disp && act_parsed->second == 1,
+          "ClientReceiveActiveWars round-trips ActiveWarDisplayData + WarType=1");
+}
+
 #include "test_repl_mail_codecs.inc"
 
 int main() {
@@ -752,6 +872,7 @@ int main() {
     test_alignment();
     test_guild_data();
     test_guild_permission_order();
+    test_guild_war_wire_and_rpcs();
     test_appearance_id();
     test_customization();
     test_ability_payloads();

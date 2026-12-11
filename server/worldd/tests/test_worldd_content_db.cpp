@@ -521,6 +521,42 @@ static void test_poi_rewards(const fs::path& dir) {
     CHECK(rows[1].rewards[0].inclusion == "DoesNPCContainTag(\"a.b\") || \r\nDoesNPCContainTag(\"c\") ", "... and an expression exactly as written, its line break and trailing space included");
 }
 
+static void test_war_tables(const fs::path& dir) {
+    std::printf("war_constants, war_def, war_phase, victory_point_table, item_use_war\n");
+    std::string error;
+    const fs::path plain = dir / "nowars.db";
+    write_db(plain);
+    if (auto db = content::ContentDb::open(plain.string(), error)) {
+        CHECK(!db->war_constants(error).has_value() && error.empty(), "absent war_constants returns nullopt without error");
+        CHECK(!db->war_def(6064634127369637112ll, error).has_value() && error.empty(), "absent war_def returns nullopt without error");
+        CHECK(db->war_phases(6064634127369637112ll, error).empty() && error.empty(), "absent war_phase returns empty without error");
+        CHECK(!db->victory_point_table(6064634127378746617ll, error).has_value() && error.empty(), "absent victory_point_table returns nullopt without error");
+        CHECK(!db->item_war(6064634128053305344ll, error).has_value() && error.empty(), "absent item_use_war returns nullopt without error");
+    } else {
+        CHECK(false, "nowars.db should open");
+    }
+    DbOptions with;
+    with.war_tables = true;
+    const fs::path wardb = dir / "wars.db";
+    write_db(wardb, with);
+    auto db = content::ContentDb::open(wardb.string(), error);
+    CHECK(db.has_value(), "a content.db with the war tables opens");
+    if (!db) return;
+    const auto wc = db->war_constants(error);
+    CHECK(wc && error.empty() && wc->max_war_declaration_charges == 3 && wc->charge_recovery_seconds == 86400, "war_constants reads 3 charges and 86400 s recovery");
+    const auto def = db->war_def(6064634127369637112ll, error);
+    CHECK(def && error.empty() && def->name == "NCS_GuildWar_Deathmatch" && def->war_type == 1 && def->phase_guids.size() == 2,
+          "war_def reads NCS_GuildWar_Deathmatch and its two phases");
+    const auto phases = db->war_phases(6064634127369637112ll, error);
+    CHECK(error.empty() && phases.size() == 2 && phases[0].duration_ms == 300000 && !phases[0].flagged_against_each_other &&
+              phases[1].duration_ms == 7200000 && phases[1].flagged_against_each_other && phases[1].completion_condition == "War_HasOrgScoredEnough(100)",
+          "war_phases reads 5m unflagged prep and 2h flagged deathmatch phase");
+    const auto vp = db->victory_point_table(6064634127378746617ll, error);
+    CHECK(vp && error.empty() && vp->kill_value == 1, "victory_point_table reads KillValue 1");
+    const auto scroll = db->item_war(6064634128053305344ll, error);
+    CHECK(scroll && error.empty() && scroll->war_record_v2_id == 6064634127369637112ll, "item_use_war maps deathmatch scroll to NCS_GuildWar_Deathmatch");
+}
+
 static void test_real_content_db() {
     std::printf("the real content.db (AOC_CONTENT_DB)\n");
     const char* env = std::getenv("AOC_CONTENT_DB");
@@ -756,6 +792,24 @@ static void test_real_content_db() {
         CHECK(per["RVR_CarphinTower"] == 8 && per["RVR_CitadelSteelBloom"] == 5 && per["RVR_Befallen_Forge"] == 8 && per["JUN_PitOfGolgora_Pocket"] == 1, "the Carphin Tower 8, Citadel SteelBloom 5, the Befallen Forge 8, the Pit of Golgora pocket 1");
         CHECK(inside_boxes && tables_in_book, "every box has a valid Extents (min below max on each axis), and every entry's table is in loot_table");
     }
+
+    // Guild wars: constants, NCS_GuildWar_Deathmatch, its two phases, KillValue 1, and both scrolls.
+    {
+        const auto wc = db->war_constants(error);
+        CHECK(wc && error.empty() && wc->max_war_declaration_charges == 3 && wc->charge_recovery_seconds == 86400,
+              "the real content.db holds WarConstants: 3 declaration charges, 86400s recovery");
+        const auto def = db->war_def(6064634127369637112ll, error);
+        const auto phases = db->war_phases(6064634127369637112ll, error);
+        const auto vp = def ? db->victory_point_table(def->victory_point_table_guid, error) : std::nullopt;
+        const auto dm_scroll = db->item_war(6064634128053305344ll, error);
+        const auto t1_scroll = db->item_war(6064630603457036288ll, error);
+        CHECK(def && error.empty() && def->name == "NCS_GuildWar_Deathmatch" && def->war_type == 1 && phases.size() == 2 &&
+                  phases[0].duration_ms == 300000 && !phases[0].flagged_against_each_other &&
+                  phases[1].duration_ms == 7200000 && phases[1].flagged_against_each_other && phases[1].completion_condition == "War_HasOrgScoredEnough(100)" &&
+                  vp && vp->kill_value == 1 && dm_scroll && dm_scroll->war_record_v2_id == 6064634127369637112ll &&
+                  t1_scroll && t1_scroll->war_record_v2_id == 6064634127369637112ll,
+              "the real content.db holds NCS_GuildWar_Deathmatch (5m prep -> 2h deathmatch, 1 point/kill) and both declaration scrolls");
+    }
 }
 
 int main() {
@@ -766,6 +820,7 @@ int main() {
     test_mount_content(dir);
     test_bad_words(dir);
     test_poi_rewards(dir);
+    test_war_tables(dir);
     std::error_code ec;
     fs::remove_all(dir, ec);
     test_real_content_db();

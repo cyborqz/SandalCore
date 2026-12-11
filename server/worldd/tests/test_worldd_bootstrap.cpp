@@ -2010,6 +2010,83 @@ static void test_warehouse_tab_stack_modifiers() {
           "a tab with two modifiers carries both, in order, with their actions and values");
 }
 
+static void test_guild_war_alignments_multi_war() {
+    std::printf("Guild war alignments: group >=2 instigator + recipient wars into unique AlignmentContainer keys\n");
+    PlayerBootstrap pb = captured_bootstrap(bs::GameStateMode::Tier2);
+    bs::GuildWire wire;
+    wire.guid = {0x1111u, 0x2222u, 0x3333u, 0x4444u};
+    wire.name = "Multi War Guild";
+    wire.ranks = {{"Guild Leader", (1ull << 35) - 1}, {"Officer", 0x7ffcfc7full}, {"Member", 0x65006014ull}};
+    wire.level = 1;
+    wire.capacity = 50;
+    wire.level_cap = 10;
+    wire.self.guid = {0x9999u, 0u, 0u, 1u};
+    wire.self.name = "cyb";
+    wire.self.guild_guid = wire.guid;
+    wire.self.online = true;
+    wire.members = {wire.self};
+    wire.war_alignments = {
+        {{0x57415201u, 0, 1, 1}, true},
+        {{0x57415201u, 0, 2, 2}, true},
+        {{0x57415201u, 0, 3, 3}, false},
+    };
+    CHECK(pb.set_guild(wire), "PlayerBootstrap accepts GuildWire with 3 multi-war alignments");
+    const auto seq = sequence_of(pb);
+    CHECK(seq.has_value(), "join_sequence builds before guild_open");
+    if (!seq) return;
+
+    const auto open = pb.guild_open();
+    CHECK(open.has_value(), "guild_open builds with 2 instigator + 1 recipient active wars");
+    if (!open) return;
+    const Decoded d = decode(pb, *open);
+    CHECK(all_read(d), "guild_open with 3 guild war alignments decodes cleanly on the wire");
+
+    const Subobject* al = pb.pawn().find(pb.setup().guids.alignment);
+    const AlignmentContainer* decoded_ac = nullptr;
+    for (const Block& b : d.blocks) {
+        if (b.is_actor || !al || b.object.ObjectId != al->guid.ObjectId) continue;
+        if (const Value* v = value_of(b, *al->obj.schema, "Alignments")) decoded_ac = v->get_if<AlignmentContainer>();
+    }
+    const auto count_key = [](const AlignmentContainer& c, uint64_t k, size_t& out_guids) {
+        size_t n = 0;
+        out_guids = 0;
+        for (const auto& inst : c.instances) {
+            if (inst.key == k) {
+                ++n;
+                out_guids += inst.guids.size();
+            }
+        }
+        return n;
+    };
+    size_t inst_guids = 0, rec_guids = 0;
+    CHECK(decoded_ac && struct_accepts("FAlignmentContainer", Value(*decoded_ac)) &&
+              count_key(*decoded_ac, bs::kAlignmentGuildWarInstigator, inst_guids) == 1 && inst_guids == 2 &&
+              count_key(*decoded_ac, bs::kAlignmentGuildWarRecipient, rec_guids) == 1 && rec_guids == 1,
+          "decoded Alignments satisfies FAlignmentContainer codec with 1 Instigator entry (2 GUIDs) + 1 Recipient entry (1 GUID)");
+
+    const std::vector<bs::GuildWarAlignment> dup = {
+        {{0x57415201u, 0, 1, 1}, true},
+        {{0x57415201u, 0, 1, 1}, true},
+        {{0x57415201u, 0, 2, 2}, true},
+        {{0x57415201u, 0, 3, 3}, false},
+    };
+    CHECK(pb.set_guild_war_alignments(dup), "duplicate war GUIDs deduplicate cleanly in set_guild_war_alignments");
+    const Value* held = al ? al->obj.state.get(*al->obj.schema, "Alignments") : nullptr;
+    const auto* ac = held ? held->get_if<AlignmentContainer>() : nullptr;
+    CHECK(ac && struct_accepts("FAlignmentContainer", Value(*ac)) &&
+              count_key(*ac, bs::kAlignmentGuildWarInstigator, inst_guids) == 1 && inst_guids == 2 &&
+              count_key(*ac, bs::kAlignmentGuildWarRecipient, rec_guids) == 1 && rec_guids == 1,
+          "deduplicated Alignments passes FAlignmentContainer codec with 2 instigator + 1 recipient GUIDs");
+
+    CHECK(pb.set_guild_war_alignments({}), "clearing war alignments succeeds");
+    held = al ? al->obj.state.get(*al->obj.schema, "Alignments") : nullptr;
+    ac = held ? held->get_if<AlignmentContainer>() : nullptr;
+    CHECK(ac && struct_accepts("FAlignmentContainer", Value(*ac)) &&
+              count_key(*ac, bs::kAlignmentGuildWarInstigator, inst_guids) == 0 &&
+              count_key(*ac, bs::kAlignmentGuildWarRecipient, rec_guids) == 0,
+          "both GuildWar* alignment keys are removed cleanly");
+}
+
 int main() {
     test_lingering_actor();
     test_lingering_actor_of_a_creature();
@@ -2042,6 +2119,7 @@ int main() {
     test_mail_unread();
     test_mail_refusals();
     test_mail_twice();
+    test_guild_war_alignments_multi_war();
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

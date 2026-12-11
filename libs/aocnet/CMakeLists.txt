@@ -73,6 +73,7 @@ add_library(aocnet STATIC
     protocol/repl/vendor_rpc.cpp
     protocol/repl/dialogue_rpc.cpp
     protocol/repl/node_rpc.cpp
+    protocol/repl/guild_war_rpc.cpp
     protocol/repl/node_layout.cpp
     protocol/repl/value.h
     protocol/repl/rep_state.h
@@ -101,6 +102,7 @@ add_library(aocnet STATIC
     protocol/repl/vendor_rpc.h
     protocol/repl/dialogue_rpc.h
     protocol/repl/node_rpc.h
+    protocol/repl/guild_war_rpc.h
     protocol/repl/node_layout.h
     protocol/repl/warehouse_codec.h
     protocol/repl/warehouse_rpc.h

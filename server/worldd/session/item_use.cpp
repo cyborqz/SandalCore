@@ -197,6 +197,17 @@ Plan plan_use(const content::ContentDb& db, int64_t item_record, const Context& 
         plan.summary = "opens the guild creation panel";
         return plan;
     }
+    if (use->activation == "DeclareGuildWar") {
+        const auto war = db.item_war(item_record, error);
+        if (!error.empty()) return refuse("content.db failed: " + error);
+        if (!war || war->war_record_v2_id == 0) {
+            return refuse("this declaration scroll has no supported guild war record");
+        }
+        plan.ok = true;
+        plan.declare_guild_war_v2_id = war->war_record_v2_id;
+        plan.summary = "opens the guild war declaration panel";
+        return plan;
+    }
     if (use->activation != "ActivateActionResponses") return refuse("the item's activation is " + use->activation + ", which stage 1 does not run");
     if (use->actions.empty()) return refuse("the item has an activation archetype and no action");
     plan.consume = use->consume_on_use;

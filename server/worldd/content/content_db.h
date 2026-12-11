@@ -834,6 +834,53 @@ struct PoiRow {
     std::vector<PoiRewardRow> rewards; // by ord; never empty in what poi_rewards returns
 };
 
+/// Guild and node wars: constants, war definitions, phases, victory point tables,
+/// and DeclareGuildWar item bindings exported by contentc.
+struct WarConstants {
+    int64_t     guid = 0;
+    std::string name;
+    int32_t     max_war_declaration_charges = 3;
+    int64_t     charge_recovery_seconds = 86400;
+};
+
+struct WarPhaseDef {
+    int64_t     guid = 0;
+    std::string name;
+    std::string display_name;
+    int64_t     duration_ms = 0;
+    std::string completion_condition;
+    bool        flagged_against_each_other = false;
+    bool        flagged_in_node_zois = false;
+    bool        can_surrender = false;
+    int64_t     surrender_available_seconds_after_start = 0;
+    int64_t     victory_point_table_guid = 0;
+    bool        use_parent_victory_point_table = false;
+    bool        use_global_constant_victory_point_table = false;
+};
+
+struct WarDef {
+    int64_t              guid = 0;
+    std::string          name;
+    std::string          display_name;
+    int32_t              war_type = 0;
+    int64_t              cooldown_duration_seconds = 0;
+    std::string          apply_cooldown_to;
+    int64_t              victory_point_table_guid = 0;
+    std::vector<int64_t> phase_guids;
+};
+
+struct VictoryPointTable {
+    int64_t     guid = 0;
+    std::string name;
+    int32_t     kill_value = 0;
+};
+
+struct ItemUseWar {
+    int64_t item_guid = 0;
+    int64_t war_record_id = 0;
+    int64_t war_record_v2_id = 0;
+};
+
 /// The chain, whole: 4,576 assets, 16,902 instances, 4,728 sets, 15,179 placements, 608 areas.
 // ---- quests, slice 0 (contentc version 17): NPC conversations (dialogue_*, npc_dialogue) ------------------------------------------------------------
 
@@ -1786,6 +1833,15 @@ public:
     /// The mounts milestone (contentc version 11): the mount tables, read whole. nullopt with `error` set when a table is missing (a file of another shape)
     /// or a column is of another storage class than the column's.
     std::optional<MountData> mount_data(std::string& error) const;
+
+    /// Guild wars: war constants, war definitions, war phases, victory point tables, and DeclareGuildWar item bindings.
+    /// Absent optional war tables (minimal test fixtures) return nullopt/empty with `error` empty; malformed rows set `error`.
+    std::optional<WarConstants> war_constants(std::string& error) const;
+    std::optional<WarDef> war_def(int64_t guid, std::string& error) const;
+    std::optional<WarPhaseDef> war_phase(int64_t guid, std::string& error) const;
+    std::vector<WarPhaseDef> war_phases(int64_t war_guid, std::string& error) const;
+    std::optional<VictoryPointTable> victory_point_table(int64_t guid, std::string& error) const;
+    std::optional<ItemUseWar> item_war(int64_t item_guid, std::string& error) const;
 
 private:
     ContentDb() = default;

@@ -39,7 +39,9 @@ namespace {
 
 // The client's EGuildRequestType values the replies carry.
 constexpr uint64_t kGuildCreateType = 1, kGuildInviteType = 2, kGuildKickType = 3, kGuildAcceptType = 4, kGuildLeaveType = 5, kGuildMembersType = 6,
-                   kGuildDisbandType = 7, kGuildAssignLeaderType = 8, kGuildDeclineType = 9, kGuildRankHierarchyType = 14, kGuildMemberRankType = 15;
+                   kGuildDisbandType = 7, kGuildAssignLeaderType = 8, kGuildDeclineType = 9, kGuildDeclareWarType = 10,
+                   kGuildFinishWarType = 11, kGuildUpdateWarScoreType = 12, kGuildListType = 13, kGuildRankHierarchyType = 14,
+                   kGuildMemberRankType = 15;
 
 // The 35 permissions in the client's order (FGuildPermissionsSettings): the bits this file reads.
 constexpr uint64_t kGuildPermInvite = 1ull << 0;
@@ -48,6 +50,7 @@ constexpr uint64_t kGuildPermDisband = 1ull << 7;
 constexpr uint64_t kGuildPermAssignRanks = 1ull << 12;
 constexpr uint64_t kGuildPermReadChat = 1ull << 29;
 constexpr uint64_t kGuildPermWriteChat = 1ull << 30;
+constexpr uint64_t kGuildPermDeclareWar = 1ull << 32;
 
 // The data's Guild_Information_Base: the starting capacity, the invitation's length, the cooldown after leaving and the leader's rank.
 constexpr size_t kGuildMaxMembers = 50;
@@ -115,6 +118,16 @@ std::optional<svc::InventoryItem> guild_creation_scroll(const PlayerSession& s, 
         std::string error;
         const auto use = db.item_use(item.item_record_id, error);
         if (use && use->activation == "OpenGuildCreationMenu") return item;
+    }
+    return std::nullopt;
+}
+
+std::optional<svc::InventoryItem> guild_war_scroll(const PlayerSession& s, const content::ContentDb& db, int64_t war_record_v2_id) {
+    for (const svc::InventoryItem& item : s.inventory().items()) {
+        if (item.container != svc::ItemContainer::Backpack) continue;
+        std::string error;
+        const auto war = db.item_war(item.item_record_id, error);
+        if (war && error.empty() && war->war_record_v2_id == war_record_v2_id) return item;
     }
     return std::nullopt;
 }
@@ -339,6 +352,7 @@ void PlayerSession::init_guild(const svc::Character& character) {
             spdlog::warn("[guild] {}: the character service sent a guild id that is not 32 hex digits: the character joins no guild", name());
         }
     }
+    if (world_) world_->guild_wars().tick(guild_war_now_sec());
     bootstrap::GuildWire wire;
     wire.cooldown_until = guild_cooldown_until_;
     if (guild_) {
@@ -346,10 +360,23 @@ void PlayerSession::init_guild(const svc::Character& character) {
     }
     pb_.set_guild(wire);
     // (the component and the GuildMember alignment go out after the phase-in: open_guild)
+    if (world_) {
+        guild_war_seen_version_ = world_->guild_wars().version();
+        guild_war_toast_seq_ = world_->guild_wars().latest_toast_seq();
+        if (guild_ && !world_->guild_wars().active_wars_for_guild(guild_->id).empty()) {
+            pb_.set_orgs_at_war_toast(true);
+        }
+    }
     if (guild_) {
         spdlog::info("[guild] {}: joins its guild {} ({} member(s), rank {})", name(), guild_->name, guild_->members.size(), guild_rank_);
         guild_refresh_members(*guild_, "a member logged in");   // (the others' rosters show this member online)
     }
+}
+
+int64_t PlayerSession::guild_war_now_sec() const {
+    if (wall_clock_for_test) return wall_clock_for_test() / 1000;
+    if (world_ && world_->has_wall_clock_for_test()) return world_->wall_now_ms() / 1000;
+    return wall_ms() / 1000;
 }
 
 // ---- the pawn's state -------------------------------------------------------------------------------------------------------
@@ -380,6 +407,14 @@ bootstrap::GuildWire PlayerSession::guild_wire_of(const Guild& g, const GuildMem
     for (const GuildMemberRow& row : g.members) wire.members.push_back(row_of(row, guild_member_online(world_, row.guid)));
     wire.self = row_of(self, guild_member_online(world_, self.guid));
     wire.cooldown_until = guild_cooldown_until_;
+    if (world_) {
+        wire.war_charges = world_->guild_wars().prune_charges(g.war_charges_cooldown, guild_war_now_sec());
+        wire.wars = world_->guild_wars().guild_data_wars_for(g.id);
+        wire.war_display = world_->guild_wars().war_display_for(g.id);
+        wire.war_alignments = world_->guild_wars().alignments_for_guild(g.id);
+    } else {
+        wire.war_charges = g.war_charges_cooldown;
+    }
     return wire;
 }
 
@@ -389,6 +424,12 @@ void PlayerSession::open_guild(Connection& conn) {
         if (guild_) note_shown_alignment();   // (the GuildMember alignment came with it: the pawn the others are shown takes it from there)
         return open;
     }, conn, /*must_build=*/false);   // (a member's roster may have opened the component before this step: then there is nothing left to send)
+    if (guild_ && world_ && !world_->guild_wars().active_wars_for_guild(guild_->id).empty()) {
+        const uint8_t guild_war_type = static_cast<uint8_t>(repl::WarType::Guild);
+        queue("ClientSendPlayerAtWarToastOnLogin", [guild_war_type](bootstrap::PlayerBootstrap& pb) {
+            return pb.player_at_war_toast_on_login(guild_war_type);
+        }, conn, /*must_build=*/true);
+    }
 }
 
 bool PlayerSession::guild_refresh_pawn(Connection& conn) {
@@ -528,6 +569,11 @@ void PlayerSession::guild_remove_member(Guild& g, const std::array<uint32_t, 4>&
         member->guild_rank_ = -1;
         member->guild_name_.clear();
         member->guild_level_seen_ = 0;
+        if (!member->pb_.set_guild_war_alignments({})) {
+            spdlog::warn("[guild] {}: failed to clear guild war alignments on removal", member->name());
+        }
+        member->pb_.set_guild_alignment({});
+        member->note_shown_alignment();
         if (tell) {
             if (Connection* conn = member->chat_entry_.connection) member->guild_refresh_pawn(*conn);
         }
@@ -705,6 +751,13 @@ void PlayerSession::on_guild_accept(Connection& conn, Clock::time_point now) {
         return;
     }
     guild_add_member(*g, *this, 2, wall_ms());
+    if (world_) {
+        guild_war_seen_version_ = world_->guild_wars().version();
+        guild_war_toast_seq_ = world_->guild_wars().latest_toast_seq();
+        if (!pb_.set_guild_war_alignments(world_->guild_wars().alignments_for_guild(g->id))) {
+            spdlog::warn("[guild] {}: failed to set guild war alignments on accept", name());
+        }
+    }
     guild_save(*g, /*create=*/false);
     guild_reply(conn, true, kGuildAcceptType, name() + " has joined " + g->name + " Guild!");
     guild_refresh_pawn(conn);
@@ -735,10 +788,14 @@ void PlayerSession::on_guild_leave(Connection& conn, Clock::time_point now) {
     guild_save_cooldown(guild_guid_of(*this), guild_cooldown_until_);
     guild_remove_member(*g, guild_guid_of(*this), /*tell=*/true, "a member left the guild");
     if (last) {
+        guild_close_wars_on_disband(*g, "an opposing guild disbanded");
         guild_save_disbanded(*g);
         guild_erase(g);
     } else {
         guild_save(*g, /*create=*/false);
+    }
+    if (!pb_.set_guild_war_alignments({})) {
+        spdlog::warn("[guild] {}: failed to clear guild war alignments on leave", name());
     }
     pb_.set_guild_alignment({});
     note_shown_alignment();
@@ -782,6 +839,9 @@ void PlayerSession::on_guild_kick(Connection& conn, const repl::ClientRpc& rpc, 
         target->guild_cooldown_until_ = wall_ms() + kGuildCooldownMs;
         target->guild_save_cooldown(guid, target->guild_cooldown_until_);
         if (Connection* target_conn = target->chat_entry_.connection) {
+            if (!target->pb_.set_guild_war_alignments({})) {
+                spdlog::warn("[guild] {}: failed to clear guild war alignments on kick", target->name());
+            }
             target->pb_.set_guild_alignment({});
             target->note_shown_alignment();
             target->receive_chat_line(*target_conn, "You were kicked from the guild!", 124, "Server");
@@ -791,13 +851,17 @@ void PlayerSession::on_guild_kick(Connection& conn, const repl::ClientRpc& rpc, 
     }
     guild_remove_member(*guild_, guid, /*tell=*/true, "a member was kicked");
     if (guild_->members.empty()) {
+        guild_close_wars_on_disband(*guild_, "an opposing guild disbanded");
         guild_save_disbanded(*guild_);
         guild_erase(guild_);
         guild_ = nullptr;
         guild_rank_ = -1;
         guild_name_.clear();
-        guild_refresh_pawn(conn);
+        if (!pb_.set_guild_war_alignments({})) {
+            spdlog::warn("[guild] {}: failed to clear guild war alignments after empty guild kick", name());
+        }
         pb_.set_guild_alignment({});
+        guild_refresh_pawn(conn);
         note_shown_alignment();
     } else {
         guild_save(*guild_, /*create=*/false);
@@ -818,6 +882,7 @@ void PlayerSession::on_guild_disband(Connection& conn, Clock::time_point now) {
     }
     Guild* g = guild_;
     const std::string guild_name = g->name;
+    if (world_) world_->guild_wars().end_wars_for_guild(g->id, guild_war_now_sec());
     const std::vector<GuildMemberRow> members = g->members;
     for (const GuildMemberRow& row : members) {
         PlayerSession* member = guild_session_of(world_, row.guid);
@@ -832,6 +897,9 @@ void PlayerSession::on_guild_disband(Connection& conn, Clock::time_point now) {
         member->guild_cooldown_until_ = wall_ms() + kGuildCooldownMs;
         member->guild_save_cooldown(row.guid, member->guild_cooldown_until_);
         if (Connection* member_conn = member->chat_entry_.connection) {
+            if (!member->pb_.set_guild_war_alignments({})) {
+                spdlog::warn("[guild] {}: failed to clear guild war alignments on disband", member->name());
+            }
             member->pb_.set_guild_alignment({});
             member->note_shown_alignment();
             member->guild_refresh_pawn(*member_conn);
@@ -839,6 +907,9 @@ void PlayerSession::on_guild_disband(Connection& conn, Clock::time_point now) {
         }
     }
     g->members.clear();
+    for (const auto& other : guild_book()) {
+        if (other.get() != g) guild_push_war_updates(*other, "an opposing guild disbanded");
+    }
     if (sink_) {
         svc::Guild out;
         out.id = guild_hex(g->id);
@@ -1034,9 +1105,217 @@ void PlayerSession::guild_reply(Connection& conn, bool ok, uint64_t request_type
           [ok, request_type, message](bootstrap::PlayerBootstrap& pb) { return pb.guild_reply(ok, request_type, message); }, conn, /*must_build=*/true);
 }
 
+void PlayerSession::guild_report_error(Connection& conn, uint8_t guild_error) {
+    queue("ClientReportGuildError", [guild_error](bootstrap::PlayerBootstrap& pb) { return pb.report_guild_error(guild_error); }, conn, /*must_build=*/true);
+}
+
+void PlayerSession::guild_drain_war_toasts(Connection& conn) {
+    if (!world_ || !guild_) return;
+    uint64_t next_seq = guild_war_toast_seq_;
+    const auto events = world_->guild_wars().toast_events_since(guild_->id, guild_war_toast_seq_, next_seq);
+    guild_war_toast_seq_ = next_seq;
+    for (const world::WarToastEvent& ev : events) {
+        repl::WarToastData toast;
+        toast.war = ev.war.to_lightweight();
+        toast.toast_type = ev.toast_type;
+        toast.declaring_org_name = ev.war.declaring_guild_name;
+        toast.target_org_name = ev.war.target_guild_name;
+        queue("ClientShowWarToast", [toast](bootstrap::PlayerBootstrap& pb) { return pb.show_war_toast(toast); }, conn, /*must_build=*/true);
+    }
+}
+
+void PlayerSession::guild_close_wars_on_disband(Guild& g, const char* why) {
+    if (!world_) return;
+    if (world_->guild_wars().end_wars_for_guild(g.id, guild_war_now_sec())) {
+        for (const auto& other : guild_book()) {
+            if (other && other.get() != &g) guild_push_war_updates(*other, why);
+        }
+    }
+}
+
+void PlayerSession::guild_push_war_updates(Guild& g, const char* why) {
+    if (!world_) return;
+    const uint64_t ver = world_->guild_wars().version();
+    const auto aligns = world_->guild_wars().alignments_for_guild(g.id);
+    for (const GuildMemberRow& row : g.members) {
+        PlayerSession* member = guild_session_of(world_, row.guid);
+        if (!member || member->guild_ != &g || member->finished_ || member->failed_) continue;
+        if (!member->pb_.set_guild_war_alignments(aligns)) {
+            spdlog::warn("[guild] {}: failed to update guild war alignments on pawn ({})", member->name(), why);
+            continue;
+        }
+        member->guild_war_seen_version_ = ver;
+        member->note_shown_alignment();
+        Connection* conn = member->chat_entry_.connection;
+        if (!conn) continue;
+        member->guild_refresh_pawn(*conn);
+        member->guild_drain_war_toasts(*conn);
+    }
+}
+
+void PlayerSession::on_guild_war_scroll_used(Connection& conn, int64_t war_record_v2_id, Clock::time_point now) {
+    (void)now;
+    if (!guild_) {
+        guild_report_error(conn, repl::guild_error::kNotInAGuild);
+        guild_reply(conn, false, kGuildDeclareWarType, "You are not in a guild.");
+        return;
+    }
+    if (!guild_may(*guild_, kGuildPermDeclareWar)) {
+        guild_reply(conn, false, kGuildDeclareWarType, "You do not have permission to declare guild wars.");
+        guild_report_error(conn, repl::guild_error::kInvalidGuildWarDeclaration);
+        return;
+    }
+    if (!world_ || !world_->guild_wars().supported_war(war_record_v2_id)) {
+        guild_reply(conn, false, kGuildDeclareWarType, "That guild war type is not supported.");
+        guild_report_error(conn, repl::guild_error::kInvalidGuildWarDeclaration);
+        return;
+    }
+    if (!room_for(1)) return;
+    ++uses_applied_;
+    ++items_applied_;
+    queue("ClientOpenGuildWarPanel", [war_record_v2_id](bootstrap::PlayerBootstrap& pb) { return pb.open_guild_war_panel(war_record_v2_id); },
+          conn, /*must_build=*/true);
+    spdlog::log(level_for(use_logged_), "[guild] {}: guild war declaration scroll opened panel for war {}", name(), war_record_v2_id);
+}
+
+void PlayerSession::on_guild_get_guilds_list(Connection& conn, Clock::time_point now) {
+    (void)now;
+    if (!guild_) {
+        guild_report_error(conn, repl::guild_error::kNotInAGuild);
+        guild_reply(conn, false, kGuildListType, "You are not in a guild.");
+        return;
+    }
+    std::vector<repl::GuildNameGuidPair> pairs;
+    for (const auto& g : guild_book()) {
+        if (!g || g->members.empty()) continue;
+        repl::GuildNameGuidPair pair;
+        pair.guild_name = g->name;
+        pair.guild_guid = repl::GuidValue{g->id[0], g->id[1], g->id[2], g->id[3]};
+        pairs.push_back(std::move(pair));
+    }
+    queue("ClientGetUpdatedGuildsList", [pairs](bootstrap::PlayerBootstrap& pb) { return pb.updated_guilds_list(pairs); }, conn, /*must_build=*/true);
+}
+
+void PlayerSession::on_guild_declare_war(Connection& conn, const repl::ClientRpc& rpc, Clock::time_point now) {
+    (void)now;
+    const auto call = repl::parse_declare_war(rpc.call);
+    if (!call) {
+        if (++guild_unreadable_logged_ <= kLoggedPerKind) {
+            spdlog::warn("[guild] {}: a ServerDeclareWar does not read ({} parameter bits): ignored", name(), rpc.call.param_bits);
+        }
+        return;
+    }
+    if (!guild_) {
+        guild_report_error(conn, repl::guild_error::kNotInAGuild);
+        guild_reply(conn, false, kGuildDeclareWarType, "You are not in a guild.");
+        return;
+    }
+    if (!guild_may(*guild_, kGuildPermDeclareWar)) {
+        guild_reply(conn, false, kGuildDeclareWarType, "You do not have permission to declare guild wars.");
+        guild_report_error(conn, repl::guild_error::kInvalidGuildWarDeclaration);
+        return;
+    }
+    const world::SupportedWarRule* rule = world_ ? world_->guild_wars().supported_war(call->war_record_id) : nullptr;
+    if (!rule) {
+        guild_reply(conn, false, kGuildDeclareWarType, "That guild war type is not supported.");
+        guild_report_error(conn, repl::guild_error::kInvalidGuildWarDeclaration);
+        return;
+    }
+    const std::array<uint32_t, 4> target_id{call->target_guild_guid.a, call->target_guild_guid.b, call->target_guild_guid.c, call->target_guild_guid.d};
+    Guild* target = guild_by_id(target_id);
+    if (!target || target->members.empty()) {
+        guild_report_error(conn, repl::guild_error::kGuildDoesNotExist);
+        guild_reply(conn, false, kGuildDeclareWarType, "Target guild does not exist.");
+        return;
+    }
+    if (target == guild_) {
+        guild_report_error(conn, repl::guild_error::kInvalidGuildWarDeclaration);
+        guild_reply(conn, false, kGuildDeclareWarType, "You cannot declare war on your own guild.");
+        return;
+    }
+    if (world_->guild_wars().has_active_war_between(guild_->id, target->id)) {
+        guild_report_error(conn, repl::guild_error::kInvalidGuildWarDeclaration);
+        guild_reply(conn, false, kGuildDeclareWarType, "You are already at war with that guild.");
+        return;
+    }
+    if (world_->guild_wars().active_war_count(guild_->id) >= world::kMaxConcurrentGuildWars) {
+        guild_report_error(conn, repl::guild_error::kInvalidGuildWarDeclaration);
+        guild_reply(conn, false, kGuildDeclareWarType, "Your guild has reached the maximum number of active wars.");
+        return;
+    }
+    if (world_->guild_wars().active_war_count(target->id) >= world::kMaxConcurrentGuildWars) {
+        guild_report_error(conn, repl::guild_error::kInvalidGuildWarDeclaration);
+        guild_reply(conn, false, kGuildDeclareWarType, "Target guild has reached the maximum number of active wars.");
+        return;
+    }
+    const int64_t now_sec = guild_war_now_sec();
+    std::vector<int64_t> pruned = world_->guild_wars().prune_charges(guild_->war_charges_cooldown, now_sec);
+    guild_->war_charges_cooldown = pruned;
+    if (pruned.size() >= static_cast<size_t>(std::max<int32_t>(0, world_->guild_wars().max_charges()))) {
+        guild_report_error(conn, repl::guild_error::kDeclaringOrgOnCooldown);
+        guild_reply(conn, false, kGuildDeclareWarType, "Your guild has no war declaration charges remaining.");
+        return;
+    }
+    if (bags_commit_pending()) {
+        guild_report_error(conn, repl::guild_error::kInvalidGuildWarDeclaration);
+        guild_reply(conn, false, kGuildDeclareWarType, bags_committing_reason());
+        return;
+    }
+    const content::ContentDb* db = world_->content();
+    const std::optional<svc::InventoryItem> scroll = db ? guild_war_scroll(*this, *db, call->war_record_id) : std::nullopt;
+    if (!scroll) {
+        guild_report_error(conn, repl::guild_error::kInvalidGuildWarDeclaration);
+        guild_reply(conn, false, kGuildDeclareWarType, "You need a guild war declaration scroll to declare war.");
+        return;
+    }
+    const items::Outcome paid = inventory_.consume(scroll->container, scroll->slot, scroll->instance_guid, 1);
+    if (!paid.ok) {
+        guild_report_error(conn, repl::guild_error::kInvalidGuildWarDeclaration);
+        guild_reply(conn, false, kGuildDeclareWarType, paid.refusal);
+        return;
+    }
+    apply_outcome(conn, paid, "a guild war declaration scroll is used", /*with_toasts=*/true);
+    pruned.push_back(now_sec);
+    guild_->war_charges_cooldown = std::move(pruned);
+    world_->guild_wars().declare_war(*rule, guild_->id, guild_->name, target->id, target->name, now_sec);
+    guild_reply(conn, true, kGuildDeclareWarType, "War declared against " + target->name + "!");
+    guild_push_war_updates(*guild_, "guild war declared");
+    guild_push_war_updates(*target, "guild war declared");
+    spdlog::info("[guild] {}: {} declared war on {} (record {})", name(), guild_->name, target->name, call->war_record_id);
+}
+
+void PlayerSession::on_guild_get_active_wars(Connection& conn, const repl::ClientRpc& rpc, Clock::time_point now) {
+    (void)now;
+    const auto wt = repl::parse_get_active_wars(rpc.call);
+    if (!wt) return;
+    std::vector<repl::WarDisplayEntry> entries;
+    if (guild_ && world_ && *wt == static_cast<uint8_t>(repl::WarType::Guild)) {
+        entries = world_->guild_wars().war_display_for(guild_->id);
+    }
+    queue("ClientReceiveActiveWars", [entries, wt = *wt](bootstrap::PlayerBootstrap& pb) {
+        return pb.receive_active_wars(entries, wt);
+    }, conn, /*must_build=*/true);
+}
+
 // ---- the tick and the session's end -----------------------------------------------------------------------------------------
 
 void PlayerSession::run_guild(Connection& conn, Clock::time_point now) {
+    if (world_) {
+        world_->guild_wars().tick(guild_war_now_sec());
+        if (guild_) {
+            const uint64_t ver = world_->guild_wars().version();
+            if (guild_war_seen_version_ != ver) {
+                if (pb_.set_guild_war_alignments(world_->guild_wars().alignments_for_guild(guild_->id))) {
+                    guild_war_seen_version_ = ver;
+                    note_shown_alignment();
+                    guild_refresh_pawn(conn);
+                } else {
+                    spdlog::warn("[guild] {}: failed to sync guild war alignments on tick", name());
+                }
+            }
+            guild_drain_war_toasts(conn);
+        }
+    }
     // the invitation's 60 s
     if (!guild_pending_name_.empty() && now >= guild_pending_expires_) {
         guild_cancel_pending();
@@ -1121,9 +1400,13 @@ PlayerSession::GmGuildResult PlayerSession::gm_guild(Connection& conn, const std
         guild_remove_member(*g, guild_guid_of(*this), /*tell=*/true, "a GM took a member out");
         guild_cooldown_until_ = wall_ms() + kGuildCooldownMs;
         guild_save_cooldown(guild_guid_of(*this), guild_cooldown_until_);
+        if (!pb_.set_guild_war_alignments({})) {
+            spdlog::warn("[guild] {}: failed to clear guild war alignments on GM leave", name());
+        }
         pb_.set_guild_alignment({});
         note_shown_alignment();
         if (g->members.empty()) {
+            guild_close_wars_on_disband(*g, "an opposing guild disbanded");
             guild_save_disbanded(*g);
             guild_erase(g);
         } else {
@@ -1186,6 +1469,7 @@ PlayerSession::GmGuildResult PlayerSession::gm_guild(Connection& conn, const std
         Guild* old = guild_;
         guild_remove_member(*old, guild_guid_of(*this), /*tell=*/true, "a GM moved a member");
         if (old->members.empty()) {
+            guild_close_wars_on_disband(*old, "an opposing guild disbanded");
             guild_save_disbanded(*old);
             guild_erase(old);
         } else {
@@ -1204,9 +1488,16 @@ PlayerSession::GmGuildResult PlayerSession::gm_guild(Connection& conn, const std
         }
     }
     guild_add_member(*g, *this, wanted, wall_ms());
+    if (world_) {
+        guild_war_seen_version_ = world_->guild_wars().version();
+        guild_war_toast_seq_ = world_->guild_wars().latest_toast_seq();
+        if (!pb_.set_guild_war_alignments(world_->guild_wars().alignments_for_guild(g->id))) {
+            spdlog::warn("[guild] {}: failed to set guild war alignments on GM join", name());
+        }
+    }
     if (!created) guild_save(*g, /*create=*/false);   // (a guild made just now was written whole with its leader by guild_register, or is queued as a create)
-    guild_refresh_pawn(conn);
     pb_.set_guild_alignment(g->id);
+    guild_refresh_pawn(conn);
     note_shown_alignment();
     guild_refresh_members(*g, "a GM added a member");
     r.ok = true;
@@ -1230,4 +1521,7 @@ void PlayerSession::register_guild_rpcs(RpcTable& t) {
     t.add(RpcScope::GuildComponent, "ServerGetUpdatedGuildData", [](PlayerSession& s, const RpcContext& c) { s.on_guild_get_data(c.conn, c.now); });
     t.add(RpcScope::GuildComponent, "ServerUpdateRankHierarchy", [](PlayerSession& s, const RpcContext& c) { s.on_guild_update_hierarchy(c.conn, c.now); });
     t.add(RpcScope::GuildComponent, "ServerSendMessageToGuild", [](PlayerSession& s, const RpcContext& c) { s.on_guild_message(c.conn, c.rpc, c.now); });
+    t.add(RpcScope::GuildComponent, "ServerGetUpdatedGuildsList", [](PlayerSession& s, const RpcContext& c) { s.on_guild_get_guilds_list(c.conn, c.now); });
+    t.add(RpcScope::GuildComponent, "ServerDeclareWar", [](PlayerSession& s, const RpcContext& c) { s.on_guild_declare_war(c.conn, c.rpc, c.now); });
+    t.add(RpcScope::Pawn, "ServerGetActiveWars", [](PlayerSession& s, const RpcContext& c) { s.on_guild_get_active_wars(c.conn, c.rpc, c.now); });
 }

@@ -97,6 +97,7 @@
 #include "trade/trade_book.h"
 #include "trade/trade_jobs.h"
 #include "world/ground_crates.h"
+#include "world/guild_wars.h"
 #include "world/node_control.h"
 #include "dialogue/requirement.h"
 #include "world/node_layout_data.h"
@@ -251,6 +252,8 @@ public:
     bool          crate_saving(const std::string& character_id) const;
     /// Ground cargo crates lying in the world (world/ground_crates.h).
     std::shared_ptr<world::GroundCrates> ground_crates() const { return ground_crates_; }
+    /// Guild wars active in this world (world/guild_wars.h).
+    world::GuildWarBook& guild_wars() const { return guild_wars_; }
     /// The CrateRecordBase guid (`item_crate.crate_guid`) for a crate item record (0 if none).
     int64_t       crate_record_for_item(int64_t item_record_id) const;
     /// A test's mapping from crate item record to CrateRecordBase guid.
@@ -932,6 +935,7 @@ private:
     std::shared_ptr<world::DuelBook>     duel_book_ = std::make_shared<world::DuelBook>(&registry_, [this] { return guids_.next(); });   // PvP: the duels (after the registry it names)   // #23 (MrJambix)
     std::shared_ptr<trade::TradeBook>    trade_book_ = std::make_shared<trade::TradeBook>(&registry_);
     std::shared_ptr<world::GroundCrates> ground_crates_ = std::make_shared<world::GroundCrates>(&registry_, [this] { return guids_.next(); });
+    mutable world::GuildWarBook          guild_wars_{world::GuildWarBook::NextGuid([this] { return guids_.next().ObjectId; })};
     spawns::AreaConfig                   area_;
     std::optional<spawns::CapturedData>  captured_;
     std::optional<spawns::BoardDonors>   board_donors_;   // the commission boards' opens (spawns/board_donors.h): generic_config_ names them

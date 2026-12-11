@@ -34,6 +34,7 @@ repl::GuildData guild_data_of(const GuildWire& g) {
     d.info.experience = g.experience;
     d.info.capacity = g.capacity;
     d.info.level_cap = g.level_cap;
+    d.war_charges = g.war_charges;
     for (const GuildMemberWire& m : g.members) {
         repl::GuildMemberData row;
         row.name = m.name;
@@ -48,6 +49,7 @@ repl::GuildData guild_data_of(const GuildWire& g) {
         row.online = m.online;
         d.members.push_back(std::move(row));
     }
+    d.wars = g.wars;
     return d;
 }
 
@@ -89,6 +91,12 @@ bool PlayerBootstrap::set_guild(const GuildWire& guild) {
         set("GuildMemberData.GuildGuid.C", Value::i64(static_cast<int32_t>(guild.self.guild_guid[2])));
         set("GuildMemberData.GuildGuid.D", Value::i64(static_cast<int32_t>(guild.self.guild_guid[3])));
         set("GuildMemberData.bIsOnline", Value::boolean(guild.self.online));
+        if (war_data_written_ || !guild.war_display.empty()) {
+            const auto war_elems = repl::property_elements_of(cls, "GuildWarData");
+            const auto war_arr = repl::build_war_display_array(war_elems, guild.war_display);
+            ok = war_arr && comp->obj.state.set(cls, "GuildWarData", Value(*war_arr)) && ok;
+            war_data_written_ = !guild.war_display.empty();
+        }
     }
     ok = comp->obj.state.set(cls, "GuildCooldown", Value(repl::Ticks{guild_ticks(guild.cooldown_until)})) && ok;
     return ok;
@@ -116,6 +124,45 @@ bool PlayerBootstrap::set_guild_alignment(const std::array<uint32_t, 4>& guild) 
     return al->obj.state.set(*al->obj.schema, "Alignments", Value(std::move(next)));
 }
 
+bool PlayerBootstrap::set_guild_war_alignments(std::span<const GuildWarAlignment> wars) {
+    if (!ok_ || !second_state_added_) return false;
+    repl::Subobject* al = component(setup_.guids.alignment);
+    if (!al || !al->obj.schema || !al->obj.schema->command("Alignments")) return false;
+    const repl::Value* held = al->obj.state.get(*al->obj.schema, "Alignments");
+    const auto* now = held ? held->get_if<repl::AlignmentContainer>() : nullptr;
+    if (!now) return false;
+    repl::AlignmentContainer next = *now;
+    next.instances.erase(std::remove_if(next.instances.begin(), next.instances.end(),
+                                        [](const repl::AlignmentContainer::Instance& i) {
+                                            return i.key == kAlignmentGuildWarInstigator || i.key == kAlignmentGuildWarRecipient;
+                                        }),
+                         next.instances.end());
+    std::vector<repl::GuidValue> instigator_guids;
+    std::vector<repl::GuidValue> recipient_guids;
+    const auto append_unique = [](std::vector<repl::GuidValue>& dst, const std::array<uint32_t, 4>& raw) {
+        const repl::GuidValue g{raw[0], raw[1], raw[2], raw[3]};
+        if (std::find(dst.begin(), dst.end(), g) == dst.end()) dst.push_back(g);
+    };
+    for (const GuildWarAlignment& w : wars) {
+        append_unique(w.instigator ? instigator_guids : recipient_guids, w.war_guid);
+    }
+    if (!instigator_guids.empty()) {
+        next.instances.push_back({kAlignmentGuildWarInstigator, std::move(instigator_guids)});
+    }
+    if (!recipient_guids.empty()) {
+        next.instances.push_back({kAlignmentGuildWarRecipient, std::move(recipient_guids)});
+    }
+    return al->obj.state.set(*al->obj.schema, "Alignments", Value(std::move(next)));
+}
+
+bool PlayerBootstrap::set_orgs_at_war_toast(bool on) {
+    setup_.orgs_at_war_toast = on;
+    if (!ok_ || !second_state_added_) return ok_;
+    repl::Subobject* base = component(setup_.guids.base_character_info);
+    if (!base || !base->obj.schema || !base->obj.schema->command("bShouldSendOrgsAtWarWithToast")) return false;
+    return base->obj.state.set(*base->obj.schema, "bShouldSendOrgsAtWarWithToast", Value::boolean(on));
+}
+
 bool PlayerBootstrap::add_guild_component() {
     if (!ok_) return false;
     if (guild_added_) return true;
@@ -130,9 +177,11 @@ std::optional<Send> PlayerBootstrap::guild_open() {
     if (!ok_ || !second_state_added_) return std::nullopt;
     if (guild_added_) return guild_update();   // (opened already: what changed since)
     if (!add_guild_component()) return std::nullopt;
-    if (guild_wire_.guid != std::array<uint32_t, 4>{} && !set_guild_alignment(guild_wire_.guid)) {
-        fail("the guild's alignment does not fit the pawn");
-        return std::nullopt;
+    if (guild_wire_.guid != std::array<uint32_t, 4>{}) {
+        if (!set_guild_alignment(guild_wire_.guid) || !set_guild_war_alignments(guild_wire_.war_alignments)) {
+            fail("the guild's alignment does not fit the pawn");
+            return std::nullopt;
+        }
     }
     return update(Role::Pawn, "GuildComponent open", pawn_, pawn_shadow_);
 }
@@ -177,4 +226,76 @@ std::optional<Send> PlayerBootstrap::guild_invite(const std::string& request_uui
     call.rpc = "ClientInvitePlayerToGuild";
     call.params = std::move(params);
     return finish(Role::Pawn, false, "ClientInvitePlayerToGuild", repl::call_rpc(pawn_, guild, "ClientInvitePlayerToGuild", call.params, {}, acks_));
+}
+
+std::optional<Send> PlayerBootstrap::open_guild_war_panel(int64_t war_record_id) {
+    if (!ok_ || !second_state_added_ || !pawn_.obj.schema) return std::nullopt;
+    const schema::RpcSchema* rpc = pawn_.obj.schema->rpc("ClientOpenGuildWarPanel");
+    if (!rpc) return std::nullopt;
+    const auto params = repl::open_guild_war_panel_params(*rpc, war_record_id);
+    if (!params) return std::nullopt;
+    repl::RpcRequest call;
+    call.rpc = "ClientOpenGuildWarPanel";
+    call.params = *params;
+    return rpcs(Role::Pawn, "ClientOpenGuildWarPanel", std::span<const repl::RpcRequest>(&call, 1));
+}
+
+std::optional<Send> PlayerBootstrap::updated_guilds_list(const std::vector<repl::GuildNameGuidPair>& guilds) {
+    if (!ok_ || !guild_added_) return std::nullopt;
+    const repl::Subobject* guild = pawn_.find(setup_.guids.guild);
+    if (!guild || !guild->obj.schema) return std::nullopt;
+    const schema::RpcSchema* rpc = guild->obj.schema->rpc("ClientGetUpdatedGuildsList");
+    if (!rpc) return std::nullopt;
+    const auto params = repl::get_updated_guilds_list_params(*rpc, guilds);
+    if (!params) return std::nullopt;
+    return finish(Role::Pawn, false, "ClientGetUpdatedGuildsList",
+                  repl::call_rpc(pawn_, guild, "ClientGetUpdatedGuildsList", *params, {}, acks_));
+}
+
+std::optional<Send> PlayerBootstrap::report_guild_error(uint8_t guild_error) {
+    if (!ok_ || !guild_added_) return std::nullopt;
+    const repl::Subobject* guild = pawn_.find(setup_.guids.guild);
+    if (!guild || !guild->obj.schema) return std::nullopt;
+    const schema::RpcSchema* rpc = guild->obj.schema->rpc("ClientReportGuildError");
+    if (!rpc) return std::nullopt;
+    const auto params = repl::report_guild_error_params(*rpc, guild_error);
+    if (!params) return std::nullopt;
+    return finish(Role::Pawn, false, "ClientReportGuildError",
+                  repl::call_rpc(pawn_, guild, "ClientReportGuildError", *params, {}, acks_));
+}
+
+std::optional<Send> PlayerBootstrap::show_war_toast(const repl::WarToastData& toast) {
+    if (!ok_ || !second_state_added_ || !pc_.obj.schema) return std::nullopt;
+    const schema::RpcSchema* rpc = pc_.obj.schema->rpc("ClientShowWarToast");
+    if (!rpc) return std::nullopt;
+    const auto params = repl::show_war_toast_params(*rpc, toast);
+    if (!params) return std::nullopt;
+    repl::RpcRequest call;
+    call.rpc = "ClientShowWarToast";
+    call.params = *params;
+    return rpcs(Role::PlayerController, "ClientShowWarToast", std::span<const repl::RpcRequest>(&call, 1));
+}
+
+std::optional<Send> PlayerBootstrap::player_at_war_toast_on_login(uint8_t war_type) {
+    if (!ok_ || !second_state_added_ || !pc_.obj.schema) return std::nullopt;
+    const schema::RpcSchema* rpc = pc_.obj.schema->rpc("ClientSendPlayerAtWarToastOnLogin");
+    if (!rpc) return std::nullopt;
+    const auto params = repl::player_at_war_toast_on_login_params(*rpc, war_type);
+    if (!params) return std::nullopt;
+    repl::RpcRequest call;
+    call.rpc = "ClientSendPlayerAtWarToastOnLogin";
+    call.params = *params;
+    return rpcs(Role::PlayerController, "ClientSendPlayerAtWarToastOnLogin", std::span<const repl::RpcRequest>(&call, 1));
+}
+
+std::optional<Send> PlayerBootstrap::receive_active_wars(const std::vector<repl::WarDisplayEntry>& wars, uint8_t war_type) {
+    if (!ok_ || !second_state_added_ || !pawn_.obj.schema) return std::nullopt;
+    const schema::RpcSchema* rpc = pawn_.obj.schema->rpc("ClientReceiveActiveWars");
+    if (!rpc) return std::nullopt;
+    const auto params = repl::receive_active_wars_params(*rpc, wars, war_type);
+    if (!params) return std::nullopt;
+    repl::RpcRequest call;
+    call.rpc = "ClientReceiveActiveWars";
+    call.params = *params;
+    return rpcs(Role::Pawn, "ClientReceiveActiveWars", std::span<const repl::RpcRequest>(&call, 1));
 }

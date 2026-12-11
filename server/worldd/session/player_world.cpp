@@ -325,6 +325,7 @@ void PlayerWorld::init_from_data() {
     if (!data_) return;
     content_ = data_->content();
     if (!data_->problem().empty()) content_problem_ = data_->problem();
+    guild_wars_.configure(content_);
 }
 
 void PlayerWorld::set_position_sink(PositionSink* sink) {
@@ -393,6 +394,7 @@ void PlayerWorld::settle_crates(std::chrono::milliseconds max_wait) {
     const auto deadline = std::chrono::steady_clock::now() + max_wait;
     while (cj->has_open_ops()) {
         if (ground_crates_) ground_crates_->tick(wall_now_ms());
+    guild_wars_.tick(wall_now_ms() / 1000);
         if (!cj->has_open_ops()) break;
         const auto now = std::chrono::steady_clock::now();
         if (now >= deadline) break;
@@ -400,6 +402,7 @@ void PlayerWorld::settle_crates(std::chrono::milliseconds max_wait) {
         cj->wait_for_progress(std::min(remain, std::chrono::milliseconds(50)));
     }
     if (ground_crates_) ground_crates_->tick(wall_now_ms());
+    guild_wars_.tick(wall_now_ms() / 1000);
     if (cj->has_open_ops()) {
         spdlog::warn("[crates] shutdown waited {} ms; unresolved crate operation(s) remain undecided (no stale bags written)", max_wait.count());
     }
@@ -1567,6 +1570,7 @@ void PlayerWorld::tick_world(double now_seconds) {
     if (duel_book_) duel_book_->tick(now_seconds);   // PvP: the requests' lapse, the countdowns, the radius, the longest duel   // #23 (MrJambix)
     if (trade_book_) trade_book_->tick(now_seconds);
     if (ground_crates_) ground_crates_->tick(wall_now_ms());
+    guild_wars_.tick(wall_now_ms() / 1000);
     const double combat_ms = ms(t);
     window_cost_.max_combat_ms = std::max(window_cost_.max_combat_ms, combat_ms);
     t = std::chrono::steady_clock::now();

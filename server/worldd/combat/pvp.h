@@ -52,6 +52,8 @@ inline constexpr int64_t kDuel = 6064629494068806525ll;
 inline constexpr int64_t kInstigator = 6064630243140894720ll;
 inline constexpr int64_t kPvpSuppressed = 6064631957177696256ll;
 inline constexpr int64_t kPvpSuppressedPerceiver = 6064631980646400000ll;
+inline constexpr int64_t kGuildWarInstigator = 6064630610806636544ll;
+inline constexpr int64_t kGuildWarRecipient = 6064631086261600301ll;
 /// Combatant's RemovalTimer: the seconds a flag lasts after the last action that flagged.
 inline constexpr double kCombatantSeconds = 60.0;
 /// The Corruption stat (GameStatProfile.CorruptionId: a float every client is told) and its tier (Floor of the Corruption->CorruptionTier curve).
@@ -82,6 +84,13 @@ uint8_t flagging_actions(Flag f);
 /// PriorityAgnosticFlaggingActions: the actions on a holder that flag the actor whichever tier decides.
 uint8_t priority_agnostic_actions(Flag f);
 
+/// An active flagged (Phase 1) war this player participates in, used by Tier 7 PvP rules and outsider flagging.
+struct WarSide {
+    std::array<uint32_t, 4> war_guid{};
+    bool                    instigator = false;
+    bool operator==(const WarSide&) const = default;
+};
+
 /// What the rules read of one player.
 struct Side {
     uint64_t actor = 0;               // the pawn's actor id
@@ -90,6 +99,7 @@ struct Side {
     bool     protection = false;      // PvP opt-in protection (an Emberspring's, for 60 s after a respawn)
     uint64_t duel = 0;                // the active duel the player fights (0: none)
     std::array<uint32_t, 4> guild{};  // the guild's guid (zero: none)
+    std::vector<WarSide> wars;        // active flagged guild wars (Phase 1 only)
     // the account's PvP settings (the PlayerController's CharacterInGameSettings.CombatSettings.PVP, echoed from ServerUpdateAccountCombatSettings)
     bool     require_force_to_harm_combatants = false;
     bool     require_force_to_support_unaffiliated = false;
@@ -100,11 +110,14 @@ struct Pair {
     int group = 0;
 };
 
-enum class Tier : uint8_t { Self, Suppressed, Duel, Group, Guild, Players };
+enum class Tier : uint8_t { Self, Suppressed, Duel, Group, GuildWarEnemy, GuildWarAlly, Guild, Players };
 
 /// The tier that decides how `self` stands to `target`, and the permissions it gives before the force-flag rules.
 Tier    deciding_tier(const Side& self, const Side& target, const Pair& pair);
 uint8_t base_permissions(Tier t);
+
+/// UnaffiliatedFlaggingActions from target's active flagged war alignments that `self` does not share (returns kSupport or 0).
+uint8_t unaffiliated_flagging_bits(const Side& self, const Side& target);
 
 /// The actions on `target` that flag `self` (EFlaggableActions bits): the deciding tier's own (only the players' tier flags) and the target's priority-agnostic ones.
 /// A corrupted actor is never flagged (InterServerHandleFlaggingOnHitInstigated: it stays corrupted).
