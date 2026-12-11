@@ -126,6 +126,17 @@ combat::Rolled PlayerSession::roll_pay(PayRoll& r, const std::vector<int64_t>& t
     return r.book->roll(tables, ctx);   // (no test knob applies: not the loot chance, not the rarity boost)
 }
 
+std::optional<double> PlayerSession::mayoral_currency_base(int64_t expr, int64_t quest_level) {
+    PayRoll roll;
+    if (!open_pay_roll(roll, {})) return std::nullopt;
+    combat::RollContext ctx;
+    ctx.npc = roll.run.get();   // the formula runs as the character
+    ctx.player_level = progress_.level;
+    ctx.loot_max_level = progress_.level;
+    ctx.narrative_level = static_cast<double>(quest_level);   // (the quest's level, as every commission's formula reads)
+    return roll.book->number(expr, ctx);
+}
+
 std::optional<repl::RewardInstance> PlayerSession::commission_reward_box(const content::QuestRow& def, const quest::Guid128& seed_source) {
     const std::vector<int64_t> tables = pay_tables_of(def);
     if (tables.empty() || !world_) return std::nullopt;
@@ -310,13 +321,29 @@ void PlayerSession::pay_claim(Connection& conn, Clock::time_point now, int64_t r
     xp.before = xp.after = progress_;
     if (curve && pay.adventuring_xp > 0) xp = leveling::add_xp(*curve, world_->auto_grants(), progress_, pay.adventuring_xp);
 
+    // ---- 3b: a commission the node's mayor bought also pays the mayor's reward (quest/session_mayoral.cpp): the node currency goes into the purse now, and the reputation row and the count of the
+    // hand-in go in the same call below
+    const items::Wallet wallet_before = wallet_;
+    MayoralPay mayoral;
+    if (commission) {
+        const quest::QuestInstance* held = log_before.find(record);   // (the quest as it was held: it names its card and its node)
+        if (held && !mayoral_pay_prepare(*held, *def, mayoral)) {
+            wallet_ = wallet_before;
+            inventory_ = bags_before;
+            give_back();
+            refuse("cannot be paid now", std::string("the mayor's reward of the commission ") + quest_text + " cannot be given now (" + mayoral.why_not + ")");
+            return;
+        }
+    }
+
     // ---- 4: ONE call writes the bags, the level and the experience and the quest log
-    const bool pays_something = !granted.events.empty() || xp.changed();
+    const bool pays_something = !granted.events.empty() || xp.changed() || mayoral.applies;
     bool stored_log = false, stored_bags = false;
     if (sink_ && pays_something) {
         quest_log_.mark_changed();   // (the log is saved by the call, or by the worker if the sink keeps nothing: it is due either way until the call says it stored it)
         if (quest_worker_ && !quest_worker_->claim(character_id_, kWorkerWait)) {
             inventory_ = bags_before;
+            wallet_ = wallet_before;
             give_back();
             quest_log_.mark_changed();
             refuse("cannot be paid now", "the quest service is still saving this character's log");
@@ -328,10 +355,12 @@ void PlayerSession::pay_claim(Connection& conn, Clock::time_point now, int64_t r
             qx = svc::QuestXp{xp.after.level, content::kGuidAdventuring, xp.after.xp, xp.after.debt};
             qxp = &qx;
         }
-        const svc::QuestSaveResult saved = sink_->save_inventory_and_quests_now(character_id_, inventory_.items(), wallet_.entries(), jobs_, taught_, wh_storage_.rows(), qxp, quest_log_.to_saved());
+        const svc::QuestSaveResult saved = sink_->save_inventory_and_quests_now(character_id_, inventory_.items(), wallet_.entries(), jobs_, taught_, wh_storage_.rows(), qxp, quest_log_.to_saved(),
+                                                                                mayoral.applies ? &mayoral.extra : nullptr);
         if (saved.status != svc::CallStatus::Ok) {
             // nothing was stored: the bags, the progress and the log are as they were, and the client was told nothing.  What the call claimed from the saver (the queued older writes) is due again.
             inventory_ = bags_before;
+            wallet_ = wallet_before;
             progress_ = progress_before;
             give_back();
             quest_log_.mark_changed();
@@ -353,7 +382,7 @@ void PlayerSession::pay_claim(Connection& conn, Clock::time_point now, int64_t r
             ++inventories_handed_over_;
         }
     }
-    if (!stored_bags && !granted.events.empty()) inventory_dirty_ = true;   // (a world with no character service, or a sink that keeps nothing: the bags go the usual way, below)
+    if (!stored_bags && (!granted.events.empty() || mayoral.currency > 0)) inventory_dirty_ = true;   // (a world with no character service, or a sink that keeps nothing: the bags go the usual way, below)
 
     // ---- 5: stored: the client is told, the node's experience is given
     if (!granted.events.empty()) {
@@ -409,6 +438,7 @@ void PlayerSession::pay_claim(Connection& conn, Clock::time_point now, int64_t r
     }
     ++quest_rewards_given_;
     if (!stored_bags && inventory_dirty_) hand_over_inventory(commission ? "a commission was handed in" : "a claim was paid", /*periodic=*/false);
+    mayoral_pay_apply(conn, mayoral, now);   // (the mayor's reward of a commission the node's mayor bought: the count, the node currency's callout and the reputation)
 
     // the node's experience: separate from the call, as every node's is (it is kept in the node service and flushed to it)
     std::string node_note;

@@ -33,7 +33,8 @@ enum NodeParts : uint32_t {
     kNodeBallots = 32,
     kNodeOrders = 64,     // the buy orders with their materials and what each character gave
     kNodePlots = 128,     // the service buildings' plots
-    kNodeAllParts = 255,
+    kNodeCommissions = 256,   // the mayor's commissions: the hand, the commissions bought and who handed each in
+    kNodeAllParts = 511,
 };
 
 struct NodePerson {
@@ -120,6 +121,23 @@ struct NodePlotRow {
     bool operator==(const NodePlotRow&) const = default;
 };
 
+/// The mayor's hand of commissions: whether it was drawn, when the hand was last drawn (Unix ms; 0: not known) and its records in the order they were drawn.
+struct NodeCommissionHand {
+    bool                 drawn = false;
+    int64_t              last_reroll_ms = 0;
+    std::vector<int64_t> hand;
+    bool operator==(const NodeCommissionHand&) const = default;
+};
+
+/// A commission the mayor bought: its guid (four words), record, times, whether it ended by reaching its hand-in count and the characters that handed it in (sorted).
+struct NodeMayoralCommissionRow {
+    std::array<uint32_t, 4>  guid{};
+    int64_t                  commission = 0, bought_ms = 0, expires_ms = 0, ended_ms = 0;
+    bool                     completed = false;
+    std::vector<std::string> done;
+    bool operator==(const NodeMayoralCommissionRow&) const = default;
+};
+
 /// One node with every part.
 struct NodeState {
     int64_t  node = 0;
@@ -141,6 +159,8 @@ struct NodeState {
     std::vector<NodeStoreRow>    stores;
     std::vector<NodeBuyOrderRow> buy_orders;
     std::vector<NodePlotRow>     plots;
+    NodeCommissionHand                    commission_hand;
+    std::vector<NodeMayoralCommissionRow> commissions;
     bool operator==(const NodeState&) const = default;
 };
 

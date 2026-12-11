@@ -188,14 +188,20 @@ bool is_mailbox_path(const std::string& archetype_path) {
     return archetype_path.rfind(kMailboxFolder, 0) == 0;
 }
 
+bool is_mayoral_board_path(const std::string& archetype_path) {
+    return archetype_path.rfind("/Game/DesignAssets/Quests/Commissions/", 0) == 0 && blueprint_leaf(archetype_path) == "CommissionBoard_NodeMayoral";
+}
+
 bool is_board_path(const std::string& archetype_path) {
     const std::string leaf = blueprint_leaf(archetype_path);
     return archetype_path.rfind("/Game/DesignAssets/Quests/Commissions/", 0) == 0 &&
-           (leaf == "CommissionBoard_NodeDefault" || leaf == "CommissionBoard_NodeArtisan" || leaf == "CommissionBoard_NodeHunting");
+           (leaf == "CommissionBoard_NodeDefault" || leaf == "CommissionBoard_NodeArtisan" || leaf == "CommissionBoard_NodeHunting" || leaf == "CommissionBoard_NodeMayoral");
 }
 
 bool GenericNpcs::is_board(const std::string& archetype_path, int64_t instance) const {
-    return config_.board_donors && config_.board_instances.count(instance) != 0 && is_board_path(archetype_path) && config_.board_donors->donor(blueprint_leaf(archetype_path)) != nullptr;
+    // the mayor's board names no board record (none of the 29 instances that do is one), so it is made wherever the data places it
+    return config_.board_donors && is_board_path(archetype_path) && (is_mayoral_board_path(archetype_path) || config_.board_instances.count(instance) != 0) &&
+           config_.board_donors->donor(blueprint_leaf(archetype_path)) != nullptr;
 }
 
 const OpenTemplate* GenericNpcs::board_template(const content::NpcAssetRow& asset, Verdict* why) const {

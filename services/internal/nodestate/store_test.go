@@ -99,6 +99,7 @@ func TestAPartThatASaveDoesNotNameIsLeftAlone(t *testing.T) {
 		{"ballots", nodestate.PartBallots, func(n *nodestate.Node, f nodestate.Node) { n.Ballots = f.Ballots }},
 		{"orders", nodestate.PartOrders, func(n *nodestate.Node, f nodestate.Node) { n.BuyOrders = f.BuyOrders }},
 		{"plots", nodestate.PartPlots, func(n *nodestate.Node, f nodestate.Node) { n.Plots = f.Plots }},
+		{"commissions", nodestate.PartCommissions, func(n *nodestate.Node, f nodestate.Node) { n.Mayoral, n.Commissions = f.Mayoral, f.Commissions }},
 	}
 	// the other node: made with its own different values; each save takes only one part of it
 	source := richNode(nodeJoeva)
@@ -108,6 +109,8 @@ func TestAPartThatASaveDoesNotNameIsLeftAlone(t *testing.T) {
 	source.Ballots = nil
 	source.BuyOrders = source.BuyOrders[1:]
 	source.Plots = source.Plots[:1]
+	source.Mayoral = nodestate.MayoralHand{Drawn: false, LastRerollMs: 5, Hand: []int64{42}}
+	source.Commissions = source.Commissions[2:]
 	source.Stores = source.Stores[:1]
 	source.News = nil
 	expected := int64(2)

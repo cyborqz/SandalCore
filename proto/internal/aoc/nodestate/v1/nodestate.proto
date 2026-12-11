@@ -46,6 +46,7 @@ enum Part {
   PART_BALLOTS = 32;
   PART_ORDERS = 64;      // the buy orders, with their materials and what each character gave
   PART_PLOTS = 128;      // the service buildings' plots with their gifts, expansions and votes
+  PART_COMMISSIONS = 256; // the mayor's commissions: the hand, the commissions bought and who handed each in (the rows of who handed one in are only ever added to)
 }
 
 // A person of an election: an account and the character that stands for it, with the time it joined, registered or voted.
@@ -151,6 +152,27 @@ message Plot {
   repeated PlotVote votes = 16;
 }
 
+// The mayor's hand of commissions: the commission records the mayor may buy, in the order they were drawn.
+message CommissionHand {
+  bool drawn = 1;                   // the hand was drawn (a hand that purchases emptied stays empty until the next refresh)
+  int64 last_reroll_ms = 2;         // when the hand was last drawn, Unix milliseconds (0: not known)
+  repeated int64 hand = 3;          // at most 64 commission records
+}
+
+// A commission the mayor bought. Its guid is four 32-bit words.
+message MayoralCommission {
+  fixed32 guid_a = 1;
+  fixed32 guid_b = 2;
+  fixed32 guid_c = 3;
+  fixed32 guid_d = 4;
+  int64 commission = 5;             // the commission record
+  int64 bought_ms = 6;              // Unix milliseconds
+  int64 expires_ms = 7;
+  int64 ended_ms = 8;               // 0: it is running; else when it ended (its cool-down starts then)
+  bool completed = 9;               // it ended by reaching its hand-in count
+  repeated string done = 10;        // the characters that handed it in (32 lower-case hex digits)
+}
+
 // One node, every part.
 message NodeState {
   int64 node_guid = 1;              // the city node record
@@ -176,6 +198,8 @@ message NodeState {
   repeated StoreItem stores = 21;
   repeated BuyOrder buy_orders = 22; // in the order they were placed
   repeated Plot plots = 23;
+  CommissionHand commission_hand = 24;       // the mayor's hand of commissions (PART_COMMISSIONS)
+  repeated MayoralCommission commissions = 25;   // the commissions the mayor bought, in the order they were bought (PART_COMMISSIONS)
 }
 
 message LoadNodesRequest {}

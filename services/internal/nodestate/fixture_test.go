@@ -89,6 +89,13 @@ func richNode(guid int64) nodestate.Node {
 			{Plot: 3003, Building: 880011, State: 1, PhaseStartedMs: 1_795_000_000_100, PhaseEndsMs: 1_795_500_000_100, CompleteMs: 1_795_400_000_100, BuiltMs: 0,
 				Given: []nodestate.ItemQty{{Item: 6002, Quantity: 8}, {Item: 6001, Quantity: 40}}},
 		},
+		Mayoral: nodestate.MayoralHand{Drawn: true, LastRerollMs: 1_795_500_000_000, Hand: []int64{6064634349883431908, 6064634349883298193, 6064634349883364737}}, // (the order of the draw)
+		Commissions: []nodestate.MayoralCommission{ // (a load gives them by when they were bought, and who handed one in by character id)
+			{Guid: [4]uint32{0x3bb10b01, 0x88a34f84, 0xb038f68b, 0x76ef9d15}, Commission: 6064634349883431922, BoughtMs: 1_795_100_000_000, ExpiresMs: 1_795_272_800_000, Done: []string{idAnn, idBob}},
+			{Guid: [4]uint32{0xb1d36b95, 0xa62e4a4c, 0xa15a42a2, 0x4d2dbab9}, Commission: 6064634349883431896, BoughtMs: 1_795_100_000_500, ExpiresMs: 1_795_272_800_500, EndedMs: 1_795_272_800_500},
+			{Guid: [4]uint32{0x91d0b17d, 0xc2194ef2, 0xac0b6a85, 0xaf58381f}, Commission: 6064634349883431881, BoughtMs: 1_795_100_001_000, ExpiresMs: 1_795_272_801_000, EndedMs: 1_795_150_000_000, Completed: true,
+				Done: []string{idCy}},
+		},
 	}
 }
 

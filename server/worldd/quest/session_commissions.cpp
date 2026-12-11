@@ -119,8 +119,9 @@ void PlayerSession::push_board(Connection& conn) {
     queue("CurrentCommissionBoard", [list](bootstrap::PlayerBootstrap& pb) { return pb.commission_board(list); }, conn, /*must_build=*/false);
 }
 
-void PlayerSession::run_commission_boards(Connection& conn, Clock::time_point /*now*/) {
+void PlayerSession::run_commission_boards(Connection& conn, Clock::time_point now) {
     if (board_open_ != 0 && !dead_) push_board(conn);
+    run_mayoral(conn, now);   // the mayor's commissions: the sweep of the ones whose time is out and the mayoral board's window (quest/session_mayoral.cpp)
 }
 
 void PlayerSession::on_board_accept(Connection& conn, const repl::ClientRpc& rpc, Clock::time_point now) {

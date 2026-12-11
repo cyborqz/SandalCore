@@ -15,3 +15,4 @@
 #include "elections_reputation_tests.inc"
 #include "elections_node_buildings_tests.inc"
 #include "elections_node_store_tests.inc"
+#include "elections_mayoral_tests.inc"

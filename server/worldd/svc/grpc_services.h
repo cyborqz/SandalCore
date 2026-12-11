@@ -76,7 +76,7 @@ public:
     /// Quests: SaveInventoryAndQuests, the bags, the experience and the quest log in one transaction.
     QuestSaveResult save_inventory_and_quests(const std::string& character_id, const std::vector<InventoryItem>& items, const std::vector<WalletEntry>& wallet,
                                               const std::vector<ProcessingJob>& jobs, const std::vector<int64_t>& known_recipes, const std::vector<WarehouseItem>& warehouse,
-                                              const QuestXp* xp, const SavedQuestLog& log) override;
+                                              const QuestXp* xp, const SavedQuestLog& log, const QuestSaveExtra* extra) override;
     MarketListingsResult list_market_listings() override;
     BuyResult buy_listing(const BuyRequest& request) override;
     RemoveResult remove_listing(const RemoveRequest& request) override;

@@ -132,5 +132,5 @@ func buildCommissions(w *writer, src *source, opt *Options, meta map[string]stri
 	meta["commission.boards"] = fmt.Sprint(len(boardRows))
 	meta["commission.commissions"] = fmt.Sprint(len(records))
 	meta["commission.board_instances"] = fmt.Sprint(instances)
-	return nil
+	return buildMayoralCommissions(w, src, opt, meta)
 }

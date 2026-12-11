@@ -53,6 +53,8 @@ func everyField() nodestate.Node {
 		Plots: []nodestate.Plot{{Plot: 56, Building: 57, State: 3, PhaseStartedMs: 58, PhaseEndsMs: 59, CompleteMs: 60, BuiltMs: 61, Given: []nodestate.ItemQty{{Item: 62, Quantity: 63}},
 			Ranks: []int64{64, 65}, ExpState: 4, ExpType: 1, ExpRank: 66, ExpStartedMs: 67, ExpEndsMs: 68, ExpGiven: []nodestate.ItemQty{{Item: 69, Quantity: 70}},
 			Votes: []nodestate.PlotVote{{Account: 71, Yes: true}, {Account: 72, Yes: false}}}},
+		Mayoral:     nodestate.MayoralHand{Drawn: true, LastRerollMs: 73, Hand: []int64{74, 75}},
+		Commissions: []nodestate.MayoralCommission{{Guid: [4]uint32{76, 77, 78, 79}, Commission: 80, BoughtMs: 81, ExpiresMs: 82, EndedMs: 83, Completed: true, Done: []string{idAnn, idBob}}},
 	}
 }
 
@@ -65,7 +67,8 @@ func TestEveryFieldOfANodeCrossesTheWireAsItself(t *testing.T) {
 	// and the wire form itself carries each value in its own field
 	p := toProto(n)
 	if p.GetNodeGuid() != 108646121231993 || p.GetVersion() != 7 || p.GetTreasury() != 14 || p.GetBuyOrderSerial() != 15 || p.GetMayor().GetAccount() != 18 ||
-		p.GetBuyOrders()[0].GetGuidC() != 40 || p.GetPlots()[0].GetExpRank() != 66 || p.GetPlots()[0].GetVotes()[1].GetAccount() != 72 || p.GetCitizens()[0].GetAccount() != 27 {
+		p.GetBuyOrders()[0].GetGuidC() != 40 || p.GetPlots()[0].GetExpRank() != 66 || p.GetCommissionHand().GetLastRerollMs() != 73 || p.GetCommissions()[0].GetGuidD() != 79 ||
+		p.GetCommissions()[0].GetEndedMs() != 83 || p.GetPlots()[0].GetVotes()[1].GetAccount() != 72 || p.GetCitizens()[0].GetAccount() != 27 {
 		t.Errorf("the wire form has a value in the wrong field: %+v", p)
 	}
 }

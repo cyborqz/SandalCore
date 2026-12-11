@@ -394,6 +394,10 @@ AOC_FNS_INLINE void FakeNodeStore::apply_parts(svc::NodeState& dst, const svc::N
     if (parts & svc::kNodeBallots) dst.ballots = src.ballots;
     if (parts & svc::kNodeOrders) dst.buy_orders = src.buy_orders;
     if (parts & svc::kNodePlots) dst.plots = src.plots;
+    if (parts & svc::kNodeCommissions) {
+        dst.commission_hand = src.commission_hand;
+        dst.commissions = src.commissions;
+    }
 }
 
 #undef AOC_FNS_INLINE

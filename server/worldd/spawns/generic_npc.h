@@ -221,9 +221,11 @@ private:
 /// Whether `archetype_path` is the warehouse mailbox's package: the one quest object the allowlist takes by its path.
 bool is_mailbox_path(const std::string& archetype_path);
 
-/// Whether `archetype_path` is the Blueprint of a commission board a town stands: CommissionBoard_NodeDefault, CommissionBoard_NodeArtisan or CommissionBoard_NodeHunting.  (The mayor's
-/// board, the Dunir test boards and Commission_Board_Lionhold_Temp are not stood.)
+/// Whether `archetype_path` is the Blueprint of a commission board a town stands: CommissionBoard_NodeDefault, CommissionBoard_NodeArtisan, CommissionBoard_NodeHunting or the Town Hall's
+/// CommissionBoard_NodeMayoral.  (The Dunir test boards and Commission_Board_Lionhold_Temp are not stood.)
 bool is_board_path(const std::string& archetype_path);
+/// Whether `archetype_path` is the mayor's board (CommissionBoard_NodeMayoral): it names no board record and holds no draw of cards; it lists the commissions the node's mayor bought.
+bool is_mayoral_board_path(const std::string& archetype_path);
 
 /// The interactable definition and the player interaction the commission boards' instances name (ICD_PID_CommissionBoard and PID_CommissionBoard): a board's instance that names neither
 /// (six of the 29 name one of the two, or none) is given them.

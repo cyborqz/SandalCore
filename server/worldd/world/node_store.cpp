@@ -18,6 +18,8 @@ namespace aoc::worldd::world {
 namespace {
 
 constexpr size_t kMaxRanked = 3;            // RankedChoiceVoteCountLimit (the table's CHECK)
+constexpr size_t kMaxHand = 64;             // the mayor's hand (nodestate.MaxHand)
+constexpr size_t kMaxCommissions = 512;     // the commissions a node keeps (nodestate.MaxCommissions)
 constexpr size_t kMaxNewsKept = 32;         // Elections::kMaxNews
 constexpr size_t kMaxMessageBytes = 512;
 constexpr size_t kMaxNameBytes = 128;
@@ -118,6 +120,18 @@ svc::NodeState to_node_state(int64_t node, const NodeElection& e, int64_t versio
         for (const auto& [account, yes] : p.votes) r.votes.push_back({account, yes});
         s.plots.push_back(std::move(r));
     }
+    s.commission_hand = {e.mayoral.hand_drawn, e.mayoral.last_reroll_ms, e.mayoral.hand};
+    for (const MayoralCommission& c : e.mayoral.commissions) {
+        svc::NodeMayoralCommissionRow r;
+        r.guid = {c.guid.a, c.guid.b, c.guid.c, c.guid.d};
+        r.commission = c.commission;
+        r.bought_ms = c.bought_ms;
+        r.expires_ms = c.expires_ms;
+        r.ended_ms = c.ended_ms;
+        r.completed = c.completed;
+        r.done.assign(c.done.begin(), c.done.end());   // (a set: sorted)
+        s.commissions.push_back(std::move(r));
+    }
     return s;
 }
 
@@ -185,6 +199,20 @@ NodeElection from_node_state(const svc::NodeState& s) {
         for (const svc::NodePlotVote& v : r.votes) p.votes[v.account] = v.yes;
         e.buildings.plots[r.plot] = std::move(p);
     }
+    e.mayoral.hand_drawn = s.commission_hand.drawn;
+    e.mayoral.last_reroll_ms = s.commission_hand.last_reroll_ms;
+    e.mayoral.hand = s.commission_hand.hand;
+    for (const svc::NodeMayoralCommissionRow& r : s.commissions) {
+        MayoralCommission c;
+        c.guid = MayorGuid{r.guid[0], r.guid[1], r.guid[2], r.guid[3]};
+        c.commission = r.commission;
+        c.bought_ms = r.bought_ms;
+        c.expires_ms = r.expires_ms;
+        c.ended_ms = r.ended_ms;
+        c.completed = r.completed;
+        c.done.insert(r.done.begin(), r.done.end());
+        e.mayoral.commissions.push_back(std::move(c));
+    }
     return e;
 }
 
@@ -203,6 +231,7 @@ uint32_t changed_parts(const NodeElection& before, const NodeElection& after) {
     if (!(before.votes == after.votes) || !(before.voters == after.voters)) parts |= svc::kNodeBallots;
     if (!(before.buy_orders.active == after.buy_orders.active)) parts |= svc::kNodeOrders;
     if (!(before.buildings.plots == after.buildings.plots)) parts |= svc::kNodePlots;
+    if (!(before.mayoral == after.mayoral)) parts |= svc::kNodeCommissions;
     return parts;
 }
 
@@ -232,6 +261,7 @@ void copy_parts(NodeElection& dst, const NodeElection& src, uint32_t parts) {
     }
     if (parts & svc::kNodeOrders) dst.buy_orders.active = src.buy_orders.active;
     if (parts & svc::kNodePlots) dst.buildings.plots = src.buildings.plots;
+    if (parts & svc::kNodeCommissions) dst.mayoral = src.mayoral;
 }
 
 uint32_t apply_stored_parts(NodeElection& live, const NodeElection& before, const NodeElection& after, uint32_t parts) {
@@ -409,6 +439,33 @@ size_t sanitize(svc::NodeState& s) {
             }
             std::set<int64_t> voted;
             erase_if_counted(r.votes, [&](const svc::NodePlotVote& v) { return v.account <= 0 || !voted.insert(v.account).second; }, t);
+        }
+    }
+    // the mayor's commissions: a hand of at most 64 records, each once; a commission with a guid, a record and times, once; who handed it in, by character id, once
+    {
+        std::set<int64_t> in_hand;
+        erase_if_counted(s.commission_hand.hand, [&](int64_t record) { return record == 0 || !in_hand.insert(record).second; }, t);
+        if (s.commission_hand.hand.size() > kMaxHand) {
+            t.n += s.commission_hand.hand.size() - kMaxHand;
+            s.commission_hand.hand.resize(kMaxHand);
+        }
+        clamp_counted(s.commission_hand.last_reroll_ms, 0, INT64_MAX, t);
+        std::set<std::array<uint32_t, 4>> seen;
+        erase_if_counted(s.commissions, [&](const svc::NodeMayoralCommissionRow& r) { return r.guid == std::array<uint32_t, 4>{} || r.commission == 0 || !seen.insert(r.guid).second; }, t);
+        if (s.commissions.size() > kMaxCommissions) {
+            t.n += s.commissions.size() - kMaxCommissions;
+            s.commissions.erase(s.commissions.begin(), s.commissions.begin() + static_cast<std::ptrdiff_t>(s.commissions.size() - kMaxCommissions));   // (the oldest bought go)
+        }
+        for (svc::NodeMayoralCommissionRow& r : s.commissions) {
+            clamp_counted(r.bought_ms, 0, INT64_MAX, t);
+            clamp_counted(r.expires_ms, 0, INT64_MAX, t);
+            clamp_counted(r.ended_ms, 0, INT64_MAX, t);
+            if (r.completed && r.ended_ms == 0) {
+                r.completed = false;
+                ++t;
+            }
+            std::set<std::string> gave;
+            erase_if_counted(r.done, [&](const std::string& id) { return !is_id(id) || !gave.insert(id).second; }, t);
         }
     }
     return t.n;

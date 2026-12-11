@@ -837,6 +837,18 @@ DELETE FROM schema_migrations WHERE version = 44;
 COMMIT;
 ```
 
+**Rolling back migration 0045.** It drops the three tables `node_commission_done`, `node_commission` and `node_commission_state`, so the nodes lose their hands of commissions, the commissions their mayors bought and who handed them in (the nodes' treasuries, mayors and every other part of a node stay), and the migration applies again. Stop worldd and the character service first.
+
+```sql
+-- rollback of migration 0045 (the mayor's commissions)
+BEGIN;
+DROP TABLE node_commission_done;
+DROP TABLE node_commission;
+DROP TABLE node_commission_state;
+DELETE FROM schema_migrations WHERE version = 45;
+COMMIT;
+```
+
 **The quest service (quests, slice 1).** `quests` listens on gRPC `127.0.0.1:50058` (`AOC_QUESTS_GRPC_ADDR`) and serves `QuestService`: `LoadLog` and `SaveLog` (a character's whole log: the quests it took,
 the ones it finished and its quest variables, replaced in one transaction), and `QueueCommand` / `TakeCommands` (the inbox of GM commands for a character). `questctl give|finish|fail|abandon <character> <quest>`,
 `questctl clear <character> [quest]`, `questctl set-var <character> <name> <value>` and `questctl log <character>` call it; a quest is named by its record id or its design name, a character by its id or

@@ -226,6 +226,10 @@ public:
     /// gives no whole item.  A caller that shows or grants the line leaves a line of 0 out, or refuses.
     int64_t quantity(int64_t expr, RollContext& ctx) const;
 
+    /// What the expression gives for `ctx`, as it is (no rounding to a quantity): nullopt for one that does not run (id 0, none compiled, an error).  A mayor's commission's node currency
+    /// is a base of this kind times a rank's modifier, and only the product is rounded.
+    std::optional<double> number(int64_t expr, RollContext& ctx) const;
+
 private:
     const abilities::Catalog&               catalog_;
     std::map<int64_t, content::LootTable>   tables_;

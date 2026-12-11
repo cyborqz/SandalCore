@@ -38,6 +38,7 @@ const (
 	Part_PART_BALLOTS     Part = 32
 	Part_PART_ORDERS      Part = 64  // the buy orders, with their materials and what each character gave
 	Part_PART_PLOTS       Part = 128 // the service buildings' plots with their gifts, expansions and votes
+	Part_PART_COMMISSIONS Part = 256 // the mayor's commissions: the hand, the commissions bought and who handed each in (the rows of who handed one in are only ever added to)
 )
 
 // Enum value maps for Part.
@@ -52,6 +53,7 @@ var (
 		32:  "PART_BALLOTS",
 		64:  "PART_ORDERS",
 		128: "PART_PLOTS",
+		256: "PART_COMMISSIONS",
 	}
 	Part_value = map[string]int32{
 		"PART_UNSPECIFIED": 0,
@@ -63,6 +65,7 @@ var (
 		"PART_BALLOTS":     32,
 		"PART_ORDERS":      64,
 		"PART_PLOTS":       128,
+		"PART_COMMISSIONS": 256,
 	}
 )
 
@@ -972,6 +975,184 @@ func (x *Plot) GetVotes() []*PlotVote {
 	return nil
 }
 
+// The mayor's hand of commissions: the commission records the mayor may buy, in the order they were drawn.
+type CommissionHand struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Drawn         bool                   `protobuf:"varint,1,opt,name=drawn,proto3" json:"drawn,omitempty"`                                     // the hand was drawn (a hand that purchases emptied stays empty until the next refresh)
+	LastRerollMs  int64                  `protobuf:"varint,2,opt,name=last_reroll_ms,json=lastRerollMs,proto3" json:"last_reroll_ms,omitempty"` // when the hand was last drawn, Unix milliseconds (0: not known)
+	Hand          []int64                `protobuf:"varint,3,rep,packed,name=hand,proto3" json:"hand,omitempty"`                                // at most 64 commission records
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CommissionHand) Reset() {
+	*x = CommissionHand{}
+	mi := &file_aoc_nodestate_v1_nodestate_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CommissionHand) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CommissionHand) ProtoMessage() {}
+
+func (x *CommissionHand) ProtoReflect() protoreflect.Message {
+	mi := &file_aoc_nodestate_v1_nodestate_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CommissionHand.ProtoReflect.Descriptor instead.
+func (*CommissionHand) Descriptor() ([]byte, []int) {
+	return file_aoc_nodestate_v1_nodestate_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *CommissionHand) GetDrawn() bool {
+	if x != nil {
+		return x.Drawn
+	}
+	return false
+}
+
+func (x *CommissionHand) GetLastRerollMs() int64 {
+	if x != nil {
+		return x.LastRerollMs
+	}
+	return 0
+}
+
+func (x *CommissionHand) GetHand() []int64 {
+	if x != nil {
+		return x.Hand
+	}
+	return nil
+}
+
+// A commission the mayor bought. Its guid is four 32-bit words.
+type MayoralCommission struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	GuidA         uint32                 `protobuf:"fixed32,1,opt,name=guid_a,json=guidA,proto3" json:"guid_a,omitempty"`
+	GuidB         uint32                 `protobuf:"fixed32,2,opt,name=guid_b,json=guidB,proto3" json:"guid_b,omitempty"`
+	GuidC         uint32                 `protobuf:"fixed32,3,opt,name=guid_c,json=guidC,proto3" json:"guid_c,omitempty"`
+	GuidD         uint32                 `protobuf:"fixed32,4,opt,name=guid_d,json=guidD,proto3" json:"guid_d,omitempty"`
+	Commission    int64                  `protobuf:"varint,5,opt,name=commission,proto3" json:"commission,omitempty"`             // the commission record
+	BoughtMs      int64                  `protobuf:"varint,6,opt,name=bought_ms,json=boughtMs,proto3" json:"bought_ms,omitempty"` // Unix milliseconds
+	ExpiresMs     int64                  `protobuf:"varint,7,opt,name=expires_ms,json=expiresMs,proto3" json:"expires_ms,omitempty"`
+	EndedMs       int64                  `protobuf:"varint,8,opt,name=ended_ms,json=endedMs,proto3" json:"ended_ms,omitempty"` // 0: it is running; else when it ended (its cool-down starts then)
+	Completed     bool                   `protobuf:"varint,9,opt,name=completed,proto3" json:"completed,omitempty"`            // it ended by reaching its hand-in count
+	Done          []string               `protobuf:"bytes,10,rep,name=done,proto3" json:"done,omitempty"`                      // the characters that handed it in (32 lower-case hex digits)
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *MayoralCommission) Reset() {
+	*x = MayoralCommission{}
+	mi := &file_aoc_nodestate_v1_nodestate_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MayoralCommission) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MayoralCommission) ProtoMessage() {}
+
+func (x *MayoralCommission) ProtoReflect() protoreflect.Message {
+	mi := &file_aoc_nodestate_v1_nodestate_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MayoralCommission.ProtoReflect.Descriptor instead.
+func (*MayoralCommission) Descriptor() ([]byte, []int) {
+	return file_aoc_nodestate_v1_nodestate_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *MayoralCommission) GetGuidA() uint32 {
+	if x != nil {
+		return x.GuidA
+	}
+	return 0
+}
+
+func (x *MayoralCommission) GetGuidB() uint32 {
+	if x != nil {
+		return x.GuidB
+	}
+	return 0
+}
+
+func (x *MayoralCommission) GetGuidC() uint32 {
+	if x != nil {
+		return x.GuidC
+	}
+	return 0
+}
+
+func (x *MayoralCommission) GetGuidD() uint32 {
+	if x != nil {
+		return x.GuidD
+	}
+	return 0
+}
+
+func (x *MayoralCommission) GetCommission() int64 {
+	if x != nil {
+		return x.Commission
+	}
+	return 0
+}
+
+func (x *MayoralCommission) GetBoughtMs() int64 {
+	if x != nil {
+		return x.BoughtMs
+	}
+	return 0
+}
+
+func (x *MayoralCommission) GetExpiresMs() int64 {
+	if x != nil {
+		return x.ExpiresMs
+	}
+	return 0
+}
+
+func (x *MayoralCommission) GetEndedMs() int64 {
+	if x != nil {
+		return x.EndedMs
+	}
+	return 0
+}
+
+func (x *MayoralCommission) GetCompleted() bool {
+	if x != nil {
+		return x.Completed
+	}
+	return false
+}
+
+func (x *MayoralCommission) GetDone() []string {
+	if x != nil {
+		return x.Done
+	}
+	return nil
+}
+
 // One node, every part.
 type NodeState struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
@@ -998,13 +1179,15 @@ type NodeState struct {
 	Stores         []*StoreItem           `protobuf:"bytes,21,rep,name=stores,proto3" json:"stores,omitempty"`
 	BuyOrders      []*BuyOrder            `protobuf:"bytes,22,rep,name=buy_orders,json=buyOrders,proto3" json:"buy_orders,omitempty"` // in the order they were placed
 	Plots          []*Plot                `protobuf:"bytes,23,rep,name=plots,proto3" json:"plots,omitempty"`
+	CommissionHand *CommissionHand        `protobuf:"bytes,24,opt,name=commission_hand,json=commissionHand,proto3" json:"commission_hand,omitempty"` // the mayor's hand of commissions (PART_COMMISSIONS)
+	Commissions    []*MayoralCommission   `protobuf:"bytes,25,rep,name=commissions,proto3" json:"commissions,omitempty"`                             // the commissions the mayor bought, in the order they were bought (PART_COMMISSIONS)
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
 }
 
 func (x *NodeState) Reset() {
 	*x = NodeState{}
-	mi := &file_aoc_nodestate_v1_nodestate_proto_msgTypes[11]
+	mi := &file_aoc_nodestate_v1_nodestate_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1016,7 +1199,7 @@ func (x *NodeState) String() string {
 func (*NodeState) ProtoMessage() {}
 
 func (x *NodeState) ProtoReflect() protoreflect.Message {
-	mi := &file_aoc_nodestate_v1_nodestate_proto_msgTypes[11]
+	mi := &file_aoc_nodestate_v1_nodestate_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1029,7 +1212,7 @@ func (x *NodeState) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NodeState.ProtoReflect.Descriptor instead.
 func (*NodeState) Descriptor() ([]byte, []int) {
-	return file_aoc_nodestate_v1_nodestate_proto_rawDescGZIP(), []int{11}
+	return file_aoc_nodestate_v1_nodestate_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *NodeState) GetNodeGuid() int64 {
@@ -1193,6 +1376,20 @@ func (x *NodeState) GetPlots() []*Plot {
 	return nil
 }
 
+func (x *NodeState) GetCommissionHand() *CommissionHand {
+	if x != nil {
+		return x.CommissionHand
+	}
+	return nil
+}
+
+func (x *NodeState) GetCommissions() []*MayoralCommission {
+	if x != nil {
+		return x.Commissions
+	}
+	return nil
+}
+
 type LoadNodesRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	unknownFields protoimpl.UnknownFields
@@ -1201,7 +1398,7 @@ type LoadNodesRequest struct {
 
 func (x *LoadNodesRequest) Reset() {
 	*x = LoadNodesRequest{}
-	mi := &file_aoc_nodestate_v1_nodestate_proto_msgTypes[12]
+	mi := &file_aoc_nodestate_v1_nodestate_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1213,7 +1410,7 @@ func (x *LoadNodesRequest) String() string {
 func (*LoadNodesRequest) ProtoMessage() {}
 
 func (x *LoadNodesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_aoc_nodestate_v1_nodestate_proto_msgTypes[12]
+	mi := &file_aoc_nodestate_v1_nodestate_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1226,7 +1423,7 @@ func (x *LoadNodesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LoadNodesRequest.ProtoReflect.Descriptor instead.
 func (*LoadNodesRequest) Descriptor() ([]byte, []int) {
-	return file_aoc_nodestate_v1_nodestate_proto_rawDescGZIP(), []int{12}
+	return file_aoc_nodestate_v1_nodestate_proto_rawDescGZIP(), []int{14}
 }
 
 type LoadNodesResponse struct {
@@ -1238,7 +1435,7 @@ type LoadNodesResponse struct {
 
 func (x *LoadNodesResponse) Reset() {
 	*x = LoadNodesResponse{}
-	mi := &file_aoc_nodestate_v1_nodestate_proto_msgTypes[13]
+	mi := &file_aoc_nodestate_v1_nodestate_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1250,7 +1447,7 @@ func (x *LoadNodesResponse) String() string {
 func (*LoadNodesResponse) ProtoMessage() {}
 
 func (x *LoadNodesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_aoc_nodestate_v1_nodestate_proto_msgTypes[13]
+	mi := &file_aoc_nodestate_v1_nodestate_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1263,7 +1460,7 @@ func (x *LoadNodesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LoadNodesResponse.ProtoReflect.Descriptor instead.
 func (*LoadNodesResponse) Descriptor() ([]byte, []int) {
-	return file_aoc_nodestate_v1_nodestate_proto_rawDescGZIP(), []int{13}
+	return file_aoc_nodestate_v1_nodestate_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *LoadNodesResponse) GetNodes() []*NodeState {
@@ -1283,7 +1480,7 @@ type NodeVersion struct {
 
 func (x *NodeVersion) Reset() {
 	*x = NodeVersion{}
-	mi := &file_aoc_nodestate_v1_nodestate_proto_msgTypes[14]
+	mi := &file_aoc_nodestate_v1_nodestate_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1295,7 +1492,7 @@ func (x *NodeVersion) String() string {
 func (*NodeVersion) ProtoMessage() {}
 
 func (x *NodeVersion) ProtoReflect() protoreflect.Message {
-	mi := &file_aoc_nodestate_v1_nodestate_proto_msgTypes[14]
+	mi := &file_aoc_nodestate_v1_nodestate_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1308,7 +1505,7 @@ func (x *NodeVersion) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NodeVersion.ProtoReflect.Descriptor instead.
 func (*NodeVersion) Descriptor() ([]byte, []int) {
-	return file_aoc_nodestate_v1_nodestate_proto_rawDescGZIP(), []int{14}
+	return file_aoc_nodestate_v1_nodestate_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *NodeVersion) GetNodeGuid() int64 {
@@ -1333,7 +1530,7 @@ type ListNodeVersionsRequest struct {
 
 func (x *ListNodeVersionsRequest) Reset() {
 	*x = ListNodeVersionsRequest{}
-	mi := &file_aoc_nodestate_v1_nodestate_proto_msgTypes[15]
+	mi := &file_aoc_nodestate_v1_nodestate_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1345,7 +1542,7 @@ func (x *ListNodeVersionsRequest) String() string {
 func (*ListNodeVersionsRequest) ProtoMessage() {}
 
 func (x *ListNodeVersionsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_aoc_nodestate_v1_nodestate_proto_msgTypes[15]
+	mi := &file_aoc_nodestate_v1_nodestate_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1358,7 +1555,7 @@ func (x *ListNodeVersionsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListNodeVersionsRequest.ProtoReflect.Descriptor instead.
 func (*ListNodeVersionsRequest) Descriptor() ([]byte, []int) {
-	return file_aoc_nodestate_v1_nodestate_proto_rawDescGZIP(), []int{15}
+	return file_aoc_nodestate_v1_nodestate_proto_rawDescGZIP(), []int{17}
 }
 
 type ListNodeVersionsResponse struct {
@@ -1370,7 +1567,7 @@ type ListNodeVersionsResponse struct {
 
 func (x *ListNodeVersionsResponse) Reset() {
 	*x = ListNodeVersionsResponse{}
-	mi := &file_aoc_nodestate_v1_nodestate_proto_msgTypes[16]
+	mi := &file_aoc_nodestate_v1_nodestate_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1382,7 +1579,7 @@ func (x *ListNodeVersionsResponse) String() string {
 func (*ListNodeVersionsResponse) ProtoMessage() {}
 
 func (x *ListNodeVersionsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_aoc_nodestate_v1_nodestate_proto_msgTypes[16]
+	mi := &file_aoc_nodestate_v1_nodestate_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1395,7 +1592,7 @@ func (x *ListNodeVersionsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListNodeVersionsResponse.ProtoReflect.Descriptor instead.
 func (*ListNodeVersionsResponse) Descriptor() ([]byte, []int) {
-	return file_aoc_nodestate_v1_nodestate_proto_rawDescGZIP(), []int{16}
+	return file_aoc_nodestate_v1_nodestate_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *ListNodeVersionsResponse) GetNodes() []*NodeVersion {
@@ -1417,7 +1614,7 @@ type SaveNodeRequest struct {
 
 func (x *SaveNodeRequest) Reset() {
 	*x = SaveNodeRequest{}
-	mi := &file_aoc_nodestate_v1_nodestate_proto_msgTypes[17]
+	mi := &file_aoc_nodestate_v1_nodestate_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1429,7 +1626,7 @@ func (x *SaveNodeRequest) String() string {
 func (*SaveNodeRequest) ProtoMessage() {}
 
 func (x *SaveNodeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_aoc_nodestate_v1_nodestate_proto_msgTypes[17]
+	mi := &file_aoc_nodestate_v1_nodestate_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1442,7 +1639,7 @@ func (x *SaveNodeRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SaveNodeRequest.ProtoReflect.Descriptor instead.
 func (*SaveNodeRequest) Descriptor() ([]byte, []int) {
-	return file_aoc_nodestate_v1_nodestate_proto_rawDescGZIP(), []int{17}
+	return file_aoc_nodestate_v1_nodestate_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *SaveNodeRequest) GetNodeGuid() int64 {
@@ -1482,7 +1679,7 @@ type SaveNodeResponse struct {
 
 func (x *SaveNodeResponse) Reset() {
 	*x = SaveNodeResponse{}
-	mi := &file_aoc_nodestate_v1_nodestate_proto_msgTypes[18]
+	mi := &file_aoc_nodestate_v1_nodestate_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1494,7 +1691,7 @@ func (x *SaveNodeResponse) String() string {
 func (*SaveNodeResponse) ProtoMessage() {}
 
 func (x *SaveNodeResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_aoc_nodestate_v1_nodestate_proto_msgTypes[18]
+	mi := &file_aoc_nodestate_v1_nodestate_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1507,7 +1704,7 @@ func (x *SaveNodeResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SaveNodeResponse.ProtoReflect.Descriptor instead.
 func (*SaveNodeResponse) Descriptor() ([]byte, []int) {
-	return file_aoc_nodestate_v1_nodestate_proto_rawDescGZIP(), []int{18}
+	return file_aoc_nodestate_v1_nodestate_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *SaveNodeResponse) GetNewVersion() int64 {
@@ -1527,7 +1724,7 @@ type AddTreasuryRequest struct {
 
 func (x *AddTreasuryRequest) Reset() {
 	*x = AddTreasuryRequest{}
-	mi := &file_aoc_nodestate_v1_nodestate_proto_msgTypes[19]
+	mi := &file_aoc_nodestate_v1_nodestate_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1539,7 +1736,7 @@ func (x *AddTreasuryRequest) String() string {
 func (*AddTreasuryRequest) ProtoMessage() {}
 
 func (x *AddTreasuryRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_aoc_nodestate_v1_nodestate_proto_msgTypes[19]
+	mi := &file_aoc_nodestate_v1_nodestate_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1552,7 +1749,7 @@ func (x *AddTreasuryRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AddTreasuryRequest.ProtoReflect.Descriptor instead.
 func (*AddTreasuryRequest) Descriptor() ([]byte, []int) {
-	return file_aoc_nodestate_v1_nodestate_proto_rawDescGZIP(), []int{19}
+	return file_aoc_nodestate_v1_nodestate_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *AddTreasuryRequest) GetNodeGuid() int64 {
@@ -1579,7 +1776,7 @@ type AddTreasuryResponse struct {
 
 func (x *AddTreasuryResponse) Reset() {
 	*x = AddTreasuryResponse{}
-	mi := &file_aoc_nodestate_v1_nodestate_proto_msgTypes[20]
+	mi := &file_aoc_nodestate_v1_nodestate_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1591,7 +1788,7 @@ func (x *AddTreasuryResponse) String() string {
 func (*AddTreasuryResponse) ProtoMessage() {}
 
 func (x *AddTreasuryResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_aoc_nodestate_v1_nodestate_proto_msgTypes[20]
+	mi := &file_aoc_nodestate_v1_nodestate_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1604,7 +1801,7 @@ func (x *AddTreasuryResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AddTreasuryResponse.ProtoReflect.Descriptor instead.
 func (*AddTreasuryResponse) Descriptor() ([]byte, []int) {
-	return file_aoc_nodestate_v1_nodestate_proto_rawDescGZIP(), []int{20}
+	return file_aoc_nodestate_v1_nodestate_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *AddTreasuryResponse) GetNewVersion() int64 {
@@ -1630,7 +1827,7 @@ type ImportNodesRequest struct {
 
 func (x *ImportNodesRequest) Reset() {
 	*x = ImportNodesRequest{}
-	mi := &file_aoc_nodestate_v1_nodestate_proto_msgTypes[21]
+	mi := &file_aoc_nodestate_v1_nodestate_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1642,7 +1839,7 @@ func (x *ImportNodesRequest) String() string {
 func (*ImportNodesRequest) ProtoMessage() {}
 
 func (x *ImportNodesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_aoc_nodestate_v1_nodestate_proto_msgTypes[21]
+	mi := &file_aoc_nodestate_v1_nodestate_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1655,7 +1852,7 @@ func (x *ImportNodesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ImportNodesRequest.ProtoReflect.Descriptor instead.
 func (*ImportNodesRequest) Descriptor() ([]byte, []int) {
-	return file_aoc_nodestate_v1_nodestate_proto_rawDescGZIP(), []int{21}
+	return file_aoc_nodestate_v1_nodestate_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *ImportNodesRequest) GetNodes() []*NodeState {
@@ -1674,7 +1871,7 @@ type ImportNodesResponse struct {
 
 func (x *ImportNodesResponse) Reset() {
 	*x = ImportNodesResponse{}
-	mi := &file_aoc_nodestate_v1_nodestate_proto_msgTypes[22]
+	mi := &file_aoc_nodestate_v1_nodestate_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1686,7 +1883,7 @@ func (x *ImportNodesResponse) String() string {
 func (*ImportNodesResponse) ProtoMessage() {}
 
 func (x *ImportNodesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_aoc_nodestate_v1_nodestate_proto_msgTypes[22]
+	mi := &file_aoc_nodestate_v1_nodestate_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1699,7 +1896,7 @@ func (x *ImportNodesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ImportNodesResponse.ProtoReflect.Descriptor instead.
 func (*ImportNodesResponse) Descriptor() ([]byte, []int) {
-	return file_aoc_nodestate_v1_nodestate_proto_rawDescGZIP(), []int{22}
+	return file_aoc_nodestate_v1_nodestate_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *ImportNodesResponse) GetImported() int32 {
@@ -1790,7 +1987,26 @@ const file_aoc_nodestate_v1_nodestate_proto_rawDesc = "" +
 	"\x0eexp_started_ms\x18\r \x01(\x03R\fexpStartedMs\x12\x1e\n" +
 	"\vexp_ends_ms\x18\x0e \x01(\x03R\texpEndsMs\x126\n" +
 	"\texp_given\x18\x0f \x03(\v2\x19.aoc.nodestate.v1.ItemQtyR\bexpGiven\x120\n" +
-	"\x05votes\x18\x10 \x03(\v2\x1a.aoc.nodestate.v1.PlotVoteR\x05votes\"\xd0\a\n" +
+	"\x05votes\x18\x10 \x03(\v2\x1a.aoc.nodestate.v1.PlotVoteR\x05votes\"`\n" +
+	"\x0eCommissionHand\x12\x14\n" +
+	"\x05drawn\x18\x01 \x01(\bR\x05drawn\x12$\n" +
+	"\x0elast_reroll_ms\x18\x02 \x01(\x03R\flastRerollMs\x12\x12\n" +
+	"\x04hand\x18\x03 \x03(\x03R\x04hand\"\x98\x02\n" +
+	"\x11MayoralCommission\x12\x15\n" +
+	"\x06guid_a\x18\x01 \x01(\aR\x05guidA\x12\x15\n" +
+	"\x06guid_b\x18\x02 \x01(\aR\x05guidB\x12\x15\n" +
+	"\x06guid_c\x18\x03 \x01(\aR\x05guidC\x12\x15\n" +
+	"\x06guid_d\x18\x04 \x01(\aR\x05guidD\x12\x1e\n" +
+	"\n" +
+	"commission\x18\x05 \x01(\x03R\n" +
+	"commission\x12\x1b\n" +
+	"\tbought_ms\x18\x06 \x01(\x03R\bboughtMs\x12\x1d\n" +
+	"\n" +
+	"expires_ms\x18\a \x01(\x03R\texpiresMs\x12\x19\n" +
+	"\bended_ms\x18\b \x01(\x03R\aendedMs\x12\x1c\n" +
+	"\tcompleted\x18\t \x01(\bR\tcompleted\x12\x12\n" +
+	"\x04done\x18\n" +
+	" \x03(\tR\x04done\"\xe2\b\n" +
 	"\tNodeState\x12\x1b\n" +
 	"\tnode_guid\x18\x01 \x01(\x03R\bnodeGuid\x12\x18\n" +
 	"\aversion\x18\x02 \x01(\x03R\aversion\x12%\n" +
@@ -1818,7 +2034,9 @@ const file_aoc_nodestate_v1_nodestate_proto_rawDesc = "" +
 	"\x06stores\x18\x15 \x03(\v2\x1b.aoc.nodestate.v1.StoreItemR\x06stores\x129\n" +
 	"\n" +
 	"buy_orders\x18\x16 \x03(\v2\x1a.aoc.nodestate.v1.BuyOrderR\tbuyOrders\x12,\n" +
-	"\x05plots\x18\x17 \x03(\v2\x16.aoc.nodestate.v1.PlotR\x05plots\"\x12\n" +
+	"\x05plots\x18\x17 \x03(\v2\x16.aoc.nodestate.v1.PlotR\x05plots\x12I\n" +
+	"\x0fcommission_hand\x18\x18 \x01(\v2 .aoc.nodestate.v1.CommissionHandR\x0ecommissionHand\x12E\n" +
+	"\vcommissions\x18\x19 \x03(\v2#.aoc.nodestate.v1.MayoralCommissionR\vcommissions\"\x12\n" +
 	"\x10LoadNodesRequest\"F\n" +
 	"\x11LoadNodesResponse\x121\n" +
 	"\x05nodes\x18\x01 \x03(\v2\x1b.aoc.nodestate.v1.NodeStateR\x05nodes\"D\n" +
@@ -1846,7 +2064,7 @@ const file_aoc_nodestate_v1_nodestate_proto_rawDesc = "" +
 	"\x12ImportNodesRequest\x121\n" +
 	"\x05nodes\x18\x01 \x03(\v2\x1b.aoc.nodestate.v1.NodeStateR\x05nodes\"1\n" +
 	"\x13ImportNodesResponse\x12\x1a\n" +
-	"\bimported\x18\x01 \x01(\x05R\bimported*\xa4\x01\n" +
+	"\bimported\x18\x01 \x01(\x05R\bimported*\xbb\x01\n" +
 	"\x04Part\x12\x14\n" +
 	"\x10PART_UNSPECIFIED\x10\x00\x12\r\n" +
 	"\tPART_CORE\x10\x01\x12\x0e\n" +
@@ -1858,7 +2076,8 @@ const file_aoc_nodestate_v1_nodestate_proto_rawDesc = "" +
 	"\fPART_BALLOTS\x10 \x12\x0f\n" +
 	"\vPART_ORDERS\x10@\x12\x0f\n" +
 	"\n" +
-	"PART_PLOTS\x10\x80\x012\xde\x03\n" +
+	"PART_PLOTS\x10\x80\x01\x12\x15\n" +
+	"\x10PART_COMMISSIONS\x10\x80\x022\xde\x03\n" +
 	"\x10NodeStateService\x12T\n" +
 	"\tLoadNodes\x12\".aoc.nodestate.v1.LoadNodesRequest\x1a#.aoc.nodestate.v1.LoadNodesResponse\x12i\n" +
 	"\x10ListNodeVersions\x12).aoc.nodestate.v1.ListNodeVersionsRequest\x1a*.aoc.nodestate.v1.ListNodeVersionsResponse\x12Q\n" +
@@ -1879,7 +2098,7 @@ func file_aoc_nodestate_v1_nodestate_proto_rawDescGZIP() []byte {
 }
 
 var file_aoc_nodestate_v1_nodestate_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_aoc_nodestate_v1_nodestate_proto_msgTypes = make([]protoimpl.MessageInfo, 23)
+var file_aoc_nodestate_v1_nodestate_proto_msgTypes = make([]protoimpl.MessageInfo, 25)
 var file_aoc_nodestate_v1_nodestate_proto_goTypes = []any{
 	(Part)(0),                        // 0: aoc.nodestate.v1.Part
 	(*ElectionPerson)(nil),           // 1: aoc.nodestate.v1.ElectionPerson
@@ -1893,18 +2112,20 @@ var file_aoc_nodestate_v1_nodestate_proto_goTypes = []any{
 	(*ItemQty)(nil),                  // 9: aoc.nodestate.v1.ItemQty
 	(*PlotVote)(nil),                 // 10: aoc.nodestate.v1.PlotVote
 	(*Plot)(nil),                     // 11: aoc.nodestate.v1.Plot
-	(*NodeState)(nil),                // 12: aoc.nodestate.v1.NodeState
-	(*LoadNodesRequest)(nil),         // 13: aoc.nodestate.v1.LoadNodesRequest
-	(*LoadNodesResponse)(nil),        // 14: aoc.nodestate.v1.LoadNodesResponse
-	(*NodeVersion)(nil),              // 15: aoc.nodestate.v1.NodeVersion
-	(*ListNodeVersionsRequest)(nil),  // 16: aoc.nodestate.v1.ListNodeVersionsRequest
-	(*ListNodeVersionsResponse)(nil), // 17: aoc.nodestate.v1.ListNodeVersionsResponse
-	(*SaveNodeRequest)(nil),          // 18: aoc.nodestate.v1.SaveNodeRequest
-	(*SaveNodeResponse)(nil),         // 19: aoc.nodestate.v1.SaveNodeResponse
-	(*AddTreasuryRequest)(nil),       // 20: aoc.nodestate.v1.AddTreasuryRequest
-	(*AddTreasuryResponse)(nil),      // 21: aoc.nodestate.v1.AddTreasuryResponse
-	(*ImportNodesRequest)(nil),       // 22: aoc.nodestate.v1.ImportNodesRequest
-	(*ImportNodesResponse)(nil),      // 23: aoc.nodestate.v1.ImportNodesResponse
+	(*CommissionHand)(nil),           // 12: aoc.nodestate.v1.CommissionHand
+	(*MayoralCommission)(nil),        // 13: aoc.nodestate.v1.MayoralCommission
+	(*NodeState)(nil),                // 14: aoc.nodestate.v1.NodeState
+	(*LoadNodesRequest)(nil),         // 15: aoc.nodestate.v1.LoadNodesRequest
+	(*LoadNodesResponse)(nil),        // 16: aoc.nodestate.v1.LoadNodesResponse
+	(*NodeVersion)(nil),              // 17: aoc.nodestate.v1.NodeVersion
+	(*ListNodeVersionsRequest)(nil),  // 18: aoc.nodestate.v1.ListNodeVersionsRequest
+	(*ListNodeVersionsResponse)(nil), // 19: aoc.nodestate.v1.ListNodeVersionsResponse
+	(*SaveNodeRequest)(nil),          // 20: aoc.nodestate.v1.SaveNodeRequest
+	(*SaveNodeResponse)(nil),         // 21: aoc.nodestate.v1.SaveNodeResponse
+	(*AddTreasuryRequest)(nil),       // 22: aoc.nodestate.v1.AddTreasuryRequest
+	(*AddTreasuryResponse)(nil),      // 23: aoc.nodestate.v1.AddTreasuryResponse
+	(*ImportNodesRequest)(nil),       // 24: aoc.nodestate.v1.ImportNodesRequest
+	(*ImportNodesResponse)(nil),      // 25: aoc.nodestate.v1.ImportNodesResponse
 }
 var file_aoc_nodestate_v1_nodestate_proto_depIdxs = []int32{
 	1,  // 0: aoc.nodestate.v1.Ballot.voter:type_name -> aoc.nodestate.v1.ElectionPerson
@@ -1922,25 +2143,27 @@ var file_aoc_nodestate_v1_nodestate_proto_depIdxs = []int32{
 	5,  // 12: aoc.nodestate.v1.NodeState.stores:type_name -> aoc.nodestate.v1.StoreItem
 	8,  // 13: aoc.nodestate.v1.NodeState.buy_orders:type_name -> aoc.nodestate.v1.BuyOrder
 	11, // 14: aoc.nodestate.v1.NodeState.plots:type_name -> aoc.nodestate.v1.Plot
-	12, // 15: aoc.nodestate.v1.LoadNodesResponse.nodes:type_name -> aoc.nodestate.v1.NodeState
-	15, // 16: aoc.nodestate.v1.ListNodeVersionsResponse.nodes:type_name -> aoc.nodestate.v1.NodeVersion
-	12, // 17: aoc.nodestate.v1.SaveNodeRequest.state:type_name -> aoc.nodestate.v1.NodeState
-	12, // 18: aoc.nodestate.v1.ImportNodesRequest.nodes:type_name -> aoc.nodestate.v1.NodeState
-	13, // 19: aoc.nodestate.v1.NodeStateService.LoadNodes:input_type -> aoc.nodestate.v1.LoadNodesRequest
-	16, // 20: aoc.nodestate.v1.NodeStateService.ListNodeVersions:input_type -> aoc.nodestate.v1.ListNodeVersionsRequest
-	18, // 21: aoc.nodestate.v1.NodeStateService.SaveNode:input_type -> aoc.nodestate.v1.SaveNodeRequest
-	20, // 22: aoc.nodestate.v1.NodeStateService.AddTreasury:input_type -> aoc.nodestate.v1.AddTreasuryRequest
-	22, // 23: aoc.nodestate.v1.NodeStateService.ImportNodes:input_type -> aoc.nodestate.v1.ImportNodesRequest
-	14, // 24: aoc.nodestate.v1.NodeStateService.LoadNodes:output_type -> aoc.nodestate.v1.LoadNodesResponse
-	17, // 25: aoc.nodestate.v1.NodeStateService.ListNodeVersions:output_type -> aoc.nodestate.v1.ListNodeVersionsResponse
-	19, // 26: aoc.nodestate.v1.NodeStateService.SaveNode:output_type -> aoc.nodestate.v1.SaveNodeResponse
-	21, // 27: aoc.nodestate.v1.NodeStateService.AddTreasury:output_type -> aoc.nodestate.v1.AddTreasuryResponse
-	23, // 28: aoc.nodestate.v1.NodeStateService.ImportNodes:output_type -> aoc.nodestate.v1.ImportNodesResponse
-	24, // [24:29] is the sub-list for method output_type
-	19, // [19:24] is the sub-list for method input_type
-	19, // [19:19] is the sub-list for extension type_name
-	19, // [19:19] is the sub-list for extension extendee
-	0,  // [0:19] is the sub-list for field type_name
+	12, // 15: aoc.nodestate.v1.NodeState.commission_hand:type_name -> aoc.nodestate.v1.CommissionHand
+	13, // 16: aoc.nodestate.v1.NodeState.commissions:type_name -> aoc.nodestate.v1.MayoralCommission
+	14, // 17: aoc.nodestate.v1.LoadNodesResponse.nodes:type_name -> aoc.nodestate.v1.NodeState
+	17, // 18: aoc.nodestate.v1.ListNodeVersionsResponse.nodes:type_name -> aoc.nodestate.v1.NodeVersion
+	14, // 19: aoc.nodestate.v1.SaveNodeRequest.state:type_name -> aoc.nodestate.v1.NodeState
+	14, // 20: aoc.nodestate.v1.ImportNodesRequest.nodes:type_name -> aoc.nodestate.v1.NodeState
+	15, // 21: aoc.nodestate.v1.NodeStateService.LoadNodes:input_type -> aoc.nodestate.v1.LoadNodesRequest
+	18, // 22: aoc.nodestate.v1.NodeStateService.ListNodeVersions:input_type -> aoc.nodestate.v1.ListNodeVersionsRequest
+	20, // 23: aoc.nodestate.v1.NodeStateService.SaveNode:input_type -> aoc.nodestate.v1.SaveNodeRequest
+	22, // 24: aoc.nodestate.v1.NodeStateService.AddTreasury:input_type -> aoc.nodestate.v1.AddTreasuryRequest
+	24, // 25: aoc.nodestate.v1.NodeStateService.ImportNodes:input_type -> aoc.nodestate.v1.ImportNodesRequest
+	16, // 26: aoc.nodestate.v1.NodeStateService.LoadNodes:output_type -> aoc.nodestate.v1.LoadNodesResponse
+	19, // 27: aoc.nodestate.v1.NodeStateService.ListNodeVersions:output_type -> aoc.nodestate.v1.ListNodeVersionsResponse
+	21, // 28: aoc.nodestate.v1.NodeStateService.SaveNode:output_type -> aoc.nodestate.v1.SaveNodeResponse
+	23, // 29: aoc.nodestate.v1.NodeStateService.AddTreasury:output_type -> aoc.nodestate.v1.AddTreasuryResponse
+	25, // 30: aoc.nodestate.v1.NodeStateService.ImportNodes:output_type -> aoc.nodestate.v1.ImportNodesResponse
+	26, // [26:31] is the sub-list for method output_type
+	21, // [21:26] is the sub-list for method input_type
+	21, // [21:21] is the sub-list for extension type_name
+	21, // [21:21] is the sub-list for extension extendee
+	0,  // [0:21] is the sub-list for field type_name
 }
 
 func init() { file_aoc_nodestate_v1_nodestate_proto_init() }
@@ -1954,7 +2177,7 @@ func file_aoc_nodestate_v1_nodestate_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_aoc_nodestate_v1_nodestate_proto_rawDesc), len(file_aoc_nodestate_v1_nodestate_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   23,
+			NumMessages:   25,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

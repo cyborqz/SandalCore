@@ -48,16 +48,17 @@ type Parts uint32
 
 // The parts, as the node state service's Part enum has them.
 const (
-	PartCore       Parts = 1   // the election's state and times, the dues, the treasury, the stocking mark, the order serial, the upkeep and income times, the mayor and the message
-	PartTaxes      Parts = 2   // the mayor's rates
-	PartStores     Parts = 4   // the goods the node holds
-	PartNews       Parts = 8   // the notification feed
-	PartCandidates Parts = 16  // who stands for mayor
-	PartBallots    Parts = 32  // the ranked votes
-	PartOrders     Parts = 64  // the buy orders with their materials and gifts
-	PartPlots      Parts = 128 // the service buildings' plots
+	PartCore        Parts = 1   // the election's state and times, the dues, the treasury, the stocking mark, the order serial, the upkeep and income times, the mayor and the message
+	PartTaxes       Parts = 2   // the mayor's rates
+	PartStores      Parts = 4   // the goods the node holds
+	PartNews        Parts = 8   // the notification feed
+	PartCandidates  Parts = 16  // who stands for mayor
+	PartBallots     Parts = 32  // the ranked votes
+	PartOrders      Parts = 64  // the buy orders with their materials and gifts
+	PartPlots       Parts = 128 // the service buildings' plots
+	PartCommissions Parts = 256 // the mayor's commissions: the hand, the commissions bought and who handed each in
 	// PartAll is every part.
-	PartAll Parts = 255
+	PartAll Parts = 511
 )
 
 // Limits of what a node holds (the rules of the game worldd keeps; the tables check the same where a constraint can).
@@ -78,7 +79,10 @@ const (
 	MaxPlotItems    = 256
 	MaxPlotVotes    = 100000
 	MaxPlotRanks    = 256
-	MaxNodes        = 4096 // an import's nodes
+	MaxHand         = 64     // the mayor's hand of commissions (the data gives 10)
+	MaxCommissions  = 512    // the commissions the mayor bought that the node keeps (the running ones and the past ones)
+	MaxDone         = 100000 // the characters that handed one commission in
+	MaxNodes        = 4096   // an import's nodes
 )
 
 // Person is somebody of an election: an account, the character that stands for it and when it joined, registered or voted.
@@ -186,6 +190,32 @@ type Plot struct {
 	Votes          []PlotVote
 }
 
+// MayoralHand is the mayor's side of the commissions (PartCommissions): the hand the mayor buys from, the commission records in the order they were drawn, whether it was drawn (a hand
+// that purchases emptied stays empty until the next refresh) and when the hand was last drawn (Unix milliseconds; 0: not known).
+type MayoralHand struct {
+	Drawn        bool
+	LastRerollMs int64
+	Hand         []int64
+}
+
+// MayoralCommission is a commission the mayor bought: its record, its instance guid (four 32-bit words), when it was bought and when it expires (Unix milliseconds), when it ended (0:
+// it is running; else the end of its run, which starts the record's cool-down) and whether it ended by reaching its hand-in count. Done lists the characters that handed it in, which is
+// how many hand-ins it has.
+type MayoralCommission struct {
+	Guid       [4]uint32
+	Commission int64
+	BoughtMs   int64
+	ExpiresMs  int64
+	EndedMs    int64
+	Completed  bool
+	Done       []string // character ids (32 lower-case hex digits); a load gives them sorted
+}
+
+// GuidHex is the commission's guid as 32 lower-case hex digits (the four words in order).
+func (c MayoralCommission) GuidHex() string {
+	return fmt.Sprintf("%08x%08x%08x%08x", c.Guid[0], c.Guid[1], c.Guid[2], c.Guid[3])
+}
+
 // Node is one node with every part. Version 0 is a node with no row of its own (it has citizens only).
 type Node struct {
 	Guid           int64
@@ -211,6 +241,8 @@ type Node struct {
 	Stores         []StoreItem
 	BuyOrders      []BuyOrder // in the order they were placed
 	Plots          []Plot
+	Mayoral        MayoralHand         // the mayor's hand of commissions (PartCommissions)
+	Commissions    []MayoralCommission // the commissions the mayor bought, in the order they were bought (PartCommissions)
 }
 
 // NodeVersion is a node and the version it has.
@@ -293,6 +325,11 @@ func Validate(n Node, parts Parts) error {
 	}
 	if parts&PartPlots != 0 {
 		if err := validatePlots(n.Plots); err != nil {
+			return err
+		}
+	}
+	if parts&PartCommissions != 0 {
+		if err := validateCommissions(n.Mayoral, n.Commissions); err != nil {
 			return err
 		}
 	}
@@ -522,6 +559,58 @@ func validatePlots(plots []Plot) error {
 				return invalid("plot %d has a vote of account %d that has no account or comes twice", p.Plot, v.Account)
 			}
 			voted[v.Account] = true
+		}
+	}
+	return nil
+}
+
+func validateCommissions(m MayoralHand, list []MayoralCommission) error {
+	if len(m.Hand) > MaxHand {
+		return invalid("a hand of %d commissions, at most %d", len(m.Hand), MaxHand)
+	}
+	if m.LastRerollMs < 0 {
+		return invalid("the mayor's last reroll has a negative time")
+	}
+	inHand := make(map[int64]bool, len(m.Hand))
+	for _, c := range m.Hand {
+		switch {
+		case c == 0:
+			return invalid("the hand holds a commission with no record")
+		case inHand[c]:
+			return invalid("the commission %d is in the hand twice", c)
+		}
+		inHand[c] = true
+	}
+	if len(list) > MaxCommissions {
+		return invalid("%d commissions bought, at most %d", len(list), MaxCommissions)
+	}
+	seen := make(map[string]bool, len(list))
+	for _, c := range list {
+		g := c.GuidHex()
+		switch {
+		case c.Guid == [4]uint32{}:
+			return invalid("a commission has no guid")
+		case seen[g]:
+			return invalid("the commission %s is given twice", g)
+		case c.Commission == 0:
+			return invalid("the commission %s names no record", g)
+		case c.BoughtMs < 0 || c.ExpiresMs < 0 || c.EndedMs < 0:
+			return invalid("the commission %s has a negative time", g)
+		case c.Completed && c.EndedMs == 0:
+			return invalid("the commission %s is completed and has not ended", g)
+		case len(c.Done) > MaxDone:
+			return invalid("the commission %s has %d hand-ins, at most %d", g, len(c.Done), MaxDone)
+		}
+		seen[g] = true
+		did := make(map[string]bool, len(c.Done))
+		for _, id := range c.Done {
+			switch {
+			case !hexIDExact.MatchString(id):
+				return invalid("the commission %s was handed in by %q, which is no character id", g, id)
+			case did[id]:
+				return invalid("the commission %s was handed in twice by character %s", g, id)
+			}
+			did[id] = true
 		}
 	}
 	return nil

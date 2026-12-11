@@ -224,6 +224,15 @@ func fromProto(s *nodestatev1.NodeState) nodestate.Node {
 		}
 		n.Plots = append(n.Plots, pl)
 	}
+	if h := s.GetCommissionHand(); h != nil {
+		n.Mayoral = nodestate.MayoralHand{Drawn: h.GetDrawn(), LastRerollMs: h.GetLastRerollMs(), Hand: append([]int64(nil), h.GetHand()...)}
+	}
+	for _, c := range s.GetCommissions() {
+		n.Commissions = append(n.Commissions, nodestate.MayoralCommission{
+			Guid: [4]uint32{c.GetGuidA(), c.GetGuidB(), c.GetGuidC(), c.GetGuidD()}, Commission: c.GetCommission(), BoughtMs: c.GetBoughtMs(), ExpiresMs: c.GetExpiresMs(),
+			EndedMs: c.GetEndedMs(), Completed: c.GetCompleted(), Done: append([]string(nil), c.GetDone()...),
+		})
+	}
 	return n
 }
 
@@ -274,6 +283,13 @@ func toProto(n nodestate.Node) *nodestatev1.NodeState {
 			pl.Votes = append(pl.Votes, &nodestatev1.PlotVote{Account: v.Account, Yes: v.Yes})
 		}
 		s.Plots = append(s.Plots, pl)
+	}
+	s.CommissionHand = &nodestatev1.CommissionHand{Drawn: n.Mayoral.Drawn, LastRerollMs: n.Mayoral.LastRerollMs, Hand: append([]int64(nil), n.Mayoral.Hand...)}
+	for _, c := range n.Commissions {
+		s.Commissions = append(s.Commissions, &nodestatev1.MayoralCommission{
+			GuidA: c.Guid[0], GuidB: c.Guid[1], GuidC: c.Guid[2], GuidD: c.Guid[3], Commission: c.Commission, BoughtMs: c.BoughtMs, ExpiresMs: c.ExpiresMs, EndedMs: c.EndedMs,
+			Completed: c.Completed, Done: append([]string(nil), c.Done...),
+		})
 	}
 	return s
 }

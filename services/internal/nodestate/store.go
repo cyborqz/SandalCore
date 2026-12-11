@@ -260,6 +260,9 @@ func SaveParts(ctx context.Context, tx pgx.Tx, n Node, expectedVersion int64, pa
 	if parts&PartPlots != 0 {
 		stmts = append(stmts, plotStmts(n)...)
 	}
+	if parts&PartCommissions != 0 {
+		stmts = append(stmts, commissionStmts(n)...)
+	}
 	if err := run(ctx, tx, stmts); err != nil {
 		return 0, err
 	}
@@ -377,6 +380,38 @@ func plotStmts(n Node) []stmt {
 				exp_started_ms, exp_ends_ms, given, exp_given, ranks, votes) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::jsonb, $15::jsonb, $16::jsonb, $17::jsonb)`,
 			[]any{n.Guid, p.Plot, p.Building, p.State, p.PhaseStartedMs, p.PhaseEndsMs, p.CompleteMs, p.BuiltMs, p.ExpState, p.ExpType, p.ExpRank, p.ExpStartedMs, p.ExpEndsMs,
 				itemsJSON(p.Given), itemsJSON(p.ExpGiven), ranksJSON(p.Ranks), votesJSON(p.Votes)}})
+	}
+	return out
+}
+
+// commissionStmts writes the mayor's commissions of the node. The hand and the commissions the mayor bought are replaced to what the node holds; the rows of who handed a commission
+// in are only ever added to (a character's hand-in is written by the character service in its own transaction, SaveInventoryAndQuests, and a save made from an older picture of the
+// node must not take it back): a commission that leaves the list takes its rows with it.
+func commissionStmts(n Node) []stmt {
+	hand := n.Mayoral.Hand
+	if hand == nil {
+		hand = []int64{}
+	}
+	guids := make([]string, 0, len(n.Commissions))
+	for _, c := range n.Commissions {
+		guids = append(guids, c.GuidHex())
+	}
+	out := []stmt{
+		{`INSERT INTO node_commission_state (node_guid, hand_drawn, last_reroll_ms, hand) VALUES ($1, $2, $3, $4)
+			ON CONFLICT (node_guid) DO UPDATE SET hand_drawn = EXCLUDED.hand_drawn, last_reroll_ms = EXCLUDED.last_reroll_ms, hand = EXCLUDED.hand`,
+			[]any{n.Guid, n.Mayoral.Drawn, n.Mayoral.LastRerollMs, hand}},
+		{`DELETE FROM node_commission_done WHERE node_guid = $1 AND NOT (instance_guid = ANY($2::text[]))`, []any{n.Guid, guids}},
+		{`DELETE FROM node_commission WHERE node_guid = $1 AND NOT (instance_guid = ANY($2::text[]))`, []any{n.Guid, guids}},
+	}
+	for _, c := range n.Commissions {
+		guid := c.GuidHex()
+		out = append(out, stmt{`INSERT INTO node_commission (node_guid, instance_guid, commission, bought_ms, expires_ms, ended_ms, completed) VALUES ($1, $2, $3, $4, $5, $6, $7)
+			ON CONFLICT (node_guid, instance_guid) DO UPDATE SET commission = EXCLUDED.commission, bought_ms = EXCLUDED.bought_ms, expires_ms = EXCLUDED.expires_ms,
+				ended_ms = EXCLUDED.ended_ms, completed = EXCLUDED.completed`,
+			[]any{n.Guid, guid, c.Commission, c.BoughtMs, c.ExpiresMs, c.EndedMs, c.Completed}})
+		for _, id := range c.Done {
+			out = append(out, stmt{`INSERT INTO node_commission_done (node_guid, instance_guid, character_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`, []any{n.Guid, guid, id}})
+		}
 	}
 	return out
 }
@@ -604,6 +639,66 @@ func LoadAll(ctx context.Context, q Querier) ([]Node, error) {
 		return nil
 	}); err != nil {
 		return nil, err
+	}
+
+	if err := eachRow(ctx, q, `SELECT node_guid, hand_drawn, last_reroll_ms, hand FROM node_commission_state ORDER BY node_guid`, func(r pgx.Rows) error {
+		var guid int64
+		var m MayoralHand
+		if err := r.Scan(&guid, &m.Drawn, &m.LastRerollMs, &m.Hand); err != nil {
+			return err
+		}
+		if len(m.Hand) == 0 {
+			m.Hand = nil
+		}
+		if n := byGuid[guid]; n != nil {
+			n.Mayoral = m
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	commissions := map[string]*MayoralCommission{} // by node and instance guid
+	commissionKey := func(guid int64, instance string) string { return fmt.Sprintf("%d/%s", guid, instance) }
+	var commissionOrder []struct {
+		node int64
+		c    *MayoralCommission
+	}
+	if err := eachRow(ctx, q, `SELECT node_guid, instance_guid, commission, bought_ms, expires_ms, ended_ms, completed FROM node_commission ORDER BY node_guid, bought_ms, instance_guid`, func(r pgx.Rows) error {
+		var guid int64
+		var hex string
+		c := &MayoralCommission{}
+		if err := r.Scan(&guid, &hex, &c.Commission, &c.BoughtMs, &c.ExpiresMs, &c.EndedMs, &c.Completed); err != nil {
+			return err
+		}
+		if _, err := fmt.Sscanf(hex, "%08x%08x%08x%08x", &c.Guid[0], &c.Guid[1], &c.Guid[2], &c.Guid[3]); err != nil {
+			return fmt.Errorf("the commission guid %q of node %d does not read: %w", hex, guid, err)
+		}
+		if byGuid[guid] != nil {
+			commissions[commissionKey(guid, hex)] = c
+			commissionOrder = append(commissionOrder, struct {
+				node int64
+				c    *MayoralCommission
+			}{guid, c})
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	if err := eachRow(ctx, q, `SELECT node_guid, instance_guid, character_id FROM node_commission_done ORDER BY node_guid, instance_guid, character_id COLLATE "C"`, func(r pgx.Rows) error {
+		var guid int64
+		var hex, character string
+		if err := r.Scan(&guid, &hex, &character); err != nil {
+			return err
+		}
+		if c := commissions[commissionKey(guid, hex)]; c != nil {
+			c.Done = append(c.Done, character)
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	for _, e := range commissionOrder {
+		byGuid[e.node].Commissions = append(byGuid[e.node].Commissions, *e.c)
 	}
 
 	// the citizens: the account citizenship (migration 0020) of each node, by when they joined, with the name of the character that joined

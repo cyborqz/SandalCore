@@ -628,7 +628,7 @@ svc::CitizenshipSaveResult CharacterSaver::save_inventory_and_citizenship_now(co
 
 svc::QuestSaveResult CharacterSaver::save_inventory_and_quests_now(const std::string& character_id, std::vector<svc::InventoryItem> items, std::vector<svc::WalletEntry> wallet,
                                                                    std::vector<svc::ProcessingJob> jobs, std::vector<int64_t> known_recipes, std::vector<svc::WarehouseItem> warehouse,
-                                                                   const svc::QuestXp* xp, const svc::SavedQuestLog& log) {
+                                                                   const svc::QuestXp* xp, const svc::SavedQuestLog& log, const svc::QuestSaveExtra* extra) {
     svc::QuestSaveResult stopping;
     stopping.status = svc::CallStatus::Unavailable;
     stopping.reason = "the saver is stopping";
@@ -636,7 +636,7 @@ svc::QuestSaveResult CharacterSaver::save_inventory_and_quests_now(const std::st
     // again after the call, as it does after a node action's)
     if (!claim_character_writes(character_id, /*bags=*/true, /*progress=*/xp != nullptr)) return stopping;
     try {
-        const svc::QuestSaveResult result = api_.save_inventory_and_quests(character_id, items, wallet, jobs, known_recipes, warehouse, xp, log);
+        const svc::QuestSaveResult result = api_.save_inventory_and_quests(character_id, items, wallet, jobs, known_recipes, warehouse, xp, log, extra);
         if (result.status == svc::CallStatus::Ok) {
             std::lock_guard<std::mutex> lock(mu_);
             ++inventories_saved_;

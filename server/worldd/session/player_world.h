@@ -56,6 +56,7 @@
 #include "npc/area_npcs.h"
 #include "protocol/server_guid_allocator.h"
 #include "quest/commission_boards.h"
+#include "world/mayoral_world.h"
 #include "quest/quest_book.h"
 #include "quest/quest_service.h"
 #include "session/ability_catalog.h"
@@ -371,6 +372,8 @@ public:
     }
     /// The seed of the boards' draws (0: random); a test gives one.  Set before the area is loaded.
     void set_board_seed(uint64_t seed) { board_seed_ = seed; }
+    /// The mayor's commissions (world/mayoral_world.h): the data, the Town Halls' boards that stand and the dice; the nodes' own state is in elections().
+    world::MayoralWorld& mayoral() const { return mayoral_; }
     /// A test's quests (load_area reads the real ones).
     void                          set_quests(quest::QuestBook book) { quests_ = std::move(book); }
     /// Quests part 3, slice 1: the definitions of the quest objects (content::ObjectData), read with the area; null for a content.db older than contentc version 36 (no quest object is made).
@@ -1010,6 +1013,7 @@ private:
     std::optional<quest::QuestBook>      quests_;          // quests, slice 1
     std::optional<quest::CommissionBoards> boards_;        // the commission boards of the board actors (made after the area is loaded; their pools read quests_)
     uint64_t                             board_seed_ = 0;
+    mutable world::MayoralWorld          mayoral_;          // the mayor's commissions: the data and the boards that stand
     /// Makes the board of the board actor `id` (a Prop of a board instance) in node `node`; nothing for an actor that is no board.
     void note_board(uint64_t id, int64_t node);
     std::optional<content::ObjectData>   objects_;         // quests part 3, slice 1: the quest objects' definitions

@@ -50,7 +50,8 @@ import (
 // 57 added commission_board, commission and commission_board_instance, the towns' commission boards, their commissions and the board each placed board stands for
 // 58 added warehouse_specialization, the six specializations a material tab can be given (each one's name, its text and the grid it makes the tab)
 // 59 added foliage_type_asset, node_asset_foliage and node_asset_foliage_instance (the FoliageType assets the node definitions list, from mapc's node_foliage_types.tsv, and their instances)
-const Version = "59"
+// 60 a new table, commission_mayoral (the 335 records the mayor can buy: price, region, run and cool-down times, node reputation, the base of the node currency); the commission tables are not changed
+const Version = "60"
 
 // Options say what Build reads and writes.
 type Options struct {

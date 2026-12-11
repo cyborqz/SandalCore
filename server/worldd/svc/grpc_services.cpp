@@ -824,7 +824,7 @@ CitizenshipSaveResult GrpcServices::save_inventory_and_citizenship(const std::st
 
 QuestSaveResult GrpcServices::save_inventory_and_quests(const std::string& character_id, const std::vector<InventoryItem>& items, const std::vector<WalletEntry>& wallet,
                                                         const std::vector<ProcessingJob>& jobs, const std::vector<int64_t>& known_recipes, const std::vector<WarehouseItem>& warehouse,
-                                                        const QuestXp* xp, const SavedQuestLog& log) {
+                                                        const QuestXp* xp, const SavedQuestLog& log, const QuestSaveExtra* extra) {
     grpc::ClientContext ctx;
     prepare(ctx, save_timeout_);
     characterv1::SaveInventoryAndQuestsRequest req;
@@ -838,6 +838,18 @@ QuestSaveResult GrpcServices::save_inventory_and_quests(const std::string& chara
         p->set_debt(xp->debt);
     }
     fill_quest_log(req.mutable_quest_log(), log);
+    if (extra && extra->set_reputation) {
+        auto* rep = req.mutable_reputation();
+        rep->set_node_guid(extra->reputation.node_guid);
+        rep->set_reputation(extra->reputation.reputation);
+        rep->set_last_decay_ms(extra->reputation.last_decay_ms);
+    }
+    if (extra && extra->mayoral) {
+        auto* m = req.mutable_mayoral();
+        m->set_node_guid(extra->node);
+        m->set_instance_guid(extra->instance);
+        m->set_done_ms(extra->done_ms);
+    }
     characterv1::SaveInventoryAndQuestsResponse resp;
     QuestSaveResult r;
     const grpc::Status s = stubs_->character->SaveInventoryAndQuests(&ctx, req, &resp);
@@ -962,6 +974,23 @@ void set_node_state(nodestatev1::NodeState* out, const NodeState& s) {
             vote->set_yes(v.yes);
         }
     }
+    auto* hand = out->mutable_commission_hand();
+    hand->set_drawn(s.commission_hand.drawn);
+    hand->set_last_reroll_ms(s.commission_hand.last_reroll_ms);
+    for (const int64_t record : s.commission_hand.hand) hand->add_hand(record);
+    for (const NodeMayoralCommissionRow& c : s.commissions) {
+        auto* row = out->add_commissions();
+        row->set_guid_a(c.guid[0]);
+        row->set_guid_b(c.guid[1]);
+        row->set_guid_c(c.guid[2]);
+        row->set_guid_d(c.guid[3]);
+        row->set_commission(c.commission);
+        row->set_bought_ms(c.bought_ms);
+        row->set_expires_ms(c.expires_ms);
+        row->set_ended_ms(c.ended_ms);
+        row->set_completed(c.completed);
+        for (const std::string& id : c.done) row->add_done(id);
+    }
 }
 
 NodeState node_state_of(const nodestatev1::NodeState& n) {
@@ -1028,6 +1057,22 @@ NodeState node_state_of(const nodestatev1::NodeState& n) {
         for (const auto& q : p.exp_given()) row.exp_given.push_back(NodeItemQty{q.item(), q.quantity()});
         for (const auto& v : p.votes()) row.votes.push_back(NodePlotVote{v.account(), v.yes()});
         s.plots.push_back(std::move(row));
+    }
+    if (n.has_commission_hand()) {
+        s.commission_hand.drawn = n.commission_hand().drawn();
+        s.commission_hand.last_reroll_ms = n.commission_hand().last_reroll_ms();
+        for (const int64_t record : n.commission_hand().hand()) s.commission_hand.hand.push_back(record);
+    }
+    for (const auto& c : n.commissions()) {
+        NodeMayoralCommissionRow row;
+        row.guid = {c.guid_a(), c.guid_b(), c.guid_c(), c.guid_d()};
+        row.commission = c.commission();
+        row.bought_ms = c.bought_ms();
+        row.expires_ms = c.expires_ms();
+        row.ended_ms = c.ended_ms();
+        row.completed = c.completed();
+        for (const std::string& id : c.done()) row.done.push_back(id);
+        s.commissions.push_back(std::move(row));
     }
     return s;
 }

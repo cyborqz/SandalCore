@@ -941,6 +941,12 @@ func (s *Server) SaveInventoryAndQuests(ctx context.Context, r *characterv1.Save
 	if p := r.GetProgress(); p != nil {
 		req.Progress = &character.NodeActionXP{Level: p.GetLevel(), LevelingTypeGuid: p.GetLevelingTypeGuid(), XP: p.GetXp(), Debt: p.GetDebt()}
 	}
+	if rep := r.GetReputation(); rep != nil {
+		req.Reputation = &character.NodeReputation{NodeGUID: rep.GetNodeGuid(), Reputation: rep.GetReputation(), LastDecayMs: rep.GetLastDecayMs()}
+	}
+	if m := r.GetMayoral(); m != nil {
+		req.Mayoral = &character.MayoralHandIn{NodeGUID: m.GetNodeGuid(), InstanceGUID: m.GetInstanceGuid(), DoneMs: m.GetDoneMs()}
+	}
 	if err := qs.SaveInventoryAndQuests(ctx, req); err != nil {
 		return nil, toStatus(ctx, err)
 	}

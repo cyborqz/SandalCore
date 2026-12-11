@@ -558,6 +558,17 @@ struct QuestXp {
     int64_t leveling_type_guid = 0, xp = 0, debt = 0;
 };
 
+/// What the hand-in of a commission the mayor of a node bought adds to its SaveInventoryAndQuests (the node currency is in the wallet of the call): the character's reputation row of
+/// the node (the reward of a citizen) and the count of the hand-in (the character is added to the hand-ins of the node's commission `instance`), stored in the same transaction.
+struct QuestSaveExtra {
+    bool           set_reputation = false;
+    NodeReputation reputation;
+    bool           mayoral = false;
+    int64_t        node = 0;
+    std::string    instance;     // the commission's guid: 32 lower-case hex digits
+    int64_t        done_ms = 0;  // Unix milliseconds
+};
+
 struct MarketSaveResult {
     CallStatus status = CallStatus::Failed;
     std::string reason;   // the service's message when status is not Ok; empty for Ok
@@ -1058,7 +1069,8 @@ public:
     /// Unsupported: the service keeps no such call.  Blocks; the caller may make it from the network thread.
     virtual QuestSaveResult save_inventory_and_quests(const std::string& character_id, const std::vector<InventoryItem>& items, const std::vector<WalletEntry>& wallet,
                                                       const std::vector<ProcessingJob>& jobs, const std::vector<int64_t>& known_recipes, const std::vector<WarehouseItem>& warehouse,
-                                                      const QuestXp* xp, const SavedQuestLog& log) {
+                                                      const QuestXp* xp, const SavedQuestLog& log, const QuestSaveExtra* extra = nullptr) {
+        (void)extra;
         (void)character_id;
         (void)items;
         (void)wallet;

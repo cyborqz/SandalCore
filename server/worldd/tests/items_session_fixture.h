@@ -224,7 +224,8 @@ struct RecordingSink : PositionSink {
     std::function<void(const std::string&, const svc::SavedQuestLog&)> keeps_quest_log;
     std::function<void()>                                              on_quest_save;   // a test's look at the moment the call is made
     svc::QuestSaveResult save_inventory_and_quests_now(const std::string& id, std::vector<svc::InventoryItem> items, std::vector<svc::WalletEntry>, std::vector<svc::ProcessingJob>,
-                                                       std::vector<int64_t>, std::vector<svc::WarehouseItem>, const svc::QuestXp* xp, const svc::SavedQuestLog& log) override;
+                                                       std::vector<int64_t>, std::vector<svc::WarehouseItem>, const svc::QuestXp* xp, const svc::SavedQuestLog& log,
+                                                       const svc::QuestSaveExtra*) override;
 };
 
 const fs::path& items_small_db_path();

@@ -121,6 +121,7 @@ void PlayerSession::on_interact(Connection& conn, const repl::ClientRpc& rpc, Cl
     if (a->kind == world::ActorKind::Station) return on_station_interact(conn, *a, now);     // crafting, step 0: a crafting or processing station
     if (a->kind == world::ActorKind::Shrine) return on_shrine_interact(conn, *a, now);       // Embersprings: the prompt to make it the home
     if (a->kind == world::ActorKind::Prop && world_ && world_->commission_boards() && world_->commission_boards()->find(a->id)) return on_board_interact(conn, *a, now);   // a commission board
+    if (a->kind == world::ActorKind::Prop && world_ && world_->mayoral().is_board(a->id)) return on_mayoral_board_interact(conn, *a, now);   // the Town Hall's mayoral board
     if (a->kind == world::ActorKind::Prop) return on_prop_interact(conn, *a, now);           // quests part 3: a quest object
     if (a->kind == world::ActorKind::Crate) return on_crate_interact(conn, *a, now);         // ground crates: pick up a dropped crate
     if (a->kind == world::ActorKind::Site) return on_site_interact(conn, *a, now);           // a building site's scaffold: give the crate on the back to its plot

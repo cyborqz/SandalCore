@@ -276,6 +276,7 @@
 #include "quest/quest_service.h"
 #include "quest/quest_wire.h"
 #include "protocol/repl/item_rpc.h"
+#include "protocol/repl/mayoral_rpc.h"
 #include "protocol/repl/node_rpc.h"
 #include "protocol/repl/vendor_rpc.h"
 #include "session/abilities.h"

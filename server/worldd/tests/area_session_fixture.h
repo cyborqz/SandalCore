@@ -133,14 +133,17 @@ struct RecordingSink : PositionSink {
         bool                            has_xp = false;
         svc::QuestXp                    xp;
         svc::SavedQuestLog              log;
+        std::vector<svc::WalletEntry>   wallet;   // the purse of the call (the node currency of a mayoral hand-in is in it)
+        std::optional<svc::QuestSaveExtra> extra;  // the reputation row and the mayoral count the call carried
     };
     std::vector<QuestSave>                                             quest_saves;   // the calls the service stored
     size_t                                                             quest_asked = 0;
     svc::CallStatus                                                    quest_status = svc::CallStatus::Ok;
     std::function<void(const std::string&, const svc::SavedQuestLog&)> keeps_quest_log;
     std::function<void()>                                              on_quest_save;   // a test's look at the moment the call is made
-    svc::QuestSaveResult save_inventory_and_quests_now(const std::string& id, std::vector<svc::InventoryItem> items, std::vector<svc::WalletEntry>, std::vector<svc::ProcessingJob>,
-                                                       std::vector<int64_t>, std::vector<svc::WarehouseItem>, const svc::QuestXp* xp, const svc::SavedQuestLog& log) override;
+    svc::QuestSaveResult save_inventory_and_quests_now(const std::string& id, std::vector<svc::InventoryItem> items, std::vector<svc::WalletEntry> wallet, std::vector<svc::ProcessingJob>,
+                                                       std::vector<int64_t>, std::vector<svc::WarehouseItem>, const svc::QuestXp* xp, const svc::SavedQuestLog& log,
+                                                       const svc::QuestSaveExtra* extra) override;
 };
 
 struct Fixture {

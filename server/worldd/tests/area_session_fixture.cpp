@@ -113,12 +113,13 @@ svc::CitizenshipSaveResult RecordingSink::save_inventory_and_citizenship_now(con
     return svc::CitizenshipSaveResult{svc::CallStatus::Ok, {}};
 }
 
-svc::QuestSaveResult RecordingSink::save_inventory_and_quests_now(const std::string& id, std::vector<svc::InventoryItem> items, std::vector<svc::WalletEntry>, std::vector<svc::ProcessingJob>,
-                                                                  std::vector<int64_t>, std::vector<svc::WarehouseItem>, const svc::QuestXp* xp, const svc::SavedQuestLog& log) {
+svc::QuestSaveResult RecordingSink::save_inventory_and_quests_now(const std::string& id, std::vector<svc::InventoryItem> items, std::vector<svc::WalletEntry> wallet, std::vector<svc::ProcessingJob>,
+                                                                  std::vector<int64_t>, std::vector<svc::WarehouseItem>, const svc::QuestXp* xp, const svc::SavedQuestLog& log,
+                                                                  const svc::QuestSaveExtra* extra) {
     ++quest_asked;
     if (on_quest_save) on_quest_save();
     if (quest_status != svc::CallStatus::Ok) return svc::QuestSaveResult{quest_status, "the test's service says no", false};
-    quest_saves.push_back({id, items, xp != nullptr, xp ? *xp : svc::QuestXp{}, log});
+    quest_saves.push_back({id, items, xp != nullptr, xp ? *xp : svc::QuestXp{}, log, std::move(wallet), extra ? std::optional<svc::QuestSaveExtra>(*extra) : std::nullopt});
     save_inventory(id, std::move(items));
     svc::QuestSaveResult r;
     r.status = svc::CallStatus::Ok;

@@ -1630,6 +1630,7 @@ static void test_commission_board_opens(PlayerWorld& world, const content::Commi
     world.registry().for_each([&](const world::WorldActor& a) {
         if (a.kind != world::ActorKind::Prop || !spawns::is_board_path(a.npc.archetype)) return;
         const std::string blueprint = spawns::archetype_leaf(a.npc.archetype);
+        const bool mayoral = spawns::is_mayoral_board_path(a.npc.archetype);   // (the Town Hall's board: it names no board record and has no draw of its own)
         const spawns::OpenTemplate* donor = donors->donor(blueprint);
         char who[256];
         std::snprintf(who, sizeof who, "board actor %llu (%s, instance %lld)", static_cast<unsigned long long>(a.id), blueprint.c_str(), static_cast<long long>(a.prop.instance));
@@ -1700,14 +1701,18 @@ static void test_commission_board_opens(PlayerWorld& world, const content::Commi
             *slots[k] = n ? static_cast<uint32_t>(*n) : 0;
             if (n && *n < 0) ++negative_words;
         }
-        CHECKF(board != nullptr && words && !sent.zero() && board->guid == sent, "%s: the board's guid %s is the four words of BoardGuid in the actor's open (%s)", who, board ? board->guid.hex().c_str() : "-",
-               sent.hex().c_str());
+        CHECKF(words && !sent.zero() && (mayoral ? world.mayoral().is_board(a.id) : (board != nullptr && board->guid == sent)), "%s: the board's guid %s is the four words of BoardGuid in the actor's open (%s)", who,
+               board ? board->guid.hex().c_str() : "-", sent.hex().c_str());
         guids.insert(sent.hex());
         // CommissionBoardId (handle 23): the retail open sends it for the Artisan board, and then it is the board's own record; the other two Blueprints' defaults are their record, and the open does not send it
         const auto record = boards.board_of_instance.find(a.prop.instance);
         const auto named = record == boards.board_of_instance.end() ? boards.boards.end() : boards.boards.find(record->second);
-        CHECKF(named != boards.boards.end() && named->second.name == board_record_of(blueprint), "%s: its instance names the board %s, the Blueprint's", who,
-               named == boards.boards.end() ? "-" : named->second.name.c_str());
+        if (mayoral) {
+            CHECKF(named == boards.boards.end(), "%s: its instance names no board record (the mayor's board lists what the mayor bought)", who);
+        } else {
+            CHECKF(named != boards.boards.end() && named->second.name == board_record_of(blueprint), "%s: its instance names the board %s, the Blueprint's", who,
+                   named == boards.boards.end() ? "-" : named->second.name.c_str());
+        }
         if (ours.count(23) != 0 && named != boards.boards.end()) {
             const repl::Value* id = open.front().state.get(23);
             const int64_t* guid = id ? id->get_if<int64_t>() : nullptr;
@@ -1715,8 +1720,8 @@ static void test_commission_board_opens(PlayerWorld& world, const content::Commi
                    guid ? static_cast<long long>(*guid) : -1ll);
         }
     });
-    CHECK(checked == 6 && blueprints.size() == 3, "the world's 6 boards were checked, of all three Blueprints (Default, Artisan, Hunting)");
-    CHECK(guids.size() == 6, "the 6 boards have 6 different guids");
+    CHECK(checked == 8 && blueprints.size() == 4, "the world's 8 boards were checked, of all four Blueprints (Default, Artisan, Hunting and the mayor's)");
+    CHECK(guids.size() == 8, "the 8 boards have 8 different guids");
     CHECK(negative_words > 0, "some of the 24 words are negative int32s (high bit set): the check covers the sign, which is the same 32 bits in a uint32 word");
 }
 
@@ -1774,7 +1779,7 @@ static void test_commission_boards_placed() {
     for (const std::string& l : lines) std::printf("    [board] %s\n", l.c_str());
 
     // the data, node by node and level by level, with the world's own templates (the boards' donors): how many board points spawn, and which are lost for want of a template
-    size_t spawned = 0, lost = 0, other_record = 0;
+    size_t spawned = 0, lost = 0, other_record = 0, mayoral_spawned = 0;
     std::map<std::string, size_t> spawned_by_leaf, lost_by_leaf;
     const spawns::TemplateSource real{&*g_env.captured, world.generic_npcs()};
     for (size_t i = 0; i < tests::kNodePopCaseCount; ++i) {
@@ -1793,6 +1798,8 @@ static void test_commission_boards_placed() {
                 // the open sends no CommissionBoardId for the Default and Hunting Blueprints (the client has its default, their own record), so an instance must name that record
                 const auto record = boards->boards.find(boards->board_of_instance.at(n.spawn.instance->guid));
                 if (record == boards->boards.end() || record->second.name != board_record_of(leaf)) ++other_record;
+            } else if (n.spawn.asset && spawns::is_mayoral_board_path(n.spawn.asset->archetype_path)) {
+                ++mayoral_spawned;   // the Town Hall's mayoral board: it names no board record
             }
         }
         for (const auto& [leaf, n] : st.pop.missing) {
@@ -1835,7 +1842,8 @@ static void test_commission_boards_placed() {
               pool_sizes["CommissionBoard_Harbor"] == 13 && pool_sizes["CommissionBoard_Religion"] == 5 && pool_sizes["CommissionBoard_Bounty"] == 0,
           "the pools of the 10 boards (enabled records with an enabled twin quest): 337, 85, 137, 0, 0, 0 and 422, 13, 5, 0");
     // the boards that are not stood: the mayor's (10 points over the 70 cases) and the two Lionhold_Temp boards (2) are lost for want of a template, as before
-    CHECK(lost_by_leaf["CommissionBoard_NodeMayoral_C"] == 10 && lost_by_leaf["Commission_Board_Lionhold_Temp_C"] == 2, "the mayor's board and the Lionhold_Temp boards are not stood");
+    CHECK(mayoral_spawned == 10 && lost_by_leaf["CommissionBoard_NodeMayoral_C"] == 0, "the mayor's board now stands at the 10 points it lost for want of a template (the Town Hall's of the stage 3 and 4 nodes)");
+    CHECK(lost_by_leaf["Commission_Board_Lionhold_Temp_C"] == 2, "the Lionhold_Temp boards are not stood");
     test_commission_board_opens(world, *boards);
 }
 

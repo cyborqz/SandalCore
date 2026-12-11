@@ -372,6 +372,17 @@ int64_t RewardBook::quantity(int64_t expr, RollContext& ctx) const {
     return rolled_quantity(v);   // (nothing for a number that is none, infinite, negative or under one)
 }
 
+std::optional<double> RewardBook::number(int64_t expr, RollContext& ctx) const {
+    if (expr == 0 || !ctx.npc) return std::nullopt;
+    const int program = catalog_.program(expr);
+    if (program < 0) return std::nullopt;
+    RewardHost host(ctx);
+    double v = 0;
+    std::string error;
+    if (!ctx.npc->eval(program, host, v, error) || !std::isfinite(v)) return std::nullopt;
+    return v;
+}
+
 int64_t RewardBook::xp_for(int64_t amount, RollContext& ctx) const {
     double mult = 1.0;
     if (decay_expr_ != 0 && ctx.npc) {

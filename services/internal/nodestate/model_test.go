@@ -74,6 +74,18 @@ func TestValidateRefusesTheLimitsOfEveryPart(t *testing.T) {
 		"a gift of a negative quantity": {func(n *nodestate.Node) { n.Plots[2].Given[0].Quantity = -1 }, nodestate.PartPlots},
 		"a vote twice":                  {func(n *nodestate.Node) { n.Plots[0].Votes[1].Account = n.Plots[0].Votes[0].Account }, nodestate.PartPlots},
 		"a vote of account 0":           {func(n *nodestate.Node) { n.Plots[0].Votes[0].Account = 0 }, nodestate.PartPlots},
+		"a hand with a record of 0":     {func(n *nodestate.Node) { n.Mayoral.Hand[1] = 0 }, nodestate.PartCommissions},
+		"a record twice in the hand":    {func(n *nodestate.Node) { n.Mayoral.Hand[1] = n.Mayoral.Hand[0] }, nodestate.PartCommissions},
+		"a hand of 65":                  {func(n *nodestate.Node) { n.Mayoral.Hand = make([]int64, 65) }, nodestate.PartCommissions},
+		"a negative reroll time":        {func(n *nodestate.Node) { n.Mayoral.LastRerollMs = -1 }, nodestate.PartCommissions},
+		"a commission with no guid":     {func(n *nodestate.Node) { n.Commissions[0].Guid = [4]uint32{} }, nodestate.PartCommissions},
+		"a commission of no record":     {func(n *nodestate.Node) { n.Commissions[0].Commission = 0 }, nodestate.PartCommissions},
+		"two commissions of one guid":   {func(n *nodestate.Node) { n.Commissions[1].Guid = n.Commissions[0].Guid }, nodestate.PartCommissions},
+		"a negative expiry":             {func(n *nodestate.Node) { n.Commissions[0].ExpiresMs = -1 }, nodestate.PartCommissions},
+		"completed and not ended":       {func(n *nodestate.Node) { n.Commissions[0].Completed, n.Commissions[0].EndedMs = true, 0 }, nodestate.PartCommissions},
+		"a hand-in of a bad id":         {func(n *nodestate.Node) { n.Commissions[0].Done[0] = "x" }, nodestate.PartCommissions},
+		"a character handing in twice":  {func(n *nodestate.Node) { n.Commissions[0].Done[1] = n.Commissions[0].Done[0] }, nodestate.PartCommissions},
+		"513 commissions":               {func(n *nodestate.Node) { n.Commissions = make([]nodestate.MayoralCommission, 513) }, nodestate.PartCommissions},
 	}
 	for name, tc := range cases {
 		n := richNode(nodeJoeva)
@@ -95,7 +107,7 @@ func TestValidateRefusesTheLimitsOfEveryPart(t *testing.T) {
 }
 
 func TestPartsThatDoNotExistAreRefused(t *testing.T) {
-	for _, parts := range []nodestate.Parts{0, 256, 257, 1 << 31} {
+	for _, parts := range []nodestate.Parts{0, 512, 513, 1 << 31} {
 		if err := nodestate.Validate(nodestate.Node{Guid: nodeJoeva}, parts); !errors.Is(err, nodestate.ErrInvalid) {
 			t.Errorf("Validate(parts %d) = %v, want ErrInvalid", parts, err)
 		}

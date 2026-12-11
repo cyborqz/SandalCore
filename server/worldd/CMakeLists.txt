@@ -326,6 +326,9 @@ add_library(worldd_core STATIC
     world/buy_orders.cpp
     world/buy_orders.h
     world/mayor_guid.h
+    world/mayoral_commissions.cpp
+    world/mayoral_commissions.h
+    world/mayoral_world.h
     world/node_reputation.cpp
     world/node_reputation.h
     world/node_rewards.cpp
@@ -567,7 +570,8 @@ target_sources(test_worldd_area_session PRIVATE
     tests/area_session_registered_storage_chunks.cpp
     tests/area_session_registered_commission_boards.cpp
     tests/area_session_registered_commission_pay.cpp
-    tests/area_session_registered_commission_handin.cpp)
+    tests/area_session_registered_commission_handin.cpp
+    tests/area_session_registered_mayoral.cpp)
 
 # the harvest of the resource nodes (Gathering stage 2, "Harvesting"): the node state, the wire against the retail capture, the requirements and the rolls, on the real content.db of the working tree
 worldd_add_test(test_worldd_gather)

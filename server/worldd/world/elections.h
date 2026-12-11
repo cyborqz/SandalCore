@@ -31,6 +31,7 @@
 #pragma once
 
 #include "world/buy_orders.h"
+#include "world/mayoral_commissions.h"
 #include "world/node_buildings.h"
 
 #include <cstdint>
@@ -118,6 +119,7 @@ struct NodeElection {
     bool           stocked = false;                                // the node has had what its record starts it with (InitialNodeResourcesId)
     NodeBuyOrders  buy_orders;                                     // the mayor's buy orders (world/buy_orders.h)
     NodeBuildings  buildings;                                      // the node's service buildings and their expansions (world/node_buildings.h)
+    NodeMayoral    mayoral;                                        // the mayor's commissions: the hand, the ones bought and who handed each in (world/mayoral_commissions.h)
     bool operator==(const NodeElection&) const = default;
 };
 

@@ -794,6 +794,14 @@ message SaveInventoryAndQuestsRequest {
   repeated WarehouseItem warehouse_items = 6;
   NodeActionXp progress = 7;            // set: the character's level and one experience row become exactly this (the experience the reward paid); unset: the progress is left as it is
   aoc.quest.v1.QuestLog quest_log = 8;  // the character's whole quest log after the hand-in (required)
+  NodeReputation reputation = 9;        // set: the character's reputation row of that node becomes exactly this (the mayor's reward of a mayoral commission)
+  MayoralHandIn mayoral = 10;           // set: the hand-in counts for a commission the node's mayor bought
+}
+// A character's hand-in of a commission the mayor of a node bought, written with the reward (SaveInventoryAndQuests): the character is added to the commission's hand-ins, once.
+message MayoralHandIn {
+  int64 node_guid = 1;                  // the node whose mayor bought the commission (its node_state row exists)
+  string instance_guid = 2;             // the commission's instance guid, 32 lower-case hex digits (the node holds it, running or past)
+  int64 done_ms = 3;                    // Unix milliseconds of the hand-in
 }
 message SaveInventoryAndQuestsResponse {}
 

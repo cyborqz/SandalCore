@@ -11,6 +11,7 @@
 //  from elections_registered.inc (tests/README.md).
 // ============================================================================
 #include "world/citizenship.h"
+#include "world/mayoral_world.h"
 #include "world/elections.h"
 #include "world/node_reputation.h"
 #include "world/node_rewards.h"
@@ -39,6 +40,8 @@
 #include <string>
 #include <thread>
 #include <vector>
+
+#include <sqlite3.h>
 
 #include <nlohmann/json.hpp>
 

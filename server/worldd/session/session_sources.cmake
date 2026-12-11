@@ -32,6 +32,7 @@ target_sources(worldd_core PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/quest/session_destiny_events.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/quest/session_givers.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/quest/session_handin.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/quest/session_mayoral.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/quest/session_objects.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/quest/session_quest_pay.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/quest/session_quests2.cpp

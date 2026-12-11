@@ -145,7 +145,8 @@ svc::CitizenshipSaveResult RecordingSink::save_inventory_and_citizenship_now(con
 }
 
 svc::QuestSaveResult RecordingSink::save_inventory_and_quests_now(const std::string& id, std::vector<svc::InventoryItem> items, std::vector<svc::WalletEntry>, std::vector<svc::ProcessingJob>,
-                                                                  std::vector<int64_t>, std::vector<svc::WarehouseItem>, const svc::QuestXp* xp, const svc::SavedQuestLog& log) {
+                                                                  std::vector<int64_t>, std::vector<svc::WarehouseItem>, const svc::QuestXp* xp, const svc::SavedQuestLog& log,
+                                                                  const svc::QuestSaveExtra*) {
     ++quest_asked;
     if (on_quest_save) on_quest_save();
     if (quest_status != svc::CallStatus::Ok) return svc::QuestSaveResult{quest_status, "the test's service says no", false};

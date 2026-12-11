@@ -4,7 +4,7 @@
 
 """Writes server/worldd/spawns/board_donors.h: the opens of the commission boards the retail captures hold.
 
-The three boards a town stands (CommissionBoard_NodeDefault, _NodeArtisan and _NodeHunting) are made from the open the retail server sent for the same Blueprint: its archetype's export,
+The four boards a town stands (CommissionBoard_NodeDefault, _NodeArtisan, _NodeHunting and the Town Hall's _NodeMayoral) are made from the open the retail server sent for the same Blueprint: its archetype's export,
 the class its interactable component is exported with, the stably named subobjects' names and checksums, and the payload of every content block (as hex, LSB first, as on the wire).
 spawns/captured_spawns.h reads the table into one OpenTemplate for each board.
 
@@ -37,6 +37,7 @@ DONORS = [
     ('CommissionBoard_NodeDefault', 766, 1973, 205),
     ('CommissionBoard_NodeArtisan', 723, 446, None),
     ('CommissionBoard_NodeHunting', 723, 1194, None),
+    ('CommissionBoard_NodeMayoral', 721, 263, 64),   # the mayor's board of the Town Hall (758 packet 2900 opens one too)
 ]
 
 ACTOR_CLASS = 'AInteractableStateMachineBase'

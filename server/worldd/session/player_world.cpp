@@ -578,6 +578,13 @@ bool PlayerWorld::load_area(const spawns::AreaConfig& area, std::string& error) 
         } else {
             spdlog::warn("[world] the commission tables do not load, so no board stands: {}", ce);
         }
+        std::string me;
+        if (auto mayoral = world::MayoralData::load(content_->path(), me)) {
+            spdlog::info("[world] the mayor's commissions: {} records to buy, a hand of {} and {} running at most", mayoral->records.size(), mayoral->hand_slots, mayoral->commission_slots);
+            mayoral_.set_data(std::move(*mayoral));
+        } else {
+            spdlog::warn("[world] the mayor's commissions do not load, so no mayor buys one: {}", me);
+        }
     }
     {   // quests, slice 0: the NPC conversations; a content.db of an older version has none and the NPCs keep their answer
         std::string de;
@@ -1668,6 +1675,10 @@ bool PlayerWorld::start_foliage(const foliage::Config& config, std::string& erro
 }
 
 void PlayerWorld::note_board(uint64_t id, int64_t node) {
+    if (const world::WorldActor* m = registry_.find(id); m && m->kind == world::ActorKind::Prop && spawns::is_mayoral_board_path(m->npc.archetype)) {   // the Town Hall's mayoral board lists what the mayor bought
+        mayoral_.add_board(id, node);
+        return;
+    }
     if (!boards_) return;
     const world::WorldActor* a = registry_.find(id);
     if (!a || a->kind != world::ActorKind::Prop) return;
@@ -1752,6 +1763,7 @@ size_t PlayerWorld::start_node_people(const spawns::NodePopulations::Config& con
     hooks.despawned = [this](uint64_t id) {
         if (combat_) combat_->forget(id);   // (the NPC world forgets it by itself: the registry's removal listener)
         if (boards_) boards_->remove(id);   // (a commission board of a town whose level changed)
+        mayoral_.remove_board(id);
     };
     const spawns::TemplateSource templates{&*captured_, &*generic_, looks_.get()};
     node_pops_ = std::make_unique<spawns::NodePopulations>(registry_, *city_nodes_, *node_wire_, *node_pop_data_, area_report_->data, templates, spawn_context_,

@@ -204,7 +204,8 @@ public:
     /// answers Ok with `log_stored` false: nothing was stored, and the session saves the log the usual way.
     virtual svc::QuestSaveResult save_inventory_and_quests_now(const std::string& character_id, std::vector<svc::InventoryItem> items, std::vector<svc::WalletEntry> wallet,
                                                                std::vector<svc::ProcessingJob> jobs, std::vector<int64_t> known_recipes, std::vector<svc::WarehouseItem> warehouse,
-                                                               const svc::QuestXp* xp, const svc::SavedQuestLog& log) {
+                                                               const svc::QuestXp* xp, const svc::SavedQuestLog& log, const svc::QuestSaveExtra* extra = nullptr) {
+        (void)extra;
         (void)character_id;
         (void)items;
         (void)wallet;
@@ -405,7 +406,7 @@ public:
     /// Quests: the bags, the experience and the quest log in one call (see PositionSink); it claims the character's bag and progress writes first.
     svc::QuestSaveResult save_inventory_and_quests_now(const std::string& character_id, std::vector<svc::InventoryItem> items, std::vector<svc::WalletEntry> wallet,
                                                        std::vector<svc::ProcessingJob> jobs, std::vector<int64_t> known_recipes, std::vector<svc::WarehouseItem> warehouse,
-                                                       const svc::QuestXp* xp, const svc::SavedQuestLog& log) override;
+                                                       const svc::QuestXp* xp, const svc::SavedQuestLog& log, const svc::QuestSaveExtra* extra) override;
     svc::BuyResult buy_listing_now(const svc::BuyRequest& request) override;
     svc::RemoveResult remove_listing_now(const svc::RemoveRequest& request) override;
     svc::ExpireResult expire_listing_now(const std::string& listing_id, const std::string& item_name) override;

@@ -119,6 +119,15 @@ inline constexpr Payload kPayloads[] = {
     {225,
      "0c5600f67559d053a810f600149c68c853a8142800fe90ecc753a80000"},
     {0, ""},
+    {347,
+     "0400000000083a8095bceae5893f2e8100f3050122203459263331447156d26d5201c1554065197552c90600"},
+    {1356,
+     "0c080004080000d0091a000000000000000000000000000000000028700944b9d3a1a750711000300c0074a8c697a750"
+     "017810000884424884460000e49041520c0000000000000000008000000080980000000000000000000080000000802d"
+     "d522322822a70fb54705551e262ffb000000001d32488a01000000000000000000100000001013000000000000000000"
+     "0010000000b0a55a440645e4f4a1f6a8a0cac3e4651f00000000"},
+    {225,
+     "0cf2acec4aa0c5000010ee000c9c68c853a81408ad74a38ac600000000"},
 };
 
 inline constexpr Link kLinks[] = {
@@ -130,6 +139,8 @@ inline constexpr Link kLinks[] = {
     {5503831729936499829ull, 0u, 0u, 5, "/Game/DesignAssets/Quests/Commissions/CommissionBoard_NodeArtisan", 0u},
     {8467194974690932889ull, 0u, 0u, 5, "Default__CommissionBoard_NodeHunting_C", 181951022u},
     {16798214830021206159ull, 0u, 0u, 5, "/Game/DesignAssets/Quests/Commissions/CommissionBoard_NodeHunting", 0u},
+    {17758622841485658081ull, 0u, 0u, 5, "Default__CommissionBoard_NodeMayoral_C", 181951022u},
+    {11855153372646949367ull, 0u, 0u, 5, "/Game/DesignAssets/Quests/Commissions/CommissionBoard_NodeMayoral", 0u},
 };
 
 inline constexpr Chain kChains[] = {
@@ -137,6 +148,7 @@ inline constexpr Chain kChains[] = {
     {2, 2},
     {4, 2},
     {6, 2},
+    {8, 2},
 };
 
 inline constexpr Block kBlocks[] = {
@@ -150,6 +162,9 @@ inline constexpr Block kBlocks[] = {
     {"UInteractableComponent", 2, true, 7, "", 0u, 1},
     {"UAoCNodePlotComponent", 1, true, 8, "AoCNodePlot", 1444036328u, 0},
     {"UMapRegistrationComponent", 1, false, 9, "MapRegistrationComponentBP", 2155686216u, 0},
+    {"AInteractableStateMachineBase", 0, true, 10, "", 0u, 0},
+    {"UInteractableComponent", 2, true, 11, "", 0u, 1},
+    {"UAoCNodePlotComponent", 1, true, 12, "AoCNodePlot", 1444036328u, 0},
 };
 
 inline constexpr Open kOpens[] = {
@@ -159,12 +174,15 @@ inline constexpr Open kOpens[] = {
      {true, 0, -12700625ll, -4603469ll, 55419ll}, {true, 0, 16740, 0}, {false, 0, 0, 0, 0}, 3, 3},
     {"prop", "AInteractableStateMachineBase", "/Game/DesignAssets/Quests/Commissions/CommissionBoard_NodeHunting.Default__CommissionBoard_NodeHunting_C", 3, 723, 6, 1194,
      {true, 0, -12728139ll, -4731637ll, 54683ll}, {true, 0, 22695, 0}, {false, 0, 0, 0, 0}, 6, 4},
+    {"prop", "AInteractableStateMachineBase", "/Game/DesignAssets/Quests/Commissions/CommissionBoard_NodeMayoral.Default__CommissionBoard_NodeMayoral_C", 4, 721, 64, 263,
+     {true, 0, -10921240ll, 5205084ll, 165350ll}, {true, 0, 63809, 0}, {false, 0, 0, 0, 0}, 10, 3},
 };
 
 inline constexpr Donor kDonors[] = {
     {"CommissionBoard_NodeDefault", 0},   // the open the retail server sent for it
     {"CommissionBoard_NodeArtisan", 1},   // the open the retail server sent for it
     {"CommissionBoard_NodeHunting", 2},   // the open the retail server sent for it
+    {"CommissionBoard_NodeMayoral", 3},   // the open the retail server sent for it
 };
 
 }  // namespace aoc::worldd::spawns::board_donors
