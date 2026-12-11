@@ -547,25 +547,30 @@ std::optional<world::WorldActor> instantiate(const OpenTemplate& open, const Min
         w.z = p.z;
         w.yaw_degrees = p.yaw_degrees;
         uint64_t seed = p.seed ? p.seed : w.id;
-        for (const char* path : kPropGuidWords) {
-            if (!set_path(actor, path, repl::Value::i64(static_cast<int32_t>(splitmix(seed) >> 16)), e)) { error = e; return std::nullopt; }
-        }
-        // A commission board's class has neither of these (see OpenTemplate::board).  Its handle 23 is CommissionBoardId, not an actor definition: the open keeps the retail open's value (none where the Blueprint's
-        // default is the board's own record, the record itself on the Artisan Blueprint), and its handle 26 does not exist (the client closed the connection at it: "Invalid property terminator handle - Handle=26")
-        if (!open.board) {
-            if (!set_path(actor, "InteractableActorDefId.Guid", repl::Value::i64(p.actor_def), e)) { error = e; return std::nullopt; }
-            // the actor names its own interactable component (the recorded one's reference means nothing here) and none of the components the template does not carry
-            if (repl::Subobject* ic = sub("UInteractableComponent")) {
-                if (!set_path(actor, "InteractableComponent", repl::Value(ic->guid), e)) { error = e; return std::nullopt; }
+        // A quest object of a plain actor's class (the template's actor block is the actor's own, see GenericNpcs::prop_template) has the actor's 18 properties and nothing else: no guid words, no
+        // actor definition, no interactable component to allow an input on.  It only stands where it is put.
+        const bool plain_actor = actor.schema && actor.schema->command(kPropGuidWords[0]) == nullptr;
+        if (!plain_actor) {
+            for (const char* path : kPropGuidWords) {
+                if (!set_path(actor, path, repl::Value::i64(static_cast<int32_t>(splitmix(seed) >> 16)), e)) { error = e; return std::nullopt; }
             }
-            for (const char* field : {"SynchronizedMontageComponent", "StatsComponent", "Instigators"}) {
-                if (const schema::RepCommand* c = actor.schema->command(field)) actor.state.erase(c->handle);
+            // A commission board's class has neither of these (see OpenTemplate::board).  Its handle 23 is CommissionBoardId, not an actor definition: the open keeps the retail open's value (none where the Blueprint's
+            // default is the board's own record, the record itself on the Artisan Blueprint), and its handle 26 does not exist (the client closed the connection at it: "Invalid property terminator handle - Handle=26")
+            if (!open.board) {
+                if (!set_path(actor, "InteractableActorDefId.Guid", repl::Value::i64(p.actor_def), e)) { error = e; return std::nullopt; }
+                // the actor names its own interactable component (the recorded one's reference means nothing here) and none of the components the template does not carry
+                if (repl::Subobject* ic = sub("UInteractableComponent")) {
+                    if (!set_path(actor, "InteractableComponent", repl::Value(ic->guid), e)) { error = e; return std::nullopt; }
+                }
+                for (const char* field : {"SynchronizedMontageComponent", "StatsComponent", "Instigators"}) {
+                    if (const schema::RepCommand* c = actor.schema->command(field)) actor.state.erase(c->handle);
+                }
             }
-        }
-        // the client offers the interaction only for an input the server allows (CanInputActivate), as for a vendor's or an Emberspring's
-        if (!world::allow_inputs(a)) {
-            error = "the quest object has no interactable component to allow its input on";
-            return std::nullopt;
+            // the client offers the interaction only for an input the server allows (CanInputActivate), as for a vendor's or an Emberspring's
+            if (!world::allow_inputs(a)) {
+                error = "the quest object has no interactable component to allow its input on";
+                return std::nullopt;
+            }
         }
         w.prop.component_def = p.component_def;
         w.prop.interact_def = p.interact_def;

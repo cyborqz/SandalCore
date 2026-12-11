@@ -18,7 +18,7 @@ constexpr int64_t test_mailbox_crate_instance_guid = 6064631958589210628ll;
 
 /// The mailbox's package and a quest object's package (the second is under the quest folder, as the old allowlist knows it).
 static const char* test_mailbox_path() { return "/Game/DesignAssets/Node/ServiceBuildings/Default/Warehouse/KAE/Mailbox.Default__Mailbox_C"; }
-static const char* test_mailbox_crate_path() { return "/Game/DesignAssets/Interactables/Quest/Crate.Default__Crate_C"; }
+static const char* test_mailbox_crate_path() { return "/Game/DesignAssets/Interactables/Quest/FTUE/FTUE_Crate.Default__FTUE_Crate_C"; }
 
 /// A fixture with the item table the GM vendors read (the other tables stay the fixture's own).
 static content_fixture::DbOptions test_mailbox_options() {

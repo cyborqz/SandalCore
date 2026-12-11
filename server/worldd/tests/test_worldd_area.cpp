@@ -34,11 +34,15 @@
 #include "spawns/generic_npc.h"
 #include "spawns/mount_donors.h"
 #include "spawns/node_population.h"
+#include "spawns/quest_object_classes.h"
 #include "spawns/spawn_filter.h"
 #include "world/city_nodes.h"
 #include "world/node_wire.h"
 #include "vendor/gm_vendor.h"
 #include "world/interaction_state.h"
+
+#include <spdlog/sinks/ostream_sink.h>
+#include <spdlog/spdlog.h>
 
 #include <algorithm>
 #include <array>
@@ -49,7 +53,9 @@
 #include <map>
 #include <optional>
 #include <set>
+#include <sstream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 using namespace aoc::worldd;
@@ -346,7 +352,7 @@ static void test_population(const content::ContentDb& db, const spawns::Captured
     {   // a quest object made as a prop has a key of its own: the same Blueprint asked for as a pawn does not get the prop's open
         content::NpcAssetRow quest_object;
         quest_object.guid = 9000001;
-        quest_object.archetype_path = "/Game/DesignAssets/Interactables/Quest/CSQ_INT_PropKeyCheck.CSQ_INT_PropKeyCheck_C";
+        quest_object.archetype_path = "/Game/DesignAssets/Interactables/Quest/FTUE/FTUE_Crate.Default__FTUE_Crate_C";
         spawns::Verdict v_prop = spawns::Verdict::Generic, v_pawn = spawns::Verdict::Generic;
         const spawns::OpenTemplate* as_prop = generic.prop_template(quest_object, &v_prop);
         const spawns::OpenTemplate* as_pawn = generic.template_for(quest_object, &v_pawn);
@@ -987,7 +993,7 @@ static void test_quest_props_unchanged(const content::ContentDb& db, const spawn
     CHECK(!d.props.empty() && d.props.count(test_mailbox_icd) == 0, "the quests' prop set is not empty and does not take the mailbox");
     content::NpcAssetRow quest;
     quest.guid = 9000002;
-    quest.archetype_path = "/Game/DesignAssets/Interactables/Quest/CSQ_MailboxGuard.CSQ_MailboxGuard_C";
+    quest.archetype_path = "/Game/DesignAssets/Interactables/Quest/FTUE/FTUE_Crate.Default__FTUE_Crate_C";
     spawns::GenericNpcs none(captured, &d.table, spawns::GenericConfig{});
     CHECK(none.prop_template(quest) != nullptr, "a quest object outside the mailbox is still made with no quest prop component named");
 }
@@ -1726,6 +1732,234 @@ static void test_interaction_state(const content::ContentDb& db, const spawns::C
 }
 // ~ CoA - C:Y:B ~
 
+// ---- the quest objects' classes ----------------------------------------------------------------------------------------------------------
+
+static constexpr int64_t test_furnace_asset_guid = 6064634568794898480ll;
+static constexpr double test_briarmoor_x = -682693.0, test_briarmoor_y = 564748.0;
+
+/// The folders the quest object spawner admits (GenericNpcs::prop_template), and the mailbox's package.
+static bool test_in_quest_folder(const std::string& path) {
+    for (const char* folder : {"/Game/DesignAssets/Interactables/Quest/", "/Game/DesignAssets/Quests/", "/Game/DesignAssets/Node/ServiceBuildings/ServiceBuilding_Scaffolding."}) {
+        if (path.rfind(folder, 0) == 0) return true;
+    }
+    return spawns::is_mailbox_path(path);
+}
+
+/// The last handle a quest object's class lets its actor block write: the plain actor's 18, the mailbox's 22, the state machine's 29 (every command of its schema).
+static size_t test_layout_limit(const std::string& archetype_path, const repl::ObjectState& state) {
+    const std::string_view native = spawns::quest_object_native_class(archetype_path);
+    if (native == spawns::kPlainActorClass) return 18;
+    if (native == spawns::kMailboxActorClass) return spawns::kMailboxLastActorHandle;
+    return state.schema ? state.schema->commands.size() : 0;
+}
+
+static void test_quest_object_classes(const content::ContentDb& db, const spawns::CapturedData& captured) {
+    std::printf("the quest objects: each one is sent the properties its own class has\n");
+    test_mailbox_data d;
+    const bool loaded = d.load(db, captured);
+    CHECK(loaded, "the quest object data loads");
+    if (!loaded) {
+        if (!d.error.empty()) std::printf("    %s\n", d.error.c_str());
+        return;
+    }
+    // the forge furnace of Echoes of the Unbroken (Briarmoor Workshops): its Blueprint's parent class is the plain actor, whose 18 properties are all its client's layout has
+    const auto it = d.population->assets.find(test_furnace_asset_guid);
+    CHECK(it != d.population->assets.end() && spawns::blueprint_leaf(it->second.archetype_path) == "JUN_HAR_ARCQ_1204_ForgingFurnace", "the forge furnace's asset is in the data");
+    if (it == d.population->assets.end()) return;
+    spawns::Verdict why = spawns::Verdict::Generic;
+    const spawns::OpenTemplate* open = d.generic->prop_template(it->second, &why);
+    CHECK(open != nullptr, "the forge furnace is made, as a plain actor");
+    if (!open) return;
+    {
+        emit::BunchWriter out;
+        size_t bits = 0;
+        std::vector<uint16_t> handles;
+        const bool wrote = test_mailbox_write_block(open->actor_block().state, out, bits);
+        CHECK(wrote && test_mailbox_block_handles(open->actor_block().state, out.data(), bits, handles), "the furnace template's actor block writes and reads back");
+        CHECK(!handles.empty() && handles.back() <= 18, "the furnace template's actor block writes no property above handle 18, the last of the plain actor's layout");
+        CHECK(open->actor_block().schema == schema::gen::find_class_schema("AActor") && open->actor_block().state.schema == open->actor_block().schema,
+              "the furnace template's actor block reads with the plain actor's schema");
+        CHECK(open->blocks.size() == 1, "the furnace has no interactable component to send: its Blueprint builds none");
+    }
+    // the class table is the game's parent-class data: the furnace is a child of the plain actor, a sparkly rock is a state machine's grandchild, the donor and the scaffold are state machines
+    const std::string& furnace_path = it->second.archetype_path;
+    CHECK(spawns::quest_object_native_class(furnace_path) == spawns::kPlainActorClass && !spawns::quest_object_derives_from(furnace_path, spawns::kStateMachineClass),
+          "the forge furnace's Blueprint derives from the plain actor and not from the state machine");
+    CHECK(spawns::quest_object_derives_from("/Game/DesignAssets/Quests/SidequestAssets/CSQ_INTS_NEW/CSQ_INT_DSP_SparklyRock_Red.Default__CSQ_INT_DSP_SparklyRock_Red_C", spawns::kStateMachineClass) &&
+              spawns::quest_object_parents("/Game/DesignAssets/Quests/SidequestAssets/CSQ_INTS_NEW/CSQ_INT_DSP_SparklyRock_Red.Default__CSQ_INT_DSP_SparklyRock_Red_C").find("Example_Despawning_Interactable_C") == 0,
+          "a sparkly rock derives from the state machine through the Blueprint it is a child of");
+    CHECK(spawns::quest_object_derives_from("/Game/DesignAssets/Node/ServiceBuildings/ServiceBuilding_Scaffolding.Default__ServiceBuilding_Scaffolding_C", spawns::kStateMachineClass),
+          "the scaffold derives from the state machine");
+    // a Blueprint the table has no row for is left out: its class is not known, so the recorded state machine's properties are not sent for it
+    {
+        content::NpcAssetRow unlisted = it->second;
+        unlisted.guid += 1;
+        unlisted.archetype_path = "/Game/DesignAssets/Quests/ArcQuestAssets/Unlisted/Unlisted_Prop.Default__Unlisted_Prop_C";
+        spawns::Verdict v = spawns::Verdict::Generic;
+        CHECK(d.generic->prop_template(unlisted, &v) == nullptr && v == spawns::Verdict::NotPawn, "a quest object whose class the data does not give is left out, not sent the state machine's properties");
+    }
+
+    // every quest object of the real data, found the way the world finds them (TemplateSource::find on each instance's assets): made from the template of its class, the actor block fits the class's layout
+    const spawns::OpenTemplate* donor = nullptr;
+    for (const spawns::OpenTemplate& t : captured.opens()) {
+        if (t.category != "prop" || t.blocks.size() != 2) continue;
+        if (!donor || spawns::blueprint_leaf(t.archetype_path).rfind("SQ_0091_", 0) == 0) donor = &t;
+    }
+    CHECK(donor != nullptr, "the captured quest object that donates the state machine's blocks exists");
+    if (!donor) return;
+    const spawns::TemplateSource source{&captured, &*d.generic};
+    std::set<std::pair<int64_t, int64_t>> seen;
+    std::map<std::string, size_t> state_machines, plains, mailboxes, left_out;
+    size_t checked = 0, refused = 0, unfit = 0, changed = 0, plain_wrong = 0;
+    uint64_t seed = 0x51ed270b7a1c3d4eull;
+    for (const auto& [instance_guid, instance] : d.population->instances) {
+        for (const int64_t set_guid : instance.asset_sets) {
+            const auto members = d.population->asset_sets.find(set_guid);
+            if (members == d.population->asset_sets.end()) continue;
+            for (const auto& [asset_guid, weight] : members->second) {
+                const auto a = d.population->assets.find(asset_guid);
+                if (a == d.population->assets.end() || !seen.insert({instance_guid, asset_guid}).second) continue;
+                const content::NpcAssetRow& asset = a->second;
+                const int64_t component = instance.interact_component != 0 ? instance.interact_component : asset.interact_component;
+                if (!(d.generic->is_prop_component(component) || spawns::is_mailbox_path(asset.archetype_path)) || !test_in_quest_folder(asset.archetype_path)) continue;
+                spawns::Verdict v = spawns::Verdict::Generic;
+                bool is_generic = false;
+                const spawns::OpenTemplate* t = source.find(asset, &is_generic, &v, &instance);
+                if (!t) {
+                    ++left_out[spawns::blueprint_leaf(asset.archetype_path)];
+                    continue;
+                }
+                if (t->category != "prop" || t->board) continue;   // (a pawn of a quest folder, or a commission board: their own cases)
+                const std::string leaf = spawns::blueprint_leaf(asset.archetype_path);
+                const std::string_view native = spawns::quest_object_native_class(asset.archetype_path);
+                ++checked;
+                if (native == spawns::kPlainActorClass) ++plains[leaf];
+                else if (native == spawns::kMailboxActorClass) ++mailboxes[leaf];
+                else ++state_machines[leaf];
+                spawns::DataSpawn s;
+                s.x = test_briarmoor_x;
+                s.y = test_briarmoor_y;
+                s.z = 13691.0;
+                s.level = 1;
+                s.asset = &asset;
+                s.instance = &instance;
+                s.open = t;
+                s.seed = seed++;
+                std::string error;
+                auto w = spawns::make_data_actor(s, mint, 60, 0.0, nullptr, error, &*d.objects);
+                if (!w) {
+                    ++refused;
+                    std::printf("    %s (instance %lld) is refused: %s\n", leaf.c_str(), static_cast<long long>(instance_guid), error.c_str());
+                    continue;
+                }
+                emit::BunchWriter out;
+                size_t bits = 0;
+                std::vector<uint16_t> handles;
+                const bool fits = test_mailbox_write_block(w->actor.obj, out, bits) && test_mailbox_block_handles(w->actor.obj, out.data(), bits, handles) && !handles.empty() &&
+                                  handles.back() <= test_layout_limit(asset.archetype_path, w->actor.obj);
+                if (!fits) {
+                    ++unfit;
+                    std::printf("    %s (instance %lld): its actor block does not fit its class (last handle %u)\n", leaf.c_str(), static_cast<long long>(instance_guid), handles.empty() ? 0u : handles.back());
+                }
+                if (native == spawns::kPlainActorClass) {
+                    size_t pos = 0;
+                    const auto read = repl::read_rep_block(*schema::gen::find_class_schema("AActor"), out.data(), bits, pos, w->actor.obj.opts);
+                    if (!(w->actor.subobjects.empty() && w->actor.obj.schema == schema::gen::find_class_schema("AActor") && read.has_value() && pos == bits && w->kind == world::ActorKind::Prop)) ++plain_wrong;
+                } else if (native != spawns::kMailboxActorClass) {
+                    // a state machine's child keeps the recorded open: the donor's blocks, as before
+                    const bool as_recorded = t->blocks.size() == 2 && t->actor_block().state.state == donor->actor_block().state.state && t->blocks[1].name == donor->blocks[1].name &&
+                                             t->blocks[1].checksum == donor->blocks[1].checksum && w->actor.subobjects.size() == 1;
+                    if (!as_recorded) ++changed;
+                }
+            }
+        }
+    }
+    const auto names = [](const std::map<std::string, size_t>& m) {
+        std::string out;
+        for (const auto& [leaf, n] : m) out += (out.empty() ? "" : ", ") + leaf + " " + std::to_string(n);
+        return out.empty() ? std::string("none") : out;
+    };
+    size_t plain_objects = 0;
+    for (const auto& [leaf, n] : plains) plain_objects += n;
+    std::printf("    %zu quest objects of the data: %zu Blueprints that derive from the state machine, %zu Blueprints that are plain actors (%zu objects: %s), %zu mailbox Blueprint(s)\n", checked,
+                state_machines.size(), plains.size(), plain_objects, names(plains).c_str(), mailboxes.size());
+    CHECK(checked > 0 && !state_machines.empty() && !mailboxes.empty(), "the data has quest objects of the state machine's class and the warehouse mailbox");
+    CHECK(left_out.empty(), "no quest object of the data is left out for want of a class");
+    if (!left_out.empty()) std::printf("    left out: %s\n", names(left_out).c_str());
+    CHECK(refused == 0, "every quest object of the data is made");
+    CHECK(unfit == 0, "every quest object's actor block fits the layout of its class");
+    CHECK(changed == 0, "every state machine's child keeps the recorded open, block for block");
+    CHECK(plain_wrong == 0, "every plain actor is sent the actor's block alone, read with the actor's schema, and no component");
+    CHECK(plains.size() == 2 && plains.count("JUN_HAR_ARCQ_1204_ForgingFurnace") == 1 && plains.count("JUN_HAR_ARCQ_1200_CorruptedFlora") == 1,
+          "two Blueprints of the data are plain actors: the forge furnace and the corrupted flora");
+}
+
+/// The world's start on the real data, around Briarmoor Workshops: the forge furnace stands as a plain actor, and the log says so.
+static void test_quest_objects_at_briarmoor(const content::ContentDb& db) {
+    std::printf("the quest objects: the world's start at Briarmoor Workshops\n");
+    const char* env_motion = std::getenv("AOC_NPC_MOTION");
+    const std::string motion_path = env_motion && *env_motion ? env_motion : "dist/content/npc_motion.tsv";
+    aoc::protocol::ServerGuidAllocator guids(60, 0x6ee87ee4u);
+    PlayerWorld world(&db, "", bootstrap::GameStateMode::Tier2, 60, guids);
+    std::string error;
+    if (!world.load_blueprints(motion_path, error)) {
+        CHECK(false, "the Blueprint table loads");
+        std::printf("    %s\n", error.c_str());
+        return;
+    }
+    spawns::AreaConfig area;
+    area.center_x = test_briarmoor_x;
+    area.center_y = test_briarmoor_y;
+    area.radius_cm = 30000.0;
+    std::ostringstream log;
+    const auto sink = std::make_shared<spdlog::sinks::ostream_sink_mt>(log);
+    spdlog::default_logger()->sinks().push_back(sink);
+    const bool ok = world.load_area(area, error);
+    spdlog::default_logger()->sinks().pop_back();
+    CHECK(ok, "the area around Briarmoor Workshops loads");
+    if (!ok) {
+        std::printf("    %s\n", error.c_str());
+        return;
+    }
+    const spawns::AreaReport* report = world.area_report();
+    CHECK(report && report->refused == 0, "no spawn is refused");
+    if (!report) return;
+    const spawns::PropRecipe* furnace = nullptr;
+    for (const spawns::PropRecipe& r : report->props) {
+        if (r.open && spawns::blueprint_leaf(r.open->archetype_path) == "JUN_HAR_ARCQ_1204_ForgingFurnace") furnace = &r;
+    }
+    CHECK(furnace != nullptr, "the forge furnace stands in the world");
+    if (furnace) {
+        const world::WorldActor* a = world.registry().find(furnace->actor);
+        CHECK(a != nullptr && a->kind == world::ActorKind::Prop && a->actor.subobjects.empty(), "the furnace is a quest object with no component");
+        if (a) {
+            emit::BunchWriter out;
+            size_t bits = 0;
+            std::vector<uint16_t> handles;
+            const bool wrote = test_mailbox_write_block(a->actor.obj, out, bits) && test_mailbox_block_handles(a->actor.obj, out.data(), bits, handles);
+            CHECK(wrote && !handles.empty() && handles.back() <= 18, "the furnace's open writes no property above handle 18");
+            CHECK(std::abs(a->x - -686633.7) <= 1.0 && std::abs(a->y - 573823.6) <= 1.0, "the furnace stands where the data puts it, 99 m from the workshops");
+        }
+    }
+    size_t props = 0, unfit = 0;
+    world.registry().for_each([&](const world::WorldActor& a) {
+        if (a.kind != world::ActorKind::Prop) return;
+        ++props;
+        emit::BunchWriter out;
+        size_t bits = 0;
+        std::vector<uint16_t> handles;
+        const bool fits = test_mailbox_write_block(a.actor.obj, out, bits) && test_mailbox_block_handles(a.actor.obj, out.data(), bits, handles) && !handles.empty() &&
+                          handles.back() <= test_layout_limit(a.npc.archetype, a.actor.obj);
+        if (!fits) ++unfit;
+    });
+    std::printf("    %zu quest objects around the workshops\n", props);
+    CHECK(props > 0 && unfit == 0, "every quest object around the workshops is sent only the properties its class has");
+    const std::string text = log.str();
+    CHECK(text.find("quest objects sent as a plain actor") != std::string::npos && text.find("JUN_HAR_ARCQ_1204_ForgingFurnace 1") != std::string::npos,
+          "the log names the furnace among the quest objects sent as a plain actor");
+}
+// ~ Cyb | C.O.A ~
+
 int main() {
     const char* env = std::getenv("AOC_CONTENT_DB");
     const std::string path = env && *env ? env : AREA_CONTENT_DB_PATH;
@@ -1753,6 +1987,8 @@ int main() {
     test_mailbox_open_properties(*db, *captured);
     test_mailbox_allowlist(*db, *captured);
     test_quest_props_unchanged(*db, *captured);
+    test_quest_object_classes(*db, *captured);
+    test_quest_objects_at_briarmoor(*db);
     test_load_area(*db, *captured);
     test_interaction_state(*db, *captured);
     test_gm_vendors(*db);

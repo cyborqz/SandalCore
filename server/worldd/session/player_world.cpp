@@ -881,6 +881,12 @@ void PlayerWorld::log_npc_types() const {
         std::map<std::string, size_t> by;
         for (const spawns::PropRecipe& r : area_report_->props) ++by[spawns::blueprint_leaf(r.open->archetype_path)];
         log_counts("[area] quest objects by Blueprint: ", {by.begin(), by.end()});
+        // the ones whose Blueprint is a plain actor stand where they are put and are sent the actor's properties alone (no interaction yet: the client has no interactable component to use)
+        std::map<std::string, size_t> plain;
+        for (const spawns::PropRecipe& r : area_report_->props) {
+            if (r.open && r.open->actor_block().cls == "AActor") ++plain[spawns::blueprint_leaf(r.open->archetype_path)];
+        }
+        if (!plain.empty()) log_counts("[area] quest objects sent as a plain actor, with no interaction yet (their Blueprint's parent class is the plain actor): ", {plain.begin(), plain.end()});
     }
 }
 

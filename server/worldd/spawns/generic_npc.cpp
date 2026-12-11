@@ -8,18 +8,46 @@
 // ============================================================================
 #include "spawns/generic_npc.h"
 
+#include "protocol/schema/generated/index.h"
+#include "spawns/quest_object_classes.h"
 #include "vendor/crate_pricing.h"
+
+#include <spdlog/spdlog.h>
 
 #include <algorithm>
 #include <bit>
 #include <cctype>
 #include <cstring>
+#include <mutex>
+#include <set>
 
 namespace aoc::worldd::spawns {
 
 using protocol::emit::FIntrepidNetworkGUID;
+namespace gen = ::aoc::protocol::schema::gen;
 
 namespace {
+
+/// The last property of the plain actor's layout (AActor: 18 RepLayout commands): a Blueprint whose parent class is Actor has no handle above it.
+constexpr uint16_t kActorLastHandle = 18;
+
+/// Erases every property above `last_handle` from an actor block: the recorded quest object's own properties, which a class with a smaller layout does not have.
+void keep_actor_properties(repl::ObjectState& state, uint16_t last_handle) {
+    if (!state.schema) return;
+    for (const auto& c : state.schema->commands) {
+        if (c.handle > last_handle) state.state.erase(c.handle);
+    }
+}
+
+/// Says once for each Blueprint that a quest object is left out of the world, and why.
+void note_left_out(const std::string& archetype_path, std::string_view parents) {
+    static std::mutex mutex;
+    static std::set<std::string> said;
+    const std::lock_guard<std::mutex> lock(mutex);
+    if (!said.insert(archetype_path).second) return;
+    spdlog::warn("[area] the quest object {} is left out: its parent classes ({}) are not a class the server can send it as (see spawns/quest_object_classes.h)", blueprint_leaf(archetype_path),
+                 parents.empty() ? std::string("none known") : std::string(parents));
+}
 
 std::string lower(std::string s) {
     for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
@@ -219,12 +247,7 @@ const OpenTemplate* GenericNpcs::board_template(const content::NpcAssetRow& asse
     return t;
 }
 
-void keep_mailbox_actor_properties(repl::ObjectState& state) {
-    if (!state.schema) return;
-    for (const auto& c : state.schema->commands) {
-        if (c.handle > kMailboxLastActorHandle) state.state.erase(c.handle);
-    }
-}
+void keep_mailbox_actor_properties(repl::ObjectState& state) { keep_actor_properties(state, kMailboxLastActorHandle); }
 
 bool fighting_humanoid(const std::string& archetype_or_class) {
     const std::string leaf = blueprint_leaf(archetype_or_class);
@@ -503,11 +526,22 @@ const OpenTemplate* GenericNpcs::prop_template(const content::NpcAssetRow& asset
     if (!excluded_.empty() && (excluded_.count(lower(blueprint_leaf(path))) || excluded_.count(lower(path)))) return fail(Verdict::Excluded);
     // an empty quest-prop set keeps the pure selections' goldens as they are; the mailbox is the one service it turns off, and the path gate below is the only way it is taken.
     if (is_mailbox_path(path) && config_.prop_components.empty()) return fail(Verdict::NotPawn);
-    // only the game's folders of quest objects, whose classes derive from the state-machine actor the recorded template is (a door or a banner of another folder is a plain actor of another class)
+    // only the game's folders of quest objects (a door or a banner of another folder is a plain actor of another class)
     static const char* const kFolders[] = {"/Game/DesignAssets/Interactables/Quest/", "/Game/DesignAssets/Quests/", "/Game/DesignAssets/Node/ServiceBuildings/ServiceBuilding_Scaffolding.", kMailboxFolder};
     bool allowed = false;
     for (const char* folder : kFolders) allowed = allowed || path.rfind(folder, 0) == 0;
     if (!allowed) return fail(Verdict::NotPawn);
+    // the recorded template is a state-machine actor, and its open carries that class's own properties (handles 19 to 29): the client closes the connection at a property its Blueprint's class does
+    // not have.  What the Blueprint derives from is the game's own data (spawns/quest_object_classes.h): a state machine's child gets the recorded properties, a child of the plain actor is sent as
+    // the plain actor it is, and any other Blueprint is left out of the world (the mailbox is the one class the quest object path has a case of its own for)
+    bool plain_actor = false;
+    if (!is_mailbox_path(path) && !quest_object_derives_from(path, kStateMachineClass)) {
+        if (quest_object_native_class(path) != kPlainActorClass) {
+            note_left_out(path, quest_object_parents(path));
+            return fail(Verdict::NotPawn);
+        }
+        plain_actor = true;
+    }
     // (kept under a key of its own: template_for looks a pawn up by the plain path, so a Blueprint that is a quest object in one place and a pawn in another must not hand the prop's open to the pawn)
     const std::string key = path + "#prop";
     if (const auto it = made_.find(key); it != made_.end()) return &it->second;
@@ -526,6 +560,17 @@ const OpenTemplate* GenericNpcs::prop_template(const content::NpcAssetRow& asset
         for (ParsedBlock& b : t.blocks) {
             if (b.cls == "UInteractableComponent") b.name = "Interactable";
         }
+    }
+    // a Blueprint of the plain actor: its class has the actor's 18 properties and builds no interactable component, so its open is the actor's block alone, read with the actor's own schema
+    if (plain_actor) {
+        ParsedBlock& actor = t.blocks.front();
+        keep_actor_properties(actor.state, kActorLastHandle);
+        actor.schema = gen::find_class_schema("AActor");
+        if (!actor.schema) return fail(Verdict::NoDonor);
+        actor.cls = "AActor";
+        actor.state.schema = actor.schema;
+        actor.state.arrays = repl::FastArrays{};
+        t.blocks.resize(1);
     }
     t.archetype_path = path;
     t.capture = t.channel = t.packet = 0;   // made here: no capture opened it
