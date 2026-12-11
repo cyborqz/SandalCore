@@ -77,6 +77,7 @@
 #include "spawns/node_populations.h"
 #include "spawns/npc_looks.h"
 #include "stats/stat_program.h"
+#include "vendor/crate_pricing.h"
 #include "vendor/gm_vendor.h"
 #include "vendor/town_shops.h"
 #include "warehouse/warehouse.h"
@@ -186,6 +187,14 @@ public:
     }
     /// The mounts milestone: the mount tables of content.db and the captured donors (null when the file has none: no mount can be summoned).
     const spawns::MountBook* mounts() const { return mounts_ ? &*mounts_ : data_ ? data_->mounts() : nullptr; }
+    /// Crates: ZOI -> EconomicRegionTableRecordBase map read once from content.db's record table (empty when absent).
+    const vendor::EconomicRegionMap* economic_regions() const { return data_ ? data_->economic_regions() : nullptr; }
+    /// Crates: recent per-node commodity turn-in count for (node_guid, item_record_id).
+    int32_t commodity_turnin_count(int64_t node_guid, int64_t item_record_id) const;
+    /// Crates: increments the in-memory count and queues an async Postgres write through the position sink (when attached).
+    int32_t record_commodity_turnin(int64_t node_guid, int64_t item_record_id, int32_t delta = 1) const;
+    /// Crates (tests): seeds the in-memory turn-in count for (node_guid, item_record_id).
+    void set_commodity_turnin_for_test(int64_t node_guid, int64_t item_record_id, int32_t count);
     /// A test's mounts (the real ones come from content.db at construction).
     void set_mounts(spawns::MountBook book) { mounts_ = std::move(book); }
     /// Reads the Blueprints' speeds (dist/content/mount_speeds.tsv): a mount runs at its Blueprint's speed when it is desummoned. False, with `error`, for a missing
@@ -987,6 +996,8 @@ private:
     mutable size_t                       props_gone_ = 0;
     quest::QuestWorker*                  quest_worker_ = nullptr;
     std::optional<vendor::TownShops>     shops_;
+    mutable std::mutex                   commodity_turnins_mu_;
+    mutable std::map<std::pair<int64_t, int64_t>, int32_t> commodity_turnins_;
     std::optional<warehouse::Book>       warehouses_;   // storage clerks, step 0
     mutable market::ServiceMarketStore   market_listings_;   // the marketplace's listings, read from the character service and cached in memory
     mutable std::optional<market::BadWords> market_bad_words_;   // the client's bad-word list (market_bad_words)

@@ -24,6 +24,7 @@
 #include "session/weapon_lines.h"
 #include "spawns/mount_spawn.h"
 #include "stats/stat_program.h"
+#include "vendor/crate_pricing.h"
 
 #include <cstddef>
 #include <memory>
@@ -65,6 +66,7 @@ public:
     const items::CurrencyTable* currencies() const { return currencies_ ? &*currencies_ : nullptr; }
     const abilities::Catalog* ability_catalog() const { return ability_catalog_ ? &*ability_catalog_ : nullptr; }
     const spawns::MountBook* mounts() const { return mounts_ ? &*mounts_ : nullptr; }
+    const vendor::EconomicRegionMap* economic_regions() const { return &economic_regions_; }
     bootstrap::StatContext stat_context() const;
 
 private:
@@ -85,6 +87,7 @@ private:
     std::optional<items::CurrencyTable>      currencies_;
     std::optional<abilities::Catalog>        ability_catalog_;
     std::optional<spawns::MountBook>         mounts_;
+    vendor::EconomicRegionMap                economic_regions_;
 };
 
 }}  // namespace aoc::worldd

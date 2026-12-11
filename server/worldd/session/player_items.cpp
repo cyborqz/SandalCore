@@ -674,6 +674,9 @@ PlayerSession::GmItemResult PlayerSession::gm_give_item(Connection& conn, int64_
     }
     // Crates: a crate goes where the game puts one that is made or picked up, the Equipment's cargo slot (a second crate, or several, go to the bag as any item does)
     if (const auto crate = item_catalog().info(item_record); crate && crate->cargo_crate() && count == 1 && fresh.size() == 1 && !inventory_.at(svc::ItemContainer::Equipment, items::equip::CargoHold)) {
+        if (fresh.front().origin_node_id == 0) {
+            fresh.front().origin_node_id = citizenship_node_at(checker_.good().x, checker_.good().y).first;
+        }
         items::Outcome put = inventory_.grant_cargo(fresh.front(), item_catalog());
         if (!put.ok) {
             r.refusal = "the cargo slot does not take it: " + put.refusal;

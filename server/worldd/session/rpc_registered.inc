@@ -53,3 +53,4 @@ AOC_RPC_FEATURE(market)
 AOC_RPC_FEATURE(trade)
 AOC_RPC_FEATURE(gmtools)   // the client's own GM console calls that keep a tester alive
 AOC_RPC_FEATURE(commissions)   // the commission boards
+AOC_RPC_FEATURE(crate_sell)    // construction and commodity crate selling

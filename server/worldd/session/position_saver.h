@@ -322,6 +322,17 @@ public:
         (void)friends;
         (void)requests;
     }
+    /// Crates (migration 0044): loads recent per-node commodity turn-in counts at startup; never blocks during gameplay.
+    virtual svc::CharacterApi::CommodityTurnInsResult load_commodity_turnins(int32_t window_days = 7) {
+        (void)window_days;
+        return {};
+    }
+    /// Crates (migration 0044): queues an incremental commodity turn-in save for (node_guid, item_record_id). Never blocks on the network.
+    virtual void save_commodity_turnin(int64_t node_guid, int64_t item_record_id, int32_t delta = 1) {
+        (void)node_guid;
+        (void)item_record_id;
+        (void)delta;
+    }
 };
 
 class CharacterSaver : public PositionSink {
@@ -407,6 +418,8 @@ public:
     svc::PickupWorldCrateResult pickup_world_crate_now(const svc::PickupWorldCrateRequest& request) override;
     svc::ListWorldCratesResult list_world_crates(int64_t now_ms) override;
     svc::ExpireWorldCratesResult expire_world_crates_now(int64_t now_ms) override;
+    svc::CharacterApi::CommodityTurnInsResult load_commodity_turnins(int32_t window_days = 7) override;
+    void save_commodity_turnin(int64_t node_guid, int64_t item_record_id, int32_t delta = 1) override;
 
     /// Waits until the queue is empty and no call is running, at most `max_wait`; true when it was.
     bool flush(std::chrono::milliseconds max_wait);
@@ -436,11 +449,18 @@ private:
         /// Social, step 9: a whole guild (the entry's key starts with kGuildKey) or a character's cooldown (kGuildCooldownKey), saved after the inventory.
         std::optional<svc::Guild>                      guild;
         std::optional<std::pair<std::string, int64_t>> guild_cooldown;   // (the character, the cooldown's Unix milliseconds)
+        struct CommodityTurnIn {
+            int64_t node_guid = 0;
+            int64_t item_record_id = 0;
+            int32_t delta = 0;
+        };
+        std::optional<CommodityTurnIn>                 commodity_turnin;
         int                                            position_attempts = 0;
         int                                            inventory_attempts = 0;
         int                                            progress_attempts = 0;
         int                                            guild_attempts = 0;
         int                                            guild_cooldown_attempts = 0;
+        int                                            commodity_turnin_attempts = 0;
     };
 
     void run();

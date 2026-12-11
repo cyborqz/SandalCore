@@ -315,6 +315,8 @@ add_library(worldd_core STATIC
     trade/trade_book.h
     trade/trade_jobs.cpp
     trade/trade_jobs.h
+    vendor/crate_pricing.cpp
+    vendor/crate_pricing.h
     vendor/gm_vendor.cpp
     vendor/gm_vendor.h
     vendor/node_tax.cpp
@@ -825,3 +827,8 @@ target_compile_definitions(test_worldd_trade PRIVATE
 worldd_add_test(test_worldd_ground_crates)
 target_compile_definitions(test_worldd_ground_crates PRIVATE
     CRATES_CONTENT_DB_PATH="${PROJECT_SOURCE_DIR}/dist/content/content.db")
+
+# construction and commodity crate selling (pricing, filters, Crate Sell Window, carried-crate cleanup)
+worldd_add_test(test_worldd_crate_sell)
+target_compile_definitions(test_worldd_crate_sell PRIVATE
+    CRATE_SELL_CONTENT_DB_PATH="${PROJECT_SOURCE_DIR}/dist/content/content.db")

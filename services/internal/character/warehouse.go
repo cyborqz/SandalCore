@@ -142,7 +142,7 @@ func SortWarehouseItems(items []WarehouseItem) {
 	})
 }
 
-const warehouseColumns = `area, node_guid, container_guid, slot, item_record_id, instance_guid, quantity, quality, durability, created_at, persisted_health, persisted_mana, lock_expiration`
+const warehouseColumns = `area, node_guid, container_guid, slot, item_record_id, instance_guid, quantity, quality, durability, created_at, persisted_health, persisted_mana, lock_expiration, origin_node_id`
 
 // WarehouseItems returns the items a character keeps in its warehouse, by area (Items, Materials, Cargo), town, container and slot. A character that stored nothing has an empty list; an
 // unknown character is ErrNotFound.
@@ -160,7 +160,7 @@ func (s *Store) WarehouseItems(ctx context.Context, characterID string) ([]Wareh
 	for rows.Next() {
 		var w WarehouseItem
 		if err := rows.Scan(&w.Area, &w.NodeGUID, &w.ContainerGUID, &w.Slot, &w.ItemRecordID, &w.InstanceGUID, &w.Quantity, &w.Quality, &w.Durability, &w.CreatedAt,
-			&w.PersistedHealth, &w.PersistedMana, &w.LockExpiration); err != nil {
+			&w.PersistedHealth, &w.PersistedMana, &w.LockExpiration, &w.OriginNodeID); err != nil {
 			return nil, err
 		}
 		out = append(out, w)
@@ -210,9 +210,9 @@ func replaceWarehouseItems(ctx context.Context, tx pgx.Tx, characterID string, r
 	}
 	var batch pgx.Batch
 	for _, w := range items {
-		batch.Queue(`INSERT INTO character_warehouse_items (character_id, `+warehouseColumns+`) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+		batch.Queue(`INSERT INTO character_warehouse_items (character_id, `+warehouseColumns+`) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
 			characterID, w.Area, w.NodeGUID, w.ContainerGUID, w.Slot, w.ItemRecordID, w.InstanceGUID, w.Quantity, w.Quality, w.Durability, w.CreatedAt,
-			w.PersistedHealth, w.PersistedMana, w.LockExpiration)
+			w.PersistedHealth, w.PersistedMana, w.LockExpiration, w.OriginNodeID)
 	}
 	res := tx.SendBatch(ctx, &batch)
 	for range items {

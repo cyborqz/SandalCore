@@ -113,6 +113,10 @@ service CharacterService {
   rpc PickupWorldCrate(PickupWorldCrateRequest) returns (PickupWorldCrateResponse);
   rpc ListWorldCrates(ListWorldCratesRequest) returns (ListWorldCratesResponse);
   rpc ExpireWorldCrates(ExpireWorldCratesRequest) returns (ExpireWorldCratesResponse);
+  // Crates (migration 0044): recent per-node commodity crate turn-in counts summed over a rolling UTC day window.
+  rpc GetCommodityTurnIns(GetCommodityTurnInsRequest) returns (GetCommodityTurnInsResponse);
+  // Crates (migration 0044): increments today's commodity crate turn-in count at a destination node and returns the updated rolling total.
+  rpc RecordCommodityTurnIn(RecordCommodityTurnInRequest) returns (RecordCommodityTurnInResponse);
 }
 
 message Position {
@@ -344,6 +348,8 @@ message WarehouseItem {
   // (container_guid is its record); only specialization_guid, which must be 1 or more, is kept, in the character's free tab jobs and never in its bought containers. Stored in the same
   // transaction as the container rows; GetCharacter sends it in warehouse_free_tab_jobs.
   bool free_tab = 16;
+  // Crates (migration 0044): origin CityNode Guid recorded when a commodity crate is created (FItemInstance::NodeGuidPurchasedFrom); 0 for none.
+  int64 origin_node_id = 17;
 }
 
 // One warehouse container a character bought (storage clerks, migration 0040). area is "Items" (an item chunk, the same in every town: node_guid 0, container_guid the
@@ -478,6 +484,8 @@ message Item {
   optional float persisted_health = 9; // the mount's Health when it was last desummoned or died: 0 to 1e9
   optional float persisted_mana = 10; // the mount's Mana (retail persists 1): 0 to 1e9
   int64 lock_expiration = 11; // Unix seconds until which the item cannot be used (a mount that died); 0 or a past time: none
+  // Crates (migration 0044): origin CityNode Guid recorded when a commodity crate is created (FItemInstance::NodeGuidPurchasedFrom); 0 for none.
+  int64 origin_node_id = 12;
 }
 
 message CreateCharacterRequest {
@@ -1029,4 +1037,32 @@ message ExpireWorldCratesRequest {
 
 message ExpireWorldCratesResponse {
   repeated string expired_crate_guids = 1;
+}
+
+// Crates (migration 0044): one (node, commodity item) recent turn-in count.
+message CommodityTurnInCount {
+  int64 node_guid = 1;               // destination CityNode Guid (> 0)
+  int64 item_record_id = 2;          // commodity crate ItemRecord Guid (> 0)
+  int32 count = 3;                   // summed turn-in count over the requested rolling day window (>= 0)
+}
+
+message GetCommodityTurnInsRequest {
+  int32 window_days = 1;             // rolling UTC day window (0 defaults to 7; 1..365)
+  int64 node_guid = 2;               // optional filter: 0 returns all nodes
+}
+
+message GetCommodityTurnInsResponse {
+  repeated CommodityTurnInCount counts = 1;
+}
+
+message RecordCommodityTurnInRequest {
+  int64 node_guid = 1;               // destination CityNode Guid (> 0)
+  int64 item_record_id = 2;          // commodity crate ItemRecord Guid (> 0)
+  int32 delta = 3;                   // crates sold (1..1000; 0 defaults to 1)
+  int64 recorded_at_ms = 4;          // Unix milliseconds (0 uses server wall clock)
+  int32 window_days = 5;             // rolling UTC day window for the returned total (0 defaults to 7; 1..365)
+}
+
+message RecordCommodityTurnInResponse {
+  int32 total_count = 1;             // updated rolling window count for (node_guid, item_record_id)
 }

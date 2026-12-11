@@ -27,6 +27,7 @@
 #include "protocol/repl/rpc_fields.h"
 #include "items/acquired.h"
 #include "items/glint_payment.h"
+#include "vendor/crate_pricing.h"
 #include "vendor/node_tax.h"
 #include "vendor/sell_rules.h"
 #include "vendor/shop_window.h"
@@ -548,6 +549,15 @@ void PlayerSession::on_vendor_transaction(Connection& conn, const repl::ClientRp
 }
 
 void PlayerSession::sell_to_town_shop(Connection& conn, const repl::VendorTransactionCart& cart, Clock::time_point now) {
+    if (!vendor_by_talk_ && vendor::is_crate_vendor(vendor_def_)) {
+        const bool is_cargo_item =
+            cart.instances.size() == 1 && [&]() {
+                const svc::InventoryItem* held = inventory_.find_guid(items::guid_hex(cart.instances.front()));
+                return held && held->container == svc::ItemContainer::Equipment && held->slot == items::equip::CargoHold;
+            }();
+        const bool open_regular_shop = world_ && world_->town_shops() && world_->town_shops()->is_open(vendor_def_);
+        if (is_cargo_item || !open_regular_shop) return sell_carried_crate(conn, cart, now);
+    }
     const char* what = "ServerHandleVendorTransaction";
     const auto refuse = [&](const std::string& why) {
         ++vendor_refused_;
@@ -570,6 +580,7 @@ void PlayerSession::sell_to_town_shop(Connection& conn, const repl::VendorTransa
         std::string error;
         const auto facts = db->item_sale(held->item_record_id, error);
         if (!facts) return refuse(error);
+        if (vendor::is_construction_crate_tags(facts->tags)) return refuse("construction crates are for building construction and cannot be sold");
         const vendor::SaleQuote quote = vendor::quote_sale(shops->data(), vendor_def_, held->item_record_id, held->quantity, held->quality, *facts, items::kMoneyTier, progress_.level);
         if (!quote.ok) return refuse("item " + std::to_string(held->item_record_id) + " is not sold: " + quote.refusal);
         total += quote.total;

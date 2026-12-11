@@ -27,6 +27,7 @@
 #include "protocol/repl/rpc_fields.h"
 #include "items/acquired.h"
 #include "market/market.h"
+#include "vendor/crate_pricing.h"
 #include "vendor/node_tax.h"
 #include "vendor/sell_rules.h"
 #include "quest/quest_wire.h"
@@ -68,7 +69,8 @@ const world::WorldActor* PlayerSession::open_vendor(std::string& why) {
     const world::WorldActor* a = registry_ ? registry_->find(vendor_actor_) : nullptr;
     const GoodPosition at = checker_.good();
     const vendor::TownShops* shops = world_ ? world_->town_shops() : nullptr;
-    const bool town = a && !a->npc.is_gm_vendor && shops && shops->is_open(vendor_def_) && (vendor_by_talk_ || town_shop_of(*a) == vendor_def_);
+    const bool crate_shop = a && !a->npc.is_gm_vendor && shops && vendor::is_crate_vendor(vendor_def_) && crate_vendor_of(*a) == vendor_def_;
+    const bool town = a && !a->npc.is_gm_vendor && shops && (crate_shop || (shops->is_open(vendor_def_) && (vendor_by_talk_ || town_shop_of(*a) == vendor_def_)));
     if (!a) {
         why = "the vendor is gone";
     } else if (!a->npc.is_gm_vendor && !town) {
@@ -139,6 +141,8 @@ void PlayerSession::on_interact(Connection& conn, const repl::ClientRpc& rpc, Cl
         else pb_.market_window.manager = prev_manager;
         return;
     }
+    // crates: commodity crate buyers (only on input 0 = Sell Crate; Storage Clerk is never intercepted)
+    if (a->kind == world::ActorKind::Npc && try_interact_crate_vendor(conn, *a, req->zone, now)) return;
     // quests: an NPC with a conversation opens the talking window
     if (a->kind == world::ActorKind::Npc && (a->npc.dialogue_root != 0 || npc_offers_quests(*a))) {
         const auto opened = dialogue_opens_;

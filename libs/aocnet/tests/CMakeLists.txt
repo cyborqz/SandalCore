@@ -64,6 +64,7 @@ foreach(t
     test_repl_dialogue
     test_repl_quest
     test_repl_warehouse
+    test_repl_commodity_codec
 )
     aocnet_add_test(${t})
 endforeach()

@@ -64,6 +64,7 @@ std::string item_problem(const svc::InventoryItem& it) {
         if (*p && (!std::isfinite(**p) || **p < 0 || **p > 1e9f)) return "a persisted Health or Mana is not a number from 0 to 1e9";
     }
     if (it.lock_expiration < 0 || it.lock_expiration > kMaxLockExpiration) return "lock expiration " + std::to_string(it.lock_expiration) + " is out of range";
+    if (it.origin_node_id < 0) return "origin node id " + std::to_string(it.origin_node_id) + " is negative";
     return {};
 }
 
@@ -129,6 +130,7 @@ repl::ItemInstance to_instance(const svc::InventoryItem& item) {
     if (item.persisted_health) i.stats.push_back({kPersistedHealthStat, *item.persisted_health});
     if (item.persisted_mana) i.stats.push_back({kPersistedManaStat, *item.persisted_mana});
     i.lock_expiration = item.lock_expiration;
+    i.node_guid_purchased_from = static_cast<uint64_t>(item.origin_node_id);
     return i;
 }
 
@@ -137,7 +139,7 @@ bool stacks_with(const svc::InventoryItem& a, const svc::InventoryItem& b, const
     // (enchantment, tempering, crate and stolen state are held nowhere in svc::InventoryItem or the character service's item: every item has none, so the rule holds;
     // compare them when they are added)
     return a.item_record_id == b.item_record_id && facts.rarity_of(a.quality) == facts.rarity_of(b.quality) && a.durability == b.durability &&
-           a.lock_expiration == b.lock_expiration && a.persisted_health == b.persisted_health && a.persisted_mana == b.persisted_mana;
+           a.lock_expiration == b.lock_expiration && a.origin_node_id == b.origin_node_id && a.persisted_health == b.persisted_health && a.persisted_mana == b.persisted_mana;
 }
 
 std::optional<svc::InventoryItem> item_of(const repl::ItemInstance& instance, svc::ItemContainer container, int slot) {
@@ -156,6 +158,7 @@ std::optional<svc::InventoryItem> item_of(const repl::ItemInstance& instance, sv
         if (s.stat_id == kPersistedManaStat) it.persisted_mana = s.value;
     }
     it.lock_expiration = instance.lock_expiration;
+    it.origin_node_id = static_cast<int64_t>(instance.node_guid_purchased_from);
     if (!item_problem(it).empty()) return std::nullopt;
     return it;
 }

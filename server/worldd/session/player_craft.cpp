@@ -601,6 +601,10 @@ bool PlayerSession::complete_quick_make(Connection& conn, Clock::time_point now)
                     const int shown = crate_facts.rarity_of(it.quality);
                     if (shown != crate_facts.band_of(it.quality)) it.quality = items::first_quality_of(shown);
                 }
+                int64_t origin_node = a->station.node;
+                if (origin_node == 0) origin_node = citizenship_node_at(a->x, a->y).first;
+                if (origin_node == 0) origin_node = citizenship_node_at(checker_.good().x, checker_.good().y).first;
+                it.origin_node_id = origin_node;
             }
             it.durability = rec ? rec->max_durability_at(it.quality) : 0.0f;
             it.created_at_ms = created;

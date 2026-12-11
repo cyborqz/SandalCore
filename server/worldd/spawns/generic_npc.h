@@ -167,7 +167,8 @@ public:
     const OpenTemplate* board_template(const content::NpcAssetRow& asset, Verdict* why = nullptr) const;
 
     /// A captured open for an NPC whose data does not make it the crate seller the open was recorded from: `open` itself when its interactable offers no crate sale, when the data names its
-    /// component (the instance's InteractComponentDefId, else the asset's), or when the captures hold no plain conversation; else a copy with the interactable of a plain conversation.
+    /// active commodity vendor component (the instance's InteractComponentDefId, else the asset's), or when the captures hold no plain conversation; a copy with UInteractableComponent stripped for
+    /// Node_Construction_Crate_Vendor when it has no dialogue; else a copy with the interactable of a plain conversation.
     /// The copy is kept: the pointer is valid as long as this object.
     const OpenTemplate* without_crate_sale(const OpenTemplate& open, const content::NpcAssetRow& asset, const content::NpcInstanceRow* instance) const;
     /// How many such copies were made (Blueprints, not NPCs).
@@ -204,6 +205,7 @@ private:
     const OpenTemplate*      talker_ = nullptr;       // ... and one with the interactable subobject as well
     const ParsedBlock*       dialogue_ = nullptr;     // the UInteractableComponent of a plain conversation: its only input opens the dialogue (what a person who talks is given)
     std::string              dialogue_path_;          // ... and the archetype it was recorded from
+    const ParsedBlock*       commodity_vendor_ = nullptr;   // the 3-input UInteractableComponent donor for Commodity Vendors ([0] Sell Crate, [1] Inventory, [2] OpenDialogueV2)
     const OpenTemplate*      fighter_ = nullptr;      // a recorded guard: a person whose ability component carries records (the donor of that component for a humanoid that fights)
     const ParsedBlock*       hunt_block_ = nullptr;   // the living Hunting_Raven's UInteractableComponent
     const OpenTemplate*      living_ = nullptr;       // ... and its whole open (its CombatInfo and AbilityComponent are every huntable's)

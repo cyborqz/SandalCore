@@ -344,6 +344,12 @@ func (s *Store) PickupWorldCrate(ctx context.Context, req PickupWorldCrateReques
 		return PickupWorldCrateResult{}, fmt.Errorf("%w: post-pickup crate item_record_id %d does not match stored %d",
 			ErrInvalid, claimedItem.ItemRecordID, row.ItemRecordID)
 	}
+	if claimedItem.OriginNodeID == 0 && row.OriginNodeID > 0 {
+		claimedItem.OriginNodeID = row.OriginNodeID
+	} else if claimedItem.OriginNodeID != row.OriginNodeID {
+		return PickupWorldCrateResult{}, fmt.Errorf("%w: post-pickup crate origin_node_id %d does not match stored %d",
+			ErrInvalid, claimedItem.OriginNodeID, row.OriginNodeID)
+	}
 
 	if _, err := tx.Exec(ctx, `DELETE FROM world_crates WHERE crate_guid = $1`, req.CrateGUID); err != nil {
 		return PickupWorldCrateResult{}, err

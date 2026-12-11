@@ -51,6 +51,8 @@ const (
 	CharacterService_PickupWorldCrate_FullMethodName            = "/aoc.character.v1.CharacterService/PickupWorldCrate"
 	CharacterService_ListWorldCrates_FullMethodName             = "/aoc.character.v1.CharacterService/ListWorldCrates"
 	CharacterService_ExpireWorldCrates_FullMethodName           = "/aoc.character.v1.CharacterService/ExpireWorldCrates"
+	CharacterService_GetCommodityTurnIns_FullMethodName         = "/aoc.character.v1.CharacterService/GetCommodityTurnIns"
+	CharacterService_RecordCommodityTurnIn_FullMethodName       = "/aoc.character.v1.CharacterService/RecordCommodityTurnIn"
 )
 
 // CharacterServiceClient is the client API for CharacterService service.
@@ -160,6 +162,10 @@ type CharacterServiceClient interface {
 	PickupWorldCrate(ctx context.Context, in *PickupWorldCrateRequest, opts ...grpc.CallOption) (*PickupWorldCrateResponse, error)
 	ListWorldCrates(ctx context.Context, in *ListWorldCratesRequest, opts ...grpc.CallOption) (*ListWorldCratesResponse, error)
 	ExpireWorldCrates(ctx context.Context, in *ExpireWorldCratesRequest, opts ...grpc.CallOption) (*ExpireWorldCratesResponse, error)
+	// Crates (migration 0044): recent per-node commodity crate turn-in counts summed over a rolling UTC day window.
+	GetCommodityTurnIns(ctx context.Context, in *GetCommodityTurnInsRequest, opts ...grpc.CallOption) (*GetCommodityTurnInsResponse, error)
+	// Crates (migration 0044): increments today's commodity crate turn-in count at a destination node and returns the updated rolling total.
+	RecordCommodityTurnIn(ctx context.Context, in *RecordCommodityTurnInRequest, opts ...grpc.CallOption) (*RecordCommodityTurnInResponse, error)
 }
 
 type characterServiceClient struct {
@@ -450,6 +456,26 @@ func (c *characterServiceClient) ExpireWorldCrates(ctx context.Context, in *Expi
 	return out, nil
 }
 
+func (c *characterServiceClient) GetCommodityTurnIns(ctx context.Context, in *GetCommodityTurnInsRequest, opts ...grpc.CallOption) (*GetCommodityTurnInsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetCommodityTurnInsResponse)
+	err := c.cc.Invoke(ctx, CharacterService_GetCommodityTurnIns_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *characterServiceClient) RecordCommodityTurnIn(ctx context.Context, in *RecordCommodityTurnInRequest, opts ...grpc.CallOption) (*RecordCommodityTurnInResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RecordCommodityTurnInResponse)
+	err := c.cc.Invoke(ctx, CharacterService_RecordCommodityTurnIn_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // CharacterServiceServer is the server API for CharacterService service.
 // All implementations must embed UnimplementedCharacterServiceServer
 // for forward compatibility.
@@ -557,6 +583,10 @@ type CharacterServiceServer interface {
 	PickupWorldCrate(context.Context, *PickupWorldCrateRequest) (*PickupWorldCrateResponse, error)
 	ListWorldCrates(context.Context, *ListWorldCratesRequest) (*ListWorldCratesResponse, error)
 	ExpireWorldCrates(context.Context, *ExpireWorldCratesRequest) (*ExpireWorldCratesResponse, error)
+	// Crates (migration 0044): recent per-node commodity crate turn-in counts summed over a rolling UTC day window.
+	GetCommodityTurnIns(context.Context, *GetCommodityTurnInsRequest) (*GetCommodityTurnInsResponse, error)
+	// Crates (migration 0044): increments today's commodity crate turn-in count at a destination node and returns the updated rolling total.
+	RecordCommodityTurnIn(context.Context, *RecordCommodityTurnInRequest) (*RecordCommodityTurnInResponse, error)
 	mustEmbedUnimplementedCharacterServiceServer()
 }
 
@@ -650,6 +680,12 @@ func (UnimplementedCharacterServiceServer) ListWorldCrates(context.Context, *Lis
 }
 func (UnimplementedCharacterServiceServer) ExpireWorldCrates(context.Context, *ExpireWorldCratesRequest) (*ExpireWorldCratesResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ExpireWorldCrates not implemented")
+}
+func (UnimplementedCharacterServiceServer) GetCommodityTurnIns(context.Context, *GetCommodityTurnInsRequest) (*GetCommodityTurnInsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetCommodityTurnIns not implemented")
+}
+func (UnimplementedCharacterServiceServer) RecordCommodityTurnIn(context.Context, *RecordCommodityTurnInRequest) (*RecordCommodityTurnInResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method RecordCommodityTurnIn not implemented")
 }
 func (UnimplementedCharacterServiceServer) mustEmbedUnimplementedCharacterServiceServer() {}
 func (UnimplementedCharacterServiceServer) testEmbeddedByValue()                          {}
@@ -1176,6 +1212,42 @@ func _CharacterService_ExpireWorldCrates_Handler(srv interface{}, ctx context.Co
 	return interceptor(ctx, in, info, handler)
 }
 
+func _CharacterService_GetCommodityTurnIns_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetCommodityTurnInsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CharacterServiceServer).GetCommodityTurnIns(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: CharacterService_GetCommodityTurnIns_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CharacterServiceServer).GetCommodityTurnIns(ctx, req.(*GetCommodityTurnInsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _CharacterService_RecordCommodityTurnIn_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RecordCommodityTurnInRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CharacterServiceServer).RecordCommodityTurnIn(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: CharacterService_RecordCommodityTurnIn_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CharacterServiceServer).RecordCommodityTurnIn(ctx, req.(*RecordCommodityTurnInRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // CharacterService_ServiceDesc is the grpc.ServiceDesc for CharacterService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -1294,6 +1366,14 @@ var CharacterService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ExpireWorldCrates",
 			Handler:    _CharacterService_ExpireWorldCrates_Handler,
+		},
+		{
+			MethodName: "GetCommodityTurnIns",
+			Handler:    _CharacterService_GetCommodityTurnIns_Handler,
+		},
+		{
+			MethodName: "RecordCommodityTurnIn",
+			Handler:    _CharacterService_RecordCommodityTurnIn_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

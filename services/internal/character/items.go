@@ -74,6 +74,8 @@ type Item struct {
 	PersistedHealth *float32
 	PersistedMana   *float32
 	LockExpiration  int64 // Unix seconds; 0 or a past time: not locked
+	// Crates (migration 0044): origin CityNode Guid recorded when a commodity crate is created (FItemInstance::NodeGuidPurchasedFrom); 0 for none.
+	OriginNodeID int64
 }
 
 // [C | O | A ~ C Y B]
@@ -104,6 +106,8 @@ func (it Item) Validate() error {
 		return fmt.Errorf("%w: persisted mana %v is not a number from 0 to %g", ErrInvalid, *it.PersistedMana, maxPersisted)
 	case it.LockExpiration < 0 || it.LockExpiration > maxLockExpiration:
 		return fmt.Errorf("%w: lock expiration %d is not 0 to %d (Unix seconds)", ErrInvalid, it.LockExpiration, int64(maxLockExpiration))
+	case it.OriginNodeID < 0:
+		return fmt.Errorf("%w: origin node id %d cannot be negative", ErrInvalid, it.OriginNodeID)
 	}
 	return nil
 }
@@ -151,6 +155,7 @@ func SortItems(items []Item) {
 }
 
 const itemColumns = `container, slot, item_record_id, instance_guid, quantity, quality, durability, created_at, persisted_health, persisted_mana, lock_expiration`
+const itemColumnsWithOrigin = itemColumns + `, origin_node_id`
 
 // itemTable is the table an item is kept in: the Backpack, the Equipment and the Quest storage in character_items, a resource container in character_resource_items.
 func itemTable(container string) string {
@@ -161,10 +166,10 @@ func itemTable(container string) string {
 }
 
 // allItemsSQL reads the items of one character ($1) from both tables, in the order Inventory returns them.
-const allItemsSQL = `SELECT ` + itemColumns + ` FROM (
-	SELECT ` + itemColumns + `, CASE container WHEN 'Backpack' THEN 0 WHEN 'Equipment' THEN 1 ELSE 2 END AS storage_order FROM character_items WHERE character_id = $1
+const allItemsSQL = `SELECT ` + itemColumnsWithOrigin + ` FROM (
+	SELECT ` + itemColumnsWithOrigin + `, CASE container WHEN 'Backpack' THEN 0 WHEN 'Equipment' THEN 1 ELSE 2 END AS storage_order FROM character_items WHERE character_id = $1
 	UNION ALL
-	SELECT ` + itemColumns + `, CASE container WHEN 'Resource0' THEN 3 WHEN 'Resource1' THEN 4 ELSE 5 END FROM character_resource_items WHERE character_id = $1
+	SELECT ` + itemColumns + `, 0::BIGINT AS origin_node_id, CASE container WHEN 'Resource0' THEN 3 WHEN 'Resource1' THEN 4 ELSE 5 END FROM character_resource_items WHERE character_id = $1
 ) all_items ORDER BY storage_order, slot`
 
 // insertItems adds the items of a character in tx, in one batch: each into the table of its container.
@@ -174,9 +179,15 @@ func insertItems(ctx context.Context, tx pgx.Tx, characterID string, items []Ite
 	}
 	var batch pgx.Batch
 	for _, it := range items {
-		batch.Queue(`INSERT INTO `+itemTable(it.Container)+` (character_id, `+itemColumns+`) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
-			characterID, it.Container, it.Slot, it.ItemRecordID, it.InstanceGUID, it.Quantity, it.Quality, it.Durability, it.CreatedAt,
-			it.PersistedHealth, it.PersistedMana, it.LockExpiration)
+		if IsResource(it.Container) {
+			batch.Queue(`INSERT INTO character_resource_items (character_id, `+itemColumns+`) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+				characterID, it.Container, it.Slot, it.ItemRecordID, it.InstanceGUID, it.Quantity, it.Quality, it.Durability, it.CreatedAt,
+				it.PersistedHealth, it.PersistedMana, it.LockExpiration)
+		} else {
+			batch.Queue(`INSERT INTO character_items (character_id, `+itemColumnsWithOrigin+`) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+				characterID, it.Container, it.Slot, it.ItemRecordID, it.InstanceGUID, it.Quantity, it.Quality, it.Durability, it.CreatedAt,
+				it.PersistedHealth, it.PersistedMana, it.LockExpiration, it.OriginNodeID)
+		}
 	}
 	res := tx.SendBatch(ctx, &batch)
 	for range items {
@@ -205,7 +216,7 @@ func (s *Store) Inventory(ctx context.Context, characterID string) ([]Item, erro
 	for rows.Next() {
 		var it Item
 		if err := rows.Scan(&it.Container, &it.Slot, &it.ItemRecordID, &it.InstanceGUID, &it.Quantity, &it.Quality, &it.Durability, &it.CreatedAt,
-			&it.PersistedHealth, &it.PersistedMana, &it.LockExpiration); err != nil {
+			&it.PersistedHealth, &it.PersistedMana, &it.LockExpiration, &it.OriginNodeID); err != nil {
 			return nil, err
 		}
 		out = append(out, it)

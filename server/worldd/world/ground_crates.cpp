@@ -403,6 +403,7 @@ svc::InventoryItem inventory_item_of_crate(const svc::WorldCrate& crate) {
     item.quality = crate.quality;
     item.durability = crate.durability;
     item.created_at_ms = crate.created_at_ms;
+    item.origin_node_id = crate.origin_node_id;
     return item;
 }
 
@@ -436,8 +437,22 @@ std::optional<WorldActor> build_cargo_actor(const svc::WorldCrate& crate,
     const FIntrepidNetworkGUID loot_guid = mint();
     const FIntrepidNetworkGUID inter_guid = mint();
 
+    // Keep dropper_guid strictly for CurrentInputStates (10-second dropper lock).
+    // AAoCCargoActor::CharacterGuid registers/unregisters with client UActorTrackingSubsystem
+    // on BeginPlay/EndPlay; using dropper_guid here would evict the player's own PlayerPawn_C.
     const std::optional<repl::GuidValue> dropper_guid = items::guid_of(crate.dropper_guid);
-    const repl::GuidValue owner_guid = dropper_guid.value_or(repl::GuidValue{});
+    const std::optional<repl::GuidValue> parsed_crate_guid = items::guid_of(crate.crate_guid);
+    const bool valid_unique_crate_guid =
+        parsed_crate_guid.has_value() &&
+        (parsed_crate_guid->a | parsed_crate_guid->b | parsed_crate_guid->c | parsed_crate_guid->d) != 0u &&
+        (!dropper_guid || !(*parsed_crate_guid == *dropper_guid));
+    const repl::GuidValue crate_actor_guid = valid_unique_crate_guid
+        ? *parsed_crate_guid
+        : repl::GuidValue{
+              static_cast<uint32_t>(actor_guid.ObjectId),
+              static_cast<uint32_t>(actor_guid.ObjectId >> 32),
+              0x43524154u,  // "CRAT"
+              1u};
 
     // Subobject 1: Stats (UAoCStatsComponent) with MoveSpeedMult = 0.
     repl::Subobject stats_sub;
@@ -558,10 +573,10 @@ std::optional<WorldActor> build_cargo_actor(const svc::WorldCrate& crate,
         a.obj.state.set(*cargo_schema, "LootStorage", repl::Value(storage_guid)) &&
         a.obj.state.set(*cargo_schema, "InteractableComponent", repl::Value(inter_guid)) &&
         a.obj.state.set(*cargo_schema, "Stats", repl::Value(stats_guid)) &&
-        a.obj.state.set(*cargo_schema, "CharacterGuid.A", guid_word(owner_guid.a)) &&
-        a.obj.state.set(*cargo_schema, "CharacterGuid.B", guid_word(owner_guid.b)) &&
-        a.obj.state.set(*cargo_schema, "CharacterGuid.C", guid_word(owner_guid.c)) &&
-        a.obj.state.set(*cargo_schema, "CharacterGuid.D", guid_word(owner_guid.d));
+        a.obj.state.set(*cargo_schema, "CharacterGuid.A", guid_word(crate_actor_guid.a)) &&
+        a.obj.state.set(*cargo_schema, "CharacterGuid.B", guid_word(crate_actor_guid.b)) &&
+        a.obj.state.set(*cargo_schema, "CharacterGuid.C", guid_word(crate_actor_guid.c)) &&
+        a.obj.state.set(*cargo_schema, "CharacterGuid.D", guid_word(crate_actor_guid.d));
     if (!actor_ok) {
         error = "AAoCCargoActor refused one of its replicated properties";
         return std::nullopt;

@@ -51,6 +51,7 @@ void fill_warehouse_row(characterv1::WarehouseItem& p, const WarehouseItem& w) {
     if (w.item.persisted_health) p.set_persisted_health(*w.item.persisted_health);
     if (w.item.persisted_mana) p.set_persisted_mana(*w.item.persisted_mana);
     p.set_lock_expiration(w.item.lock_expiration);
+    p.set_origin_node_id(w.item.origin_node_id);
 }
 
 std::shared_ptr<grpc::Channel> channel(const std::string& address) {
@@ -172,6 +173,7 @@ void set_item(characterv1::Item* p, const InventoryItem& it) {
     if (it.persisted_health) p->set_persisted_health(*it.persisted_health);
     if (it.persisted_mana) p->set_persisted_mana(*it.persisted_mana);
     p->set_lock_expiration(it.lock_expiration);
+    p->set_origin_node_id(it.origin_node_id);
 }
 
 /// Marketplace: one listing as the save and the read carry it.
@@ -191,6 +193,7 @@ MarketListing market_listing_of(const characterv1::MarketListing& l) {
     if (item.has_persisted_health()) out.item.persisted_health = item.persisted_health();
     if (item.has_persisted_mana()) out.item.persisted_mana = item.persisted_mana();
     out.item.lock_expiration = item.lock_expiration();
+    out.item.origin_node_id = item.origin_node_id();
     out.price_per_unit = l.price_per_unit();
     out.status = l.status();
     out.issue_date_ms = l.issue_date_ms();
@@ -336,6 +339,7 @@ CharacterResult GrpcServices::get_character(const std::string& id) {
         if (item.has_persisted_health()) it.persisted_health = item.persisted_health();
         if (item.has_persisted_mana()) it.persisted_mana = item.persisted_mana();
         it.lock_expiration = item.lock_expiration();
+        it.origin_node_id = item.origin_node_id();
         r.character.items.push_back(std::move(it));
     }
     for (const auto& w : c.wallet()) r.character.wallet.push_back({w.currency_guid(), w.amount()});
@@ -384,6 +388,7 @@ CharacterResult GrpcServices::get_character(const std::string& id) {
         if (w.has_persisted_health()) wi.item.persisted_health = w.persisted_health();
         if (w.has_persisted_mana()) wi.item.persisted_mana = w.persisted_mana();
         wi.item.lock_expiration = w.lock_expiration();
+        wi.item.origin_node_id = w.origin_node_id();
         r.character.warehouse_items.push_back(std::move(wi));
     }
     for (const auto& w : c.warehouse_containers()) {
@@ -1316,6 +1321,7 @@ void fill_inventory_request(characterv1::SaveInventoryRequest& req, const std::v
         if (it.persisted_health) p->set_persisted_health(*it.persisted_health);
         if (it.persisted_mana) p->set_persisted_mana(*it.persisted_mana);
         p->set_lock_expiration(it.lock_expiration);
+        p->set_origin_node_id(it.origin_node_id);
     }
 }
 
@@ -1647,6 +1653,40 @@ StorefrontResult GrpcServices::set_storefront(const StorefrontRequest& request) 
     }
     r.description = resp.description();
     r.header_raises = resp.header_raises();
+    return r;
+}
+
+CharacterApi::CommodityTurnInsResult GrpcServices::get_commodity_turnins(int32_t window_days, int64_t node_guid) {
+    grpc::ClientContext ctx;
+    prepare(ctx);
+    characterv1::GetCommodityTurnInsRequest req;
+    req.set_window_days(window_days);
+    req.set_node_guid(node_guid);
+    characterv1::GetCommodityTurnInsResponse resp;
+    CommodityTurnInsResult r;
+    r.status = map_grpc_status(stubs_->character->GetCommodityTurnIns(&ctx, req, &resp));
+    if (r.status == CallStatus::Ok) {
+        r.counts.reserve(static_cast<size_t>(resp.counts_size()));
+        for (const auto& c : resp.counts()) {
+            r.counts.push_back({c.node_guid(), c.item_record_id(), c.count()});
+        }
+    }
+    return r;
+}
+
+CharacterApi::RecordCommodityTurnInResult GrpcServices::record_commodity_turnin(int64_t node_guid, int64_t item_record_id, int32_t delta, int64_t recorded_at_ms, int32_t window_days) {
+    grpc::ClientContext ctx;
+    prepare(ctx, save_timeout_);
+    characterv1::RecordCommodityTurnInRequest req;
+    req.set_node_guid(node_guid);
+    req.set_item_record_id(item_record_id);
+    req.set_delta(delta);
+    req.set_recorded_at_ms(recorded_at_ms);
+    req.set_window_days(window_days);
+    characterv1::RecordCommodityTurnInResponse resp;
+    RecordCommodityTurnInResult r;
+    r.status = map_grpc_status(stubs_->character->RecordCommodityTurnIn(&ctx, req, &resp));
+    if (r.status == CallStatus::Ok) r.total_count = resp.total_count();
     return r;
 }
 // ~ Cyb - C O A ~

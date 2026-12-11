@@ -257,6 +257,45 @@ void CharacterSaver::save_guild_cooldown(const std::string& character_id, int64_
     cv_.notify_one();
 }
 
+svc::CharacterApi::CommodityTurnInsResult CharacterSaver::load_commodity_turnins(int32_t window_days) {
+    try {
+        return api_.get_commodity_turnins(window_days, 0);
+    } catch (const std::exception& e) {
+        spdlog::error("[saver] reading commodity turn-ins threw {}", e.what());
+        return {};
+    }
+}
+
+void CharacterSaver::save_commodity_turnin(int64_t node_guid, int64_t item_record_id, int32_t delta) {
+    if (node_guid <= 0 || item_record_id <= 0 || delta <= 0) return;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        if (stop_) return;
+        const std::string key = "turnin:" + std::to_string(node_guid) + ":" + std::to_string(item_record_id);
+        const auto it = entries_.find(key);
+        if (it != entries_.end() && it->second.commodity_turnin) {
+            it->second.commodity_turnin->delta += delta;
+            it->second.commodity_turnin_attempts = 0;
+        } else if (it != entries_.end()) {
+            it->second.commodity_turnin = Entry::CommodityTurnIn{node_guid, item_record_id, delta};
+            it->second.commodity_turnin_attempts = 0;
+        } else {
+            if (entries_.size() >= config_.max_queued) {
+                const std::string oldest = std::move(order_.front());
+                order_.pop_front();
+                entries_.erase(oldest);
+                ++dropped_;
+                spdlog::error("[saver] {} saves are waiting: the oldest ({}) is dropped", config_.max_queued, oldest);
+            }
+            order_.push_back(key);
+            Entry e;
+            e.commodity_turnin = Entry::CommodityTurnIn{node_guid, item_record_id, delta};
+            entries_.emplace(key, std::move(e));
+        }
+    }
+    cv_.notify_one();
+}
+
 svc::CallStatus CharacterSaver::create_guild_now(const svc::Guild& guild) {
     try {
         return api_.save_guild(guild);
@@ -736,7 +775,7 @@ void CharacterSaver::run() {
                 spdlog::error("[saver] saving the inventory of {} threw {}", id, e.what());
             }
         }
-        svc::CallStatus guild_status = svc::CallStatus::Ok, cooldown_status = svc::CallStatus::Ok;
+        svc::CallStatus guild_status = svc::CallStatus::Ok, cooldown_status = svc::CallStatus::Ok, turnin_status = svc::CallStatus::Ok;
         if (entry.guild) {
             guild_status = svc::CallStatus::Failed;
             try {
@@ -753,9 +792,46 @@ void CharacterSaver::run() {
                 spdlog::error("[saver] saving the guild cooldown of {} threw {}", entry.guild_cooldown->first, e.what());
             }
         }
+        int32_t sent_turnin = 0;
+        if (entry.commodity_turnin) {
+            constexpr int32_t kMaxTurnInChunk = 1000;
+            turnin_status = svc::CallStatus::Ok;
+            while (entry.commodity_turnin->delta > 0) {
+                const int32_t chunk = std::min(entry.commodity_turnin->delta, kMaxTurnInChunk);
+                turnin_status = svc::CallStatus::Failed;
+                try {
+                    turnin_status = api_.record_commodity_turnin(entry.commodity_turnin->node_guid, entry.commodity_turnin->item_record_id, chunk).status;
+                } catch (const std::exception& e) {
+                    spdlog::error("[saver] recording commodity turn-in (node {}, item {}) threw {}", entry.commodity_turnin->node_guid, entry.commodity_turnin->item_record_id, e.what());
+                }
+                if (turnin_status != svc::CallStatus::Ok) break;
+                entry.commodity_turnin->delta -= chunk;
+                sent_turnin += chunk;
+            }
+        }
         lock.lock();
         // in_flight_ stays set through the pause before a retry: flush() must not report an empty queue while one is due
-        bool retry_position = false, retry_inventory = false, retry_progress = false, retry_guild = false, retry_cooldown = false;
+        bool retry_position = false, retry_inventory = false, retry_progress = false, retry_guild = false, retry_cooldown = false, retry_turnin = false;
+        if (entry.commodity_turnin) {
+            switch (turnin_status) {
+                case svc::CallStatus::Ok:
+                    spdlog::debug("[saver] commodity turn-in saved (node {}, item {}, +{})", entry.commodity_turnin->node_guid, entry.commodity_turnin->item_record_id, sent_turnin);
+                    break;
+                case svc::CallStatus::Unavailable:
+                    if (++entry.commodity_turnin_attempts < config_.max_attempts && !stop_) {
+                        spdlog::warn("[saver] commodity turn-in (node {}, item {}): service unavailable, try {} of {}", entry.commodity_turnin->node_guid,
+                                     entry.commodity_turnin->item_record_id, entry.commodity_turnin_attempts + 1, config_.max_attempts);
+                        retry_turnin = true;
+                        break;
+                    }
+                    [[fallthrough]];
+                default:
+                    ++failed_;
+                    spdlog::error("[saver] commodity turn-in (node {}, item {}) could not be saved ({}): given up", entry.commodity_turnin->node_guid,
+                                  entry.commodity_turnin->item_record_id, svc::call_status_name(turnin_status));
+                    break;
+            }
+        }
         if (entry.guild) {
             switch (guild_status) {
                 case svc::CallStatus::Ok:
@@ -859,11 +935,11 @@ void CharacterSaver::run() {
                     break;
             }
         }
-        if (retry_position || retry_inventory || retry_progress || retry_guild || retry_cooldown) {
+        if (retry_position || retry_inventory || retry_progress || retry_guild || retry_cooldown || retry_turnin) {
             // try again after a pause, unless a newer save came in meanwhile (that one is tried instead): each part on its own
             const int attempts = std::max({retry_position ? entry.position_attempts : 0, retry_inventory ? entry.inventory_attempts : 0,
                                            retry_progress ? entry.progress_attempts : 0, retry_guild ? entry.guild_attempts : 0,
-                                           retry_cooldown ? entry.guild_cooldown_attempts : 0});
+                                           retry_cooldown ? entry.guild_cooldown_attempts : 0, retry_turnin ? entry.commodity_turnin_attempts : 0});
             cv_.wait_for(lock, config_.retry_delay * attempts, [this] { return abandon_; });
             if (!abandon_) {
                 Entry again;
@@ -891,6 +967,10 @@ void CharacterSaver::run() {
                 if (retry_cooldown) {
                     again.guild_cooldown = std::move(entry.guild_cooldown);
                     again.guild_cooldown_attempts = entry.guild_cooldown_attempts;
+                }
+                if (retry_turnin) {
+                    again.commodity_turnin = entry.commodity_turnin;
+                    again.commodity_turnin_attempts = entry.commodity_turnin_attempts;
                 }
                 const auto newer = entries_.find(id);
                 if (newer == entries_.end()) {
@@ -925,6 +1005,14 @@ void CharacterSaver::run() {
                     if (!newer->second.guild_cooldown && again.guild_cooldown) {
                         newer->second.guild_cooldown = std::move(again.guild_cooldown);
                         newer->second.guild_cooldown_attempts = again.guild_cooldown_attempts;
+                    }
+                    if (again.commodity_turnin) {
+                        if (!newer->second.commodity_turnin) {
+                            newer->second.commodity_turnin = again.commodity_turnin;
+                            newer->second.commodity_turnin_attempts = again.commodity_turnin_attempts;
+                        } else {
+                            newer->second.commodity_turnin->delta += again.commodity_turnin->delta;
+                        }
                     }
                 }
             }

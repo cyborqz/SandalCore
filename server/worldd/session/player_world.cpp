@@ -12,6 +12,7 @@
 
 #include "combat/npc_replicator.h"
 #include "market/market.h"
+#include "vendor/crate_pricing.h"
 #include "world/interaction_state.h"
 
 #include <spdlog/spdlog.h>
@@ -276,6 +277,12 @@ WorldData::WorldData(const content::ContentDb* content) : content_(content) {
                     spdlog::warn("[content] the mount tables are not usable ({}): no mount can be summoned", why);
                 }
             }
+            if (problem.empty()) {
+                economic_regions_ = vendor::load_economic_regions(content_->path());
+                if (!economic_regions_.empty()) {
+                    spdlog::info("[content] economic regions: {} ZOI mapping(s)", economic_regions_.size());
+                }
+            }
             if (!problem.empty()) {
                 ability_catalog_.reset();
                 professions_.reset();
@@ -333,6 +340,17 @@ void PlayerWorld::set_position_sink(PositionSink* sink) {
         if (ground_crates_) {
             ground_crates_->attach(cj, sink_);
             ground_crates_->reload_from_sink(sink_, wall_now_ms());
+        }
+        const svc::CharacterApi::CommodityTurnInsResult loaded = sink_->load_commodity_turnins();
+        if (loaded.status == svc::CallStatus::Ok) {
+            std::lock_guard<std::mutex> lock(commodity_turnins_mu_);
+            commodity_turnins_.clear();
+            for (const svc::CharacterApi::CommodityTurnInCount& c : loaded.counts) {
+                if (c.node_guid > 0 && c.item_record_id > 0 && c.count > 0) {
+                    commodity_turnins_[{c.node_guid, c.item_record_id}] = c.count;
+                }
+            }
+            spdlog::info("[crates] loaded {} recent commodity turn-in count(s) from character service", commodity_turnins_.size());
         }
     } else {
         if (trade_book_) trade_book_->detach_jobs();
@@ -408,6 +426,33 @@ int64_t PlayerWorld::crate_record_for_item(int64_t item_record_id) const {
     }
     crate_record_cache_[item_record_id] = crate_rec;
     return crate_rec;
+}
+
+int32_t PlayerWorld::commodity_turnin_count(int64_t node_guid, int64_t item_record_id) const {
+    if (node_guid <= 0 || item_record_id <= 0) return 0;
+    std::lock_guard<std::mutex> lock(commodity_turnins_mu_);
+    const auto it = commodity_turnins_.find({node_guid, item_record_id});
+    return it == commodity_turnins_.end() ? 0 : it->second;
+}
+
+int32_t PlayerWorld::record_commodity_turnin(int64_t node_guid, int64_t item_record_id, int32_t delta) const {
+    if (node_guid <= 0 || item_record_id <= 0 || delta <= 0) return 0;
+    int32_t updated = 0;
+    {
+        std::lock_guard<std::mutex> lock(commodity_turnins_mu_);
+        int32_t& count = commodity_turnins_[{node_guid, item_record_id}];
+        count = (count > INT32_MAX - delta) ? INT32_MAX : (count + delta);
+        updated = count;
+    }
+    if (sink_) sink_->save_commodity_turnin(node_guid, item_record_id, delta);
+    return updated;
+}
+
+void PlayerWorld::set_commodity_turnin_for_test(int64_t node_guid, int64_t item_record_id, int32_t count) {
+    if (node_guid <= 0 || item_record_id <= 0) return;
+    std::lock_guard<std::mutex> lock(commodity_turnins_mu_);
+    if (count <= 0) commodity_turnins_.erase({node_guid, item_record_id});
+    else commodity_turnins_[{node_guid, item_record_id}] = count;
 }
 
 trade::TradeJobs* PlayerWorld::ensure_trade_jobs() const {
@@ -1643,7 +1688,11 @@ size_t PlayerWorld::start_node_people(const spawns::NodePopulations::Config& con
                 }
                 return false;
             };
-            if (keeper && keeper->kind == world::ActorKind::Npc && (shops_->shop_of(keeper->npc.instance_guid, keeper->npc.asset_guid) != 0 || opens_by_talk(*keeper) || market::is_manager(keeper->npc))) {
+            const bool is_crate_npc = keeper && keeper->kind == world::ActorKind::Npc &&
+                                      (vendor::crate_vendor_for_icd(keeper->npc.interactable_def) != 0 ||
+                                       (keeper->npc.interactable_def == 0 && vendor::is_crate_vendor(keeper->npc.vendor_guid)));
+            if (keeper && keeper->kind == world::ActorKind::Npc &&
+                (shops_->shop_of(keeper->npc.instance_guid, keeper->npc.asset_guid) != 0 || opens_by_talk(*keeper) || market::is_manager(keeper->npc) || is_crate_npc)) {
                 registry_.modify(id, world::Change::State, [&](world::WorldActor& w) {
                     world::allow_inputs(w.actor);   // the shopkeeper's four inputs may be activated, as the GM vendors' are
                     for (protocol::repl::Subobject& s : w.actor.subobjects) {

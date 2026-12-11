@@ -298,7 +298,7 @@ func sameStoredItems(ctx context.Context, tx pgx.Tx, characterID string, items [
 	for rows.Next() {
 		var it Item
 		if err := rows.Scan(&it.Container, &it.Slot, &it.ItemRecordID, &it.InstanceGUID, &it.Quantity, &it.Quality, &it.Durability, &it.CreatedAt,
-			&it.PersistedHealth, &it.PersistedMana, &it.LockExpiration); err != nil {
+			&it.PersistedHealth, &it.PersistedMana, &it.LockExpiration, &it.OriginNodeID); err != nil {
 			rows.Close()
 			return false, err
 		}
@@ -326,7 +326,7 @@ func sameStoredItems(ctx context.Context, tx pgx.Tx, characterID string, items [
 		a, b := stored[i], want[i]
 		if a.Container != b.Container || a.Slot != b.Slot || a.ItemRecordID != b.ItemRecordID || a.InstanceGUID != b.InstanceGUID || a.Quantity != b.Quantity ||
 			a.Quality != b.Quality || a.Durability != b.Durability || a.CreatedAt.UnixMilli() != b.CreatedAt.UnixMilli() || a.LockExpiration != b.LockExpiration ||
-			!samePersisted(a.PersistedHealth, b.PersistedHealth) || !samePersisted(a.PersistedMana, b.PersistedMana) {
+			a.OriginNodeID != b.OriginNodeID || !samePersisted(a.PersistedHealth, b.PersistedHealth) || !samePersisted(a.PersistedMana, b.PersistedMana) {
 			return false, nil
 		}
 	}

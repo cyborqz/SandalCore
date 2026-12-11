@@ -54,3 +54,4 @@
 #include "session/members/vendor_window.inc"
 #include "session/members/gm_tools.inc"
 #include "session/members/crates.inc"
+#include "session/members/crate_sell.inc"

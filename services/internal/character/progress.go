@@ -501,7 +501,7 @@ func (s *Store) grantBag(ctx context.Context, characterID string, set []Item, gu
 	for rows.Next() {
 		var it Item
 		if err := rows.Scan(&it.Container, &it.Slot, &it.ItemRecordID, &it.InstanceGUID, &it.Quantity, &it.Quality, &it.Durability, &it.CreatedAt,
-			&it.PersistedHealth, &it.PersistedMana, &it.LockExpiration); err != nil {
+			&it.PersistedHealth, &it.PersistedMana, &it.LockExpiration, &it.OriginNodeID); err != nil {
 			rows.Close()
 			return 0, 0, err
 		}

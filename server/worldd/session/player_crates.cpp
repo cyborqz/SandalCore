@@ -261,8 +261,8 @@ void PlayerSession::drop_crate(Connection& conn, Clock::time_point now) {
     wc.quality = crate->quality;
     wc.durability = crate->durability;
     wc.created_at_ms = crate->created_at_ms >= 1000 ? crate->created_at_ms : std::max<int64_t>(1000, now_ms);
-    const int64_t origin_node = citizenship_node_at(at.x, at.y).first;
-    wc.origin_node_id = origin_node > 0 ? origin_node : 0;
+    const int64_t fallback_node = citizenship_node_at(at.x, at.y).first;
+    wc.origin_node_id = crate->origin_node_id > 0 ? crate->origin_node_id : (fallback_node > 0 ? fallback_node : 0);
     wc.dropper_character_id = character_id_;
     wc.dropper_guid = items::guid_hex(repl::GuidValue{cg[0], cg[1], cg[2], cg[3]});
     wc.x = at.x;

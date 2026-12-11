@@ -823,6 +823,20 @@ DELETE FROM schema_migrations WHERE version = 43;
 COMMIT;
 ```
 
+**Rolling back migration 0044.** Migration 0044 (crate origin provenance and commodity turn-in counts) adds `origin_node_id` (default 0, checked `>= 0`) to `character_items` and `character_warehouse_items`, plus one table `commodity_turnins` keyed by `(node_guid, item_record_id, turnin_day)`. Existing items keep `origin_node_id = 0` and nothing else changes (`world_crates.origin_node_id` belongs to migration 0043 and is left intact). The rollback drops `commodity_turnins` and the `origin_node_id` columns and constraints on `character_items` and `character_warehouse_items` while leaving all characters, items, and world crates intact. Stop the character service and worldd before rolling back.
+
+```sql
+-- rollback of migration 0044 (crate origin node and commodity turn-ins)
+BEGIN;
+DROP TABLE commodity_turnins;
+ALTER TABLE character_warehouse_items DROP CONSTRAINT character_warehouse_items_origin_node;
+ALTER TABLE character_warehouse_items DROP COLUMN origin_node_id;
+ALTER TABLE character_items DROP CONSTRAINT character_items_origin_node;
+ALTER TABLE character_items DROP COLUMN origin_node_id;
+DELETE FROM schema_migrations WHERE version = 44;
+COMMIT;
+```
+
 **The quest service (quests, slice 1).** `quests` listens on gRPC `127.0.0.1:50058` (`AOC_QUESTS_GRPC_ADDR`) and serves `QuestService`: `LoadLog` and `SaveLog` (a character's whole log: the quests it took,
 the ones it finished and its quest variables, replaced in one transaction), and `QueueCommand` / `TakeCommands` (the inbox of GM commands for a character). `questctl give|finish|fail|abandon <character> <quest>`,
 `questctl clear <character> [quest]`, `questctl set-var <character> <name> <value>` and `questctl log <character>` call it; a quest is named by its record id or its design name, a character by its id or

@@ -8,6 +8,8 @@
 // ============================================================================
 #include "spawns/generic_npc.h"
 
+#include "vendor/crate_pricing.h"
+
 #include <algorithm>
 #include <bit>
 #include <cctype>
@@ -59,6 +61,21 @@ constexpr int64_t kConversationComponent = 6064633962143220744ll;
 /// the generic "sell a crate".
 constexpr int64_t kCrateSaleInteractions[] = {6064634121657450668ll, 6064634103382540406ll, 6064634103391256695ll, 6064634103400169592ll, 6064634103419175033ll,
                                               6064634103422255226ll, 6064634103425269883ll, 6064634694382323005ll, 6064634522698383388ll, 6064633962275930123ll};
+
+/// Number of non-zero interaction inputs on a UInteractableComponent (InteractionInputData is a fixed-size array with 0 in unused slots).
+size_t active_input_count(const ParsedBlock& b) {
+    if (!b.schema) return 0;
+    const repl::Value* data = b.state.state.get(*b.schema, "InteractionInputData");
+    const auto* arr = data ? data->get_if<repl::ArrayValue>() : nullptr;
+    if (!arr) return 0;
+    size_t n = 0;
+    for (const auto& element : arr->elements) {
+        const auto g = element.values.find(6);
+        const auto* guid = g == element.values.end() ? nullptr : g->second.get_if<int64_t>();
+        if (guid && *guid != 0) ++n;
+    }
+    return n;
+}
 
 /// Whether an interactable subobject has an input that sells a crate.
 bool offers_crate_sale(const ParsedBlock& b) {
@@ -276,6 +293,19 @@ GenericNpcs::GenericNpcs(const CapturedData& captured, const npc::MotionTable* b
             dialogue_path_ = t.archetype_path;
         }
     }
+    // the 3-input UInteractableComponent donor for settlement Commodity Vendors ([0] Sell Crate, [1] Inventory, [2] OpenDialogueV2):
+    // prefer Kaelar_Male_Merchant, falling back to any captured 3-input commodity vendor (e.g. Node_GuildCommodityVendor_KAE).
+    for (const bool preferred : {true, false}) {
+        for (const OpenTemplate& t : captured.opens()) {
+            if (commodity_vendor_ || t.category != "npc") continue;
+            const int i = t.find("UInteractableComponent");
+            if (i <= 0) continue;
+            const ParsedBlock& b = t.blocks[static_cast<size_t>(i)];
+            if (!offers_crate_sale(b) || active_input_count(b) < 3) continue;
+            if (preferred && blueprint_leaf(t.archetype_path) != "Kaelar_Male_Merchant") continue;
+            commodity_vendor_ = &b;
+        }
+    }
     // the donor of a humanoid that fights: a recorded guard (a person whose ability component carries records), the Soldier when the captures have it
     for (const OpenTemplate& t : captured.opens()) {
         const std::string leaf = blueprint_leaf(t.archetype_path);
@@ -348,7 +378,6 @@ const OpenTemplate* GenericNpcs::template_for(const content::NpcAssetRow& asset,
 }
 
 const OpenTemplate* GenericNpcs::without_crate_sale(const OpenTemplate& open, const content::NpcAssetRow& asset, const content::NpcInstanceRow* instance) const {
-    if (!dialogue_) return &open;
     const int at = open.find("UInteractableComponent");
     if (at <= 0) return &open;
     const ParsedBlock& block = open.blocks[static_cast<size_t>(at)];
@@ -357,7 +386,46 @@ const OpenTemplate* GenericNpcs::without_crate_sale(const OpenTemplate& open, co
     const repl::Value* def = block.state.state.get(*block.schema, "ComponentDefId.Guid");
     const auto* guid = def ? def->get_if<int64_t>() : nullptr;
     const int64_t own = instance && instance->interact_component != 0 ? instance->interact_component : asset.interact_component;
-    if (guid && *guid != 0 && own == *guid) return &open;
+    const bool has_dialogue =
+        asset.dialogue_root != 0 || (instance && (instance->dialogue != 0 || instance->dialogue_root != 0));
+    if (own == vendor::kIcdConstructionCrateVendor && !has_dialogue) {
+        // Construction crates are not for sale (building construction only); strip the captured
+        // UInteractableComponent so Node_Construction_Crate_Vendor never shows an active [F] Sell Crate prompt.
+        const std::string key = open.archetype_path + "#no-crate-vendor";
+        if (const auto it = made_.find(key); it != made_.end()) return &it->second;
+        OpenTemplate t = open;
+        t.blocks.erase(t.blocks.begin() + static_cast<size_t>(at));
+        return &made_.emplace(key, std::move(t)).first->second;
+    }
+    if (!dialogue_) return &open;
+    if (guid && *guid != 0 && own != vendor::kIcdConstructionCrateVendor && own == *guid) return &open;
+    // Dedicated crate and commodity vendors share Blueprints with the captured crate buyers; rewrite their interactable component
+    // and all input slots to match their actual InteractComponentDef instead of stripping them down to plain conversation.
+    if (const vendor::CrateVendorIcdInfo* info = vendor::crate_vendor_icd_info(own)) {
+        const std::string key = open.archetype_path + "#crate#" + std::to_string(own);
+        if (const auto it = made_.find(key); it != made_.end()) return &it->second;
+        OpenTemplate t = open;
+        ParsedBlock& dst = t.blocks[static_cast<size_t>(at)];
+        // All 7 Commodity Vendors use a 3-input UInteractableComponent ([0] Sell Crate, [1] Inventory, [2] OpenDialogueV2).
+        // When spawned on a 1-input archetype (e.g. Kaelar_Male_Citizen), borrow the 3-input donor first so Inventory & Dialogue stay intact.
+        if (info->inventory_pid != 0 && commodity_vendor_ && active_input_count(dst) < 3) {
+            dst = *commodity_vendor_;
+        }
+        const bool ok = dst.schema && dst.state.state.set(*dst.schema, "ComponentDefId.Guid", repl::Value::i64(own));
+        const repl::Value* data = ok ? dst.state.state.get(*dst.schema, "InteractionInputData") : nullptr;
+        const auto* arr = data ? data->get_if<repl::ArrayValue>() : nullptr;
+        if (arr && !arr->elements.empty()) {
+            repl::ArrayValue copy = *arr;
+            copy.elements[0].values[6] = repl::Value::i64(info->sell_pid);   // InteractionInputData[0].PlayerInteractDefinition.Guid
+            if (info->inventory_pid != 0 && copy.elements.size() >= 3) {
+                copy.elements[1].values[6] = repl::Value::i64(info->inventory_pid);         // InteractionInputData[1] (*_Inventory)
+                copy.elements[2].values[6] = repl::Value::i64(kOpenDialogueInteraction);    // InteractionInputData[2] (OpenDialogueV2)
+            }
+            if (dst.state.state.set(*dst.schema, "InteractionInputData", repl::Value(std::move(copy)))) {
+                return &made_.emplace(key, std::move(t)).first->second;
+            }
+        }
+    }
     const std::string key = open.archetype_path + "#conversation";
     if (const auto it = made_.find(key); it != made_.end()) return &it->second;
     OpenTemplate t = open;

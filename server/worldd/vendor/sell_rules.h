@@ -34,6 +34,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <functional>
 #include <set>
 #include <string>
 #include <vector>
@@ -155,6 +156,8 @@ struct PriceFacts {
     bool                         stolen = false;
     int                          character_level = 1;
     const std::set<std::string>* tags = nullptr;
+    /// Optional evaluator for non-literal price modifier expressions (e.g. commodity crate distance/turn-in pricing).
+    std::function<bool(const std::string& expression, double current_value, double& out)> eval_expression;
 };
 
 /// Runs a chain of price modifiers over `v` for one operation (`op`: a bit) and one currency tier, in order.  False, with `why` set, for a modifier this reader cannot run.
@@ -180,8 +183,10 @@ inline bool apply_chain(const content::VendorData& d, const std::vector<int64_t>
         double x = 0;
         if (m.source == "Expression") {
             if (!detail::literal_number(m.expression, x)) {
-                why = "price modifier " + m.name + " has an expression that is not a plain number";
-                return false;
+                if (!f.eval_expression || !f.eval_expression(m.expression, v, x) || !std::isfinite(x)) {
+                    why = "price modifier " + m.name + " has an expression that is not a plain number";
+                    return false;
+                }
             }
         } else if (m.source == "Curve") {
             double at = 0;

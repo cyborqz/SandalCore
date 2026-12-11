@@ -61,6 +61,8 @@ struct InventoryItem {
     std::optional<float> persisted_health;
     std::optional<float> persisted_mana;
     int64_t       lock_expiration = 0;
+    /// Crates (migration 0044): origin CityNode Guid recorded when a commodity crate is created (FItemInstance::NodeGuidPurchasedFrom); 0 for none.
+    int64_t       origin_node_id = 0;
     bool operator==(const InventoryItem& o) const {
         const auto same = [](const std::optional<float>& a, const std::optional<float>& b) {
             return a.has_value() == b.has_value() && (!a || std::memcmp(&*a, &*b, sizeof(float)) == 0);
@@ -68,7 +70,7 @@ struct InventoryItem {
         return container == o.container && slot == o.slot && item_record_id == o.item_record_id && instance_guid == o.instance_guid &&
                quantity == o.quantity && quality == o.quality && std::memcmp(&durability, &o.durability, sizeof durability) == 0 &&
                created_at_ms == o.created_at_ms && same(persisted_health, o.persisted_health) && same(persisted_mana, o.persisted_mana) &&
-               lock_expiration == o.lock_expiration;
+               lock_expiration == o.lock_expiration && origin_node_id == o.origin_node_id;
     }
 };
 
@@ -1123,6 +1125,34 @@ public:
     }
     virtual ExpireWorldCratesResult expire_world_crates(int64_t now_ms) {
         (void)now_ms;
+        return {};
+    }
+    /// Crates (migration 0044): recent per-node commodity crate turn-in counts over a rolling UTC day window.
+    struct CommodityTurnInCount {
+        int64_t node_guid = 0;
+        int64_t item_record_id = 0;
+        int32_t count = 0;
+        bool operator==(const CommodityTurnInCount&) const = default;
+    };
+    struct CommodityTurnInsResult {
+        CallStatus                        status = CallStatus::Unsupported;
+        std::vector<CommodityTurnInCount> counts;
+    };
+    struct RecordCommodityTurnInResult {
+        CallStatus status = CallStatus::Unsupported;
+        int32_t    total_count = 0;
+    };
+    virtual CommodityTurnInsResult get_commodity_turnins(int32_t window_days = 7, int64_t node_guid = 0) {
+        (void)window_days;
+        (void)node_guid;
+        return {};
+    }
+    virtual RecordCommodityTurnInResult record_commodity_turnin(int64_t node_guid, int64_t item_record_id, int32_t delta = 1, int64_t recorded_at_ms = 0, int32_t window_days = 7) {
+        (void)node_guid;
+        (void)item_record_id;
+        (void)delta;
+        (void)recorded_at_ms;
+        (void)window_days;
         return {};
     }
 };

@@ -701,6 +701,50 @@ static void test_cargo_actor_schema_and_flip() {
     CHECK(st0 && *st0 == world::kCrateInputIndividual && guids0 && guids0->elements.size() == 1,
           "CurrentInputStates[0] starts at IndividualInteractionOnly (2) with 1 dropper guid");
 
+    // Decode AAoCCargoActor::CharacterGuid.A..D and verify it matches crate_guid (never dropper_guid).
+    const auto read_char_guid = [](const repl::Actor& a) -> repl::GuidValue {
+        auto word = [&](const char* prop) -> uint32_t {
+            const repl::Value* v = a.obj.schema ? a.obj.state.get(*a.obj.schema, prop) : nullptr;
+            const int64_t* iv = v ? v->get_if<int64_t>() : nullptr;
+            return iv ? static_cast<uint32_t>(*iv) : 0u;
+        };
+        return repl::GuidValue{word("CharacterGuid.A"), word("CharacterGuid.B"),
+                               word("CharacterGuid.C"), word("CharacterGuid.D")};
+    };
+    const auto expected_crate_guid = items::guid_of(c.crate_guid);
+    const auto forbidden_dropper_guid = items::guid_of(c.dropper_guid);
+    const repl::GuidValue actor_char_guid = read_char_guid(built->actor);
+    CHECK(expected_crate_guid && forbidden_dropper_guid &&
+              actor_char_guid == *expected_crate_guid && !(actor_char_guid == *forbidden_dropper_guid),
+          "AAoCCargoActor CharacterGuid encodes crate_guid (never dropper_guid)");
+
+    // Dropper guid remains strictly in CurrentInputStates[0].StateGuids during the 10-second lock.
+    const auto read_guid_elem = [](const repl::ElementState& el) -> repl::GuidValue {
+        auto w = [&](uint16_t h) -> uint32_t {
+            const auto it = el.values.find(h);
+            const int64_t* iv = it != el.values.end() ? it->second.get_if<int64_t>() : nullptr;
+            return iv ? static_cast<uint32_t>(*iv) : 0u;
+        };
+        return repl::GuidValue{w(1), w(2), w(3), w(4)};
+    };
+    CHECK(guids0 && guids0->elements.size() == 1 && forbidden_dropper_guid &&
+              read_guid_elem(guids0->elements[0]) == *forbidden_dropper_guid,
+          "CurrentInputStates[0].StateGuids still holds dropper_guid during 10-second lock");
+
+    // Non-hex synthetic crate_guid falls back to a non-zero deterministic Guid != dropper_guid.
+    {
+        svc::WorldCrate syn = c;
+        syn.crate_guid = "101";
+        std::string syn_err;
+        auto syn_built = world::build_cargo_actor(syn, syn.dropped_at_ms, [&] { return alloc.next(); }, syn_err);
+        CHECK(syn_built.has_value() && syn_err.empty(), "build_cargo_actor succeeds for synthetic non-hex crate_guid");
+        if (syn_built) {
+            const repl::GuidValue sg = read_char_guid(syn_built->actor);
+            CHECK((sg.a | sg.b | sg.c | sg.d) != 0u && forbidden_dropper_guid && !(sg == *forbidden_dropper_guid),
+                  "non-hex crate_guid yields non-zero CharacterGuid != dropper_guid");
+        }
+    }
+
     // Flip to public and verify update_actor delta encodes cleanly
     CHECK(world::set_cargo_public(built->actor), "set_cargo_public flips CurrentInputStates[0]");
     auto upd = repl::update_actor(built->actor, shadow, repl::ExportAcks{}, &failed);
@@ -748,6 +792,21 @@ static void test_drop_crate_and_observer_view() {
     CHECK(alice.s->inventory().at(ItemContainer::Equipment, items::equip::CargoHold) == nullptr, "Alice Equipment slot 53 is empty after drop");
     CHECK(f.world->registry().count(world::ActorKind::Crate) == 1, "AAoCCargoActor spawned in ActorRegistry");
     CHECK(bob.mirror.opened_channels.size() > bob_channels_before, "nearby observer Bob received AAoCCargoActor open");
+    bool live_crate_guid_ok = false;
+    f.world->registry().for_each([&](const world::WorldActor& a) {
+        if (a.kind != world::ActorKind::Crate || !a.actor.obj.schema) return;
+        auto word = [&](const char* prop) -> uint32_t {
+            const repl::Value* v = a.actor.obj.state.get(*a.actor.obj.schema, prop);
+            const int64_t* iv = v ? v->get_if<int64_t>() : nullptr;
+            return iv ? static_cast<uint32_t>(*iv) : 0u;
+        };
+        const repl::GuidValue cg{word("CharacterGuid.A"), word("CharacterGuid.B"),
+                                 word("CharacterGuid.C"), word("CharacterGuid.D")};
+        const auto exp_crate = items::guid_of(crate.instance_guid);
+        const auto alice_guid = items::guid_of(kAliceId);
+        live_crate_guid_ok = exp_crate && alice_guid && cg == *exp_crate && !(cg == *alice_guid);
+    });
+    CHECK(live_crate_guid_ok, "live dropped AAoCCargoActor uses crate_guid (not dropper_guid) as CharacterGuid");
 
     bool saw_remove_s53_uninstigated = false;
     for (const repl::ItemStorageEvent& ev : alice.mirror.events) {

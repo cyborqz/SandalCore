@@ -1557,6 +1557,7 @@ func toProtoItems(items []character.Item) []*characterv1.Item {
 			Slot: it.Slot, ItemRecordId: it.ItemRecordID, InstanceGuid: it.InstanceGUID, Quantity: it.Quantity,
 			Quality: it.Quality, Durability: it.Durability, CreatedAtMs: unixMilli(it.CreatedAt),
 			PersistedHealth: it.PersistedHealth, PersistedMana: it.PersistedMana, LockExpiration: it.LockExpiration,
+			OriginNodeId: it.OriginNodeID,
 		}
 		for k, name := range containerNames {
 			if name == it.Container {
@@ -1581,6 +1582,7 @@ func fromProtoItem(p *characterv1.Item) (character.Item, error) {
 		Quantity: p.GetQuantity(), Quality: p.GetQuality(), Durability: p.GetDurability(),
 		CreatedAt:       time.UnixMilli(p.GetCreatedAtMs()),
 		PersistedHealth: p.PersistedHealth, PersistedMana: p.PersistedMana, LockExpiration: p.GetLockExpiration(),
+		OriginNodeID: p.GetOriginNodeId(),
 	}, nil
 }
 
@@ -1595,6 +1597,7 @@ func toProtoWarehouse(items []character.WarehouseItem) []*characterv1.WarehouseI
 			Area: w.Area, NodeGuid: w.NodeGUID, ContainerGuid: w.ContainerGUID, Slot: w.Slot, ItemRecordId: w.ItemRecordID, InstanceGuid: w.InstanceGUID,
 			Quantity: w.Quantity, Quality: w.Quality, Durability: w.Durability, CreatedAtMs: unixMilli(w.CreatedAt),
 			PersistedHealth: w.PersistedHealth, PersistedMana: w.PersistedMana, LockExpiration: w.LockExpiration,
+			OriginNodeId: w.OriginNodeID,
 		})
 	}
 	return out
@@ -1610,6 +1613,7 @@ func fromProtoWarehouse(p *characterv1.WarehouseItem) character.WarehouseItem {
 		Item: character.Item{
 			ItemRecordID: p.GetItemRecordId(), InstanceGUID: p.GetInstanceGuid(), Quantity: p.GetQuantity(), Quality: p.GetQuality(), Durability: p.GetDurability(),
 			CreatedAt: time.UnixMilli(p.GetCreatedAtMs()), PersistedHealth: p.PersistedHealth, PersistedMana: p.PersistedMana, LockExpiration: p.GetLockExpiration(),
+			OriginNodeID: p.GetOriginNodeId(),
 		},
 	}
 }
