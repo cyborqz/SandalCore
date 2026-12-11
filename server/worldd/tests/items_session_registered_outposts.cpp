@@ -7,3 +7,4 @@
 #include "items_session_craft_helpers.h"
 
 #include "items_session_recipe_shops_outposts_tests.inc"
+#include "items_session_building_vendors_tests.inc"

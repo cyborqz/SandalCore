@@ -58,10 +58,18 @@ namespace aoc::worldd::vendor {
 /// Jeweler recipe items (their six tabs have no biome condition: every listing is sold wherever the shopkeeper stands).  The other shops that list these items belong to service
 /// buildings no node has built or to no NPC at all, so without these six those recipes have no source in the live world.  The last is the citizen vendor of the Town Halls (the Town
 /// Hall's type vendor opens it): it sells the 12 Scribe enchanting scroll recipe items, 3 for each node type, the cloaks and the commodity certificates, all for node currency, and its
-/// tabs and listings are held by the citizenship and the node type of the settlement the shopkeeper stands in.
+/// tabs and listings are held by the citizenship and the node type of the settlement the shopkeeper stands in.  The last eleven are the vendors of the artisan buildings (the Smithy's
+/// Armorsmithing, the Textile Mill's Tailoring, the Hideworks' Leatherworking, the Woodshop's Carpentry and Lumberjacking, the Stoneworks' Jeweler and Mining, the Laboratory's Scribe, the
+/// Cookhouse's Fishing and Hunting and the Agricultural Supply's Herbalism): they stand while their building does, and sell the Novice and Apprentice recipe items of their professions.  The
+/// Journeyman tab of each asks for the plot's expansion (Node_IsPlotExpansionEnabled), which ShopFacts does not answer yet: its window reports the tab unavailable with the data's failure
+/// line and nothing on it is sold.
 inline constexpr const char* kOpenShops[] = {"Marketplace_Vendor", "Node_Vendor_BlackMarket", "Caravansary_VendorDef", "ServiceBuilding_TownHallAdmin_Vendor", "ArtisanshipPOI_Smithy_Vendor",
                                              "ArtisanshipPOI_Woodshop_Vendor", "ArtisanshipPOI_TextileMill_Vendor", "ArtisanshipPOI_Hideworks_Vendor", "ArtisanshipPOI_Laboratory_Vendor",
-                                             "ArtisanshipPOI_Stoneworks_Vendor", "Node_Citizen_Vendor"};
+                                             "ArtisanshipPOI_Stoneworks_Vendor", "Node_Citizen_Vendor",
+                                             "ServiceBuilding_TextileMill_Tailoring_Vendor", "ServiceBuilding_Hideworks_Leatherworking_Vendor", "ServiceBuilding_Smithy_Armorsmithing_Vendor",
+                                             "ServiceBuilding_Woodshop_Carpentry_Vendor", "ServiceBuilding_Woodshop_Lumberjacking_Vendor", "ServiceBuilding_Stoneworks_Jeweler_Vendor",
+                                             "ServiceBuilding_Stoneworks_Mining_Vendor", "ServiceBuilding_Laboratory_Scribe_Vendor", "ServiceBuilding_Cookhouse_Fishing_Vendor",
+                                             "ServiceBuilding_Cookhouse_Hunting_Vendor", "ServiceBuilding_AgriculturalSupply_Herbalism_Vendor"};
 
 /// How far the shopkeeper may be from the player, in cm, in three dimensions, for the shop to open and for a purchase to go through (12 m).
 inline constexpr double kShopRangeCm = 1200.0;

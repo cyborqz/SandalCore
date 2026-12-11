@@ -371,7 +371,7 @@ void test_ntx_window_table_is_the_shops_own_node() {
     CHECK(vendor_data && dialogue_data, "(the shops and the conversations read)");
     if (!vendor_data || !dialogue_data) return;
     const vendor::TownShops probe{content::VendorData(*vendor_data)};
-    CHECK(probe.open_shops().size() == 11, "eleven shops are open");
+    CHECK(probe.open_shops().size() == 22, "twenty-two shops are open");
 
     // a keeper for every open shop, 2 to 6 m from the player: by the data's link where it has one, else by the conversation whose line opens the shop
     struct Keeper {
@@ -407,11 +407,11 @@ void test_ntx_window_table_is_the_shops_own_node() {
             if (root == 0) continue;
         }
         k.v = ntx_add_keeper(h, asset, instance, root, def->name.c_str(), dx, 200);
-        dx += 60;
+        dx += 30;
         if (k.v.id != 0) keepers.push_back(std::move(k));
     }
     const NshSheriff sheriff = nsh_prepare(h, *d);   // (phases the player in)
-    CHECK(sheriff.id != 0 && keepers.size() == 10, "the Sheriff and ten more keepers stand in Joeva's zone, within reach of the player");
+    CHECK(sheriff.id != 0 && keepers.size() == 21, "the Sheriff and twenty-one more keepers stand in Joeva's zone, within reach of the player");
     if (sheriff.id == 0) return;
     const world::CityNodeInfo* joeva = d->nodes->by_guid(nsh::kJoeva);
     const world::CityNodeInfo* wildport = d->nodes->by_name("Verra_JUN_Wildport");

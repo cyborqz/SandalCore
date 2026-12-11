@@ -25,6 +25,8 @@
 //                    on the fixture: ground_at, place_height and lift_out_of_bowl; the floor follows a level change); opt-in AOC_REAL_GROUND=1: the five bowls on dist/content/area_nav.bin's terrain
 //    the world       PlayerWorld::start_node_people on a circle around Joeva: the number of NPCs, tick_world following a GM level change, respawn_npc of a node reference, the roads following
 //                    the nodes' levels
+//    the buildings   an artisan building's vendors stand in its states 2, 3 and 7 and leave in 1 and 0 (nb::set_state, the live manager, no restart);
+//                    the census over every node at every level and with every building: no building vendor stands twice on the same spot
 //    the roads       world/roads.h's by-level roads (roadn lines): a road is worth what its level says, apply_levels moves the tiers and widths, the real roads_levels.tsv agrees with the
 //                    one-level roads.tsv at Wilderness and a node's roads change when its level does
 // ============================================================================
@@ -50,6 +52,7 @@
 #include "spawns/spawn_filter.h"
 #include "world/actor_registry.h"
 #include "world/city_nodes.h"
+#include "world/node_buildings.h"
 #include "world/node_origins.h"
 #include "world/node_wire.h"
 #include "world/roads.h"
@@ -66,6 +69,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -1492,7 +1496,7 @@ static void test_shopkeepers_node() {
     CHECK(world.start_node_people(cfg) > 0, "the towns' and the outposts' people start");
     const vendor::TownShops* shops = world.town_shops();
     const dialogue::Book* book = world.dialogue();
-    CHECK(shops && book && shops->open_shops().size() == 11, "the world has the eleven open town shops (the citizen vendor of the Town Halls is the eleventh) and the conversations");
+    CHECK(shops && book && shops->open_shops().size() == 22, "the world has the twenty-two open town shops (the citizen vendor of the Town Halls is the eleventh, the artisan buildings' eleven vendors the rest) and the conversations");
     if (!shops || !book) return;
     size_t keepers = 0, with = 0, without = 0, right = 0;
     std::set<int64_t> shops_seen;
@@ -2607,6 +2611,367 @@ static void test_real_town_buildings() {
     }
 }
 
+// ---- the artisan buildings' vendors -------------------------------------------------------------------
+
+namespace nb = world::node_buildings;
+
+/// The eight artisan buildings the building vendors stand in, and the building vendor defs (the eleven that sell recipe items) each one's people carry.
+struct ArtisanBuilding {
+    const char*              name;
+    std::vector<const char*> vendors;
+};
+static const ArtisanBuilding kArtisanBuildings[] = {
+    {"Construction_Active_TextileMill_Building", {"ServiceBuilding_TextileMill_Tailoring_Vendor"}},
+    {"Construction_Active_Hideworks_Building", {"ServiceBuilding_Hideworks_Leatherworking_Vendor"}},
+    {"Construction_Active_Smithy_Building", {"ServiceBuilding_Smithy_Armorsmithing_Vendor"}},
+    {"Construction_Active_Woodshop_Building", {"ServiceBuilding_Woodshop_Carpentry_Vendor", "ServiceBuilding_Woodshop_Lumberjacking_Vendor"}},
+    {"Construction_Active_Stoneworks_Building", {"ServiceBuilding_Stoneworks_Jeweler_Vendor", "ServiceBuilding_Stoneworks_Mining_Vendor"}},
+    {"Construction_Active_Laboratory_Building", {"ServiceBuilding_Laboratory_Scribe_Vendor"}},
+    {"Construction_Active_Cookhouse_Building", {"ServiceBuilding_Cookhouse_Fishing_Vendor", "ServiceBuilding_Cookhouse_Hunting_Vendor"}},
+    {"Construction_Active_AgriculturalSupply_Building", {"ServiceBuilding_AgriculturalSupply_Herbalism_Vendor"}},
+};
+
+static const nb::Building* nb_building_named(const std::string& name) {
+    for (size_t i = 0; i < nb::kBuildings_count; ++i) {
+        if (name == nb::kBuildings[i].name) return &nb::kBuildings[i];
+    }
+    return nullptr;
+}
+
+/// The shop def a shopkeeper opens, by the data's links alone (the instance's link wins over the asset's), whether or not the shop is switched on: its name, "" for none.
+static std::string linked_def_of(const content::VendorData& v, int64_t instance, int64_t asset) {
+    int64_t shop = 0;
+    if (const auto it = v.instance_links.find(instance); it != v.instance_links.end()) shop = it->second;
+    else if (const auto at = v.asset_links.find(asset); at != v.asset_links.end()) shop = at->second;
+    const auto d = v.defs.find(shop);
+    return d == v.defs.end() ? std::string() : d->second.name;
+}
+
+static bool is_building_vendor_def(const std::string& name) {
+    for (const ArtisanBuilding& b : kArtisanBuildings) {
+        for (const char* v : b.vendors) {
+            if (name == v) return true;
+        }
+    }
+    return false;
+}
+
+/// The node's live plots as PlayerWorld::show_node_plots makes them from the node's election state (no expansion bought: no ranks, no extra spawns).
+static std::vector<world::CityNodes::PlotLive> live_plots_of(const world::NodeElection& e) {
+    std::vector<world::CityNodes::PlotLive> live;
+    for (const auto& [plot, s] : e.buildings.plots) {
+        world::CityNodes::PlotLive l;
+        l.plot = plot;
+        l.building = s.building;
+        l.state = s.state;
+        live.push_back(std::move(l));
+    }
+    return live;
+}
+
+/// The first plot of the node at `level` that may take the building `name`, and the building (nullptr: none).
+static const nb::Building* plot_for(const world::NodeWire& wire, int64_t node, int level, const std::string& name, world::PlotInfo& out) {
+    for (const world::PlotInfo& p : wire.plot_infos(node, level)) {
+        for (const int64_t b : p.candidates) {
+            if (wire.building_name(p.plot, b) != name) continue;
+            out = p;
+            return nb_building_named(name);
+        }
+    }
+    return nullptr;
+}
+
+/// What a building vendor selection holds: the building vendor defs among `list` (by the data's links), counted by def name.
+static std::map<std::string, size_t> building_vendors_in(const content::VendorData& v, const std::vector<spawns::NodeSpawn>& list) {
+    std::map<std::string, size_t> out;
+    for (const spawns::NodeSpawn& s : list) {
+        const std::string def = linked_def_of(v, s.spawn.instance ? s.spawn.instance->guid : 0, s.spawn.asset ? s.spawn.asset->guid : 0);
+        if (is_building_vendor_def(def)) ++out[def];
+    }
+    return out;
+}
+
+/// V2: a building's state change makes and removes its people with no restart.  The state is set through nb::set_state (as the mayor's purchase and the game masters' ServerSetPlotState
+/// do), the node's live plots are handed to the registry as PlayerWorld::show_node_plots hands them, and the population manager follows on its next tick.
+static void test_building_vendors_follow_the_state() {
+    std::printf("an artisan building's vendors stand in its states 2, 3 and 7 and leave in 1 and 0 (nb::set_state, the live manager)\n");
+    std::string error;
+    const auto vendors = g_env.db->vendor_data(error);
+    CHECK(vendors.has_value(), "the vendor tables read");
+    if (!vendors) return;
+    auto nodes = fresh_nodes();
+    auto wire = world::NodeWire::load(db_path(), *nodes, error);
+    CHECK(wire != nullptr, "the node wire of the baseline nodes loads");
+    if (!wire) return;
+    Rig rig(*nodes, *wire, spawns::AreaConfig::riverlands());
+    rig.pops->start(0.0);
+    struct Town { const char* name; int64_t guid; int level; };
+    const Town towns[] = {{"Joeva", kJoeva, 4}, {"Halcyon", kHalcyon, 3}};
+    int64_t clock = 1'000'000;
+    double tick_at = 1.0;
+    size_t flips = 0, buildings_tested = 0;
+    for (const Town& town : towns) {
+        CHECK(nodes->level_of(town.guid) == town.level, (std::string(town.name) + " stands at the level the seed gives it").c_str());
+        for (const ArtisanBuilding& ab : kArtisanBuildings) {
+            const std::string label = std::string(town.name) + " " + (ab.name + std::strlen("Construction_Active_"));
+            world::PlotInfo plot;
+            const nb::Building* building = plot_for(*wire, town.guid, town.level, ab.name, plot);
+            CHECK(building != nullptr && plot.state == world::kPlotEmpty, (label + ": a service plot of the node takes the building and starts Empty").c_str());
+            if (!building) continue;
+            ++buildings_tested;
+            world::NodeElection election;
+            const std::vector<uint64_t> base = rig.pops->actors_of(town.guid);
+            const std::set<uint64_t> base_set = as_set(base);
+            const size_t spawned_at_start = rig.spawned.size(), despawned_at_start = rig.despawned.size();
+            const auto flip = [&](uint8_t state) {
+                world::NodeElection& e = election;
+                const auto r = nb::set_state(e, plot, building->guid, state, clock += 1000);
+                nodes->set_live_plots(town.guid, live_plots_of(e));
+                (void)r;
+                ++flips;
+                return rig.pops->tick(tick_at += 1.0);
+            };
+            const auto def_counts = [&](const std::set<uint64_t>& ids) {
+                std::map<std::string, size_t> out;
+                for (const uint64_t id : ids) {
+                    const world::WorldActor* a = rig.registry.find(id);
+                    if (!a) continue;
+                    const std::string def = linked_def_of(*vendors, a->npc.instance_guid, a->npc.asset_guid);
+                    if (is_building_vendor_def(def)) ++out[def];
+                }
+                return out;
+            };
+            std::map<std::string, size_t> want;
+            for (const char* v : ab.vendors) want[v] = 1;
+            CHECK(def_counts(base_set).empty(), (label + ": no building vendor stands before the building is built").c_str());
+
+            // Operational (2): the building's people arrive, each of its vendors once
+            const size_t rebuilt = flip(world::kPlotOperational);
+            const std::set<uint64_t> at2 = as_set(rig.pops->actors_of(town.guid));
+            std::set<uint64_t> arrived;
+            for (const uint64_t id : at2) {
+                if (!base_set.count(id)) arrived.insert(id);
+            }
+            const bool all_stay = std::all_of(base_set.begin(), base_set.end(), [&](uint64_t id) { return at2.count(id) != 0; });
+            char msg[400];
+            std::snprintf(msg, sizeof msg, "%s Operational: one node rebuilt on the next tick, %zu people arrive, the town's others stay (rebuilt %zu, %zu actors now, %zu before)", label.c_str(), arrived.size(), rebuilt,
+                          at2.size(), base_set.size());
+            CHECK(rebuilt == 1 && !arrived.empty() && all_stay && rig.spawned.size() - spawned_at_start == arrived.size() && rig.despawned.size() == despawned_at_start, msg);
+            CHECK(def_counts(arrived) == want, (label + " Operational: each of the building's vendors stands exactly once").c_str());
+            CHECK(rig.pops->entry_of(town.guid)->plots_revision == nodes->plots_revision(town.guid), (label + " Operational: the manager shows the node's current plots").c_str());
+
+            // Disarray (3) and Demolition (7): the same people, none made, none removed
+            for (const uint8_t state : {world::kPlotDisarray, world::kPlotDemolition}) {
+                const size_t made_before = rig.pops->made(), removed_before = rig.pops->removed();
+                const size_t again = flip(state);
+                const std::set<uint64_t> now = as_set(rig.pops->actors_of(town.guid));
+                std::snprintf(msg, sizeof msg, "%s in state %d: the same people stand (rebuilt %zu, made %zu, removed %zu)", label.c_str(), static_cast<int>(state), again,
+                              static_cast<size_t>(rig.pops->made() - made_before), static_cast<size_t>(rig.pops->removed() - removed_before));
+                CHECK(again == 1 && now == at2 && rig.pops->made() == made_before && rig.pops->removed() == removed_before && def_counts(arrived) == want, msg);
+            }
+
+            // UnderConstruction (1): they leave, and the town is as it was
+            const size_t to1 = flip(world::kPlotUnderConstruction);
+            const std::set<uint64_t> at1 = as_set(rig.pops->actors_of(town.guid));
+            bool gone = true;
+            for (const uint64_t id : arrived) gone = gone && rig.registry.find(id) == nullptr;
+            std::snprintf(msg, sizeof msg, "%s UnderConstruction: the building's people leave and the town's are as they were (rebuilt %zu, %zu now, %zu before)", label.c_str(), to1, at1.size(), base_set.size());
+            CHECK(to1 == 1 && gone && at1 == base_set && rig.despawned.size() - despawned_at_start == arrived.size(), msg);
+
+            // Operational again, then Empty (0) straight from Operational: they leave again
+            flip(world::kPlotOperational);
+            CHECK(as_set(rig.pops->actors_of(town.guid)).size() == at2.size() && def_counts(as_set(rig.pops->actors_of(town.guid))) == want, (label + ": Operational again, the vendors stand again").c_str());
+            const size_t to0 = flip(world::kPlotEmpty);
+            const std::set<uint64_t> at0 = as_set(rig.pops->actors_of(town.guid));
+            std::snprintf(msg, sizeof msg, "%s Empty: they leave and the town's are as they were (rebuilt %zu, %zu now, %zu before)", label.c_str(), to0, at0.size(), base_set.size());
+            CHECK(to0 == 1 && at0 == base_set && def_counts(at0).empty(), msg);
+            size_t held = 0;
+            for (const auto& entry : rig.pops->entries()) held += entry.second.npcs + entry.second.stations;
+            CHECK(people_of(rig.registry) == held, (label + ": the registry holds exactly the nodes' people (nothing leaked, nothing doubled)").c_str());
+        }
+    }
+    CHECK(buildings_tested == 16, "all eight artisan buildings were flipped at Joeva (Town) and at Halcyon (Village)");
+    std::printf("    (%zu state changes followed by the manager without a restart)\n", flips);
+}
+
+/// How many NPCs of a list stand twice: the same instance at the same place (within 1 cm in all three axes), counted by the record that stands twice; and how many stand elsewhere too.
+struct Twice {
+    size_t                         spawns = 0, exact = 0, elsewhere = 0, vendors_exact = 0;
+    std::map<std::string, size_t>  records;   // the instance's record name -> the copies that stand on another copy's place
+};
+static void count_twice(const content::VendorData& v, const std::vector<spawns::NodeSpawn>& list, Twice& t) {
+    std::map<int64_t, std::vector<const spawns::NodeSpawn*>> by_instance;
+    for (const spawns::NodeSpawn& s : list) {
+        ++t.spawns;
+        const int64_t inst = s.spawn.instance ? s.spawn.instance->guid : 0;
+        if (inst == 0) continue;
+        bool same_place = false;
+        for (const spawns::NodeSpawn* earlier : by_instance[inst]) {
+            if (std::fabs(earlier->spawn.x - s.spawn.x) < 1.0 && std::fabs(earlier->spawn.y - s.spawn.y) < 1.0 && std::fabs(earlier->spawn.z - s.spawn.z) < 1.0) same_place = true;
+        }
+        if (same_place) {
+            ++t.exact;
+            ++t.records[s.spawn.instance->name];
+            t.vendors_exact += is_building_vendor_def(linked_def_of(v, inst, s.spawn.asset ? s.spawn.asset->guid : 0)) ? 1 : 0;
+        } else if (!by_instance[inst].empty()) {
+            ++t.elsewhere;
+        }
+        by_instance[inst].push_back(&s);
+    }
+}
+
+static std::string records_of(const Twice& t) {
+    std::string out;
+    for (const auto& [name, n] : t.records) out += (out.empty() ? "" : ", ") + name + " x" + std::to_string(n);
+    return out.empty() ? "none" : out;
+}
+
+/// No building vendor stands twice on the same spot.  The census asks the real selection (every filter of the data in force) of every node of the data at every level, with the data's own
+/// plots, then with each building a plot can take Operational (and Disarray and Demolition for the artisan ones), then with each of the artisan buildings' expansions and each pair of them
+/// (the expansions' spawns replace or add to the building's).  The L3 and L4 sets of five artisan building vendors (the Textile Mill's Tailoring, the Laboratory's Scribe, the Cookhouse's
+/// Fishing and Hunting, the Agricultural Supply's Herbalism) place the same vendor in the data, but the data's own node-level filters (FO_ServiceBuilding_L3: Village only, FO_ServiceBuilding_L4:
+/// Town only) keep the two apart, so they never stand together at any level and nothing has to be left out of a selection.  What does stand on another copy's spot is counted and named: the data's own
+/// goblin dog and crabs of the layouts, and four Arcane Engineering stations when two expansions of the Laboratory are bought.  Placing each such copy once would change Winstead's people at
+/// every level (and the oracle's counts with them): the selection keeps them as the data has them.
+static void test_people_stand_once() {
+    std::printf("the census: no building vendor stands twice on the same spot, at any level, with any building Operational\n");
+    std::string error;
+    const auto vendors = g_env.db->vendor_data(error);
+    if (!vendors) {
+        CHECK(false, "the vendor tables read");
+        return;
+    }
+    auto nodes = fresh_nodes();
+    auto wire = world::NodeWire::load(db_path(), *nodes, error);
+    if (!wire) {
+        CHECK(false, "the node wire loads");
+        return;
+    }
+    spawns::AreaConfig wide;
+    wide.radius_cm = 1e12;   // (a circle that holds every node of the world)
+    const auto select_of = [&](const world::CityNodeInfo& info, int level, bool layout) {
+        spawns::NodeSite site = spawns::node_site_of(*nodes, *wire, info, level);
+        if (!layout) site.layout = 0;   // (the plots' people alone)
+        const spawns::SpawnContext ctx = spawns::node_spawn_context(g_env.base, site, g_env.shown);
+        const spawns::SpawnFilter filter(ctx, &g_env.table);
+        spawns::NodePopStats st;
+        return spawns::select_node_spawns(*g_env.pop, g_env.templates, *g_env.data, *wire, site, wide, filter, st);
+    };
+    std::vector<const world::CityNodeInfo*> real;
+    for (const world::CityNodeInfo& n : nodes->nodes()) {
+        if (wire->is_real_node(n.guid) && wire->layout_of(n.guid) != 0) real.push_back(&n);
+    }
+    const auto t0 = std::chrono::steady_clock::now();
+
+    // A: the data as it is, each node at each level (the layout's people and the plots')
+    Twice a;
+    size_t a_selects = 0;
+    for (const world::CityNodeInfo* n : real) {
+        for (int level = 0; level <= 6; ++level) {
+            count_twice(*vendors, select_of(*n, level, true), a);
+            ++a_selects;
+        }
+    }
+    std::printf("    A: %zu nodes x 7 levels = %zu selections, %zu NPCs in all; %zu stand on another copy's spot (%s); %zu stand again somewhere else\n", real.size(), a_selects, a.spawns, a.exact,
+                records_of(a).c_str(), a.elsewhere);
+    const auto copies_of = [](const Twice& t, const char* record) { const auto it = t.records.find(record); return it == t.records.end() ? size_t{0} : it->second; };
+    constexpr const char* kCrab = "NodeHelper_Layout_Coastal_A_Pop_Crab_PI_6064633476382261269";
+    CHECK(real.size() >= 10 && a.spawns > 0 && a.vendors_exact == 0 && a.exact == 15 && a.records.size() == 2 && copies_of(a, "Pop_GoblinDog_Bork") == 7 && copies_of(a, kCrab) == 8,
+          "the data as it is: 15 NPCs stand on the spot of another copy of themselves, a goblin dog of Winstead (at each of its 7 levels) and a crab of four coastal nodes (at 2 levels each); no building vendor is one");
+
+    // B: each building a plot can take, Operational on that plot (the plots' people alone: the layout's are A's), at the levels with service plots; the artisan ones also in Disarray and Demolition
+    Twice b;
+    size_t b_selects = 0;
+    std::map<std::string, std::map<int, size_t>> stands;   // building vendor def -> node level -> the most of it any one selection holds
+    for (const world::CityNodeInfo* n : real) {
+        for (int level = 3; level <= 6; ++level) {
+            std::set<int64_t> seen;
+            for (const world::PlotInfo& p : wire->plot_infos(n->guid, level)) {
+                for (const int64_t building : p.candidates) {
+                    if (!seen.insert(building).second) continue;
+                    const std::string bname = wire->building_name(p.plot, building);
+                    bool artisan = false;
+                    for (const ArtisanBuilding& ab : kArtisanBuildings) artisan = artisan || bname == ab.name;
+                    std::vector<uint8_t> states = {world::kPlotOperational};
+                    if (artisan) states = {world::kPlotOperational, world::kPlotDisarray, world::kPlotDemolition};
+                    for (const uint8_t state : states) {
+                        world::NodeElection election;
+                        nb::set_state(election, p, building, state, 1000);
+                        nodes->set_live_plots(n->guid, live_plots_of(election));
+                        const auto list = select_of(*n, level, false);
+                        count_twice(*vendors, list, b);
+                        ++b_selects;
+                        for (const auto& [def, count] : building_vendors_in(*vendors, list)) stands[def][level] = std::max(stands[def][level], count);
+                    }
+                }
+            }
+            nodes->set_live_plots(n->guid, {});
+        }
+    }
+    std::printf("    B: %zu selections of one plot's building, %zu NPCs; %zu stand on another copy's spot (%s); %zu stand again somewhere else (the L3 and L4 vendors of an artisan building: not at one level)\n",
+                b_selects, b.spawns, b.exact, records_of(b).c_str(), b.elsewhere);
+    CHECK(b_selects > 1000 && b.spawns > 0 && b.exact == 0 && b.vendors_exact == 0,
+          "with any building Operational, in any node at any level: no building vendor, and no NPC at all, stands on the spot of another copy of itself");
+    // the vendors stand where the data's filters say: the L3 sets at Village, the L4 sets at Town, once each; none at City and Metropolis
+    size_t stand_once_at_3_4 = 0, stand_at_5_6 = 0;
+    for (const auto& [def, by_level] : stands) {
+        const auto at = [&](int l) { const auto it = by_level.find(l); return it == by_level.end() ? size_t{0} : it->second; };
+        stand_once_at_3_4 += at(3) == 1 && at(4) == 1 ? 1 : 0;
+        stand_at_5_6 += at(5) + at(6);
+        std::printf("    %s: stands %zu at Village, %zu at Town, %zu at City, %zu at Metropolis\n", def.c_str(), at(3), at(4), at(5), at(6));
+    }
+    CHECK(stands.size() == 11 && stand_once_at_3_4 == 11, "each of the eleven building vendors stands once at Village and once at Town (never twice)");
+    CHECK(stand_at_5_6 == 0, "(the data) at City and Metropolis the artisan buildings' sets are all filtered out: FO_ServiceBuilding_L3, _L4 and _L3-L4 end at Town");
+
+    // C: the artisan buildings with one expansion bought, and with each pair of them (a rank's expansion may replace the building's spawn or add one), at Village and Town
+    Twice c;
+    size_t c_selects = 0, c_combinations = 0;
+    const world::CityNodeInfo* joeva = nodes->by_guid(kJoeva);
+    for (const ArtisanBuilding& ab : kArtisanBuildings) {
+        for (const int level : {3, 4}) {
+            world::PlotInfo plot;
+            const nb::Building* building = plot_for(*wire, kJoeva, level, ab.name, plot);
+            if (!building || !joeva) {
+                CHECK(false, (std::string("a plot of Joeva at level ") + std::to_string(level) + " takes " + ab.name).c_str());
+                continue;
+            }
+            std::vector<std::pair<int64_t, bool>> ex_spawns;   // the building's expansions' spawns (distinct)
+            for (size_t i = 0; i < nb::kTreeNodes_count; ++i) {
+                const nb::TreeNode& t = nb::kTreeNodes[i];
+                if (t.tree != building->tree || t.expansion == 0) continue;
+                const nb::Expansion* ex = nb::expansion(t.expansion);
+                if (!ex || ex->pop_spawn == 0) continue;
+                const std::pair<int64_t, bool> s{ex->pop_spawn, ex->replace_spawn};
+                if (std::find(ex_spawns.begin(), ex_spawns.end(), s) == ex_spawns.end()) ex_spawns.push_back(s);
+            }
+            std::vector<std::vector<std::pair<int64_t, bool>>> bought;
+            for (size_t i = 0; i < ex_spawns.size(); ++i) {
+                bought.push_back({ex_spawns[i]});
+                for (size_t j = i + 1; j < ex_spawns.size(); ++j) bought.push_back({ex_spawns[i], ex_spawns[j]});
+            }
+            for (const auto& list_of_spawns : bought) {
+                world::NodeElection election;
+                nb::set_state(election, plot, building->guid, world::kPlotOperational, 1000);
+                std::vector<world::CityNodes::PlotLive> live = live_plots_of(election);
+                for (world::CityNodes::PlotLive& l : live) {
+                    if (l.plot == plot.plot) l.spawns = list_of_spawns;
+                }
+                nodes->set_live_plots(kJoeva, live);
+                count_twice(*vendors, select_of(*joeva, level, false), c);
+                ++c_selects;
+            }
+            c_combinations += bought.size();
+            nodes->set_live_plots(kJoeva, {});
+        }
+    }
+    std::printf("    C: %zu selections of the eight artisan buildings with one expansion's spawns or two, %zu NPCs; %zu stand on another copy's spot (%s)\n", c_selects, c.spawns, c.exact,
+                records_of(c).c_str());
+    CHECK(c_selects > 500 && c.vendors_exact == 0 && c.exact == 4 && copies_of(c, "CraftingStation_ArcaneEngineering_T4_Spawn") == 4,
+          "with an expansion's spawn (or two) bought, no building vendor stands on the spot of another copy of itself (the only copies are 4 Arcane Engineering stations, with two expansions of one building bought)");
+    std::printf("    the census took %lld ms\n", static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count()));
+    (void)c_combinations;
+}
+
 // == C O A | C_Y_B ==
 
 int main() {
@@ -2676,6 +3041,8 @@ int main() {
     test_pending();
     test_world();
     test_shopkeepers_node();
+    test_building_vendors_follow_the_state();
+    test_people_stand_once();
     test_commission_boards_placed();
     test_roads();
     test_town_floor_class();

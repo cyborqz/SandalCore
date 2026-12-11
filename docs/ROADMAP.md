@@ -123,6 +123,7 @@ Phases 1-5 (the network protocol, login, entering the world, stats and mounts) a
 - Stealth: the full-bag pile on the ground, the client's own Camouflage look pinned on the wire, and creatures that detect a stealthed player by the game's rule.
 - Guild wars (first part): declaring Deathmatch guild wars from scrolls with three rolling 86,400 s charges and up to three concurrent active wars, advancing from 300 s preparation into corruption-free PvP combat, and flagging unaffiliated outsiders (including party/raid healers) who support war participants. Still to come: surrender, kill scoring and victory, database persistence, and node wars.
 - Mob moves: the Skin Walkers heal themselves with Revitalization (under 35 % of their Health, 12 s into a fight, 20 ticks over 5 s). Still to come: the changes of form, the blinks and the summons.
+- Artisan building vendors (first part): the vendors of a node's artisan buildings stand in a finished building and open their shops, with the Novice and Apprentice recipe items of the Smithy, Textile Mill, Hideworks, Woodshop, Stoneworks, Laboratory, Cookhouse and Agricultural Supply. Still to come: their Journeyman tabs, which ask for the building's expansion.
 
 ### Left
 - Quests: objects that stand in the map itself (the Harbinger quests), the few Destiny tasks still open, quests that start from an item, hand-ins by tag or rarity, group quests and events.
