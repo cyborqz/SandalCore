@@ -165,7 +165,7 @@ void PlayerSession::on_foliage_interact(Connection& conn, const repl::ClientRpc&
     if (mounted()) return refuse("mounted", "the player is on a mount");
     if (foliage_.row != kNoInstance || gather_.node != 0) return refuse("already channeling", "this player is harvesting something already");
     const auto found = f->map().find(owner, component, index);
-    if (!found) return refuse("unknown instance", "the world has no such instance (not in dist/content/region_foliage.tsv: a town's runtime tree, or a name the map does not know)");
+    if (!found) return refuse("unknown instance", "the world has no such instance (not in dist/content/region_foliage.tsv, and no tree of a town's layout at the level the town shows now: a name the map does not know)");
     const uint32_t row = *found;
     const foliage::DefInfo& def = f->def_of(row);
     const int now_state = f->store().state_of(row);
@@ -244,6 +244,7 @@ void PlayerSession::run_foliage(Connection& conn, Clock::time_point now) {
     const svc::InventoryItem* tool = inventory_.at(svc::ItemContainer::Equipment, foliage_.tool_slot);
     if (!tool || tool->instance_guid != foliage_.tool_guid) return cancel_foliage(&conn, tool ? "the tool was swapped for another" : "the tool was taken off");
     if (!(tool->durability > 0)) return cancel_foliage(&conn, "the tool broke");
+    if (!f->map().row_active(foliage_.row)) return cancel_foliage(&conn, "the town no longer shows the level this tree is of");   // (a tree of a layout's level: the town changed level while it was cut)
     const GoodPosition at = checker_.good();
     const foliage::FoliageMap::Row& r = f->map().rows()[foliage_.row];
     const double distance = std::hypot(static_cast<double>(r.x) - at.x, static_cast<double>(r.y) - at.y);

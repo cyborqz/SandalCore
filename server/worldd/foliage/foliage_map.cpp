@@ -65,7 +65,7 @@ std::optional<FoliageMap> FoliageMap::load(const std::string& path, std::string&
 std::optional<FoliageMap> FoliageMap::parse(std::string_view text, std::string& error) {
     error.clear();
     FoliageMap m;
-    std::unordered_map<std::string, uint32_t> def_index;
+    std::unordered_map<std::string, uint32_t>& def_index = m.def_by_name_;
     std::vector<Raw> raw;
     std::vector<std::map<std::string_view, int>> comps;   // per owner: the component names it has (sorted below)
     raw.reserve(90000);
@@ -185,6 +185,13 @@ std::optional<uint16_t> FoliageMap::owner_of(std::string_view name) const {
 std::optional<uint32_t> FoliageMap::find(std::string_view owner, std::string_view component, uint32_t index) const {
     const auto o = owner_of(owner);
     if (!o) return std::nullopt;
+    const Owner& own = owners_[*o];
+    if (own.node != 0) {   // a town's: the client's order, found by name through by_name, its rows in a run
+        if (!own.active) return std::nullopt;
+        const auto c = std::lower_bound(own.by_name.begin(), own.by_name.end(), component, [&](uint16_t at, std::string_view name) { return own.components[at] < name; });
+        if (c == own.by_name.end() || own.components[*c] != component || index >= own.counts[*c]) return std::nullopt;
+        return own.first_row[*c] + index;
+    }
     const std::vector<std::string>& comps = owners_[*o].components;
     const auto c = std::lower_bound(comps.begin(), comps.end(), component);
     if (c == comps.end() || *c != component) return std::nullopt;
@@ -195,13 +202,119 @@ std::optional<uint32_t> FoliageMap::find(std::string_view owner, std::string_vie
 
 void FoliageMap::cell_center(uint16_t owner, double& x, double& y) const {
     const Owner& o = owners_[owner];
+    if (o.node != 0) {
+        x = o.x;
+        y = o.y;
+        return;
+    }
     x = (static_cast<double>(o.cell_x) + 0.5) * kCellCm;
     y = (static_cast<double>(o.cell_y) + 0.5) * kCellCm;
 }
 
+std::optional<uint16_t> FoliageMap::node_owner(int64_t node, int level, int culture) const {
+    for (size_t i = owners_.size() - node_owners_; i < owners_.size(); ++i) {   // the towns' owners are the last ones
+        const Owner& o = owners_[i];
+        if (o.node == node && o.level == level && o.culture == culture) return static_cast<uint16_t>(i);
+    }
+    return std::nullopt;
+}
+
+std::optional<uint16_t> FoliageMap::add_node_owner(NodeOwner in, std::string& error) {
+    error.clear();
+    if (in.node == 0 || in.name.empty() || in.components.empty()) {
+        error = "a town's owner needs a node, a name and a component";
+        return std::nullopt;
+    }
+    if (owner_by_name_.count(in.name) != 0) {
+        error = "the owner " + in.name + " is in the map already";
+        return std::nullopt;
+    }
+    if (owners_.size() >= 65535 || in.components.size() >= 65535) {
+        error = "more owners or components than the 16-bit index holds";
+        return std::nullopt;
+    }
+    size_t total = 0;
+    for (const NodeComponent& c : in.components) {
+        if (c.at.empty() || c.name.empty() || c.def_name.empty()) {
+            error = "a component of " + in.name + " has no name, def or instance";
+            return std::nullopt;
+        }
+        total += c.at.size();
+    }
+    if (rows_.size() + total >= 0xFFFFFFFFull) {
+        error = "more rows than the 32-bit index holds";
+        return std::nullopt;
+    }
+    Owner owner;
+    owner.name = in.name;
+    owner.node = in.node;
+    owner.level = in.level;
+    owner.culture = in.culture;
+    owner.x = in.x;
+    owner.y = in.y;
+    owner.yaw = in.yaw;
+    owner.active = true;
+    const uint16_t index = static_cast<uint16_t>(owners_.size());
+    double lo = 0, hi = 0;
+    bool seen = false;
+    rows_.reserve(rows_.size() + total);
+    owner.rows.reserve(total);
+    for (size_t c = 0; c < in.components.size(); ++c) {
+        const NodeComponent& comp = in.components[c];
+        owner.components.push_back(comp.name);
+        owner.first_row.push_back(static_cast<uint32_t>(rows_.size()));
+        owner.counts.push_back(static_cast<uint32_t>(comp.at.size()));
+        const auto d = def_by_name_.emplace(comp.def_name, static_cast<uint32_t>(def_names_.size()));
+        if (d.second) def_names_.push_back(comp.def_name);
+        for (size_t i = 0; i < comp.at.size(); ++i) {
+            Row row;
+            row.def = d.first->second;
+            row.owner = index;
+            row.component = static_cast<uint16_t>(c);
+            row.index = static_cast<uint32_t>(i);
+            row.x = comp.at[i][0];
+            row.y = comp.at[i][1];
+            row.z = comp.at[i][2];
+            owner.rows.push_back(static_cast<uint32_t>(rows_.size()));
+            rows_.push_back(row);
+            owner.radius_cm = std::max(owner.radius_cm, std::hypot(static_cast<double>(row.x) - owner.x, static_cast<double>(row.y) - owner.y));
+            if (!seen) {
+                lo = hi = row.z;
+                seen = true;
+            } else {
+                lo = std::min(lo, static_cast<double>(row.z));
+                hi = std::max(hi, static_cast<double>(row.z));
+            }
+        }
+    }
+    // the state actor's height: the middle of its instances' lowest and highest, to the tenth of a cm [R: retail's Winstead L4 actor, 131956 tenths: 13195.6 cm]
+    owner.z_tenths = std::llround((lo + hi) * 0.5 * 10.0);
+    owner.by_name.resize(owner.components.size());
+    for (size_t c = 0; c < owner.by_name.size(); ++c) owner.by_name[c] = static_cast<uint16_t>(c);
+    std::sort(owner.by_name.begin(), owner.by_name.end(), [&](uint16_t a, uint16_t b) { return owner.components[a] < owner.components[b]; });
+    for (size_t c = 1; c < owner.by_name.size(); ++c) {
+        if (owner.components[owner.by_name[c]] == owner.components[owner.by_name[c - 1]]) {
+            rows_.resize(rows_.size() - total);
+            error = "the component " + owner.components[owner.by_name[c]] + " is twice in " + in.name;
+            return std::nullopt;
+        }
+    }
+    owner_by_name_.emplace(owner.name, index);
+    components_ += owner.components.size();
+    node_rows_ += total;
+    ++node_owners_;
+    owners_.push_back(std::move(owner));
+    return index;
+}
+
 std::string FoliageMap::describe() const {
-    char buf[200];
-    std::snprintf(buf, sizeof buf, "%zu instances of %zu defs in %zu owners with %zu components", rows_.size(), def_names_.size(), owners_.size(), components_);
+    char buf[240];
+    if (node_owners_ == 0) {
+        std::snprintf(buf, sizeof buf, "%zu instances of %zu defs in %zu owners with %zu components", rows_.size(), def_names_.size(), owners_.size(), components_);
+    } else {
+        std::snprintf(buf, sizeof buf, "%zu instances of %zu defs in %zu owners with %zu components (%zu of the instances in %zu towns' layouts)", rows_.size(), def_names_.size(), owners_.size(),
+                      components_, node_rows_, node_owners_);
+    }
     return buf;
 }
 

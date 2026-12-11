@@ -17,6 +17,8 @@
 //  needs            their bits the way the client builds FoliageStateActorLookup and FoliageStateComponentLookup, and each of the 84,218 rows of the TSV, read again here, resolves to an
 //                   initialized component through UE's FName split (trees, plants, stones); an untouched cell's open equals the retail opens of the retail capture's login and a later one, the
 //                   actor block, the spawn location and 166 component blocks, bit for bit but for the retail server's own AuthServerIDReplicated; the cost of making them (time, memory)
+//  the towns        (Nodes, "Node stages") the trees, plants and stones of the towns' layouts: foliage_town_tests.inc (Winstead's 20 components and six captured harvests, its state actor against
+//                   the retail opens, a town that changes level, a content.db without the tables, the cost at start)
 //  the data         content.db's foliage tables resolve the map's 73 defs (69 harvestable, the duplicate name once); the Oak's and the Daffodil's states, interactions and reach cover
 //                   the three captured starts with a margin of 50 cm or more; the Oak, Ash and Daffodil rewards reproduce the captured items (record, quantity, quality) of 1428, 1451, 1463,
 //                   1465, 1468 and 1519
@@ -141,8 +143,41 @@ static void test_map_synthetic() {
     }
     CHECK(m->find("InstancedFoliageActor_25600_-41_19_0", "IntrepidGatherableFISMC_2", 5) == 1u && m->find("InstancedFoliageActor_25600_3_-4_1", "IntrepidGatherableFISMC_0", 7) == 3u, "an instance is found by its owner, component and index");
     CHECK(!m->find("InstancedFoliageActor_25600_-41_19_0", "IntrepidGatherableFISMC_2", 4) && !m->find("InstancedFoliageActor_25600_-41_19_0", "IntrepidGatherableFISMC_3", 5) &&
-              !m->find("InstancedFoliageActor_25600_9_9_0", "IntrepidGatherableFISMC_2", 5) && !m->find("IFA_NodeLayoutReplicator_108646108518008_4_0", "IntrepidGatherableFISMC_2", 12),
-          "a wrong index, component, owner and a town's runtime foliage find nothing");
+              !m->find("InstancedFoliageActor_25600_9_9_0", "IntrepidGatherableFISMC_2", 5),
+          "a wrong index, component and owner find nothing");
+    {   // (flipped: a town's instance used to find nothing; the map finds it once the town's owner is added: foliage/node_foliage.h makes the owner from the layout)
+        fol::FoliageMap with_town = *m;
+        fol::FoliageMap::NodeOwner town;
+        town.name = "IFA_NodeLayoutReplicator_108646108518008_4_0";
+        town.node = 108646108518008ll;
+        town.level = 4;
+        town.x = -641389.0;
+        town.y = 377367.1;
+        const auto stretch = [](const char* name, const char* def, size_t n, float z0) {
+            fol::FoliageMap::NodeComponent c;
+            c.name = name;
+            c.def_name = def;
+            for (size_t i = 0; i < n; ++i) c.at.push_back({-607441.0f + static_cast<float>(i), 378303.0f, z0 + static_cast<float>(i)});
+            return c;
+        };
+        town.components = {stretch("IntrepidGatherableFISMC", "Tree_Oak_Medium_1", 3, 12000.0f), stretch("IntrepidGatherableFISMC_2", "Tree_Ash_Medium_1", 32, 12100.0f),
+                           stretch("IntrepidGatherableFISMC_11", "Tree_Ash_Large_2", 59, 12200.0f)};
+        std::string town_error;
+        const auto owner_index = with_town.add_node_owner(town, town_error);
+        const auto at12 = with_town.find("IFA_NodeLayoutReplicator_108646108518008_4_0", "IntrepidGatherableFISMC_2", 12);
+        CHECK(owner_index && at12 && with_town.def_names()[with_town.rows()[*at12].def] == "Tree_Ash_Medium_1" && with_town.rows()[*at12].index == 12 && with_town.rows()[*at12].x == -607429.0f,
+              "a town's owner added to the map: its instance is found by the names the capture's client sent (owner, component, index), with the def and the place of its row");
+        CHECK(with_town.find("IFA_NodeLayoutReplicator_108646108518008_4_0", "IntrepidGatherableFISMC_11", 58) && !with_town.find("IFA_NodeLayoutReplicator_108646108518008_4_0", "IntrepidGatherableFISMC_2", 32) &&
+                  !with_town.find("IFA_NodeLayoutReplicator_108646108518008_4_0", "IntrepidGatherableFISMC_1", 0) && !with_town.find("IFA_NodeLayoutReplicator_108646108518008_3_0", "IntrepidGatherableFISMC_2", 12),
+              "... the last instance of a component is found and the one after it is not; a component the town has not (_1) and another level's name find nothing");
+        CHECK(with_town.rows().size() == m->rows().size() + 94 && with_town.node_owners() == 1 && with_town.node_rows() == 94 && m->rows().size() == 4 && !m->owner_of("IFA_NodeLayoutReplicator_108646108518008_4_0"),
+              "... after the painted rows, whose numbers do not change (the map it was added to has none of the town)");
+        with_town.set_active(*owner_index, false);
+        CHECK(!with_town.find("IFA_NodeLayoutReplicator_108646108518008_4_0", "IntrepidGatherableFISMC_2", 12) && !with_town.row_active(*at12) &&
+                  with_town.find("InstancedFoliageActor_25600_-41_19_0", "IntrepidGatherableFISMC_2", 5).has_value(),
+              "an owner that is not active (the town shows another level) is found by no name; the painted foliage still is");
+        CHECK(!with_town.add_node_owner(town, town_error) && town_error.find("in the map already") != std::string::npos, "an owner twice is refused");
+    }
     double cx = 0, cy = 0;
     m->cell_center(0, cx, cy);
     CHECK(cx == (-41 + 0.5) * 25600.0 && cy == (19 + 0.5) * 25600.0, "the cell's center is ((cx + 0.5) * 25,600, (cy + 0.5) * 25,600)");
@@ -924,6 +959,8 @@ static void test_load(const char* db, const char* tsv) {
 }
 // -- CoA & C.Y.B --
 
+#include "foliage_town_tests.inc"
+
 int main() {
     spdlog::set_level(spdlog::level::warn);
     test_map_synthetic();
@@ -947,6 +984,11 @@ int main() {
             test_duplicate_name(w);
         }
         test_load(db, tsv);
+        test_town_names_and_harvests(db, tsv);
+        test_town_actor_equals_retail(db, tsv);
+        test_town_levels(db, tsv);
+        test_town_data_refusals(db);
+        test_town_cost(db, tsv);
     }
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;

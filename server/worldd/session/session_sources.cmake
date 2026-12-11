@@ -93,6 +93,8 @@ target_sources(worldd_core PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/session/view_pool.h
     ${CMAKE_CURRENT_SOURCE_DIR}/session/view_worker.h
     ${CMAKE_CURRENT_SOURCE_DIR}/warehouse/player_warehouse.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/foliage/node_foliage.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/foliage/node_foliage.h
     ${CMAKE_CURRENT_SOURCE_DIR}/world/building_sites.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/world/building_sites.h
     # Node citizenship: contributed by MrJambix in #19.

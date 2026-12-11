@@ -77,6 +77,11 @@ public:
     /// Empty for a node that is no real node.
     std::vector<repl::NodeLayoutItem> items(const NodeWire& wire, const LayoutRequest& request) const;
 
+    /// A place in a frame: a rotation (X, Y, Z, W), a translation and a scale.  A member's place in its asset set, a prop's in its layout, one contained asset's in its definition.
+    struct Xf {
+        double qx = 0, qy = 0, qz = 0, qw = 1, tx = 0, ty = 0, tz = 0, sx = 1, sy = 1, sz = 1;
+    };
+
     /// A scaffold a building site shows: one Blueprint of `ServiceBuilding_Scaffolding*` that a valid asset definition of the plot's building, in the state it shows, lists among its
     /// contained assets, with where it stands in the plot's frame.
     struct SiteAsset {
@@ -95,6 +100,19 @@ public:
     /// Whether some definition of the asset set is valid for the context (false for a set the data does not have).
     bool set_valid(int64_t asset_set, const LayoutContext& context) const;
 
+    /// A definition of a layout that is valid for a context, with the two places that carry it into the layout's frame.
+    struct LayoutDef {
+        int     prop = 0;           // the prop's index in the layout (the item's OwnerArrayIndex)
+        int     member = 0;         // the definition's place among the members of the prop's asset set
+        int64_t asset_set = 0;
+        int64_t def = 0;
+        Xf      prop_at;            // the prop's place in the layout (its rotation as the layout items send it: W is not negative)
+        Xf      member_at;          // the definition's place in the asset set
+    };
+    /// The definitions of a layout for a context, in the order the client walks them: the props by index (those whose asset set is valid), then the set's members in order (those valid).
+    /// The trees, plants and stones of a town are made from this walk (foliage/node_foliage.h).  Empty for a layout the data does not have.
+    std::vector<LayoutDef> layout_defs(int64_t layout, const LayoutContext& context) const;
+
     size_t layouts() const { return props_.size(); }
     size_t asset_sets() const { return members_.size(); }
     size_t definitions() const { return defs_.size(); }
@@ -108,6 +126,7 @@ private:
         int       idx = 0;
         int64_t   asset_set = 0;
         repl::NodeLayoutItem item;   // the transform only
+        Xf        at;                // the same place with its W (not negative)
     };
     struct Def {
         int      level_min = 0, level_max = 6;
@@ -115,10 +134,6 @@ private:
         int64_t  cultures = 0, node_types = 0, seasons = 0, biomes = 0;
     };
 
-    /// A member's place in its set and one contained asset's in its definition (node_asset_set_member, ContainedAssets' InstanceData).
-    struct Xf {
-        double qx = 0, qy = 0, qz = 0, qw = 1, tx = 0, ty = 0, tz = 0, sx = 1, sy = 1, sz = 1;
-    };
     struct Scaffold {
         std::string path;
         Xf          at;

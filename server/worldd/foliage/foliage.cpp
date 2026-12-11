@@ -31,42 +31,10 @@ std::unique_ptr<Foliage> Foliage::make(const content::ContentDb& db, gather::Gat
         return nullptr;
     }
     std::unique_ptr<Foliage> f(new Foliage(std::move(*map), config));
-    const std::vector<std::string>& names = f->map_.def_names();
-    f->defs_.resize(names.size());
-    std::vector<DefTimes> times(names.size());
-    for (size_t i = 0; i < names.size(); ++i) {
-        DefInfo& d = f->defs_[i];
-        d.name = names[i];
-        const auto range = data->defs_by_name.equal_range(names[i]);
-        if (range.first == range.second) {
-            spdlog::warn("[foliage] the map's def {} is no foliage_def: its instances cannot be harvested", names[i]);
-            continue;
-        }
-        int64_t guid = range.first->second;
-        size_t records = 0;
-        for (auto it = range.first; it != range.second; ++it, ++records) guid = std::min(guid, it->second);   // several records of one name: the first by guid
-        if (records > 1) {
-            ++f->duplicated_;
-            spdlog::info("[foliage] the def {} has {} records in the design data: the first by guid ({}) is used", names[i], records, guid);
-        }
-        d.row = &data->defs.at(guid);
-        DefTimes& t = times[i];
-        t.paint = d.row->paint_state;
-        t.empty_seconds = d.row->empty_duration;
-        for (int s = content::kFoliageInfancy; s <= content::kFoliageAdult; ++s) {
-            const int64_t state_guid = d.row->state_guids[s];
-            if (state_guid == 0) continue;
-            const auto st = data->states.find(state_guid);
-            if (st == data->states.end()) continue;
-            d.states[s] = &st->second;
-            t.has[s] = true;
-            t.life[s] = st->second.lifecycle_duration;
-            if (st->second.interaction_guid != 0) {
-                d.interactions[s] = gathering.interaction(st->second.interaction_guid);
-                d.harvestable = d.harvestable || d.interactions[s] != nullptr;
-            }
-        }
-    }
+    f->data_ = data;
+    f->gathering_ = &gathering;
+    std::vector<DefTimes> times;
+    f->resolve_defs_into(times);
     std::vector<uint32_t> def_of_row(f->map_.rows().size());
     for (size_t r = 0; r < def_of_row.size(); ++r) def_of_row[r] = f->map_.rows()[r].def;
     FoliageStore::Config sc;
@@ -82,6 +50,82 @@ std::unique_ptr<Foliage> Foliage::make(const content::ContentDb& db, gather::Gat
     return f;
 }
 // C | Y | B.CoA
+
+void Foliage::resolve_defs_into(std::vector<DefTimes>& times) {
+    const std::vector<std::string>& names = map_.def_names();
+    const size_t first = defs_.size();
+    defs_.resize(names.size());
+    for (size_t i = first; i < names.size(); ++i) {
+        DefInfo& d = defs_[i];
+        d.name = names[i];
+        DefTimes t;
+        const auto range = data_->defs_by_name.equal_range(names[i]);
+        if (range.first == range.second) {
+            spdlog::warn("[foliage] the map's def {} is no foliage_def: its instances cannot be harvested", names[i]);
+            times.push_back(t);
+            continue;
+        }
+        int64_t guid = range.first->second;
+        size_t records = 0;
+        for (auto it = range.first; it != range.second; ++it, ++records) guid = std::min(guid, it->second);   // several records of one name: the first by guid
+        if (records > 1) {
+            ++duplicated_;
+            spdlog::info("[foliage] the def {} has {} records in the design data: the first by guid ({}) is used", names[i], records, guid);
+        }
+        d.row = &data_->defs.at(guid);
+        t.paint = d.row->paint_state;
+        t.empty_seconds = d.row->empty_duration;
+        for (int s = content::kFoliageInfancy; s <= content::kFoliageAdult; ++s) {
+            const int64_t state_guid = d.row->state_guids[s];
+            if (state_guid == 0) continue;
+            const auto st = data_->states.find(state_guid);
+            if (st == data_->states.end()) continue;
+            d.states[s] = &st->second;
+            t.has[s] = true;
+            t.life[s] = st->second.lifecycle_duration;
+            if (st->second.interaction_guid != 0) {
+                d.interactions[s] = gathering_->interaction(st->second.interaction_guid);
+                d.harvestable = d.harvestable || d.interactions[s] != nullptr;
+            }
+        }
+        times.push_back(t);
+    }
+}
+
+std::optional<uint16_t> Foliage::add_node_owner(FoliageMap::NodeOwner owner, std::string& error) {
+    const size_t rows_before = map_.rows().size();
+    const std::optional<uint16_t> index = map_.add_node_owner(std::move(owner), error);
+    if (!index) return std::nullopt;
+    std::vector<DefTimes> new_defs;
+    resolve_defs_into(new_defs);
+    for (const DefTimes& t : new_defs) store_->add_def(t);
+    std::vector<uint32_t> def_of_new_rows;
+    def_of_new_rows.reserve(map_.rows().size() - rows_before);
+    for (size_t r = rows_before; r < map_.rows().size(); ++r) def_of_new_rows.push_back(map_.rows()[r].def);
+    store_->append_rows(def_of_new_rows);
+    cells_->sync_owners();
+    if (config_.all_cells) cells_->show(*index, {});
+    return index;
+}
+
+void Foliage::set_owner_active(uint16_t owner, bool active) {
+    if (owner >= map_.owners().size() || map_.active(owner) == active) return;
+    map_.set_active(owner, active);
+    if (!active) {
+        cells_->hide(owner);
+        return;
+    }
+    // shown again: the instances the store has cut or growing are told to the new state actor
+    std::vector<Change> cut;
+    for (const uint32_t row : map_.owners()[owner].rows) {
+        if (!store_->deviates(row)) continue;
+        Change c;
+        c.row = row;
+        c.state = store_->state_of(row);
+        cut.push_back(c);
+    }
+    if (config_.all_cells) cells_->show(owner, cut);
+}
 
 size_t Foliage::harvestable_defs() const {
     size_t n = 0;

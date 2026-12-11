@@ -1568,6 +1568,7 @@ void PlayerWorld::tick_world(double now_seconds) {
     }
     if (scenery_) scenery_->tick();   // a town whose level changed gets a new full payload (every connection that holds its replicator is sent the update)
     if (sites_) sites_->tick();       // the building sites follow the plots: a scaffold stands while its plot is under construction
+    if (node_foliage_) node_foliage_->tick();   // the trees inside a town whose level changed: the new level's are cut, the old level's are not
 }
 
 size_t PlayerWorld::apply_road_levels() {
@@ -1643,6 +1644,26 @@ bool PlayerWorld::start_foliage(const foliage::Config& config, std::string& erro
     if (!f) return false;
     foliage_ = std::move(f);
     spdlog::info("[foliage] on: {}", foliage_->describe());
+    // the trees inside the towns: the scenery's layouts and the node levels are known by now (main.cpp starts the scenery first)
+    if (city_nodes_ && node_wire_ && node_layout_data_) {
+        std::string towns_error;
+        node_foliage_data_ = foliage::NodeFoliageData::load(content_->path(), towns_error);
+        if (!node_foliage_data_) {
+            spdlog::warn("[foliage] the trees inside the towns are seen and not cut: {}", towns_error);
+        } else {
+            foliage::NodeFoliage::Config towns;
+            if (scenery_) {   // the same culture, season and origins as the scenery that draws the town
+                towns.culture = scenery_->config().culture;
+                towns.season = scenery_->config().season;
+                towns.captured_origins = scenery_->config().captured_origins;
+            }
+            node_foliage_ = std::make_unique<foliage::NodeFoliage>(*foliage_, *city_nodes_, *node_wire_, *node_layout_data_, *node_foliage_data_, towns);
+            node_foliage_->start();
+            spdlog::info("[foliage] with the towns' trees: {}", foliage_->describe());
+        }
+    } else {
+        spdlog::info("[foliage] the trees inside the towns are seen and not cut: the towns have no scenery in this world (--no-node-scenery, or no layouts in content.db)");
+    }
     return true;
 }
 

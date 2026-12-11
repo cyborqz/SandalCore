@@ -131,6 +131,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&opt.Out, "out", filepath.Join(repoRoot(), "dist", "content", "content.db"), "the content.db to write")
 	fs.StringVar(&opt.ArtisanCurves, "artisan-curves", os.Getenv("AOC_ARTISAN_CURVES"), "mapc artisan-curves' output (default $AOC_ARTISAN_CURVES, else dist/content/artisan_curves.tsv of the checkout)")
 	fs.StringVar(&opt.ItemNames, "item-names", os.Getenv("AOC_ITEM_NAMES"), "itemnames' output (default $AOC_ITEM_NAMES, else dist/content/item_names.tsv of the checkout)")
+	fs.StringVar(&opt.FoliageTypes, "foliage-types", os.Getenv("AOC_FOLIAGE_TYPES"), "mapc node-foliage-types' output (default $AOC_FOLIAGE_TYPES, else node_foliage_types.tsv beside the output, else dist/content of the checkout)")
 	fs.StringVar(&opt.Encoding, "record-encoding", defaultEncoding, "how record.data is stored: json or gzip+json")
 	if err := fs.Parse(args); err != nil {
 		if err == flag.ErrHelp {

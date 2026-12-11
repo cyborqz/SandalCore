@@ -7,3 +7,4 @@
 //  of .gitattributes), so this list does not conflict. The order of the lines does not matter.
 // ============================================================================
 #include "foliage_session_flood_tests.inc"
+#include "foliage_session_town_tests.inc"

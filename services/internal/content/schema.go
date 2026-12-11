@@ -763,6 +763,9 @@ func Create(db *sql.DB) error {
 	if err := createNodes(db); err != nil {
 		return err
 	}
+	if err := createNodeFoliage(db); err != nil {
+		return err
+	}
 	if err := createGather(db); err != nil {
 		return err
 	}

@@ -44,6 +44,7 @@
 #include "content/content_db.h"
 #include "fishing/fishing.h"
 #include "foliage/foliage.h"
+#include "foliage/node_foliage.h"
 #include "gather/gathering.h"
 #include "items/currency.h"
 #include "items/bag_delta.h"
@@ -638,6 +639,8 @@ public:
     bool start_foliage(const foliage::Config& config, std::string& error);
     foliage::Foliage*        foliage() { return foliage_.get(); }
     const foliage::Foliage*  foliage() const { return foliage_.get(); }
+    /// The trees inside the towns (foliage/node_foliage.h), made by start_foliage when the towns' scenery and content.db's town foliage tables are there; null: the towns' trees are seen and not cut.
+    const foliage::NodeFoliage* node_foliage() const { return node_foliage_.get(); }
     /// Fishing, milestone 1: the lakes and rivers a line can be cast into (the water file) and the fishing ability's data, over start_gathering's tables.  False, with `error`, when gathering is
     /// off or the ability tables or the water file are missing; the world then has no fishing and the ability's cast is the generic runtime's, as before.
     bool start_fishing(const fishing::Config& config, std::string& error);
@@ -1031,6 +1034,8 @@ private:
     std::unique_ptr<spawns::NodePopulations> node_pops_;   // after the NPC world, the fights and the aftermath: their hooks point at them
     std::unique_ptr<gather::Gathering>   gathering_;       // Gathering stage 2: the registry's nodes' harvest
     std::unique_ptr<foliage::Foliage>    foliage_;         // Gathering stage 3: the painted foliage (after gathering_: it points into it)
+    std::unique_ptr<foliage::NodeFoliageData> node_foliage_data_;   // the towns' trees (after foliage_: node_foliage_ points into both)
+    std::unique_ptr<foliage::NodeFoliage> node_foliage_;
     std::unique_ptr<fishing::Fishing>    fishing_;         // Fishing, milestone 1: the water and the cast's planning (after gathering_: it points into it)
     PileHook                             pile_hook_;
     int                                  road_default_level_ = 0;

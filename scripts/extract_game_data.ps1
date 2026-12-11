@@ -16,6 +16,7 @@
     dist\content\npc_motion.tsv, region_foliage.tsv, roads_raw.tsv, roads.tsv, roads_levels.tsv
     dist\content\fishing_water.tsv           the lakes and rivers of the Riverlands a line can be cast into: outlines and swim volumes with their fishing data   (tools\waterbodies, from the game's containers)
     dist\content\item_names.tsv                the words the items are named with (the Glint kinds, some quest items)   (tools\itemnames, from the game's containers)
+    dist\content\node_foliage_types.tsv        the FoliageType assets the towns' layouts name: the component class and the foliage def of each, which decide the trees, plants and stones of a town   (mapc, from the game's containers)
     dist\content\npc_abilities.tsv,          what the creatures that attack with their own animation do: their Blueprints' ability tasks with the conditions they are
       npc_montages.tsv, npc_targeting.tsv      used under, the animation montages' lengths, hit notifies and root motion, and where each ability's hit lands
                                                (tools\npcabilities, from the game's containers and content.db)
@@ -50,7 +51,7 @@
 .PARAMETER GameRoot
   The game's "Game" folder (the one that holds AOCClient.exe and AOC\). Default: GAME_ROOT, config\paths.json, Steam's libraries, the usual folders.
 .PARAMETER Only
-  Run only these steps: tools, config, curves, names, database, region, headers, fixtures, navbuild, roads, townfloors, townitems, townlayouts, npcabilities, waterbodies, navmesh.
+  Run only these steps: tools, config, curves, names, foliagetypes, database, region, headers, fixtures, navbuild, roads, townfloors, townitems, townlayouts, npcabilities, waterbodies, navmesh.
 .PARAMETER Skip
   Leave these steps out (for example -Skip fixtures when you do not build the tests).
 .PARAMETER Force
@@ -492,7 +493,8 @@ function Get-Id([string]$step) {
         'config'   { Get-TextHash ("config $gameId $usmap " + (Get-CodeMapc)) }
         'curves'   { Get-TextHash ("curves $gameId $usmap " + (Get-CodeMapc)) }
         'names'    { Get-TextHash ("names $gameId $usmap " + (Get-CodeMapc) + (Get-CodeItemNames) + ($StringTables -join ';')) }
-        'database' { Get-TextHash ("database $gameId $usmap " + (Get-CodeContentc) + (Get-Id 'config') + (Get-Id 'curves') + (Get-Id 'names')) }
+        'foliagetypes' { Get-TextHash ("foliagetypes $gameId $usmap " + (Get-CodeMapc)) }
+        'database' { Get-TextHash ("database $gameId $usmap " + (Get-CodeContentc) + (Get-Id 'config') + (Get-Id 'curves') + (Get-Id 'names') + (Get-Id 'foliagetypes')) }
         'region'   { Get-TextHash ("region $gameId $usmap " + (Get-CodeMapc) + (Get-CodeGens) + (Get-Id 'database')) }
         'headers'  { Get-TextHash ("headers " + (Get-CodeGens) + (Get-Id 'config') + (Get-Id 'region')) }
         'fixtures' { Get-TextHash ("fixtures " + (Get-CodeGens) + (Get-CodeContentc) + (Get-Id 'database')) }
@@ -566,13 +568,18 @@ $steps = @(
         foreach ($t in $StringTables) { $nameArgs += @('--table', $t) }
         Invoke-Checked $dotnet $nameArgs 'itemnames_read'
     } },
+    @{ Name = 'foliagetypes'; Title = "Read the FoliageType assets the towns' layouts name from the game containers (mapc; a few seconds)"; Outputs = @('dist\content\node_foliage_types.tsv'); Run = {
+        Assert-Files @('tools\mapc\bin\Release\net8.0\mapc.dll') 'run the tools step first'
+        Invoke-Checked $dotnet @($mapcDll, 'node-foliage-types', '--paks', $gamePaks, '--usmap', $usmapSrc, '--out-dir', $outDir) 'mapc_node_foliage_types'
+    } },
     @{ Name = 'database'; Title = 'Build content.db from CacheDB.dbc (contentc)'; Outputs = @('dist\content\content.db'); Run = {
-        Assert-Files @('dist\tools\contentc.exe', 'dist\content\client_config\DefaultCombat.ini', 'dist\content\artisan_curves.tsv', 'dist\content\item_names.tsv') 'run the tools, config, curves and names steps first'
+        Assert-Files @('dist\tools\contentc.exe', 'dist\content\client_config\DefaultCombat.ini', 'dist\content\artisan_curves.tsv', 'dist\content\item_names.tsv', 'dist\content\node_foliage_types.tsv') 'run the tools, config, curves, names and foliagetypes steps first'
         $savedLimit = $env:GOMEMLIMIT
         if (-not $env:GOMEMLIMIT) { $env:GOMEMLIMIT = '3GiB' }     # contentc peaks at 4.4 GB without it and at 2.9 GB with it, in the same time
         try {
             Invoke-Checked $contentc @('--dbc', $gameDbc, '--usmap', (Join-Path $outDir 'aoc.usmap'), '--config', (Join-Path $outDir 'client_config'),
-                '--artisan-curves', (Join-Path $outDir 'artisan_curves.tsv'), '--item-names', (Join-Path $outDir 'item_names.tsv'), '--out', (Join-Path $outDir 'content.db')) 'contentc'
+                '--artisan-curves', (Join-Path $outDir 'artisan_curves.tsv'), '--item-names', (Join-Path $outDir 'item_names.tsv'), '--foliage-types', (Join-Path $outDir 'node_foliage_types.tsv'),
+                '--out', (Join-Path $outDir 'content.db')) 'contentc'
         } finally { $env:GOMEMLIMIT = $savedLimit }
     } },
     @{ Name = 'region'; Title = "Read the zone-of-influence grid and cut the Riverlands' rectangles"; Outputs = @('dist\content\zoi_chunks', 'fixtures\region\riverlands_rects.json', 'fixtures\region\riverlands_zoi_rects.json', 'server\worldd\spawns\region_data.h', 'tools\mapc\region_rects.tsv'); Run = {

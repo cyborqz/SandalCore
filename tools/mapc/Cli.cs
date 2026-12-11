@@ -22,6 +22,8 @@ namespace Mapc;
 ///                                    with --check write nothing and exit 1 when DIR's file differs from a fresh read (mounts milestone)
 ///   mapc artisan-curves [--check]    read the three profession level-up curves (Gathering, Processing, Crafting: pak assets the design database does not hold; no map:
 ///                                    seconds), write DIR/artisan_curves.tsv; with --check write nothing and exit 1 when DIR's file differs from a fresh read (Gathering stage 2)
+///   mapc node-foliage-types [--check]  read the FoliageType assets the towns' layouts list (NodeFoliageTypes.cs: their component class and the foliage def they stand for; no map:
+///                                    seconds), write DIR/node_foliage_types.tsv; with --check write nothing and exit 1 when DIR's file differs.  --keys FILE checks the name rule against every key
 ///   mapc roads [--check]             read the BP_RoadActor_C splines of the area's MainGrid cells, write DIR/roads_raw.tsv (a map read: run it alone; mounts milestone, stage 4)
 ///   mapc town-floors [--check]       read the two city-node platform umaps (Landscape_Flat_D_Master_01, Landscape_River_C_Master_01: 48 MB, no map read), write DIR/town_platforms.bin
 ///                                    (the heights and holes of the five bowls' floor); with --check write nothing and exit 1 when DIR's file differs
@@ -66,6 +68,7 @@ public static class Cli
         public string? Only;         // --only TEXT: the bowls whose name contains it
         public string? Levels;       // --levels HEX: the node levels (a bit each) the layouts are read for (default all seven)
         public string? Box;          // --box X0,Y0,X1,Y1: merge-geometry's footprint
+        public string? Keys;         // --keys FILE: node-foliage-types classifies exactly the object paths in FILE (the check that the name rule misses no FoliageType)
         public List<string> Rest = new();
     }
 
@@ -103,6 +106,7 @@ public static class Cli
                 case "--only": o.Only = Val(); break;
                 case "--levels": o.Levels = Val(); break;
                 case "--box": o.Box = Val(); break;
+                case "--keys": o.Keys = Val(); break;
                 default:
                     if (a.StartsWith("--")) throw new ArgumentException("unknown option " + a);
                     if (o.Cmd == "help") o.Cmd = a; else o.Rest.Add(a);
@@ -116,8 +120,8 @@ public static class Cli
             switch (o.Cmd)
             {
                 case "help": case "build": case "extract": o.Cmd = "check"; break;   // the E1 gate: rebuild all three in a scratch folder and compare
-                case "check": case "mount-speeds": case "roads": case "artisan-curves": case "town-floors": case "town-layouts": break;   // these compare themselves
-                default: throw new ArgumentException("--check goes with build, mount-speeds, artisan-curves, roads, town-floors or town-layouts (or alone: the E1 check), not with " + o.Cmd);
+                case "check": case "mount-speeds": case "roads": case "artisan-curves": case "node-foliage-types": case "town-floors": case "town-layouts": break;   // these compare themselves
+                default: throw new ArgumentException("--check goes with build, mount-speeds, artisan-curves, node-foliage-types, roads, town-floors or town-layouts (or alone: the E1 check), not with " + o.Cmd);
             }
         }
         // review B I7: E1's circle is not the default area any more; its build must not land in (or be compared with) the Riverlands' files in dist/content
@@ -174,6 +178,7 @@ public static class Cli
                 case "export-zoi": return Export.Zoi(new Game(o.Paks, o.Usmap), o.OutDir);
                 case "mount-speeds": return MountSpeedsCommand(o);
                 case "artisan-curves": return ArtisanCurvesCommand(o);
+                case "node-foliage-types": return NodeFoliageTypesCommand(o);
                 case "roads": return RoadsCommand(o);
                 case "town-floors": return TownFloorsCommand(o);
                 case "town-layouts": return TownLayoutsCommand(o);
@@ -181,7 +186,7 @@ public static class Cli
                 case "bp": { var game = new Game(o.Paks, o.Usmap); Inspect.Bp(game, o.Rest[0], o.Rest.Count > 1 ? o.Rest[1] : null); return 0; }
                 case "inspect": { var game = new Game(o.Paks, o.Usmap); Inspect.Run(game, new[] { "inspect" }.Concat(o.Rest).ToArray()); return 0; }
                 default:
-                    Console.WriteLine("mapc extract | build | --check | probe-cells | export-config | export-zoi | mount-speeds [--check] | artisan-curves [--check] | roads [--check] | town-floors [--check] | town-layouts [--check] | merge-geometry BASE LAYER OUT | probe KEY.tsv | inspect NAME...   [--out-dir D --paks D --usmap F --navbuild EXE --region FILE | --center X,Y --radius CM  --margin CM --threads N --batches M --heap-gb G --min-free-gb G --work-dir D --stop-after N]");
+                    Console.WriteLine("mapc extract | build | --check | probe-cells | export-config | export-zoi | mount-speeds [--check] | artisan-curves [--check] | node-foliage-types [--check | --keys FILE] | roads [--check] | town-floors [--check] | town-layouts [--check] | merge-geometry BASE LAYER OUT | probe KEY.tsv | inspect NAME...   [--out-dir D --paks D --usmap F --navbuild EXE --region FILE | --center X,Y --radius CM  --margin CM --threads N --batches M --heap-gb G --min-free-gb G --work-dir D --stop-after N]");
                     return o.Cmd == "help" ? 0 : 2;
             }
         }
@@ -401,6 +406,32 @@ public static class Cli
             return same && bad == 0 ? 0 : 1;
         }
         if (bad != 0) { Console.Error.WriteLine($"mapc: {bad} curve package(s) could not be read: nothing written"); return 1; }
+        Directory.CreateDirectory(o.OutDir);
+        File.WriteAllText(file, text);
+        Console.WriteLine($"wrote {file}");
+        return 0;
+    }
+
+    /// <summary>mapc node-foliage-types: the FoliageType assets of the towns' layouts into DIR/node_foliage_types.tsv (NodeFoliageTypes.cs), or with --check a byte comparison with the
+    /// file that is there.  `--keys FILE` writes nothing: it classifies every object path of FILE by its export and fails when a FoliageType is one the name rule does not find.</summary>
+    static int NodeFoliageTypesCommand(Opt o)
+    {
+        var game = new Game(o.Paks, o.Usmap);
+        if (o.Keys != null) return NodeFoliageTypes.VerifyKeys(game, o.Keys, m => Console.WriteLine(m));
+        var rows = NodeFoliageTypes.Collect(game, NodeFoliageTypes.Candidates(game), out var read, out var others, out var bad);
+        string text = NodeFoliageTypes.ToTsv(rows);
+        var classes = rows.GroupBy(r => r.ComponentClass.Length == 0 ? "(default)" : r.ComponentClass).OrderBy(g => g.Key, StringComparer.Ordinal).Select(g => $"{g.Key} {g.Count()}");
+        Console.WriteLine($"node-foliage-types: {rows.Count} FoliageTypes of {read} packages by name ({others} are not one, {bad} unreadable); classes: {string.Join(", ", classes)}");
+        string file = Path.Combine(o.OutDir, NodeFoliageTypes.FileName);
+        if (o.CheckFlag)
+        {
+            if (!File.Exists(file)) { Console.WriteLine($"{NodeFoliageTypes.FileName}: missing in {o.OutDir}"); return 1; }
+            var have = File.ReadAllBytes(file); var fresh = Encoding.UTF8.GetBytes(text);
+            bool same = have.AsSpan().SequenceEqual(fresh);
+            Console.WriteLine(same ? $"{NodeFoliageTypes.FileName}: identical ({have.Length} bytes)" : $"{NodeFoliageTypes.FileName}: DIFFERS (file {have.Length} bytes, fresh {fresh.Length})");
+            return same && bad == 0 ? 0 : 1;
+        }
+        if (bad != 0) { Console.Error.WriteLine($"mapc: {bad} FoliageType package(s) could not be read: nothing written"); return 1; }
         Directory.CreateDirectory(o.OutDir);
         File.WriteAllText(file, text);
         Console.WriteLine($"wrote {file}");

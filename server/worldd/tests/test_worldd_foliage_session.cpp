@@ -20,6 +20,8 @@
 //  the cancels      the client's ServerInterruptChannel, a step of 70 cm (told with the interrupt), the axe taken off, a death (told), a disconnect: no reward, the lock released, FoliageData cleared
 //  T1 (trees)       a tree's start in the bunch of the client's 550-bit call on a subobject it names by path reaches the handler (before it, behind it, behind thirteen of them); a second start
 //                   while the channel runs is not answered with the interrupt; a cutting ended before FoliageData went out is (retests 3 and 4 of 2026-10-12)
+//  the towns        (Nodes, "Node stages") the trees inside the towns' layouts, cut like the painted ones: foliage_session_town_tests.inc (Winstead's capture Ash, other towns and a stone, the
+//                   refusals, a town that changes level)
 //  exploits         two players on one tree, a replayed start, a flood of 400 starts, a full bag (the pile and the callout), a world without foliage (one info line)
 //  A1 (the pre-merge review of 2026-10-16)  a tree's start while a NODE's channel runs (a hunt's is the same): refused as already channeling and the client IS told (exactly one
 //                   ClientInterruptInteractionWithFoliage: it set its own FoliageData with the start), the node's channel untouched, a tree cut after the node
@@ -32,6 +34,7 @@
 #include "cyb_appearance.h"
 #include "fake_client.h"
 #include "test_registry.h"
+#include "foliage_session_town_kit.h"
 #include "shared_world_data.h"
 #include "bootstrap/character_setup.h"
 #include "gather/gathering.h"
@@ -824,9 +827,18 @@ static std::vector<std::string> pc_call_names_since(const Player& p, size_t from
 }
 
 struct FRig {
+    std::unique_ptr<town_kit::Kit> towns;   // the nodes of a test that has towns' trees (before rig: the world points at them, and is destroyed first)
     Rig rig;
-    bool open(double regrow_mult = 0.01, bool all_cells = true) {
+    /// `levels`: the towns' trees on, with the nodes above Wilderness (nullptr: the painted foliage alone, as before the towns' trees)
+    bool open(double regrow_mult = 0.01, bool all_cells = true, const std::vector<std::pair<int64_t, int>>* levels = nullptr) {
         if (!rig.open(g_path)) return false;
+        if (levels) {
+            towns = town_kit::Kit::make(g_path, *levels);
+            if (!towns) return false;
+            rig.world->set_city_nodes(towns->nodes.get());
+            rig.world->set_node_wire(towns->wire.get());
+            rig.world->set_node_layout_data(towns->layouts);
+        }
         std::string error;
         foliage::Config cfg;
         cfg.map_path = g_tsv;
@@ -934,7 +946,8 @@ static void test_a_harvest() {
 static void test_refusals() {
     std::printf("the refusals of a start: logged, counted, the world unchanged, and the client told to end its own cutting\n");
     FRig fr;
-    if (!fr.open()) return;
+    const std::vector<std::pair<int64_t, int>> towns{{town_kit::kWinstead, 4}};   // (the world has Winstead at level 4: its trees are instances of it)
+    if (!fr.open(0.01, true, &towns)) return;
     Player& p = join_at_the_oak(fr, "bbec5c86eb101fe5f38c87f0fa22e7d0", "cyb");
     const uint32_t row = fr.oak_row();
     const auto refused = [&](const char* kind) { return p.s->foliage_refusals().count(kind) ? p.s->foliage_refusals().at(kind) : size_t(0); };
@@ -948,8 +961,10 @@ static void test_refusals() {
     };
     p.send_now(foliage_start(fid::kOwner, fid::kFismc0, 999, 2), p.pc_ch);
     CHECK(refused("unknown instance") == 1 && answered(1), "an instance the map does not have");
+    // (flipped: a town's tree used to be refused as unknown, with no row in the map; this world has Winstead at level 4 and the tree is an instance of it, so the refusal is the distance: the player
+    // stands in the Riverlands' cell of the Oak, 4 km from the town; the same tree is cut, standing beside it, in foliage_session_town_tests.inc)
     p.send_now(foliage_start("IFA_NodeLayoutReplicator_108646108518008_4_0", "IntrepidGatherableFISMC_2", 12, 1), p.pc_ch);
-    CHECK(refused("unknown instance") == 2 && answered(2), "a town's runtime tree (no row in the map) is not harvestable");
+    CHECK(refused("out of range") == 1 && refused("unknown instance") == 1 && answered(2), "a town's tree is an instance of the world now (Winstead at level 4): refused only for the distance");
     p.send_now(foliage_start(fid::kOwner, fid::kFismc0, 0, 1), p.pc_ch);
     CHECK(refused("wrong state") == 1 && answered(3), "the client says Juvenile, the Oak is Adult");
     p.send_now(foliage_start(fid::kOwner, fid::kFismc0, 0, 0), p.pc_ch);
@@ -974,7 +989,7 @@ static void test_refusals() {
     fr.rig.run(milliseconds(400));
     from = p.got.size();
     p.send_now(foliage_start(fid::kOwner, fid::kFismc0, 0, 2), p.pc_ch);
-    CHECK(refused("out of range") == 1 && answered(1), "200 m from the tree");
+    CHECK(refused("out of range") == 2 && answered(1), "200 m from the tree");   // (2: the town's tree of the first check above was the first out of range)
     p.s->gm_teleport(p.conn, fid::kStandX, fid::kStandY, fid::kStandZ, fr.rig.t, "the test: back");
     fr.rig.run(milliseconds(400));
     // cut by someone else meanwhile: the client's Adult is stale, and an Empty instance has no harvest

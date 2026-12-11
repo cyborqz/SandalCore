@@ -56,8 +56,16 @@ public:
     void set_now(double seconds) { now_ = seconds; }
 
     /// Makes the state actor of every cell of the map, every component initialized and its IndexedStates empty (nothing is cut): what a client needs to find any instance (see above).
-    /// Returns how many were made (the cells that had none).  The view sends one to a connection when the cell's centre is within the snapshot ring.
+    /// Returns how many were made (the cells that had none).  The view sends one to a connection when the cell's centre is within the snapshot ring.  An owner that is not active has none.
     size_t make_all();
+
+    /// The towns' trees: the map has owners that were added after this was made (foliage_map.h add_node_owner); the cells make room for them.  Returns how many.
+    size_t sync_owners();
+    /// A town's owner becomes active: its state actor is made with the instances that are cut or growing as the store has them (`cut`: the changes that tell it), and hears of the rest as
+    /// any cell does.  True when the actor stands.  An actor that stands already is left alone.
+    bool show(uint16_t owner, const std::vector<Change>& cut);
+    /// ... or inactive: its state actor leaves the world (the clients that hold it close it) and what was shown of its instances is forgotten.
+    void hide(uint16_t owner);
 
     /// Shows the changes to the clients: sets, changes or deletes the instance's item in its cell's actor (made here when make_all did not).  Returns how many cell actors were made by
     /// this call.  A row the map does not have is skipped (and counted in skipped()).

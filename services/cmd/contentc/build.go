@@ -49,7 +49,8 @@ import (
 // 56 added poi and poi_reward, the boxes of the points of interest and the reward tables a kill inside one rolls
 // 57 added commission_board, commission and commission_board_instance, the towns' commission boards, their commissions and the board each placed board stands for
 // 58 added warehouse_specialization, the six specializations a material tab can be given (each one's name, its text and the grid it makes the tab)
-const Version = "58"
+// 59 added foliage_type_asset, node_asset_foliage and node_asset_foliage_instance (the FoliageType assets the node definitions list, from mapc's node_foliage_types.tsv, and their instances)
+const Version = "59"
 
 // Options say what Build reads and writes.
 type Options struct {
@@ -69,6 +70,11 @@ type Options struct {
 	// ItemNames is itemnames' item_names.tsv: the words of the string-table entries that item records are named with (the Glint kinds). "" is dist/content/item_names.tsv of the checkout; a file
 	// that is not there leaves those names as the table's text keys, and the build says so (and meta item_names.status).
 	ItemNames string
+
+	// FoliageTypes is mapc's node_foliage_types.tsv: the FoliageType assets the node asset definitions list, with the component class and the foliage def of each (the towns' trees, plants and
+	// stones). "" is the file of that name beside the output, else dist/content of the checkout; a file that is not there leaves the towns' foliage out of content.db, and the build says so
+	// (and meta foliage_types.status).
+	FoliageTypes string
 
 	// Patches are the changes to the mappings the walk needs; nil is
 	// designdb.Patches(). Build refuses a patch that fits nothing (its struct or
@@ -145,6 +151,8 @@ type source struct {
 	artisan *artisanCurves
 	// itemNames are the words of item_names.tsv, nil when the file is not there (names.go)
 	itemNames *itemNames
+	// foliageTypes are the FoliageType assets of node_foliage_types.tsv, nil when the file is not there (nodefoliage.go)
+	foliageTypes *foliageTypes
 }
 
 // keep lists the record structs the typed tables read.
@@ -458,6 +466,9 @@ func Build(ctx context.Context, opt Options) (*Summary, error) {
 	if err := loadItemNames(src, &opt, meta); err != nil {
 		return nil, err
 	}
+	if err := loadFoliageTypes(src, &opt, meta); err != nil {
+		return nil, err
+	}
 	if err := buildTyped(w, src, &opt, meta); err != nil {
 		return nil, err
 	}
@@ -486,6 +497,9 @@ func Build(ctx context.Context, opt Options) (*Summary, error) {
 		return nil, err
 	}
 	if err := buildNodes(w, src, &opt, meta); err != nil {
+		return nil, err
+	}
+	if err := buildNodeFoliage(w, src, &opt, meta); err != nil { // the FoliageType entries of the definitions buildNodes wrote
 		return nil, err
 	}
 	if err := buildDialogue(w, src, &opt, meta); err != nil {

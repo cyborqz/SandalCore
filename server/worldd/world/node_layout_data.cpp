@@ -107,6 +107,7 @@ std::unique_ptr<NodeLayoutData> NodeLayoutData::load(const std::string& path, st
             p.item.translation = repl::Vec3d{sqlite3_column_double(st.s, 7), sqlite3_column_double(st.s, 8), sqlite3_column_double(st.s, 9)};
             p.item.scale = repl::Vec3d{sqlite3_column_double(st.s, 10), sqlite3_column_double(st.s, 11), sqlite3_column_double(st.s, 12)};
             p.item.asset_set = p.asset_set;
+            p.at = Xf{qx, qy, qz, std::fabs(qw), p.item.translation.x, p.item.translation.y, p.item.translation.z, p.item.scale.x, p.item.scale.y, p.item.scale.z};
             out->props_[layout].push_back(std::move(p));
         }
     }
@@ -288,6 +289,30 @@ std::vector<NodeLayoutData::SiteAsset> NodeLayoutData::site_assets(const PlotRow
                 }
             }
             break;
+        }
+    }
+    return out;
+}
+
+std::vector<NodeLayoutData::LayoutDef> NodeLayoutData::layout_defs(int64_t layout, const LayoutContext& context) const {
+    std::vector<LayoutDef> out;
+    const auto p = props_.find(layout);
+    if (p == props_.end()) return out;
+    for (const Prop& prop : p->second) {
+        const auto m = members_.find(prop.asset_set);
+        const auto at = member_at_.find(prop.asset_set);
+        if (m == members_.end() || at == member_at_.end() || !set_valid(prop.asset_set, context)) continue;
+        for (size_t i = 0; i < m->second.size() && i < at->second.size(); ++i) {
+            const auto d = defs_.find(m->second[i]);
+            if (d == defs_.end() || !def_valid(d->second, context)) continue;
+            LayoutDef item;
+            item.prop = prop.idx;
+            item.member = static_cast<int>(i);
+            item.asset_set = prop.asset_set;
+            item.def = m->second[i];
+            item.prop_at = prop.at;
+            item.member_at = at->second[i];
+            out.push_back(item);
         }
     }
     return out;

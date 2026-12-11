@@ -12,6 +12,10 @@
 //  the first by guid is used).  A state of a def that has an interaction can be harvested; the interaction is a content::GatherDefRow made by Gathering::interaction, so the
 //  stage-2 rules and rolls run unchanged.  73 defs are in the map; 69 can be harvested (the Riverlands_* pillars have no interaction).
 //
+//  The towns' trees.  A town's layout has trees, plants and stones too, and they are cut like the painted ones: the same defs, the same states, rewards and regrowth, owners of a kind of their
+//  own (foliage_map.h) added while the world runs, after the painted rows (foliage/node_foliage.h makes them from the layout and follows the town's level).  add_node_owner puts a town's
+//  instances in the map, the store and the cells; set_owner_active shows a town's owner (its state actor stands, with the instances that are cut) or takes it away (the town shows another level).
+//
 //  The reach.  A start is accepted from max(the state's OverrideInteractionDistance, the interaction's InteractRadius) + its InteractTolerance + the state's CollisionRadius + 100 cm
 //  (the stage-2 leeway) horizontally from the instance [modelled; the three captured starts stood 148 (Oak), 166 (Oak) and 75 (Daffodil) cm away: tools/capture, capture_foliage.h
 //  with the TSV's rows].
@@ -64,6 +68,11 @@ public:
     const DefInfo&    def_of(uint32_t row) const { return defs_[map_.rows()[row].def]; }
     const std::string& name_of(uint32_t row) const { return map_.def_names()[map_.rows()[row].def]; }
     size_t            defs() const { return defs_.size(); }
+
+    /// A town's owner and its instances (foliage_map.h NodeOwner), in the map, the store and the cells; it starts active, with a state actor.  nullopt, with `error`, when the map refuses it.
+    std::optional<uint16_t> add_node_owner(FoliageMap::NodeOwner owner, std::string& error);
+    /// A town's owner is shown (its state actor stands, with the instances cut or growing as the store has them) or not (the town shows another level: no client has it, no instance of it is found).
+    void set_owner_active(uint16_t owner, bool active);
     size_t            harvestable_defs() const;
     size_t            unresolved_defs() const;
     size_t            duplicated_names() const { return duplicated_; }
@@ -84,8 +93,13 @@ public:
 private:
     Foliage(FoliageMap map, Config config) : map_(std::move(map)), config_(std::move(config)) {}
 
+    /// Resolves the map's defs from `defs_.size()` on against content.db, and adds their times to `times` (all of them at make, the towns' when their owner is added).
+    void resolve_defs_into(std::vector<DefTimes>& times);
+
     FoliageMap                     map_;
     Config                         config_;
+    const content::FoliageData*    data_ = nullptr;
+    gather::Gathering*             gathering_ = nullptr;
     std::vector<DefInfo>           defs_;          // by the map's def index
     std::unique_ptr<FoliageStore>  store_;
     std::unique_ptr<FoliageCells>  cells_;

@@ -63,6 +63,7 @@ bool FoliageCells::make_actor(uint16_t owner_index) {
     }
     double cx = 0, cy = 0;
     map_.cell_center(owner_index, cx, cy);
+    const bool town = owner.node != 0;
     world::WorldActor w;
     w.kind = world::ActorKind::Foliage;
     repl::Actor& a = w.actor;
@@ -75,10 +76,11 @@ bool FoliageCells::make_actor(uint16_t owner_index) {
         // a Pawn raises its location to two decimals): the integers ARE the cm, which is scale 1.
         a.obj.opts.rep_movement_location_scale = 1;
         repl::RepMovement m;
-        m.location = repl::QuantVec{repl::QuantVec::Mode::Scaled, static_cast<int64_t>(cx), static_cast<int64_t>(cy), owner.centre_z_cm()};
+        m.location = repl::QuantVec{repl::QuantVec::Mode::Scaled, std::llround(cx), std::llround(cy), owner.centre_z_cm()};
         m.linear_velocity = repl::QuantVec{repl::QuantVec::Mode::Scaled, 0, 0, 0};
         m.angular_velocity = repl::QuantVec{repl::QuantVec::Mode::Scaled, 0, 0, 0};
-        m.rotation = repl::Rot{0, 0, 0};
+        // a painted cell's actor faces 0; a town's faces the way its layout does [R: Winstead's retail state actor: 8-bit yaw 227 = the node's 319.2 degrees]
+        m.rotation = town ? repl::Rot{0, a.obj.opts.rep_movement_short_rotation ? util::angle16(owner.yaw) : util::angle8(owner.yaw), 0} : repl::Rot{0, 0, 0};
         ok = ok && util::set_path(a.obj, "ReplicatedMovement", repl::Value(m), err);
     }
     ok = ok && util::set_path(a.obj, "RemoteRole", repl::Value::u64(1), err);   // SimulatedProxy
@@ -91,7 +93,7 @@ bool FoliageCells::make_actor(uint16_t owner_index) {
     a.open.archetype = bootstrap::foliage_state_actor_archetype_export();
     a.open.level = bootstrap::persistent_level_export();
     // SerializeNewActor's location is at scale 10 (tenths of a cm) [R: 1198's seven cells: (-7808000, 4224000, 128075) for the cell (-31, 16)]
-    a.open.spawn.location = repl::QuantVec{repl::QuantVec::Mode::Scaled, static_cast<int64_t>(cx) * 10, static_cast<int64_t>(cy) * 10, owner.centre_z_tenths()};
+    a.open.spawn.location = repl::QuantVec{repl::QuantVec::Mode::Scaled, std::llround(cx * 10.0), std::llround(cy * 10.0), owner.centre_z_tenths()};   // (a cell's centre is a whole cm; a town's origin has a tenth)
     Owner& entry = owners_[owner_index];
     entry.components.clear();
     for (const std::string& name : owner.components) {   // a component for every FISMC of the owner, in byte order [R: 1428 pkt 139: _0, _1, _10 ... _19, _2 ...]
@@ -111,6 +113,9 @@ bool FoliageCells::make_actor(uint16_t owner_index) {
     w.y = cy;
     w.z = static_cast<double>(owner.centre_z_tenths()) / 10.0;
     w.label = owner.name;
+    // A town's layout is far wider than a cell (about a kilometre across at Winstead): its state actor is the client's for every instance, so it is in range wherever one can be cut, a cell
+    // beyond the farthest instance as the cells' own are for their instances.  A radius over the registry's wide one is kept apart from its grid (ActorRegistry::kWideCm).
+    if (town) w.awake_radius_cm = owner.radius_cm + FoliageMap::kCellCm;
     w.snapshot_only = true;
     w.keep_fast_shadow = true;
     w.dormancy_delay = kStateActorOpen;
@@ -129,10 +134,38 @@ bool FoliageCells::make_actor(uint16_t owner_index) {
 size_t FoliageCells::make_all() {
     size_t made = 0;
     for (size_t o = 0; o < owners_.size(); ++o) {
-        if (owners_[o].actor != 0) continue;
+        if (owners_[o].actor != 0 || !map_.active(static_cast<uint16_t>(o))) continue;
         if (make_actor(static_cast<uint16_t>(o))) ++made;
     }
     return made;
+}
+
+size_t FoliageCells::sync_owners() {
+    const size_t before = owners_.size();
+    if (map_.owners().size() > before) owners_.resize(map_.owners().size());
+    return owners_.size() - before;
+}
+
+bool FoliageCells::show(uint16_t owner, const std::vector<Change>& cut) {
+    sync_owners();
+    if (owner >= owners_.size() || !map_.active(owner)) return false;
+    if (owners_[owner].actor == 0 && !make_actor(owner)) return false;
+    if (!cut.empty()) apply(cut);
+    return true;
+}
+
+void FoliageCells::hide(uint16_t owner) {
+    if (owner >= owners_.size()) return;
+    Owner& entry = owners_[owner];
+    if (entry.actor != 0) registry_.remove(entry.actor);   // the clients that hold it close it
+    entry.actor = 0;
+    entry.components.clear();
+    entry.items = 0;
+    for (const uint32_t row : map_.owners()[owner].rows) {
+        item_of_row_.erase(row);
+        state_of_row_.erase(row);
+        changed_at_.erase(row);
+    }
 }
 
 size_t FoliageCells::apply(const std::vector<Change>& changes) {
@@ -140,7 +173,7 @@ size_t FoliageCells::apply(const std::vector<Change>& changes) {
     // by owner, so each actor is modified once
     std::unordered_map<uint16_t, std::vector<const Change*>> by_owner;
     for (const Change& c : changes) {
-        if (c.row >= map_.rows().size()) {
+        if (c.row >= map_.rows().size() || !map_.row_active(c.row)) {   // (a town that shows another level: its instances go on growing in the store and are shown when it comes back)
             ++skipped_;
             continue;
         }

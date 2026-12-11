@@ -62,6 +62,14 @@ public:
     FoliageStore(std::vector<uint32_t> def_of_row, std::vector<DefTimes> defs, Config config);
 
     size_t rows() const { return def_of_row_.size(); }
+
+    /// More defs and more rows after the first ones (the towns' trees are added while the world runs): a new def is the next number, a new row the next row; nothing that is there changes.
+    uint32_t add_def(const DefTimes& def) {
+        defs_.push_back(def);
+        return static_cast<uint32_t>(defs_.size() - 1);
+    }
+    void append_rows(const std::vector<uint32_t>& def_of_new_rows) { def_of_row_.insert(def_of_row_.end(), def_of_new_rows.begin(), def_of_new_rows.end()); }
+    size_t defs() const { return defs_.size(); }
     const DefTimes& def_of(uint32_t row) const { return defs_[def_of_row_[row]]; }
     const Config& config() const { return config_; }
 
