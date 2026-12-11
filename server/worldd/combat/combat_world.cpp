@@ -2305,7 +2305,25 @@ void CombatWorld::seed_own_effect(uint64_t npc_actor, int64_t effect_guid) {
 
 void CombatWorld::run_effect_hits(Npc& n, const effects::Instance& e, const char* const* phases, size_t count, double at) {
     if (!e.def || n.dead) return;
-    if (e.by_creature) return;   // a creature's own effect has no player to run its Apply, Tick and Expire hits from: it ends by its own time (and with the holder's death or reset)
+    if (e.by_creature) {
+        // a creature's own effect has no player to run its Apply, Tick and Expire hits from: it ends by its own time (and with the holder's death or reset).  The one hit it runs is the tick of an effect that
+        // heals its holder (effect_heals_holder: the Skin Walker's Revitalization), put on the creature by the creature itself: each Tick hit is worked out by the resolver as the creature's own hit on itself
+        // and lands as a heal up to what the creature is missing.  An ally's effect (a camp healer's Wound Relief), a stat or a harm that ticks, and the Apply and Expire hits run nothing.
+        if (count != 1 || std::string_view(phases[0]) != "Tick" || e.instigator != n.actor_id || !effect_heals_holder(*e.def, catalog_, data_.ids().health)) return;
+        for (const auto& [phase, hit_guid] : e.def->hits) {
+            if (n.dead) return;
+            const abilities::HitDef* hit = phase == "Tick" ? catalog_.hit(hit_guid) : nullptr;
+            if (!hit) continue;
+            HitMeta meta;
+            meta.source_type = content::kSourceTypeEffect;
+            meta.source_guid = e.def->row.guid;
+            const BookView view(n.book, at);
+            meta.target_effects = &view;
+            meta.cannot_miss = true;
+            if (resolver_.requirement_holds(n, n, *hit, meta)) heal_creature(n, n, *hit, meta);
+        }
+        return;
+    }
     PlayerPort* port = player(e.instigator);
     if (!port || !port->fighter().alive()) {   // the player who applied it left or died: what he put on the creatures ends
         drop_effects_of(e.instigator);

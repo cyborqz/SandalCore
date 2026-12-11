@@ -179,7 +179,10 @@ double CombatWorld::heal_creature(Npc& caster, Npc& target, const abilities::Hit
     if (!(after > before)) return 0;
     target.cs->set_current(id.health, static_cast<float>(after));
     write_stat(registry_, target.actor_id, id.health, static_cast<float>(after));
-    spdlog::info("[combat] {} ({}) heals {} ({}) with {}: Health {:.1f} -> {:.1f}{}", log_name(caster.actor_id, caster.archetype, caster.leaf), caster.actor_id, log_name(target.actor_id, target.archetype, target.leaf), target.actor_id,
-                 hit.row.name, before, after, (r.flags & stats::kHitCrit) ? " (a critical hit)" : "");
+    // (the tick of a heal over time is one of twenty a cast: the log names the first kLoggedEffectHits of the effects' hits, as it does for a player's, and keeps the rest to the debug level)
+    const bool tick = landing.source_type == content::kSourceTypeEffect;
+    spdlog::log(tick && effect_hits_logged_++ >= kLoggedEffectHits ? spdlog::level::debug : spdlog::level::info, "[combat] {} ({}) heals {} ({}) with {}: Health {:.1f} -> {:.1f}{}",
+                log_name(caster.actor_id, caster.archetype, caster.leaf), caster.actor_id, log_name(target.actor_id, target.archetype, target.leaf), target.actor_id, hit.row.name, before, after,
+                (r.flags & stats::kHitCrit) ? " (a critical hit)" : "");
     return after - before;
 }

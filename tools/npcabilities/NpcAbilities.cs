@@ -538,7 +538,7 @@ public static partial class Reader
     /// <summary>
     /// Abilities the world cannot play yet.  A creature's tree skips them, as it skips a task with a condition the table cannot say, instead of landing them as hits nothing shows; the text says what
     /// each one waits for.  (The fire mage's three moves, its Flame Burst, Flame Throw and Flame Ring, are played now and no longer wait; the mushrooms' Launch is a montage with no hit notify, which would land as a hit nothing shows once the tree's clock lets the creature use it; the raven's retreat, a flap back along the ground followed by an orbit, is played now and no longer waits.  An alert move, a cast that only shows, is played with nothing done: the ones whose whole point is a change the world cannot
-    /// make wait as well: a blink (the creature does not move), a change of form, a heal, a spawn, a picked-up prop.)
+    /// make wait as well: a blink (the creature does not move), a change of form, a spawn, a picked-up prop.  The Skin Walker's Revitalization, a heal that the tick hit of its own effect carries, is played now and no longer waits.)
     /// </summary>
     static readonly Dictionary<long, string> Waiting = new()
     {
@@ -555,7 +555,6 @@ public static partial class Reader
         [6064628782404599808] = "waits for creatures that change form (Hoarder Transit To Open)",
         [6064628894441930752] = "waits for creatures that change form (Hoarder Transit To Open Remove Recovery)",
         [6064630881844133892] = "waits for creatures that change form (Animated Armor Blaster Go To Normal Mode)",
-        [6064631030367917189] = "waits for creature heals (Skin Walker Revitalization)",
         [6064630830577352705] = "waits for creatures that spawn others (Spider Spawn Frost Spiderlings)",
         [6064629143937482752] = "waits for creatures that pick up props (Cyclops Shaman Tree Pickup)",
         [6064631081206547392] = "waits for creatures that slip away (Skeleton Reaper Shadowslip)",

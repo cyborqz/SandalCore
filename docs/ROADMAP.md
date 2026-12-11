@@ -122,6 +122,7 @@ Phases 1-5 (the network protocol, login, entering the world, stats and mounts) a
 - The world clock: the day runs 6 game seconds per real second and the night 9, so a game day takes 200 minutes. One clock drives the sky and the hour the mobs spawn for, and every server start begins at 7 in the morning. Still to come: a command to skip ahead, and mobs that change at dawn and dusk.
 - Stealth: the full-bag pile on the ground, the client's own Camouflage look pinned on the wire, and creatures that detect a stealthed player by the game's rule.
 - Guild wars (first part): declaring Deathmatch guild wars from scrolls with three rolling 86,400 s charges and up to three concurrent active wars, advancing from 300 s preparation into corruption-free PvP combat, and flagging unaffiliated outsiders (including party/raid healers) who support war participants. Still to come: surrender, kill scoring and victory, database persistence, and node wars.
+- Mob moves: the Skin Walkers heal themselves with Revitalization (under 35 % of their Health, 12 s into a fight, 20 ticks over 5 s). Still to come: the changes of form, the blinks and the summons.
 
 ### Left
 - Quests: objects that stand in the map itself (the Harbinger quests), the few Destiny tasks still open, quests that start from an item, hand-ins by tag or rarity, group quests and events.

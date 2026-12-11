@@ -13,6 +13,7 @@
 #include "content/ability_content.h"
 #include "session/ability_catalog.h"
 
+#include <algorithm>
 #include <cstdint>
 
 namespace aoc::worldd::combat {
@@ -132,6 +133,26 @@ inline bool is_state_move(const abilities::AbilityDef& d, const abilities::Catal
         if (!hit->mods.empty() || !hit->effects.empty() || !hit->zones.empty()) return false;
     }
     return true;
+}
+
+/// Whether the effect an alert, a state or a heal puts on a creature heals its holder as its tick hits come: it has Tick hits, and each is a plain hit on the holder alone (the Self bit and no other)
+/// that the data tags as a heal (Element.Healing), puts nothing on anyone, takes nothing off and opens no zone, and whose only stat is Health by an expression that runs (the Skin Walker's
+/// Revitalization: every 0.25 s for 5 s).  The hits of an effect on the allies of its caster (the camp healer's Wound Relief names the Ally bit too), a tick that moves another stat (the Scorpion's
+/// Sand Armor, the Grabber's Arcane Shield, a shield's Temp Health) and one that harms (the burns, the poisons) are not this: a creature's own effect runs no tick hit but this kind's.
+inline bool effect_heals_holder(const abilities::EffectDef& e, const abilities::Catalog& catalog, int64_t health_stat) {
+    bool heals = false;
+    for (const auto& [phase, hit_guid] : e.hits) {
+        if (phase != "Tick") continue;
+        const abilities::HitDef* hit = catalog.hit(hit_guid);
+        if (!hit || hit->row.applicable_targets != 1) return false;
+        if (!hit->effects.empty() || !hit->remove_effects.empty() || !hit->zones.empty() || !hit->recursive.empty() || hit->mods.empty()) return false;
+        if (std::find(hit->tags.begin(), hit->tags.end(), "Element.Healing") == hit->tags.end()) return false;
+        for (const content::ModRow& m : hit->mods) {
+            if (m.stat_guid != health_stat || m.value_expr == 0 || catalog.program(m.value_expr) < 0) return false;
+        }
+        heals = true;
+    }
+    return heals;
 }
 
 }  // namespace aoc::worldd::combat
