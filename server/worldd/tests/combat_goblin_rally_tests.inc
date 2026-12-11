@@ -5,7 +5,7 @@
 //  tests/combat_goblin_rally_tests.inc
 //
 //  Registered tests of test_worldd_combat: the goblins' Rally group.  The Rally is an alert (a cast that hurts nobody: no target in the cast, nothing lands) that the goblins' tree opens once the fight
-//  is a number of seconds old that the tree draws once between 20 and 30; the group's two Headbutts have no hit in their montages and are held back, as are the moves of the birds that fly.
+//  is a number of seconds old that the tree draws once between 20 and 30; the group's two Headbutts have no hit in their montages and are held back.
 //  (included by the test program through its registered list; every test registers itself, see tests/README.md)
 // ============================================================================
 
@@ -31,7 +31,7 @@ inline std::vector<CastAt> casts_of(const std::vector<LungeSample>& samples) {
 // The goblins' Rally group waits for a number of seconds the tree draws once (20 to 30 s into the fight), the Rally is an alert with an effect for the goblin's allies, and the group's two Headbutts have no
 // hit in their montages (they would land as hits nothing shows), so the tables hold them back.  The tables are the real ones.
 void test_goblin_rally_group_in_the_real_tables(Fixture& f) {
-    std::printf("the goblins' Rally waits for the random number of seconds their tree draws, the two Headbutts are held back, and the Raven's retreat and the birds' raids are held back until flying mobs exist\n");
+    std::printf("the goblins' Rally waits for the random number of seconds their tree draws, the two Headbutts are held back, and the Raven's retreat and the birds' raids are moves the creature plays\n");
     combat::NpcAbilityData tables;
     if (!load_creature_tables(tables)) return;
     const std::string goblin = creature_path(f, "/Humanoid/Goblin/Goblin_Bonebinder.Default__Goblin_Bonebinder_C");
@@ -74,7 +74,9 @@ void test_goblin_rally_group_in_the_real_tables(Fixture& f) {
                t ? t->why.c_str() : "no task");
     }
     const combat::CreatureAbility* retreat = task_of(raven, "Raven_Retreat");
-    CHECKF(retreat && retreat->unknown && retreat->why.find("flying") != std::string::npos, "the Raven's retreat is still held back (its flap back and orbit come in a later slice) (unknown %d, the table says: %s)", retreat && retreat->unknown ? 1 : 0, retreat ? retreat->why.c_str() : "no task");
+    // The flap back is a move along the ground (the bird stays on it: the flight is its animation), followed by an orbit: the table says its conditions and the creature plays it (combat_ravens_flap_back_tests.inc).
+    CHECKF(retreat && !retreat->unknown && retreat->why.empty() && retreat->max_distance == 500 && retreat->gates.size() == 1 && retreat->gates[0] == "FlapBack",
+           "the Raven's retreat is a move the creature plays: its target within 5 m, behind the gate FlapBack (unknown %d, the table says: %s)", retreat && retreat->unknown ? 1 : 0, retreat ? retreat->why.c_str() : "no task");
     if (!hawk.empty() && tables.abilities_of(hawk)) {
         const combat::CreatureAbility* raid = task_of(hawk, "Hawk_Raid");
         CHECKF(raid && !raid->unknown && raid->why.empty(), "the Hawk's raid is a move the creature plays (unknown %d, the table says: %s)", raid && raid->unknown ? 1 : 0, raid ? raid->why.c_str() : "no task");

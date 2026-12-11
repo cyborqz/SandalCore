@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	"aocrop/services/internal/content"
+	"aocrop/services/internal/contenttest"
 )
 
 const placeholderINI = "\xef\xbb\xbf[/Script/GameSystemsPlugin.AoCBadWordsFilter]\r\n+BadWordsEnglish=alphaword\r\n+BadWordsEnglish=BetaWord\r\n+BadWordsEnglish=gamma-word\r\n"
@@ -95,15 +96,12 @@ func TestLoadBadWordsNeedsTheFile(t *testing.T) {
 // buildBadWordsInto runs buildBadWords on an empty content database and reads the table back.
 func buildBadWordsInto(t *testing.T, config string) ([]string, map[string]string) {
 	t.Helper()
-	sdb, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "content.db"))
+	sdb, err := sql.Open("sqlite", contenttest.EmptyDB(t, content.Create))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer sdb.Close()
 	sdb.SetMaxOpenConns(1)
-	if err := content.Create(sdb); err != nil {
-		t.Fatal(err)
-	}
 	tx, err := sdb.BeginTx(context.Background(), nil)
 	if err != nil {
 		t.Fatal(err)

@@ -14,7 +14,7 @@ namespace NpcAbilities;
 
 /// <summary>
 /// The walks of a creature's fight, read from its state tree: every movement task in the Combat branch is one line of `npc_moves.tsv`, in the order the tree has its states.
-///   archetype  order  class  movement  state  target  arrival  no_los  check_los  stop_at_arrival  speed  orientation  duration  task  cooldown  min_distance  max_distance  max_angle  gates  unknown  conds  why
+///   archetype  order  class  movement  state  target  arrival  no_los  check_los  stop_at_arrival  speed  orientation  duration  task  cooldown  min_distance  max_distance  max_angle  gates  unknown  conds  why  starts  follows  orbit
 /// `archetype` and `order` are the ones npc_abilities.tsv uses: the Blueprint, and the place of the task's state in the tree (the creature tries the states in this order, a move and an attack together).
 /// `class` is the task's class (AoCSTT_MoveToTarget, AoCSTT_Movement, STT_Backpedal_C, STT_MoveToLocation_C or any other movement class a Combat state holds), `movement` the movement type of an
 /// AoCSTT_Movement task (MoveToTarget, MoveToLeashLocation, MoveToLocation: empty for the other classes) and `state` the states from Combat down ("Combat/Flame Throw/MoveTo").
@@ -31,17 +31,23 @@ namespace NpcAbilities;
 /// task; not a use-ability task, whose timer is its move's), and of the state the tree runs just before it under the same parent when that state moves on to it (a cooldown state in front of the step back:
 /// "name=seconds" joined by ';', the same way as npc_abilities.tsv writes them).  A timer of a state above the walk (a marker task of a parent state) is not the walk's: the game sets a timer when the state
 /// of its task succeeds, so the timers of the parent states are set by what succeeds under them, and the abilities' rows start those.  A step back (`STT_Backpedal_C`) whose speed multiplier is not 1 is `unknown`: the task is Blueprint bytecode and the multiplier is not read.
+/// An orbit (`STT_Orbit_C`) is read only in the one form the raven family's tree has, a state the tree enters when the use-ability task of the state before it succeeds, and is `unknown` in every other form.  `speed` is its
+/// speed multiplier and `duration` its seconds.  `follows` is the ability whose success enters it (empty for any other row).  `orbit` is "distance:tolerance:direction:exit_gap:floor:pause_low:pause_high" (empty for any other
+/// row): the creature circles its target at `distance` cm give or take `tolerance` (from the target's centre to its own), in the direction `rand` (drawn once), `cw` or `ccw`; the orbit ends early when the target comes within
+/// `exit_gap` cm of the creature (the gap between the two bodies) or when the creature's health share falls to the stored floor or under, the floor being the share it had when the state before the orbit began less the fraction
+/// `floor` of it; it then stands for `pause_low` to `pause_high` seconds (the delay of the state the tree moves on to), and the cooldowns of that state (`starts`) begin when that pause is over.
 ///
 /// Both tables are written in sorted order with round-trip floats, so a second read of the same game files is byte for byte the same.
 /// </summary>
 public static partial class Reader
 {
     public const string MovesFile = "npc_moves.tsv";
-    public const string MovesHeader = "archetype\torder\tclass\tmovement\tstate\ttarget\tarrival\tno_los\tcheck_los\tstop_at_arrival\tspeed\torientation\tduration\ttask\tcooldown\tmin_distance\tmax_distance\tmax_angle\tgates\tunknown\tconds\twhy\tstarts";
+    public const string MovesHeader = "archetype\torder\tclass\tmovement\tstate\ttarget\tarrival\tno_los\tcheck_los\tstop_at_arrival\tspeed\torientation\tduration\ttask\tcooldown\tmin_distance\tmax_distance\tmax_angle\tgates\tunknown\tconds\twhy\tstarts\tfollows\torbit";
 
     public sealed class MoveRow
     {
-        public string Archetype = "", Class = "", Movement = "", State = "", Target = "", Orientation = "", Task = "", Gates = "", Conds = "", Why = "", Starts = "";
+        public string Archetype = "", Class = "", Movement = "", State = "", Target = "", Orientation = "", Task = "", Gates = "", Conds = "", Why = "", Starts = "", Orbit = "";
+        public long Follows;
         public int Order, Index;
         public float Arrival = -1f, NoLos = 0f, Speed = 1f, Duration = -1f, Cooldown;
         public bool CheckLos = true, StopAtArrival = true, Unknown;
@@ -192,6 +198,7 @@ public static partial class Reader
                 int combat = path.FindIndex(p => string.Equals(TextOf(states[p], "Name"), "Combat", StringComparison.OrdinalIgnoreCase));
                 row.State = string.Join("/", path.Skip(combat).Select(p => TextOf(states[p], "Name").Replace('\t', ' ').Replace('/', '|')));
                 var unsaid = new List<string>();
+                var orbitStarts = new List<string>();
                 string problem = "";
                 // what the task is
                 if (t == null)
@@ -225,6 +232,11 @@ public static partial class Reader
                     if (row.Speed != 1f) unsaid.Add(cls + "(speed multiplier " + F(row.Speed) + " is not read)");
                     string? target = ExpressionOf(t, "Target Expression");
                     if (!string.IsNullOrWhiteSpace(target)) unsaid.Add(cls + "(target expression)");
+                }
+                else if (cls == "STT_Orbit_C")
+                {
+                    // read only in the form the raven family's tree has (an orbit that follows a use-ability task, with its exits and the state after it); any other orbit is `unknown` as it always was
+                    if (!ReadOrbit(info, path, si, t, binds, prm, row, orbitStarts)) unsaid.Add(cls);
                 }
                 else
                 {
@@ -302,6 +314,7 @@ public static partial class Reader
                     }
                     if (leadsHere) AddStarts(q, -1, false);
                 }
+                started.AddRange(orbitStarts);
                 row.Starts = string.Join(";", started.Distinct());
                 // the conditions of the states on the way down
                 var cond = new AbilityRow();
@@ -322,6 +335,170 @@ public static partial class Reader
         return rows;
     }
 
+    // ---- the orbit that follows a flap back --------------------------------------------------------------------------------------------------------
+
+    static readonly Regex BlackboardFloat = new(@"^\s*GetBlackboardFloat\(\s*GetSource\(\)\s*,\s*""([^""]*)""\s*\)\s*;?\s*$", RegexOptions.CultureInvariant);
+    static readonly Regex OwnHealthShare = new(@"^\s*GetHealthPercentage\(\s*GetSource\(\)\s*\)\s*;?\s*$", RegexOptions.CultureInvariant);
+    static readonly Regex HealthLessShare = new(@"^\s*GetHealthPercentage\(\s*GetSource\(\)\s*\)\s*-\s*\(\s*GetHealthPercentage\(\s*GetSource\(\)\s*\)\s*\*\s*(" + NumberText + @")\s*\)\s*;?\s*$", RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// Reads an orbit task in the one form the world plays: its state is entered when the use-ability task of a sibling state before it succeeds, it ends after its seconds or early on a tick transition that asks whether the
+    /// target is within a distance or the creature's health share has fallen to the floor a state above it stored (the same state the seconds lead to), and that state holds a delay and the cooldown timers.  Sets the row's speed,
+    /// duration, `follows` and `orbit` and adds the cooldowns of the state it moves on to; false, with the row untouched, for any other form.
+    /// </summary>
+    static bool ReadOrbit(TreeInfo info, List<int> path, int si, UObject task, Dictionary<string, Source> binds, Dictionary<string, object> prm, MoveRow row, List<string> afterStarts)
+    {
+        var states = info.States;
+        var nodes = info.Nodes;
+        if (!binds.TryGetValue("Target", out var target) || !IsPrimaryTarget(target)) return false;
+        foreach (string setting in new[] { "Orbit Distance", "Orbit Distance Tolerance", "Speed Multiplier", "Clockwise", "Duration" })
+            if (binds.ContainsKey(setting)) return false;
+        if (ExpressionNumber(ExpressionOf(task, "Speed Multiplier")) is not { } speed || !(speed > 0f)) return false;
+        if (ExpressionNumber(ExpressionOf(task, "Duration")) is not { } seconds || !(seconds > 0f)) return false;
+        if (InstanceNumber(task, null, "Orbit Distance") is not { } distance || InstanceNumber(task, null, "Orbit Distance Tolerance") is not { } tolerance || !(distance > 0) || !(tolerance >= 0)) return false;
+        string direction = (ExpressionOf(task, "Clockwise") ?? "").Trim();
+        direction = direction == "RandBool()" ? "rand" : direction == "true" ? "cw" : direction == "false" ? "ccw" : "";
+        if (direction.Length == 0) return false;
+        // what its state does besides circling: an effect on the creature and the stop on crowd control, which the world reads as this task's own
+        int tb = IntOf(states[si], "TasksBegin", 0), tn = IntOf(states[si], "TasksNum", 0);
+        for (int j = tb; j < tb + tn && j < nodes.Length; j++)
+        {
+            if (nodes[j] == null) return false;
+            if (nodes[j].TryGetValue(out bool enabled, "bTaskEnabled") && !enabled) continue;
+            string c = ClassOf(nodes[j], "TaskClass");
+            if (c != "AoCSTT_ApplyEffect" && c != "STT_InterruptOnCrowdControl_C" && c != "STT_Orbit_C") return false;
+        }
+        // the ability whose success enters it: the use-ability task of a state under the same parent that moves on to it when it succeeds
+        states[si].TryGetValue(out FStructFallback ownParent, "Parent");
+        if (ownParent == null) return false;
+        long follows = 0;
+        for (int q = 0; q < states.Length; q++)
+        {
+            if (q == si || !states[q].TryGetValue(out FStructFallback qParent, "Parent") || IntOf(qParent, "Index") != IntOf(ownParent, "Index")) continue;
+            if (states[q].TryGetValue(out bool qEnabled, "bEnabled") && !qEnabled) continue;
+            bool leadsHere = false;
+            int trb = IntOf(states[q], "TransitionsBegin", 0), trn = IntOf(states[q], "TransitionsNum", 0);
+            for (int tr = trb; tr < trb + trn && tr < info.Transitions.Length; tr++)
+            {
+                var goes = StructOf(info.Transitions[tr], "State");
+                if (TextOf(info.Transitions[tr], "Trigger") == "OnStateSucceeded" && IntOf(info.Transitions[tr], "ConditionsNum", 0) == 0 && goes != null && IntOf(goes, "Index") == si) leadsHere = true;
+            }
+            if (!leadsHere) continue;
+            int qb = IntOf(states[q], "TasksBegin", 0), qn = IntOf(states[q], "TasksNum", 0);
+            for (int j = qb; j < qb + qn && j < nodes.Length; j++)
+            {
+                if (nodes[j] == null || ClassOf(nodes[j], "TaskClass") != "AoCSTT_UseAbility") continue;
+                if (nodes[j].TryGetValue(out bool taskEnabled, "bTaskEnabled") && !taskEnabled) continue;
+                var use = InstanceOf(nodes[j], info.Defaults);
+                if (use == null || !use.TryGetValue(out FStructFallback id, "AbilityId") || id == null || GuidOf(id) == 0) return false;
+                if (follows != 0 && follows != GuidOf(id)) return false;
+                follows = GuidOf(id);
+            }
+        }
+        if (follows == 0) return false;
+        // how it ends: after its seconds, or on a tick when the target is within a distance or the creature's health share is at the floor; both go to the same state
+        var onPath = new HashSet<int>(path);
+        int completed = -1, ticked = -1;
+        double gap = -1, share = -1;
+        int trb2 = IntOf(states[si], "TransitionsBegin", 0), trn2 = IntOf(states[si], "TransitionsNum", 0);
+        if (trn2 != 2) return false;
+        for (int tr = trb2; tr < trb2 + trn2 && tr < info.Transitions.Length; tr++)
+        {
+            var t = info.Transitions[tr];
+            var goes = StructOf(t, "State");
+            int to = goes != null ? IntOf(goes, "Index") : -1;
+            string trigger = TextOf(t, "Trigger");
+            int cb = IntOf(t, "ConditionsBegin", 0), cn = IntOf(t, "ConditionsNum", 0);
+            if (t.TryGetValue(out bool transitionEnabled, "bTransitionEnabled") && !transitionEnabled) return false;
+            if (trigger == "OnStateCompleted" && cn == 0)
+            {
+                completed = to;
+            }
+            else if (trigger == "OnTick" && cn == 2 && cb + 1 < nodes.Length)
+            {
+                ticked = to;
+                var near = nodes[cb];
+                var hurt = nodes[cb + 1];
+                if (near == null || hurt == null || TextOf(near, "Operand") != "Copy" || TextOf(hurt, "Operand") != "Or" || IntOf(near, "DeltaIndent", 0) != 0 || IntOf(hurt, "DeltaIndent", 0) != 0) return false;
+                if (ClassOf(near, "ConditionClass") != "AoCSTC_DistanceCheck" || ClassOf(hurt, "ConditionClass") != "STC_FloatDifference_C") return false;
+                var nearAtom = Encode(info, near, onPath, prm);
+                if (nearAtom.Unknown || nearAtom.Kind != "dist" || nearAtom.Inverse || !(nearAtom.Value >= 0)) return false;
+                gap = nearAtom.Value;
+                // the float difference: the stored floor (a blackboard variable) against the creature's own health share, with the class's own comparison (greater or equal, no difference expression)
+                InstanceData(hurt, info.Shared, out var compare, out _);
+                if (compare == null || HasInstanceProperty(compare, null, "Compare Operation") || HasInstanceProperty(compare, null, "Difference Expression")) return false;
+                var hurtBinds = BindingsOf(info, hurt);
+                foreach (string setting in new[] { "Left Expression", "Right Expression", "Compare Operation", "Difference Expression" })
+                    if (hurtBinds.ContainsKey(setting)) return false;
+                var left = BlackboardFloat.Match(ExpressionOf(compare, "Left Expression") ?? "");
+                if (!left.Success || !OwnHealthShare.IsMatch(ExpressionOf(compare, "Right Expression") ?? "")) return false;
+                // the state above that stores the floor: its variable, and the share of the health it had that the floor is under it
+                foreach (int ps in path)
+                {
+                    if (ps == si) continue;
+                    int pb = IntOf(states[ps], "TasksBegin", 0), pn = IntOf(states[ps], "TasksNum", 0);
+                    for (int j = pb; j < pb + pn && j < nodes.Length; j++)
+                    {
+                        if (nodes[j] == null || ClassOf(nodes[j], "TaskClass") != "STT_SetBBFloat_C") continue;
+                        if (nodes[j].TryGetValue(out bool setEnabled, "bTaskEnabled") && !setEnabled) continue;
+                        var set = InstanceOf(nodes[j], info.Defaults);
+                        if (set == null || NameOf(set, "Variable Name") != left.Groups[1].Value) continue;
+                        var value = HealthLessShare.Match(ExpressionOf(set, "Value Expression") ?? "");
+                        if (!value.Success || share >= 0) return false;
+                        share = Parsed(value.Groups[1]);
+                    }
+                }
+                if (!(share > 0 && share < 1)) return false;
+            }
+            else
+            {
+                return false;
+            }
+        }
+        if (completed < 0 || completed != ticked || completed >= states.Length) return false;
+        // the state it moves on to: a delay, the cooldown timers and the removal of the effect, with no transition of its own (it finishes into the state above)
+        var next = states[completed];
+        if (IntOf(next, "TransitionsNum", 0) != 0) return false;
+        double low = 0, high = 0;
+        int delays = 0;
+        var timers = new List<string>();
+        int nb = IntOf(next, "TasksBegin", 0), nn = IntOf(next, "TasksNum", 0);
+        for (int j = nb; j < nb + nn && j < nodes.Length; j++)
+        {
+            if (nodes[j] == null) return false;
+            if (nodes[j].TryGetValue(out bool nextEnabled, "bTaskEnabled") && !nextEnabled) continue;
+            string c = ClassOf(nodes[j], "TaskClass");
+            if (c.Length == 0)
+            {
+                InstanceData(nodes[j], info.Defaults, out var none, out var str);
+                if (none != null || str == null || !HasInstanceProperty(null, str, "Duration") || !HasInstanceProperty(null, str, "RandomDeviation") || (InstanceBool(null, str, "bRunForever") ?? false)) return false;
+                if (InstanceNumber(null, str, "Duration") is not { } wait || InstanceNumber(null, str, "RandomDeviation") is not { } spread || !(wait >= 0) || !(spread >= 0)) return false;
+                low = Math.Max(0, wait - spread);
+                high = wait + spread;
+                ++delays;
+            }
+            else if (c == "AoCSTT_Base")
+            {
+                var timer = InstanceOf(nodes[j], info.Defaults);
+                if (timer == null) return false;
+                string identifier = NameOf(timer, "TaskIdentifier");
+                float cooldown = CooldownOf(info, nodes[j], timer, prm);
+                if (identifier.Length > 0 && cooldown > 0f && !identifier.Contains(';') && !identifier.Contains('=') && !identifier.Contains(':')) timers.Add(identifier + "=" + F(cooldown));
+            }
+            else if (c != "STT_RemoveEffect_C")
+            {
+                return false;
+            }
+        }
+        if (delays != 1) return false;
+        row.Speed = speed;
+        row.Duration = seconds;
+        row.Follows = follows;
+        row.Orbit = Num(distance) + ":" + Num(tolerance) + ":" + direction + ":" + Num(gap) + ":" + Num(share) + ":" + Num(low) + ":" + Num(high);
+        afterStarts.AddRange(timers);
+        return true;
+    }
+
     public static string MovesTsv(IEnumerable<MoveRow> rows)
     {
         var sb = new StringBuilder();
@@ -331,7 +508,7 @@ public static partial class Reader
               .Append(r.Target).Append('\t').Append(F(r.Arrival)).Append('\t').Append(F(r.NoLos)).Append('\t').Append(r.CheckLos ? "1" : "0").Append('\t').Append(r.StopAtArrival ? "1" : "0").Append('\t')
               .Append(F(r.Speed)).Append('\t').Append(r.Orientation).Append('\t').Append(F(r.Duration)).Append('\t').Append(r.Task).Append('\t').Append(F(r.Cooldown)).Append('\t')
               .Append(F(r.MinDistance)).Append('\t').Append(F(r.MaxDistance)).Append('\t').Append(F(r.MaxAngle)).Append('\t').Append(r.Gates).Append('\t').Append(r.Unknown ? "1" : "0").Append('\t')
-              .Append(r.Conds).Append('\t').Append(r.Why).Append('\t').Append(r.Starts).Append('\n');
+              .Append(r.Conds).Append('\t').Append(r.Why).Append('\t').Append(r.Starts).Append('\t').Append(r.Follows == 0 ? "" : r.Follows.ToString(CultureInfo.InvariantCulture)).Append('\t').Append(r.Orbit).Append('\n');
         return sb.ToString();
     }
 }

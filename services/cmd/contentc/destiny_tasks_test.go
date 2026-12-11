@@ -8,12 +8,12 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
 	"aocrop/services/internal/content"
+	"aocrop/services/internal/contenttest"
 	"aocrop/services/internal/designdb"
 )
 
@@ -35,15 +35,12 @@ const (
 // taskWriter is a writer over a content.db with the item tags above.
 func taskWriter(t *testing.T) *writer {
 	t.Helper()
-	sdb, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "content.db"))
+	sdb, err := sql.Open("sqlite", contenttest.EmptyDB(t, content.Create))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { sdb.Close() })
 	sdb.SetMaxOpenConns(1)
-	if err := content.Create(sdb); err != nil {
-		t.Fatal(err)
-	}
 	tx, err := sdb.BeginTx(context.Background(), nil)
 	if err != nil {
 		t.Fatal(err)

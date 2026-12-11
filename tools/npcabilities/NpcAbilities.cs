@@ -537,14 +537,13 @@ public static partial class Reader
 
     /// <summary>
     /// Abilities the world cannot play yet.  A creature's tree skips them, as it skips a task with a condition the table cannot say, instead of landing them as hits nothing shows; the text says what
-    /// each one waits for.  (The fire mage's three moves, its Flame Burst, Flame Throw and Flame Ring, are played now and no longer wait; the mushrooms' Launch is a montage with no hit notify, which would land as a hit nothing shows once the tree's clock lets the creature use it; the raven's retreat is a flap back followed by an orbit, the second of which the world does not have yet.  An alert move, a cast that only shows, is played with nothing done: the ones whose whole point is a change the world cannot
+    /// each one waits for.  (The fire mage's three moves, its Flame Burst, Flame Throw and Flame Ring, are played now and no longer wait; the mushrooms' Launch is a montage with no hit notify, which would land as a hit nothing shows once the tree's clock lets the creature use it; the raven's retreat, a flap back along the ground followed by an orbit, is played now and no longer waits.  An alert move, a cast that only shows, is played with nothing done: the ones whose whole point is a change the world cannot
     /// make wait as well: a blink (the creature does not move), a change of form, a heal, a spawn, a picked-up prop.)
     /// </summary>
     static readonly Dictionary<long, string> Waiting = new()
     {
         [6064631913484518364] = "waits for a hit notify in its montage (Mycellette Launch)",
         [6064630045035528536] = "waits for a hit notify in its montage (Mycellion Kid Launch)",
-        [6064628816609542145] = "waits for flying creatures (Raven Retreat)",
         [6064629664340312070] = "waits for a hit notify in its montage (Goblin Headbutt)",
         [6064629665039909073] = "waits for a hit notify in its montage (Goblin Stationary Headbutt)",
         [6064631363908143595] = "waits for creatures that blink (Ocular Blink Far A)",
@@ -1137,7 +1136,7 @@ public static partial class Reader
                 {
                     Archetype = archetype, Order = m.Order, Index = m.Index, Class = m.Class, Movement = m.Movement, State = m.State, Target = m.Target, Arrival = m.Arrival, NoLos = m.NoLos, CheckLos = m.CheckLos,
                     StopAtArrival = m.StopAtArrival, Speed = m.Speed, Orientation = m.Orientation, Duration = m.Duration, Task = m.Task, Cooldown = m.Cooldown, MinDistance = m.MinDistance,
-                    MaxDistance = m.MaxDistance, MaxAngle = m.MaxAngle, Gates = m.Gates, Unknown = m.Unknown, Conds = m.Conds, Why = m.Why, Starts = m.Starts
+                    MaxDistance = m.MaxDistance, MaxAngle = m.MaxAngle, Gates = m.Gates, Unknown = m.Unknown, Conds = m.Conds, Why = m.Why, Starts = m.Starts, Follows = m.Follows, Orbit = m.Orbit
                 });
             }
             foreach (var r in treeRows)

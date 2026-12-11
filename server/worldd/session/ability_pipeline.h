@@ -854,10 +854,11 @@ private:
         double                                trigger_at = 0;
         std::optional<double>                 item_due, cost_due, hit_due, projectile_due, loop_due, own_due;
         /// A cast whose damage hit lands at several of its montage's notifies (kMultiHitCasts): the hit the last one also runs, which notify it has just run,
-        /// and the rate of the montage's play (its times are seconds at a rate of 1, multiplied by this).
+        /// the rate of the montage's play (its times are seconds at a rate of 1, multiplied by this), and whether the first notify fired with no targets yet.
         const MultiHitCast*                   multi = nullptr;
         int                                   multi_index = 0;
         double                                multi_scale = 1.0;
+        bool                                  multi_first_pending = false;
         /// A cast that waits for the client's branch request (kBranchedCasts): when its montage jumps to the branch's section and ends, and the missiles of a volley
         /// each with the time it lands (each its own step); the item as the cast made it (the jump and the end are changes of that item).
         const BranchedCast*                   branched = nullptr;
@@ -1361,10 +1362,11 @@ void   step_multi_hit(Cast& cast, double t);
     /// `first_landed` (when given) is the first actor the hit took effect on (0: none), for a hit that goes on from the one it landed on; `first_reached` (when given) is
     /// the first actor the hit reached, whether or not its numbers could be worked out, for a child that follows the hit on the actor it was aimed at; `ran` (when given)
     /// says whether the hit took effect on any actor (a hit whose formula does not compile reached one but ran on none); `cast` (when given) is the cast whose landed
-    /// hits GetAbilityHitCount reads, and this hit joins its count after it lands (a reaction's hit has no cast of its own).
+    /// hits GetAbilityHitCount reads, and this hit joins its count after it lands (a reaction's hit has no cast of its own); `connected` (when given) receives the distinct
+    /// actors on which the hit applied and did not miss.
     void   apply_hit_on_targets(bootstrap::AbilityChange& c, const abilities::HitDef& hit, const std::vector<uint64_t>& targets, double t, const HitSource& src,
                                 const abilities::AbilityDef* ability, bool* landed = nullptr, uint64_t* first_landed = nullptr, uint64_t* first_reached = nullptr,
-                                bool* ran = nullptr, Cast* cast = nullptr);
+                                bool* ran = nullptr, Cast* cast = nullptr, std::vector<uint64_t>* connected = nullptr);
     // reactions (session/ability_reactions.cpp)
     /// An expression of the reaction tables run for the event: the hit's tags and flags, the stat mods it resolved, the ability whose cost was paid.
     bool   eval_in_event(int64_t expr, const ReactionContext& rc, double& out, std::string& why);

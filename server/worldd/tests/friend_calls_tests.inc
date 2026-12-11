@@ -16,6 +16,7 @@
 
 #include <spdlog/sinks/ostream_sink.h>
 
+#include <mutex>
 #include <thread>
 
 namespace {
@@ -331,18 +332,28 @@ struct FriendService : PositionSink {
         std::vector<svc::Friend>        friends;
         std::vector<svc::FriendRequest> requests;
     };
+    mutable std::mutex                    mu;
     std::map<std::string, svc::Character> characters;   // id -> the character service's record
     std::vector<std::string>              looked_up;    // the names the session asked, in order
     std::vector<Save>                     saves;        // every save_friend_lists call, in order
     std::vector<std::pair<std::string, svc::Progress>> progress;
     bool                                  down = false;   // the service answers nothing
-    std::chrono::milliseconds             lookup_delay{0};   // a slow character service (the name-check test)
+    std::chrono::milliseconds             lookup_delay{0};   // a slow character service (the name-check and hardening tests)
 
     void save(const std::string&, const svc::Position&) override {}
-    void save_progress(const std::string& id, svc::Progress p) override { progress.emplace_back(id, std::move(p)); }
+    void save_progress(const std::string& id, svc::Progress p) override {
+        std::lock_guard<std::mutex> lock(mu);
+        progress.emplace_back(id, std::move(p));
+    }
 
-    svc::CharacterResult character_by_name(const std::string& name) {
-        if (lookup_delay.count() > 0) std::this_thread::sleep_for(lookup_delay);
+    svc::CharacterResult character_by_name(const std::string& name) override {
+        std::chrono::milliseconds delay{0};
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            delay = lookup_delay;
+        }
+        if (delay.count() > 0) std::this_thread::sleep_for(delay);
+        std::lock_guard<std::mutex> lock(mu);
         looked_up.push_back(name);
         svc::CharacterResult r;
         if (down) return r;
@@ -363,7 +374,14 @@ struct FriendService : PositionSink {
         return r;
     }
 
-    svc::CharacterResult character_by_id(const std::string& id) {
+    svc::CharacterResult character_by_id(const std::string& id) override {
+        std::chrono::milliseconds delay{0};
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            delay = lookup_delay;
+        }
+        if (delay.count() > 0) std::this_thread::sleep_for(delay);
+        std::lock_guard<std::mutex> lock(mu);
         svc::CharacterResult r;
         if (down) return r;
         const auto it = characters.find(id);
@@ -376,7 +394,8 @@ struct FriendService : PositionSink {
         return r;
     }
 
-    void save_friend_lists(const std::string& id, std::vector<svc::Friend> friends, std::vector<svc::FriendRequest> requests) {
+    void save_friend_lists(const std::string& id, std::vector<svc::Friend> friends, std::vector<svc::FriendRequest> requests) override {
+        std::lock_guard<std::mutex> lock(mu);
         auto it = characters.find(id);
         if (it != characters.end()) {
             it->second.friends = friends;
@@ -400,7 +419,10 @@ struct FriendWorld {
     };
     std::array<P, 3> p;
 
-    FriendWorld() { fx.world->set_position_sink(&service); }
+    FriendWorld() {
+        fx.world->set_position_sink(&service);
+        fx.world->set_friend_join_refresh(true);
+    }
     ~FriendWorld() {
         for (P& pl : p) {
             if (pl.s) pl.s->finish("the friend test ends");
@@ -411,7 +433,10 @@ struct FriendWorld {
     const PlayerSession& session(size_t i) const { return *p[i].s; }
 
     bool join(size_t i, const svc::Character& rec) {
-        service.characters[rec.id] = rec;
+        {
+            std::lock_guard<std::mutex> lock(service.mu);
+            service.characters[rec.id] = rec;
+        }
         p[i].s = PlayerSession::join(p[i].conn, *fx.world, rec, identity(), world_time_at(t), p[i].error);
         return p[i].s != nullptr;
     }
@@ -445,18 +470,29 @@ struct FriendWorld {
         for (const P& pl : p) n += pl.got.size();
         return n;
     }
+    size_t lookups_pending() const {
+        size_t n = 0;
+        for (const P& pl : p) {
+            if (pl.s) n += pl.s->friend_lookups_pending();
+        }
+        return n;
+    }
     size_t pending() const {
         size_t n = 0;
         for (const P& pl : p) {
-            if (pl.s) n += pl.s->join_pending() + pl.s->replies_pending();
+            if (pl.s) n += pl.s->join_pending() + pl.s->replies_pending() + pl.s->friend_lookups_pending();
         }
         return n;
     }
     void settle() {
-        for (int quiet = 0, i = 0; quiet < 4 && i < 800; ++i) {
+        for (int quiet = 0, i = 0; quiet < 4 && i < 2000; ++i) {
             const size_t before = total_got();
             step();
-            quiet = total_got() == before && pending() == 0 ? quiet + 1 : 0;
+            const size_t pend = pending();
+            quiet = total_got() == before && pend == 0 ? quiet + 1 : 0;
+            if (total_got() == before && lookups_pending() > 0) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
         }
     }
     bool enter(size_t i, const svc::Character& rec) {

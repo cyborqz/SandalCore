@@ -1192,6 +1192,7 @@ struct Endpoints {
     }
     ~Endpoints() {
         rig.reset();
+        if (fx.world) fx.world->set_position_sink(nullptr);
         saver.reset();
     }
     /// Waits for the saver and returns the saves.

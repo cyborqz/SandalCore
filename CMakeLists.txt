@@ -164,3 +164,29 @@ if(WIN32)
     )
     set_target_properties(test_launcher_saved_sign_in PROPERTIES FOLDER "Tools")
 endif()
+
+# test_tether_bind: verifies tether_server binds 127.0.0.1 by default, honors explicit bind overrides, and fails closed on bad addresses
+if(WIN32)
+    add_executable(test_tether_bind
+        src/tools/test_tether_bind.cpp
+        src/tools/test_tether_udp_bind.cpp
+    )
+    target_include_directories(test_tether_bind PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    )
+    target_link_libraries(test_tether_bind
+        PRIVATE
+            spdlog::spdlog
+            ws2_32
+    )
+    target_compile_features(test_tether_bind PRIVATE cxx_std_20)
+    if(MSVC)
+        target_compile_definitions(test_tether_bind PRIVATE
+            _CRT_SECURE_NO_WARNINGS
+            WIN32_LEAN_AND_MEAN
+            NOMINMAX
+            _WIN32_WINNT=0x0A00
+        )
+    endif()
+    set_target_properties(test_tether_bind PROPERTIES FOLDER "Tools")
+endif()

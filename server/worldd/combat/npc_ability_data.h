@@ -35,10 +35,11 @@
 //                        cone's distance and angle behind `cone_check` and the line of sight behind `los_check`), and the volumes it sweeps (`volumes` of them, `shapes` places the ones that can be
 //                        placed: spheres, boxes, cones and the spheres of the AoE origin); and what the ability's root motion does when a body comes ahead of the creature (see RootMotionFreeze)
 //
-//    npc_moves.tsv      archetype  order  class  movement  state  target  arrival  no_los  check_los  stop_at_arrival  speed  orientation  duration  task  cooldown  min_distance  max_distance  max_angle  gates  unknown  conds  why  starts
+//    npc_moves.tsv      archetype  order  class  movement  state  target  arrival  no_los  check_los  stop_at_arrival  speed  orientation  duration  task  cooldown  min_distance  max_distance  max_angle  gates  unknown  conds  why  starts  follows  orbit
 //                        (beside npc_abilities.tsv; a folder without it has no walks) every movement task of a creature's fight, as its tree has them: where the creature walks (`target`), how near its target
 //                        the walk brings it (`arrival`; `no_los` when it does not see the target), the walk's speed, and the conditions of the states the task sits in (the same columns as the abilities
-//                        table says them in); `order` is the task's state in the same tree order as the abilities' (see CreatureMove)
+//                        table says them in); `order` is the task's state in the same tree order as the abilities' (see CreatureMove); `follows` the ability whose success enters the move and `orbit` how a circling
+//                        move goes ("distance:tolerance:direction:exit_gap:floor:pause_low:pause_high", see CreatureMove::Orbit); both empty for the other moves, and a table without the two columns has none
 //
 //  A creature whose Blueprint is in the first table plays its attacks with their own animation (combat/npc_ability_replicator.h); one that is not
 //  keeps the single swing it always had.  Header only: all the loaders are plain text.
@@ -315,7 +316,19 @@ struct CreatureMove {
     enum class Kind : uint8_t {
         ToTarget,    // walks to its target until it is `arrival_cm` from it (AoCSTT_MoveToTarget, and AoCSTT_Movement whose type is MoveToTarget)
         Backpedal,   // walks straight away from its target for `duration` seconds, facing it (STT_Backpedal_C)
+        Orbit,       // circles its target for `duration` seconds after the ability it `follows` succeeds (STT_Orbit_C in the form the raven family's tree has it)
         Unsaid,      // a movement task the tables name and do not say
+    };
+    /// How an orbit goes.  The creature circles its target at `distance` cm from the target's centre to its own, give or take `tolerance`, at `speed` times its chase speed, in the direction `direction` (`Random`: drawn
+    /// once when the orbit begins), for `duration` seconds.  It ends early when the gap between the two bodies is `exit_gap` cm or less (-1: never) or when its health share has fallen to the floor, which is the share it
+    /// had when the ability the orbit follows began, less the fraction `floor` of it (-1: never).  It then stands for a time between `pause_low` and `pause_high` seconds, and the cooldowns in `starts` begin when that
+    /// pause is over.
+    struct Orbit {
+        enum class Direction : uint8_t { Random, Clockwise, Counter };
+        double    distance = 0, tolerance = 0;
+        Direction direction = Direction::Random;
+        double    exit_gap = -1, floor = -1;
+        double    pause_low = 0, pause_high = 0;
     };
     Kind        kind = Kind::Unsaid;
     std::string cls;               // the task's class
@@ -338,7 +351,9 @@ struct CreatureMove {
     bool        off = false;       // a parameter of the tree switches the task off for this creature
     std::string why;
     std::vector<CondGroup> groups;
-    std::vector<CooldownStart> starts;   // the cooldowns the creature starts when it takes the walk, besides its own task's (`task` under `cooldown` seconds)
+    std::vector<CooldownStart> starts;   // the cooldowns the creature starts when it takes the walk, besides its own task's (`task` under `cooldown` seconds); an orbit's start when its pause is over
+    int64_t     follows = 0;             // an orbit: the ability whose success the tree moves on from to this move (0: none; a move with an ability is entered by it only)
+    Orbit       orbit;                   // an orbit's numbers (only when `kind` is Orbit)
     /// Whether the creature may take the walk at all: the table says everything about it.
     bool usable() const { return !unknown && !off && kind != Kind::Unsaid; }
 };
@@ -893,8 +908,20 @@ private:
 
     /// Reads npc_moves.tsv: the movement tasks of every Blueprint, in the order the tree has them.  False, with `error`, for a table that does not read.
     static bool read_moves(const std::string& path, std::map<std::string, std::vector<CreatureMove>>& out, std::string& error) {
-        static const std::string header =
+        static const std::string plain_header =
             "archetype\torder\tclass\tmovement\tstate\ttarget\tarrival\tno_los\tcheck_los\tstop_at_arrival\tspeed\torientation\tduration\ttask\tcooldown\tmin_distance\tmax_distance\tmax_angle\tgates\tunknown\tconds\twhy\tstarts";
+        static const std::string orbit_header = plain_header + "\tfollows\torbit";
+        // the table has the two orbit columns or not: a table made before them has no orbits, and both are read
+        bool with_orbit = false;
+        {
+            std::ifstream probe(path, std::ios::binary);
+            std::string head;
+            if (probe && std::getline(probe, head)) {
+                if (!head.empty() && head.back() == '\r') head.pop_back();
+                with_orbit = head == orbit_header;
+            }
+        }
+        const std::string& header = with_orbit ? orbit_header : plain_header;
         std::vector<std::vector<std::string>> rows;
         if (!read_table(path, header, rows, error)) return false;
         const std::vector<std::string> columns = split(header, '\t');
@@ -946,7 +973,21 @@ private:
                 m.starts.push_back(std::move(c));
             }
             m.off = !m.unknown && m.why == "off";
-            if (m.cls == "AoCSTT_MoveToTarget" || (m.cls == "AoCSTT_Movement" && m.movement == "MoveToTarget")) m.kind = CreatureMove::Kind::ToTarget;
+            if (with_orbit && (!r[23].empty() || !r[24].empty())) {
+                // an orbit: the ability that enters it and its numbers, all of them said (a half-said orbit does not load)
+                const std::vector<std::string> f = split(r[24], ':');
+                int direction_ok = 1;
+                if (m.cls != "STT_Orbit_C" || !number(r[23], m.follows) || m.follows <= 0 || f.size() != 7) return bad_at(r[23].empty() || m.cls != "STT_Orbit_C" || m.follows <= 0 ? 23 : 24);
+                CreatureMove::Orbit& o = m.orbit;
+                if (!number(f[0], o.distance) || !number(f[1], o.tolerance) || !number(f[3], o.exit_gap) || !number(f[4], o.floor) || !number(f[5], o.pause_low) || !number(f[6], o.pause_high)) return bad_at(24);
+                if (f[2] == "rand") o.direction = CreatureMove::Orbit::Direction::Random;
+                else if (f[2] == "cw") o.direction = CreatureMove::Orbit::Direction::Clockwise;
+                else if (f[2] == "ccw") o.direction = CreatureMove::Orbit::Direction::Counter;
+                else direction_ok = 0;
+                if (!direction_ok || !(o.distance > 0) || !(o.tolerance >= 0) || !(o.tolerance < o.distance) || !(o.pause_low >= 0) || !(o.pause_high >= o.pause_low) || !(o.exit_gap >= -1) || !(o.floor == -1 || (o.floor > 0 && o.floor < 1))) return bad_at(24);
+                if (!(m.speed > 0) || !(m.duration > 0)) return bad_at(m.speed > 0 ? 12 : 10);
+                m.kind = CreatureMove::Kind::Orbit;
+            } else if (m.cls == "AoCSTT_MoveToTarget" || (m.cls == "AoCSTT_Movement" && m.movement == "MoveToTarget")) m.kind = CreatureMove::Kind::ToTarget;
             else if (m.cls == "STT_Backpedal_C") m.kind = CreatureMove::Kind::Backpedal;
             out[r[0]].push_back(std::move(m));
         }

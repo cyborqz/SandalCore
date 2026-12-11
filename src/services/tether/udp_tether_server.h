@@ -170,7 +170,7 @@ struct TetherMsg {
     std::vector<uint8_t>               data_bytes;
 };
 
-struct TetherSession {
+struct UdpTetherSession {
     uint32_t    session_id  = 0;
     int64_t     send_seq    = 0;
     int64_t     recv_seq    = 0;
@@ -195,9 +195,19 @@ public:
         ics_port_ = port;
     }
 
-    bool start(uint16_t port) {
+    bool start(uint16_t port, const std::string& bind_addr = "127.0.0.1") {
+        const std::string ip = bind_addr.empty() ? std::string("127.0.0.1") : bind_addr;
+
         WSADATA wsa{};
         ::WSAStartup(MAKEWORD(2, 2), &wsa);  // ref-counted, safe to call multiple times
+
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_port   = htons(port);
+        if (::inet_pton(AF_INET, ip.c_str(), &addr.sin_addr) != 1) {
+            spdlog::error("[Tether] invalid bind address '{}': expected an IPv4 address (e.g. 127.0.0.1)", ip);
+            return false;
+        }
 
         socket_ = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
         if (socket_ == INVALID_SOCKET) {
@@ -205,42 +215,51 @@ public:
             return false;
         }
 
-        sockaddr_in addr{};
-        addr.sin_family      = AF_INET;
-        addr.sin_port        = htons(port);
-        addr.sin_addr.s_addr = INADDR_ANY;
-
         if (::bind(socket_,
                    reinterpret_cast<const sockaddr*>(&addr),
                    sizeof(addr)) == SOCKET_ERROR) {
-            spdlog::error("[Tether] bind() failed on UDP:{}: {}", port, ::WSAGetLastError());
+            spdlog::error("[Tether] bind() failed on UDP {}:{}: {}", ip, port, ::WSAGetLastError());
             ::closesocket(socket_);
             socket_ = INVALID_SOCKET;
             return false;
         }
 
-        // Read back actual bound port
+        // Read back actual bound address and port
         sockaddr_in bound{};
         int blen = sizeof(bound);
-        ::getsockname(socket_, reinterpret_cast<sockaddr*>(&bound), &blen);
-        port_ = ntohs(bound.sin_port);
+        if (::getsockname(socket_, reinterpret_cast<sockaddr*>(&bound), &blen) == 0) {
+            port_       = ntohs(bound.sin_port);
+            bound_addr_ = bound.sin_addr;
+        } else {
+            port_       = port;
+            bound_addr_ = addr.sin_addr;
+        }
 
         running_ = true;
         thread_  = std::thread([this] { run_loop(); });
-        spdlog::info("[Tether] UDP ARQ server bound on 0.0.0.0:{}", port_);
+        spdlog::info("[Tether] UDP ARQ server bound on {}:{}", bound_ip(), port_);
         return true;
     }
 
-    bool is_running() const noexcept { return running_.load(); }
+    bool        is_running() const noexcept { return running_.load(); }
+    uint16_t    port()       const noexcept { return port_; }
+    std::string bound_ip()   const {
+        if (!running_.load()) return {};
+        char buf[INET_ADDRSTRLEN]{};
+        if (!::inet_ntop(AF_INET, &bound_addr_, buf, sizeof(buf))) return {};
+        return buf;
+    }
 
     void stop() {
         if (!running_.exchange(false)) return;
         if (socket_ != INVALID_SOCKET) {
-            // Wake up blocking recvfrom
+            // Wake up blocking recvfrom on the bound interface (loopback if bound to 0.0.0.0)
             sockaddr_in self{};
             self.sin_family      = AF_INET;
             self.sin_port        = htons(port_);
-            self.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            self.sin_addr.s_addr = (bound_addr_.s_addr == INADDR_ANY)
+                                       ? htonl(INADDR_LOOPBACK)
+                                       : bound_addr_.s_addr;
             ::sendto(socket_, nullptr, 0, 0,
                      reinterpret_cast<const sockaddr*>(&self), sizeof(self));
         }
@@ -249,6 +268,8 @@ public:
             ::closesocket(socket_);
             socket_ = INVALID_SOCKET;
         }
+        port_       = 0;
+        bound_addr_ = {};
         spdlog::info("[Tether] UDP ARQ server stopped");
     }
 // [C.Y.B x C.O.A]
@@ -388,7 +409,7 @@ private:
                 static_cast<uint32_t>(id);
     }
 
-    std::vector<uint8_t> build_connect_response(const TetherSession& s) {
+    std::vector<uint8_t> build_connect_response(const UdpTetherSession& s) {
         TetherHdr h{};
         h.magic_number           = build_magic(s.version, TetherMsgId::connect);
         h.session_id             = s.session_id;
@@ -413,7 +434,7 @@ private:
         return pkt;
     }
 
-    std::vector<uint8_t> build_ack(const TetherSession& s) {
+    std::vector<uint8_t> build_ack(const UdpTetherSession& s) {
         TetherHdr h{};
         h.magic_number           = build_magic(s.version, TetherMsgId::ack);
         h.session_id             = s.session_id;
@@ -424,7 +445,7 @@ private:
         return encode_hdr(h);
     }
 
-    std::vector<uint8_t> build_tell_window(const TetherSession& s) {
+    std::vector<uint8_t> build_tell_window(const UdpTetherSession& s) {
         TetherHdr h{};
         h.magic_number           = build_magic(s.version, TetherMsgId::tell_window);
         h.session_id             = s.session_id;
@@ -434,7 +455,7 @@ private:
         return encode_hdr(h);
     }
 
-    std::vector<uint8_t> build_data(TetherSession& s, const std::vector<uint8_t>& payload) {
+    std::vector<uint8_t> build_data(UdpTetherSession& s, const std::vector<uint8_t>& payload) {
         TetherHdr h{};
         h.magic_number           = build_magic(s.version, TetherMsgId::data);
         h.session_id             = s.session_id;
@@ -462,7 +483,7 @@ private:
             spdlog::error("[Tether] sendto error: {}", ::WSAGetLastError());
     }
 
-    void send_reply(TetherSession& s, const TetherMsg& reply) {
+    void send_reply(UdpTetherSession& s, const TetherMsg& reply) {
         send_raw(build_data(s, encode_msg(reply)), s.peer);
     }
 
@@ -679,12 +700,13 @@ private:
     // Members
     // ─────────────────────────────────────────────────────────────────────────
 
-    SOCKET              socket_   = INVALID_SOCKET;
-    uint16_t            port_     = 0;
-    std::atomic<bool>   running_  = false;
+    SOCKET              socket_     = INVALID_SOCKET;
+    uint16_t            port_       = 0;
+    in_addr             bound_addr_ {};
+    std::atomic<bool>   running_    = false;
     std::thread         thread_;
 
-    TetherSession       session_;          // single-session server (one client)
+    UdpTetherSession    session_;          // single-session server (one client)
 
     std::string         ics_host_ = "127.0.0.1";
     uint16_t            ics_port_ = 443;

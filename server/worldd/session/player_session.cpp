@@ -539,7 +539,13 @@ void PlayerSession::pump(Connection& conn) {
     }
 }
 
-void PlayerSession::tick(Connection& conn) { pump(conn); }
+void PlayerSession::tick(Connection& conn) {
+    if (!finished_ && !failed_) {
+        drain_friend_ops(conn);
+        drain_friend_checks(conn);
+    }
+    pump(conn);
+}
 
 void PlayerSession::tick(Connection& conn, Clock::time_point now) {
     const TickPlan plan = tick_logic(conn, now, /*plan_view=*/false);   // (the three parts are in session/player_view_phases.cpp)
@@ -761,10 +767,13 @@ svc::Progress PlayerSession::build_progress() {
     p.replace_ignored_names = true;   // social, step 6: the ignored players and guilds go whole with every hand-over (what the session holds is what the character has)
     p.ignored_character_names = ignored_characters_;
     p.ignored_guild_names = ignored_guilds_;
-    p.replace_friends = true;   // social, step 7: the friends and the pending requests go whole with every hand-over (what the session holds is what the character has)
-    p.friends = friends_;
-    p.replace_friend_requests = true;
-    p.friend_requests = friend_requests_;
+    if (friend_join_ready_ || friends_mutated_) {
+        p.replace_friends = true;   // social, step 7: the friends and the pending requests go whole with every hand-over once the join refresh landed (or this session mutated them)
+        p.friends = friends_;
+        p.replace_friend_requests = true;
+        p.friend_requests = friend_requests_;
+        friend_lists_dirty_ = false;
+    }
     return p;
 }
 

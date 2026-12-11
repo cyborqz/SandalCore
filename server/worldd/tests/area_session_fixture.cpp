@@ -215,7 +215,10 @@ Harness::Harness(svc::Character r, const content_fixture::DbOptions& options)
     fx.world->set_position_sink(&sink);
 }
 
-Harness::~Harness() = default;
+Harness::~Harness() {
+    s.reset();
+    if (fx.world) fx.world->set_position_sink(nullptr);
+}
 
 void Harness::start() {
     s = PlayerSession::join(conn, *fx.world, record, identity(), world_time_at(t), error);
@@ -265,10 +268,12 @@ void Harness::run(milliseconds total) {
 
 void Harness::settle() {
     for (int quiet = 0, i = 0; quiet < 5 && i < 600; ++i) {
-        if (s->mail_pending() > 0 || s->market_pending() > 0) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        if (s->mail_pending() > 0 || s->market_pending() > 0 || s->friend_lookups_pending() > 0) std::this_thread::sleep_for(std::chrono::milliseconds(1));
         const size_t before = got.size();
         step();
-        quiet = (got.size() == before && s->join_pending() == 0 && s->replies_pending() == 0 && s->mail_pending() == 0 && s->market_pending() == 0) ? quiet + 1 : 0;
+        quiet = (got.size() == before && s->join_pending() == 0 && s->replies_pending() == 0 && s->mail_pending() == 0 && s->market_pending() == 0 && s->friend_lookups_pending() == 0)
+                    ? quiet + 1
+                    : 0;
     }
 }
 

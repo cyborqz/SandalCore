@@ -399,8 +399,8 @@ AOC_REGISTER_TEST(test_the_end_of_the_session_hands_the_lists_over_again);
 
 static void test_a_second_login_takes_over_the_ignored_names() {
     std::printf("a second login of the character starts from the first session's ignore lists, and its next save writes them\n");
-    Fixture fx;
     IgnoreSink sink;
+    Fixture fx;
     fx.world->set_position_sink(&sink);
     EndpointConfig cfg;
     cfg.players = fx.world.get();
@@ -431,8 +431,8 @@ AOC_REGISTER_TEST(test_a_second_login_takes_over_the_ignored_names);
 
 static void test_a_reconnect_takes_over_the_ignored_names() {
     std::printf("a reconnect that keeps its login starts from the first session's ignore lists\n");
-    Fixture fx;
     IgnoreSink sink;
+    Fixture fx;
     fx.world->set_position_sink(&sink);
     EndpointConfig cfg;
     cfg.players = fx.world.get();

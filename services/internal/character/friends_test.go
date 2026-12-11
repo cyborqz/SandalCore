@@ -147,11 +147,15 @@ func TestFriendsReadsBothListsInOneSnapshot(t *testing.T) {
 	statements := append([]string(nil), trace.statements...)
 	trace.mu.Unlock()
 	begin, commit, friendsAt, requestsAt := -1, -1, -1, -1
+	repeatableRead := false
 	for i, statement := range statements {
 		low := strings.ToLower(statement)
 		switch {
 		case strings.HasPrefix(low, "begin"):
 			begin = i
+			if strings.Contains(low, "repeatable read") {
+				repeatableRead = true
+			}
 		case strings.HasPrefix(low, "commit"):
 			commit = i
 		case strings.Contains(low, "select friend_guid"):
@@ -160,8 +164,8 @@ func TestFriendsReadsBothListsInOneSnapshot(t *testing.T) {
 			requestsAt = i
 		}
 	}
-	if begin < 0 || commit < 0 || begin > commit || friendsAt < begin || friendsAt > commit || requestsAt < begin || requestsAt > commit {
-		t.Errorf("Friends sent %d statements (%q); want the friends and the requests read inside one transaction (begin before both SELECTs, commit after)",
+	if begin < 0 || commit < 0 || begin > commit || friendsAt < begin || friendsAt > commit || requestsAt < begin || requestsAt > commit || !repeatableRead {
+		t.Errorf("Friends sent %d statements (%q); want the friends and the requests read inside one REPEATABLE READ transaction (begin isolation level repeatable read before both SELECTs, commit after)",
 			len(statements), statements)
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"database/sql"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sync"
 	"testing"
 
@@ -19,25 +20,53 @@ import (
 
 // ~ C | O | A & C-Y-B ~
 
-// template is the schema's file, built by the first call.
-var template struct {
-	once  sync.Once
-	bytes []byte
-	err   error
+// templateCache holds one schema template built once on first use and copied
+// for every caller.
+type templateCache struct {
+	mu        sync.Mutex
+	built     bool
+	creatorPC uintptr
+	bytes     []byte
+	err       error
 }
+
+var defaultCache templateCache
 
 // EmptyDB returns the path of a new content.db holding the empty schema that
 // create makes (for the content package's tests, content.Create). The schema is
-// built once per test binary and copied for each call, so a case pays for one
-// file write instead of the whole schema.
+// built once per test binary on the first call and copied for each call, so a
+// case pays for one file write instead of running the whole DDL again.
+//
+// Because the schema is cached once per test binary, every call in the same
+// test binary must pass the same create function; passing nil or a different
+// create function panics rather than silently returning a mismatched schema.
 func EmptyDB(t *testing.T, create func(*sql.DB) error) string {
 	t.Helper()
-	template.once.Do(func() { template.bytes, template.err = build(create) })
-	if template.err != nil {
-		t.Fatalf("the content schema template: %v", template.err)
+	return defaultCache.emptyDB(t, create)
+}
+
+func (c *templateCache) emptyDB(t *testing.T, create func(*sql.DB) error) string {
+	t.Helper()
+	if create == nil {
+		panic("contenttest.EmptyDB: create must not be nil")
+	}
+	pc := reflect.ValueOf(create).Pointer()
+	c.mu.Lock()
+	if !c.built {
+		c.bytes, c.err = build(create)
+		c.creatorPC = pc
+		c.built = true
+	} else if c.creatorPC != pc {
+		c.mu.Unlock()
+		panic("contenttest.EmptyDB: called with a different create function than the cached schema (each test binary caches one schema)")
+	}
+	data, err := c.bytes, c.err
+	c.mu.Unlock()
+	if err != nil {
+		t.Fatalf("the content schema template: %v", err)
 	}
 	path := filepath.Join(t.TempDir(), "content.db")
-	if err := os.WriteFile(path, template.bytes, 0o600); err != nil {
+	if err := os.WriteFile(path, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return path

@@ -262,6 +262,18 @@ public:
     uint64_t submit_friend_lookup(const std::string& key, bool by_name) const;
     /// Takes the result of a submitted lookup when the worker has it yet; false when it has not.
     bool take_friend_lookup(uint64_t ticket, svc::CharacterResult& out) const;
+    /// Cancels a submitted friend lookup (completed, queued, or in-flight) so a finished session never leaves an unclaimed result behind.
+    void cancel_friend_lookup(uint64_t ticket) const;
+    /// Number of completed but not-yet-taken friend lookup results held by the worker.
+    size_t friend_lookup_done_count() const;
+    /// Number of queued or in-flight friend lookups still waiting on the worker.
+    size_t friend_lookup_pending_count() const;
+    /// Network-thread-only per-offline-target lock: serializes async offline friend read-modify-writes targeting the same character.
+    bool try_lock_offline_friend_target(const std::string& id) const;
+    void unlock_offline_friend_target(const std::string& id) const;
+    /// Whether join-time automatic by-id friend refreshes are enabled (auto-enabled for CharacterSaver sinks, opt-in for test fakes).
+    bool friend_join_refresh_enabled() const { return friend_join_refresh_; }
+    void set_friend_join_refresh(bool enabled) { friend_join_refresh_ = enabled; }
 
     /// Mail: submits one mail call to the world's mail worker, which asks the sink off the network thread; the ticket is how the
     /// answer comes back.  The jobs of a character run in the order they were submitted.
@@ -879,6 +891,8 @@ private:
     mutable int64_t                      node_xp_total_ = 0;
     PositionSink*                        sink_ = nullptr;
     mutable std::unique_ptr<FriendLookups> friend_lookups_;   // created at the first friend lookup; destroyed with the world (before the sink it holds)
+    mutable std::set<std::string>          offline_friend_locks_;   // network-thread-only: offline character ids with an async friend mutation in flight
+    bool                                   friend_join_refresh_ = false;
     mutable std::unique_ptr<MailJobs>      mail_jobs_;        // created at the first mail call; destroyed with the world (before the sink it holds)
     mutable std::mutex                     mail_jobs_mu_;     // guards the pointer: the log-in's thread reads it too
     MailJobs::Config                       mail_job_config_;

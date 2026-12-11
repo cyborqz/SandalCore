@@ -12,11 +12,11 @@ import (
 	"context"
 	"database/sql"
 	"io"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"aocrop/services/internal/content"
+	"aocrop/services/internal/contenttest"
 	"aocrop/services/internal/designdb"
 	"aocrop/services/internal/usmap"
 )
@@ -230,16 +230,13 @@ func itemSource() *source {
 
 func buildItemsSynthetic(t *testing.T, src *source, m *usmap.Map) (*content.DB, map[string]string, error) {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "content.db")
+	path := contenttest.EmptyDB(t, content.Create)
 	sdb, err := sql.Open("sqlite", path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer sdb.Close()
 	sdb.SetMaxOpenConns(1)
-	if err := content.Create(sdb); err != nil {
-		t.Fatal(err)
-	}
 	tx, err := sdb.BeginTx(context.Background(), nil)
 	if err != nil {
 		t.Fatal(err)

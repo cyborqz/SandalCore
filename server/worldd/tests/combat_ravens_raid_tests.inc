@@ -30,7 +30,9 @@ inline const LungeSample* sample_at(const std::vector<LungeSample>& samples, dou
 }
 
 /// A fight of the creature of `leaf`'s Blueprint against a player who stands still 5 m from it, for `seconds`; `gone_after` (>= 0) takes the player out of the world that many seconds into the first raid.
-inline bool run(Fixture& f, const combat::NpcAbilityData& tables, const char* leaf, const char* raid_name, double seconds, double gone_after, Fight& out, bool steered = true, double stand_cm = 500.0) {
+/// `keep_low` hurts the bird to a fifth of its health at the start: the tree's flap back and orbit (a fight 10 s old, health not under a quarter) come before the raid in its tree and would take a fight's
+/// time, so the fights that are about the raid keep the bird under it (the flap back's own tests are in combat_ravens_flap_back_tests.inc, and the Hawk's fight lets it come).
+inline bool run(Fixture& f, const combat::NpcAbilityData& tables, const char* leaf, const char* raid_name, double seconds, double gone_after, Fight& out, bool steered = true, double stand_cm = 500.0, bool keep_low = true) {
     const std::string path = creature_path(f, leaf);
     const abilities::AbilityDef* raid = f.catalog->ability_named(raid_name);
     CHECK(!path.empty() && f.motion.find(path) && tables.abilities_of(path) && raid, "the Blueprint table has the bird, the creature tables list its abilities and the ability data has its raid");
@@ -39,8 +41,14 @@ inline bool run(Fixture& f, const combat::NpcAbilityData& tables, const char* le
     CHECKF(make_bandit_open(f, tables, path, made), "the world makes an open for the bird (verdict: %s)", spawns::verdict_name(made.why));
     if (!made.open) return false;
     double began = -1;
-    bool removed = false;
+    bool removed = false, hurt_done = false;
     const LungeStep step = [&](LungeStepContext& c) {
+        if (keep_low && !c.after && !hurt_done && c.now >= 0.5 && c.world.max_health_of(c.creature) > 0) {
+            hurt_done = true;
+            combat::Resolved r;
+            r.mods.push_back({1, content::kGuidHealth, -c.world.max_health_of(c.creature) * 0.8});
+            c.world.apply_hit_to_npc(c.creature, c.player.actor_id(), r, c.now);
+        }
         if (gone_after < 0 || removed) return;
         if (c.after && c.sample && c.sample->cast_began && c.sample->ability == raid->row.guid && began < 0) began = c.sample->t;
         if (!c.after && began >= 0 && c.now >= began + gone_after) {
@@ -213,7 +221,7 @@ void test_hawk_raid_hops_back_and_dashes_onto_its_target(Fixture& f) {
     combat::NpcAbilityData tables;
     if (!load_creature_tables(tables)) return;
     ravens_raid::Fight fight;
-    if (!ravens_raid::run(f, tables, "/Beast/Bird/Raven/Hawk.Default__Hawk_C", "Hawk_Raid", 40.0, -1, fight)) return;
+    if (!ravens_raid::run(f, tables, "/Beast/Bird/Raven/Hawk.Default__Hawk_C", "Hawk_Raid", 40.0, -1, fight, true, 500.0, false)) return;   // (the hawk keeps its health: its flap back and orbit come first, and the raid after them)
     CHECKF(!fight.raids.empty() && fight.raids.front() >= 12.0, "the hawk raids once its fight is 12 s old (%zu raids, the first at %.2f s)", fight.raids.size(), fight.raids.empty() ? -1.0 : fight.raids.front());
     if (fight.raids.empty()) return;
     const double t0 = fight.raids.front();

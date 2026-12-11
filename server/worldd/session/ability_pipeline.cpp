@@ -1915,11 +1915,13 @@ std::optional<combat::TargetInfo> AbilityPipeline::target_info(uint64_t actor) {
 }
 
 void AbilityPipeline::apply_hit_on_targets(AbilityChange& c, const HitDef& hit, const std::vector<uint64_t>& targets, double t, const HitSource& src,
-                                           const AbilityDef* ability, bool* landed, uint64_t* first_landed, uint64_t* first_reached, bool* ran, Cast* cast) {
+                                           const AbilityDef* ability, bool* landed, uint64_t* first_landed, uint64_t* first_reached, bool* ran, Cast* cast,
+                                           std::vector<uint64_t>* connected) {
     if (landed) *landed = false;
     if (first_landed) *first_landed = 0;
     if (first_reached) *first_reached = 0;
     if (ran) *ran = false;
+    if (connected) connected->clear();
     if (!combat_ || targets.empty()) return;
     std::string why;
     bool ok = true;
@@ -2105,6 +2107,7 @@ void AbilityPipeline::apply_hit_on_targets(AbilityChange& c, const HitDef& hit, 
         // already has BaseValueMax 10.0 with the passive; only the caster's own heal is short of it, see apply_hit_here)
         const combat::Delivery d = combat_->deliver_from(id, r, t, origin);
         if (!d.applied) continue;
+        if (connected && !r.miss() && std::find(connected->begin(), connected->end(), id) == connected->end()) connected->push_back(id);
         if (cast && !r.miss()) ++cast->hit_counts[hit.row.guid];   // (what a later hit of this cast reads: GetAbilityHitCount; this one is still the count before it)
         if (ran) *ran = true;
         // a hit that leaves a lasting area on the ground (LingeringZonesIds): one zone opens where it landed, whatever the number of targets it reached
@@ -3400,6 +3403,25 @@ AbilityPipeline::HitVerdict AbilityPipeline::hit_request(int64_t ability, int64_
                 for (const uint64_t id : targets) {
                     if (c->target_actors.size() >= 16) break;
                     if (std::find(c->target_actors.begin(), c->target_actors.end(), id) == c->target_actors.end()) c->target_actors.push_back(id);
+                }
+                if (!dead_ && c->multi && c->multi_first_pending && c->multi_index < c->multi->count && !c->target_actors.empty()) {
+                    c->multi_first_pending = false;
+                    const MultiHitCast& mh = *c->multi;
+                    const AbilityDef& def = *c->def;
+                    const std::vector<uint64_t> actors = c->target_actors;
+                    if (const HitDef* damage = catalog_->hit_named(mh.damage)) {
+                        clock_ = now_;
+                        AbilityChange chg;
+                        HitSource src;
+                        src.type = content::kSourceTypeAbility;
+                        src.guid = def.row.guid;
+                        src.actor = true;
+                        src.confirm = true;
+                        src.response = false;
+                        apply_hit_on_targets(chg, *damage, actors, now_, src, &def);
+                        recompute(chg);
+                        emit({std::move(chg), std::nullopt, now_, "the hit " + std::string(mh.damage) + " of " + def.row.name});
+                    }
                 }
             }
         }
@@ -6667,14 +6689,22 @@ void AbilityPipeline::step_multi_hit(Cast& cast, double t) {
     src.confirm = true;
     src.response = false;   // (the server's own: the client asks for the damage hit, and the server lands it at the montage's notifies)
     const HitDef* damage = catalog_->hit_named(mh.damage);
-    bool landed = false;
-    if (damage && !cast.target_actors.empty()) apply_hit_on_targets(c, *damage, cast.target_actors, t, src, &def, &landed);
-    const bool last = ++cast.multi_index >= mh.count;
+    const bool first = cast.multi_index == 0;
+    const bool last = cast.multi_index + 1 >= mh.count;
+    std::vector<uint64_t> connected;
+    if (damage && !cast.target_actors.empty()) {
+        apply_hit_on_targets(c, *damage, cast.target_actors, t, src, &def, nullptr, nullptr, nullptr, nullptr, nullptr, last ? &connected : nullptr);
+    } else if (first && cast.target_actors.empty()) {
+        // An area shape (Dark Lullaby AOE) names no targets in its trigger; hold the first hit until the client's cone hit request delivers them.
+        cast.multi_first_pending = true;
+    }
+    ++cast.multi_index;
     if (last) {
-        // The final hit also runs the shape's Stun hit. Its own record asks for an Incapacitated target (the tooltip's final hit); like every hit that reads its target,
-        // it is asked of each target it reaches (apply_hit_on_targets).
-        if (landed) {
-            if (const HitDef* stun = catalog_->hit_named(mh.stun)) apply_hit_on_targets(c, *stun, cast.target_actors, t, src, &def);
+        cast.multi_first_pending = false;
+        // The final hit also runs the shape's Stun hit, only on targets the final damage hit connected on (not ones that missed).
+        // Its own record asks for an Incapacitated target (the tooltip's final hit); like every hit that reads its target, it is asked of each target it reaches.
+        if (!connected.empty()) {
+            if (const HitDef* stun = catalog_->hit_named(mh.stun)) apply_hit_on_targets(c, *stun, connected, t, src, &def);
         }
         cast.end_due = cast.trigger_at + mh.length * cast.multi_scale;   // (the montage's end clears the item)
         cast.clears_montage = true;

@@ -8,9 +8,12 @@
 /// Reads config/server.json and config/paths.json relative to exe directory,
 /// then runs the UDP ARQ tether server on the configured port.
 ///
-/// Usage:  tether_server.exe [port] [--login-token-file]
+/// Usage:  tether_server.exe [port] [--bind <ipv4>] [--login-token-file]
 ///   port                overrides the value in server.json (default 19021 if
-///                       absent): the first argument that is not the flag.
+///                       absent): the first argument that is not a flag.
+///   --bind <ipv4>       IPv4 address to bind (default 127.0.0.1, or
+///                       tether_bind in server.json). Use 0.0.0.0 or a LAN IP
+///                       only when remote machines must reach this tether.
 ///   --login-token-file  hand a game client on this machine the login token
 ///                       launcher.exe saved in data\ics_auth_token.txt
 ///                       (scripts\launch_all.bat starts it so). Without it the
@@ -105,12 +108,17 @@ int main(int argc, char* argv[]) {
     auto paths_cfg   = load_json(dir + "config\\paths.json");
 
     uint16_t    tether_port = 19021;
+    std::string tether_bind = "127.0.0.1";
     std::string ics_host    = "127.0.0.1";
     uint16_t    ics_port    = 443;
 
     if (!server_cfg.is_null()) {
         if (server_cfg.contains("tether_port") && server_cfg["tether_port"].is_number_integer())
             tether_port = static_cast<uint16_t>(server_cfg["tether_port"].get<int>());
+        if (server_cfg.contains("tether_bind") && server_cfg["tether_bind"].is_string()) {
+            const std::string cfg_bind = server_cfg["tether_bind"].get<std::string>();
+            if (!cfg_bind.empty()) tether_bind = cfg_bind;
+        }
         if (server_cfg.contains("ics_host") && server_cfg["ics_host"].is_string())
             ics_host = server_cfg["ics_host"].get<std::string>();
         if (server_cfg.contains("ics_port") && server_cfg["ics_port"].is_number_integer())
@@ -120,14 +128,28 @@ int main(int argc, char* argv[]) {
         spdlog::warn("config/server.json not found — using defaults");
     }
 
-    // CLI: --login-token-file anywhere; the first other argument is the port.
+    // CLI: --login-token-file, --bind <ipv4> / --bind=<ipv4> anywhere; the first other argument is the port.
     bool        login_token_file = false;
     const char* port_arg         = nullptr;
     for (int i = 1; i < argc; ++i) {
-        if (std::string(argv[i]) == "--login-token-file")
+        const std::string arg(argv[i]);
+        if (arg == "--login-token-file") {
             login_token_file = true;
-        else if (!port_arg)
+        } else if (arg == "--bind") {
+            if (i + 1 >= argc || argv[i + 1][0] == '\0') {
+                spdlog::error("--bind requires an IPv4 address (e.g. --bind 127.0.0.1)");
+                return 1;
+            }
+            tether_bind = argv[++i];
+        } else if (arg.rfind("--bind=", 0) == 0) {
+            tether_bind = arg.substr(7);
+            if (tether_bind.empty()) {
+                spdlog::error("--bind= requires an IPv4 address (e.g. --bind=127.0.0.1)");
+                return 1;
+            }
+        } else if (!port_arg) {
             port_arg = argv[i];
+        }
     }
     if (port_arg) {
         try {
@@ -143,7 +165,7 @@ int main(int argc, char* argv[]) {
     spdlog::info("================================================================");
     spdlog::info("  Tether Server  -  AshesOfCreation Emulator");
     spdlog::info("================================================================");
-    spdlog::info("  UDP port  : {}", tether_port);
+    spdlog::info("  UDP listen: {}:{}", tether_bind, tether_port);
     spdlog::info("  ICS target: {}:{}", ics_host, ics_port);
     if (login_token_file)
         spdlog::info("  Login token: saved tokens enabled, read from {} (clients on this machine only)", token_file);
@@ -158,9 +180,12 @@ int main(int argc, char* argv[]) {
     tether.set_ics_endpoint(ics_host, ics_port);
     tether.set_token_file(token_file);
 
-    if (!tether.start(tether_port)) {
-        spdlog::error("Failed to start tether server on UDP:{}", tether_port);
+    if (!tether.start(tether_port, tether_bind)) {
+        spdlog::error("Failed to start tether server on UDP {}:{}", tether_bind, tether_port);
         return 1;
+    }
+    if (tether.bound_ip().rfind("127.", 0) != 0) {
+        spdlog::warn("Listening on non-loopback address {} (--bind / tether_bind)", tether.bound_ip());
     }
 
     std::signal(SIGINT,  signal_handler);

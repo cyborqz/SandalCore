@@ -891,7 +891,7 @@ void test_caster_moves_a_walk_starts_its_cooldown(Fixture& f) {
                 cells.push_back(line.substr(from, at - from));
                 from = at + 1;
             }
-            if (cells.size() == 23 && cells[0] == archetype && cells[2] == "STT_Backpedal_C") {
+            if (cells.size() >= 23 && cells[0] == archetype && cells[2] == "STT_Backpedal_C") {   // (23 columns, and the two orbit columns after them in a table that has them)
                 cells[16] = "1000";
                 cells[18] = "StepCool";
                 cells[22] = starts;

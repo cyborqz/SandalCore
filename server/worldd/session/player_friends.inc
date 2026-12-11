@@ -48,6 +48,13 @@ bool friend_same_guid_text(const std::string& a, const std::string& b) {
     return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](char x, char y) { return friend_fold(x) == friend_fold(y); });
 }
 
+/// Lower-case folded copy of a GUID string for set membership checks.
+std::string friend_norm_guid(const std::string& text) {
+    std::string out = text;
+    for (char& c : out) c = friend_fold(c);
+    return out;
+}
+
 /// The four words of a 32-hex-digit GUID; all zero for a value that is not one (the store's records are valid).
 std::array<uint32_t, 4> friend_words(const std::string& hex) {
     const auto words = bootstrap::character_guid_words(hex);
@@ -150,14 +157,45 @@ svc::Friend friend_make(const std::string& id, const std::string& name, int32_t 
 
 // ---- the join ---------------------------------------------------------------------------------------------------------------
 
+void PlayerSession::apply_friend_lists(const std::vector<svc::Friend>& src_friends, const std::vector<svc::FriendRequest>& src_requests, bool log_trim) {
+    const size_t saved_friends = src_friends.size();
+    const size_t kept_friends = std::min(saved_friends, bootstrap::kMaxFriends);
+    friends_.assign(src_friends.begin(), src_friends.begin() + static_cast<std::ptrdiff_t>(kept_friends));
+    friend_requests_.clear();
+    const int64_t now = wall_ms();
+    size_t expired = 0;
+    for (const svc::FriendRequest& request : src_requests) {
+        if (request.expires_at_ms <= now) {
+            ++expired;
+            continue;
+        }
+        if (friend_requests_.size() >= bootstrap::kMaxFriendRequests) continue;
+        friend_requests_.push_back(request);
+    }
+    if (log_trim) {
+        if (kept_friends < saved_friends) {
+            spdlog::warn("[friends] {}: {} of the {} friends the character saved are left out (the list holds at most {})", pb_.setup().name, saved_friends - kept_friends,
+                         saved_friends, bootstrap::kMaxFriends);
+        }
+        if (expired > 0) {
+            spdlog::info("[friends] {}: {} pending friend request(s) of the character had expired and are left out", pb_.setup().name, expired);
+        }
+        const size_t requests = src_requests.size();
+        if (requests > friend_requests_.size() + expired) {
+            spdlog::warn("[friends] {}: {} pending request(s) of the character are left out (the list holds at most {})", pb_.setup().name,
+                         requests - friend_requests_.size() - expired, bootstrap::kMaxFriendRequests);
+        }
+    }
+}
+
 void PlayerSession::init_friends(const svc::Character& character) {
     // The login read the record before this session was built; a change saved after that read (another character's friend call, the end of an older session)
-    // is newer.  The sink's by-id read waits for the progress it still holds for the character, so this is the newest list at the join (finding 2).
+    // is newer.  Check unsaved lists in the sink first (in-memory, zero blocking); otherwise start from the login record immediately and refresh asynchronously
+    // on the world's lookup worker off the network thread.
     svc::Character newest;
     const svc::Character* source = &character;
+    bool need_async_refresh = false;
     if (sink_) {
-        // The saver may still hold a progress for the character that the login's read did not see: its lists are newer than both the read and the service,
-        // and taking them waits for nothing.  Without one, the by-id read is the newest (it waits for a progress that is already in the worker).
         std::vector<svc::Friend> pending_friends;
         std::vector<svc::FriendRequest> pending_requests;
         if (sink_->pending_friends(character.id, pending_friends, pending_requests)) {
@@ -165,6 +203,8 @@ void PlayerSession::init_friends(const svc::Character& character) {
             newest.friends = std::move(pending_friends);
             newest.friend_requests = std::move(pending_requests);
             source = &newest;
+        } else if (world_) {
+            need_async_refresh = world_->friend_join_refresh_enabled();
         } else {
             svc::CharacterResult found = sink_->character_by_id(character.id);
             if (found.status == svc::CallStatus::Ok && found.character.id == character.id) {
@@ -173,35 +213,80 @@ void PlayerSession::init_friends(const svc::Character& character) {
             }
         }
     }
-    const size_t saved_friends = source->friends.size();
-    const size_t kept_friends = std::min(saved_friends, bootstrap::kMaxFriends);
-    friends_.assign(source->friends.begin(), source->friends.begin() + static_cast<std::ptrdiff_t>(kept_friends));
-    const int64_t now = wall_ms();
-    size_t expired = 0;
-    for (const svc::FriendRequest& request : source->friend_requests) {
-        if (request.expires_at_ms <= now) {
-            ++expired;
-            continue;
-        }
-        if (friend_requests_.size() >= bootstrap::kMaxFriendRequests) continue;
-        friend_requests_.push_back(request);
-    }
-    if (kept_friends < saved_friends) {
-        spdlog::warn("[friends] {}: {} of the {} friends the character saved are left out (the list holds at most {})", pb_.setup().name, saved_friends - kept_friends,
-                     saved_friends, bootstrap::kMaxFriends);
-    }
-    if (expired > 0) {
-        spdlog::info("[friends] {}: {} pending friend request(s) of the character had expired and are left out", pb_.setup().name, expired);
-    }
-    const size_t requests = source->friend_requests.size();
-    if (requests > friend_requests_.size() + expired) {
-        spdlog::warn("[friends] {}: {} pending request(s) of the character are left out (the list holds at most {})", pb_.setup().name,
-                     requests - friend_requests_.size() - expired, bootstrap::kMaxFriendRequests);
-    }
+    apply_friend_lists(source->friends, source->friend_requests, /*log_trim=*/true);
     refresh_friend_wire();
     friends_index_refresh();
+    if (need_async_refresh) {
+        friend_join_initial_friends_.clear();
+        for (const svc::Friend& f : friends_) friend_join_initial_friends_.insert(friend_norm_guid(f.guid));
+        friend_join_initial_requests_.clear();
+        for (const svc::FriendRequest& q : friend_requests_) friend_join_initial_requests_.insert(friend_norm_guid(q.sender_guid));
+        friend_join_added_friends_.clear();
+        friend_join_ready_ = false;
+        friend_join_ticket_ = world_->submit_friend_lookup(character.id, /*by_name=*/false);
+    } else {
+        friend_join_ready_ = true;
+    }
     if (!friends_.empty() || !friend_requests_.empty()) {
         spdlog::info("[friends] {}: {} friend(s) and {} pending request(s) on the character's lists", pb_.setup().name, friends_.size(), friend_requests_.size());
+    }
+}
+
+void PlayerSession::merge_friend_join_refresh(const svc::Character& from_db, Connection& conn) {
+    // Combine newer DB-side entries (absent from the initial login snapshot) with mutations already applied during this session, preserving order and caps
+    // without resurrecting friends or requests removed/declined in-session.
+    std::vector<svc::Friend> merged_friends;
+    merged_friends.reserve(std::min(from_db.friends.size() + friends_.size(), bootstrap::kMaxFriends));
+    for (const svc::Friend& f : from_db.friends) {
+        if (merged_friends.size() >= bootstrap::kMaxFriends) break;
+        if (friend_find(merged_friends, f.guid) != merged_friends.end()) continue;
+        const std::string norm = friend_norm_guid(f.guid);
+        if (const auto live = friend_find(friends_, f.guid); live != friends_.end()) {
+            svc::Friend kept = *live;
+            // Preserve a DB-side one-way unfriend that landed between login read and join unless this session re-added the friend.
+            if (kept.still_friend && !f.still_friend && friend_join_initial_friends_.count(norm) && !friend_join_added_friends_.count(norm)) {
+                kept.still_friend = false;
+            }
+            merged_friends.push_back(std::move(kept));
+        } else if (!friend_join_initial_friends_.count(norm)) {
+            merged_friends.push_back(f);
+        }
+    }
+    for (const svc::Friend& f : friends_) {
+        if (merged_friends.size() >= bootstrap::kMaxFriends) break;
+        if (friend_find(merged_friends, f.guid) == merged_friends.end()) merged_friends.push_back(f);
+    }
+    const int64_t now = wall_ms();
+    std::vector<svc::FriendRequest> merged_requests;
+    merged_requests.reserve(std::min(from_db.friend_requests.size() + friend_requests_.size(), bootstrap::kMaxFriendRequests));
+    for (const svc::FriendRequest& q : from_db.friend_requests) {
+        if (q.expires_at_ms <= now) continue;
+        if (merged_requests.size() >= bootstrap::kMaxFriendRequests) break;
+        if (friend_is_friend(merged_friends, q.sender_guid)) continue;
+        if (friend_find_request(merged_requests, q.sender_guid) != merged_requests.end()) continue;
+        if (friend_find_request(friend_requests_, q.sender_guid) != friend_requests_.end() ||
+            !friend_join_initial_requests_.count(friend_norm_guid(q.sender_guid))) {
+            merged_requests.push_back(q);
+        }
+    }
+    for (const svc::FriendRequest& q : friend_requests_) {
+        if (q.expires_at_ms <= now) continue;
+        if (merged_requests.size() >= bootstrap::kMaxFriendRequests) break;
+        if (friend_is_friend(merged_friends, q.sender_guid)) continue;
+        if (friend_find_request(merged_requests, q.sender_guid) == merged_requests.end()) merged_requests.push_back(q);
+    }
+    friends_ = std::move(merged_friends);
+    friend_requests_ = std::move(merged_requests);
+    friends_index_refresh();
+    send_friend_update(conn);
+    friend_lists_dirty_ = false;
+    if (sink_) {
+        if (phase_in_done_) {
+            progress_changed_ = true;
+            hand_over_progress("friend join refresh merged");
+        } else {
+            sink_->save_friend_lists(character_id_, friends_, friend_requests_);
+        }
     }
 }
 
@@ -286,23 +371,46 @@ void PlayerSession::announce_friends_online(bool online) {
     spdlog::log(level_for(friend_logged_, 20), "[friends] {}: {} friend list(s) told the character is {}", name(), told, online ? "online" : "offline");
 }
 
+void PlayerSession::cancel_pending_friend_work() {
+    if (friend_join_ticket_ != 0) {
+        if (world_) world_->cancel_friend_lookup(friend_join_ticket_);
+        friend_join_ticket_ = 0;
+    }
+    for (PendingFriendOp& op : friend_ops_) {
+        if (op.ticket != 0 && world_) world_->cancel_friend_lookup(op.ticket);
+        if (op.target_locked && world_) world_->unlock_offline_friend_target(op.target_id);
+    }
+    friend_ops_.clear();
+    for (const auto& [ticket, checked_name] : friend_checks_) {
+        (void)checked_name;
+        if (ticket != 0 && world_) world_->cancel_friend_lookup(ticket);
+    }
+    friend_checks_.clear();
+    friend_join_initial_friends_.clear();
+    friend_join_initial_requests_.clear();
+    friend_join_added_friends_.clear();
+}
+
 void PlayerSession::drain_friend_checks(Connection& conn) {
     while (!friend_checks_.empty()) {
         svc::CharacterResult found;
         if (!world_ || !world_->take_friend_lookup(friend_checks_.front().first, found)) return;   // (the oldest first: one worker answers in order)
-        std::string name = std::move(friend_checks_.front().second);
+        std::string checked_name = std::move(friend_checks_.front().second);
         friend_checks_.pop_front();
         if (found.status != svc::CallStatus::Ok && found.status != svc::CallStatus::NotFound) {
-            spdlog::warn("[friends] {}: the name check of \"{}\" has no answer: the character service says {}", this->name(), friend_shown(name), svc::call_status_name(found.status));
+            spdlog::warn("[friends] {}: the name check of \"{}\" has no answer: the character service says {}", this->name(), friend_shown(checked_name), svc::call_status_name(found.status));
         }
         const bool exists = found.status == svc::CallStatus::Ok;
-        queue("ClientCheckIfCharacterNameExistsResponse", [name, exists](bootstrap::PlayerBootstrap& pb) { return pb.name_check_answer(name, exists); }, conn,
-              /*must_build=*/false);
+        if (room_for(1)) {
+            queue("ClientCheckIfCharacterNameExistsResponse", [name = std::move(checked_name), exists](bootstrap::PlayerBootstrap& pb) { return pb.name_check_answer(name, exists); }, conn,
+                  /*must_build=*/false);
+        }
     }
 }
 
 void PlayerSession::run_friends(Connection& conn, Clock::time_point now) {
     (void)now;
+    drain_friend_ops(conn);
     drain_friend_checks(conn);   // (an answer the lookup worker brought back, whatever the phase-in)
     if (!phase_in_done_ || friends_online_announced_) return;
     friends_online_announced_ = true;
@@ -313,12 +421,22 @@ void PlayerSession::run_friends(Connection& conn, Clock::time_point now) {
 
 void PlayerSession::leave_friends(const char* why) {
     (void)why;
+    if (friend_lists_dirty_ && sink_ && (!phase_in_done_ || !progress_changed_)) {
+        friend_lists_dirty_ = false;
+        sink_->save_friend_lists(character_id_, friends_, friend_requests_);
+    }
+    cancel_pending_friend_work();
     if (!friends_online_announced_) return;
     friends_online_announced_ = false;
     announce_friends_online(false);
 }
 
 void PlayerSession::forget_friends() {
+    if (friend_lists_dirty_ && sink_) {
+        friend_lists_dirty_ = false;
+        sink_->save_friend_lists(character_id_, friends_, friend_requests_);
+    }
+    cancel_pending_friend_work();
     auto& index = friend_index();
     for (const std::array<uint32_t, 4>& key : friend_index_keys_) {
         const auto it = index.find(key);
@@ -342,33 +460,21 @@ bool PlayerSession::friend_load_self(FriendSide& side) {
     return true;
 }
 
-bool PlayerSession::friend_load_other(const std::array<uint32_t, 4>& guid, FriendSide& side) {
+bool PlayerSession::friend_load_online_other(const std::array<uint32_t, 4>& guid, FriendSide& side) {
     PlayerSession* here = friend_session_of(guid);
     if (!here) {
         // a session that has joined but has not phased in is the character's side too: the change goes on its lists (and its next save keeps it) rather
-        // than beside a session that would save over it (finding 2)
+        // than beside a session that would save over it
         if (ChatEntry* joining = ChatEntry::joined(world_, guid)) here = joining->self;
     }
-    if (PlayerSession* other = here) {
-        side.session = other;
-        side.id = other->character_id_;
-        side.name = other->name();
-        side.level = other->pb_.setup().level;
-        side.class_id = other->class_id_;
-        side.friends = other->friends_;
-        side.requests = other->friend_requests_;
-        return true;
-    }
-    if (!sink_) return false;
-    const svc::CharacterResult found = sink_->character_by_id(friend_hex(guid));
-    if (found.status != svc::CallStatus::Ok) return false;
-    side.session = nullptr;
-    side.id = found.character.id.empty() ? friend_hex(guid) : found.character.id;
-    side.name = found.character.name;
-    side.level = found.character.level;
-    side.class_id = found.character.class_id;
-    side.friends = found.character.friends;
-    side.requests = found.character.friend_requests;
+    if (!here) return false;
+    side.session = here;
+    side.id = here->character_id_;
+    side.name = here->name();
+    side.level = here->pb_.setup().level;
+    side.class_id = here->class_id_;
+    side.friends = here->friends_;
+    side.requests = here->friend_requests_;
     return true;
 }
 
@@ -376,9 +482,14 @@ bool PlayerSession::friend_store(FriendSide& side, Connection* self_conn, const 
     if (PlayerSession* owner = side.session) {
         owner->friends_ = std::move(side.friends);
         owner->friend_requests_ = std::move(side.requests);
+        owner->friends_mutated_ = true;
         owner->friends_index_refresh();
         if (owner->sink_) {
-            if (owner->phase_in_done_) {
+            if (owner->friend_join_ticket_ != 0) {
+                // Defer flushing while the async join refresh is still in flight so a pre-refresh write cannot overwrite newer DB lists before the refresh reads them.
+                owner->friend_lists_dirty_ = true;
+                if (owner->phase_in_done_) owner->progress_changed_ = true;
+            } else if (owner->phase_in_done_) {
                 owner->progress_changed_ = true;
                 owner->hand_over_progress(why);
             } else {
@@ -400,64 +511,13 @@ bool PlayerSession::friend_store(FriendSide& side, Connection* self_conn, const 
     return true;
 }
 
-// ---- the calls --------------------------------------------------------------------------------------------------------------
+// ---- async completion & calls -----------------------------------------------------------------------------------------------
 
-void PlayerSession::on_send_friend_request(Connection& conn, const repl::ClientRpc& rpc, Clock::time_point now) {
-    (void)now;
-    const std::optional<std::string> sent = friend_name_in(rpc, "RecipientCharacterName");
-    if (!sent) {
-        if (++friend_unreadable_logged_ <= kLoggedPerKind) {
-            spdlog::warn("[friends] {}: a ServerSendFriendRequest does not read ({} parameter bits): ignored", name(), rpc.call.param_bits);
-        }
-        return;
-    }
-    const std::string target_name = *sent;
-    if (target_name.empty()) {
-        spdlog::log(level_for(friend_refused_logged_), "[friends] {}: a request with no name is refused", name());
-        return;
-    }
-    if (friend_same_name(target_name, name())) {
-        spdlog::log(level_for(friend_refused_logged_), "[friends] {}: a request to the character's own name is refused", name());
-        return;
-    }
-    if (!sink_) {
-        spdlog::warn("[friends] {}: a request by name needs the character service, and this session has none", name());
-        return;
-    }
-    const svc::CharacterResult found = sink_->character_by_name(target_name);
-    if (found.status == svc::CallStatus::NotFound) {
-        if (!failed_) {
-            // The fixed rule: one system line, whatever the reply queue holds.  A full queue does not drop it; the first over-limit line is logged (finding 10).
-            const size_t waiting = replies_.size() + delayed_.size();
-            if (waiting + 1 > kMaxPendingReplies && ++friend_lines_over_ == 1) {
-                spdlog::warn("[friends] {}: the reply queue was full ({} steps): the unknown-name line is queued anyway", name(), waiting);
-            }
-            const std::string line = target_name + " does not exist.";
-            queue("ClientReceiveChatMessages (friend request)", [line](bootstrap::PlayerBootstrap& pb) { return pb.chat_line(line, kFriendSysBroadcast, "Server"); }, conn,
-                  /*must_build=*/false);
-        }
-        spdlog::log(level_for(friend_refused_logged_), "[friends] {}: a request to \"{}\" is refused: no character has that name", name(), friend_shown(target_name));
-        return;
-    }
-    if (found.status != svc::CallStatus::Ok) {
-        spdlog::warn("[friends] {}: a request to \"{}\" cannot be answered: the character service says {}", name(), friend_shown(target_name),
-                     svc::call_status_name(found.status));
-        return;
-    }
-    if (found.character.id.empty() || friend_same_guid_text(found.character.id, character_id_)) {
-        spdlog::log(level_for(friend_refused_logged_), "[friends] {}: a request to its own character is refused", name());
-        return;
-    }
-    const std::array<uint32_t, 4> key = friend_words(found.character.id);
+void PlayerSession::complete_send_request(Connection& conn, FriendSide& theirs) {
     FriendSide mine;
     if (!friend_load_self(mine)) return;
-    if (friend_is_friend(mine.friends, found.character.id)) {
-        spdlog::log(level_for(friend_refused_logged_), "[friends] {}: a request to {} is refused: it is a friend already", name(), friend_shown(found.character.name));
-        return;
-    }
-    FriendSide theirs;
-    if (!friend_load_other(key, theirs)) {
-        spdlog::warn("[friends] {}: a request to {} cannot be stored: its character is not here and the character service did not answer", name(), friend_shown(found.character.name));
+    if (friend_is_friend(mine.friends, theirs.id)) {
+        spdlog::log(level_for(friend_refused_logged_), "[friends] {}: a request to {} is refused: it is a friend already", name(), friend_shown(theirs.name));
         return;
     }
     // both requested at once: the sender's own pending list already holds the target's request
@@ -473,6 +533,8 @@ void PlayerSession::on_send_friend_request(Connection& conn, const repl::ClientR
         }
         friend_add(mine.friends, friend_make(theirs.id, theirs.name, theirs.level, theirs.class_id));
         friend_add(theirs.friends, friend_make(mine.id, mine.name, mine.level, mine.class_id));
+        if (friend_join_ticket_ != 0) friend_join_added_friends_.insert(friend_norm_guid(theirs.id));
+        if (theirs.session && theirs.session->friend_join_ticket_ != 0) theirs.session->friend_join_added_friends_.insert(friend_norm_guid(mine.id));
         mine.requests.erase(pending);
         if (const auto at = friend_find_request(theirs.requests, mine.id); at != theirs.requests.end()) theirs.requests.erase(at);
         const size_t count = mine.friends.size();
@@ -501,6 +563,303 @@ void PlayerSession::on_send_friend_request(Connection& conn, const repl::ClientR
     spdlog::log(level_for(friend_logged_, 20), "[friends] {}: a friend request to {} is stored ({} pending request(s))", name(), friend_shown(theirs.name), count);
 }
 
+void PlayerSession::finish_send_by_name(Connection& conn, const std::string& target_name, const svc::CharacterResult& found, PendingFriendOp* next_offline_op) {
+    if (found.status == svc::CallStatus::NotFound) {
+        if (!failed_) {
+            if (room_for(1)) {
+                const std::string line = target_name + " does not exist.";
+                queue("ClientReceiveChatMessages (friend request)", [line](bootstrap::PlayerBootstrap& pb) { return pb.chat_line(line, kFriendSysBroadcast, "Server"); }, conn,
+                      /*must_build=*/false);
+            } else if (++friend_lines_dropped_ == 1) {
+                spdlog::warn("[friends] {}: the reply queue is full ({} steps): unknown-name line for \"{}\" is dropped", name(), replies_.size() + delayed_.size(),
+                             friend_shown(target_name));
+            }
+        }
+        spdlog::log(level_for(friend_refused_logged_), "[friends] {}: a request to \"{}\" is refused: no character has that name", name(), friend_shown(target_name));
+        return;
+    }
+    if (found.status != svc::CallStatus::Ok) {
+        spdlog::warn("[friends] {}: a request to \"{}\" cannot be answered: the character service says {}", name(), friend_shown(target_name),
+                     svc::call_status_name(found.status));
+        return;
+    }
+    if (found.character.id.empty() || friend_same_guid_text(found.character.id, character_id_)) {
+        spdlog::log(level_for(friend_refused_logged_), "[friends] {}: a request to its own character is refused", name());
+        return;
+    }
+    if (friend_is_friend(friends_, found.character.id)) {
+        spdlog::log(level_for(friend_refused_logged_), "[friends] {}: a request to {} is refused: it is a friend already", name(), friend_shown(found.character.name));
+        return;
+    }
+    const std::array<uint32_t, 4> key = friend_words(found.character.id);
+    FriendSide theirs;
+    if (friend_load_online_other(key, theirs)) {
+        complete_send_request(conn, theirs);
+        return;
+    }
+    const std::string target_id = key != std::array<uint32_t, 4>{} ? friend_hex(key) : friend_norm_guid(found.character.id);
+    if (world_ && next_offline_op) {
+        next_offline_op->kind = PendingFriendOp::Kind::SendById;
+        next_offline_op->target_id = target_id;
+        next_offline_op->target_name = found.character.name;
+        if (world_->try_lock_offline_friend_target(target_id)) {
+            next_offline_op->target_locked = true;
+            next_offline_op->ticket = world_->submit_friend_lookup(target_id, /*by_name=*/false);
+        }
+        return;
+    }
+    if (!sink_) {
+        spdlog::warn("[friends] {}: a request to {} cannot be stored: its character is not here and this session has no character service", name(), friend_shown(found.character.name));
+        return;
+    }
+    const svc::CharacterResult by_id = sink_->character_by_id(target_id);
+    if (by_id.status != svc::CallStatus::Ok) {
+        spdlog::warn("[friends] {}: a request to {} cannot be stored: its character is not here and the character service did not answer", name(), friend_shown(found.character.name));
+        return;
+    }
+    theirs.session = nullptr;
+    theirs.id = by_id.character.id.empty() ? target_id : by_id.character.id;
+    theirs.name = by_id.character.name;
+    theirs.level = by_id.character.level;
+    theirs.class_id = by_id.character.class_id;
+    theirs.friends = by_id.character.friends;
+    theirs.requests = by_id.character.friend_requests;
+    complete_send_request(conn, theirs);
+}
+
+void PlayerSession::complete_accept_request(Connection& conn, const std::string& sender_name_arg, FriendSide& theirs) {
+    FriendSide mine;
+    if (!friend_load_self(mine)) return;
+    const auto pending = friend_find_request_name(mine.requests, sender_name_arg);
+    if (pending == mine.requests.end() || !friend_same_guid_text(pending->sender_guid, theirs.id)) {
+        spdlog::log(level_for(friend_refused_logged_), "[friends] {}: the accept of \"{}\" is refused: no request from that name waits", name(), friend_shown(sender_name_arg));
+        return;
+    }
+    if (friend_is_friend(mine.friends, theirs.id) || friend_is_friend(theirs.friends, mine.id)) {
+        spdlog::log(level_for(friend_refused_logged_), "[friends] {}: the accept of {} is refused: the two are friends already", name(), friend_shown(theirs.name));
+        return;
+    }
+    // (a still-friend-false entry from a one-way removal is restored in its place, not added again)
+    const bool mine_new = friend_find(mine.friends, theirs.id) == mine.friends.end();
+    const bool theirs_new = friend_find(theirs.friends, mine.id) == theirs.friends.end();
+    if ((mine_new && mine.friends.size() >= bootstrap::kMaxFriends) || (theirs_new && theirs.friends.size() >= bootstrap::kMaxFriends)) {
+        spdlog::log(level_for(friend_refused_logged_), "[friends] {}: the accept of {} is refused: the friendship would make a list 101 friends", name(), friend_shown(theirs.name));
+        return;
+    }
+    friend_add(mine.friends, friend_make(theirs.id, theirs.name, theirs.level, theirs.class_id));
+    friend_add(theirs.friends, friend_make(mine.id, mine.name, mine.level, mine.class_id));
+    if (friend_join_ticket_ != 0) friend_join_added_friends_.insert(friend_norm_guid(theirs.id));
+    if (theirs.session && theirs.session->friend_join_ticket_ != 0) theirs.session->friend_join_added_friends_.insert(friend_norm_guid(mine.id));
+    mine.requests.erase(pending);
+    if (const auto at = friend_find_request(theirs.requests, mine.id); at != theirs.requests.end()) theirs.requests.erase(at);
+    const size_t count = mine.friends.size();
+    if (!friend_store(theirs, &conn, "a friend request accepted")) return;
+    if (!friend_store(mine, &conn, "a friend request accepted")) return;
+    spdlog::log(level_for(friend_logged_, 20), "[friends] {}: accepted {} ({} friend(s) on the list, at the end)", name(), friend_shown(theirs.name), count);
+}
+
+void PlayerSession::complete_remove_friend(Connection& conn, const std::string& hex, FriendSide& theirs) {
+    FriendSide mine;
+    if (!friend_load_self(mine)) return;
+    const auto at = friend_find(mine.friends, hex);
+    if (at == mine.friends.end()) {
+        spdlog::log(level_for(friend_refused_logged_), "[friends] {}: the removal of {} is refused: it is not on the list", name(), hex);
+        return;
+    }
+    if (const auto other = friend_find(theirs.friends, mine.id); other != theirs.friends.end()) {
+        other->still_friend = false;   // (one-way: the other side keeps the entry until it removes the character too)
+        if (!friend_store(theirs, &conn, "a friend removed the character")) return;
+    }
+    mine.friends.erase(at);
+    if (!friend_store(mine, &conn, "a friend removed")) return;
+    spdlog::log(level_for(friend_logged_, 20), "[friends] {}: removed a friend ({} friend(s) on the list)", name(), mine.friends.size());
+}
+
+void PlayerSession::drain_friend_ops(Connection& conn) {
+    if (!world_) return;
+    if (friend_join_ticket_ != 0) {
+        svc::CharacterResult found;
+        if (world_->take_friend_lookup(friend_join_ticket_, found)) {
+            friend_join_ticket_ = 0;
+            friend_join_ready_ = true;
+            const bool valid_db = found.status == svc::CallStatus::Ok && found.character.id == character_id_;
+            if (friends_mutated_) {
+                if (valid_db) {
+                    merge_friend_join_refresh(found.character, conn);
+                } else if (friend_lists_dirty_) {
+                    friend_lists_dirty_ = false;
+                    if (sink_) {
+                        if (phase_in_done_) {
+                            progress_changed_ = true;
+                            hand_over_progress("friend join refresh fallback");
+                        } else {
+                            sink_->save_friend_lists(character_id_, friends_, friend_requests_);
+                        }
+                    }
+                }
+            } else if (valid_db) {
+                const std::vector<svc::Friend> prev_friends = friends_;
+                const std::vector<svc::FriendRequest> prev_requests = friend_requests_;
+                apply_friend_lists(found.character.friends, found.character.friend_requests, /*log_trim=*/false);
+                if (friends_ != prev_friends || friend_requests_ != prev_requests) {
+                    friends_index_refresh();
+                    send_friend_update(conn);
+                }
+            }
+            friend_join_initial_friends_.clear();
+            friend_join_initial_requests_.clear();
+            friend_join_added_friends_.clear();
+        }
+    }
+
+    const auto fill_offline = [](const std::string& fallback_id, const svc::Character& ch, FriendSide& side) {
+        side.session = nullptr;
+        side.id = ch.id.empty() ? fallback_id : ch.id;
+        side.name = ch.name;
+        side.level = ch.level;
+        side.class_id = ch.class_id;
+        side.friends = ch.friends;
+        side.requests = ch.friend_requests;
+    };
+
+    for (size_t i = 0; i < friend_ops_.size();) {
+        if (friend_ops_[i].ticket == 0) {
+            // Waiting for the per-offline-target lock before submitting by_id.
+            const PendingFriendOp::Kind kind = friend_ops_[i].kind;
+            if (kind == PendingFriendOp::Kind::SendById && friend_is_friend(friends_, friend_ops_[i].target_id)) {
+                spdlog::log(level_for(friend_refused_logged_), "[friends] {}: a request to {} is refused: it is a friend already", name(), friend_shown(friend_ops_[i].target_name));
+                friend_ops_.erase(friend_ops_.begin() + static_cast<std::ptrdiff_t>(i));
+                continue;
+            }
+            if (kind == PendingFriendOp::Kind::AcceptById && friend_find_request_name(friend_requests_, friend_ops_[i].target_name) == friend_requests_.end()) {
+                spdlog::log(level_for(friend_refused_logged_), "[friends] {}: the accept of \"{}\" is refused: no request from that name waits", name(),
+                            friend_shown(friend_ops_[i].target_name));
+                friend_ops_.erase(friend_ops_.begin() + static_cast<std::ptrdiff_t>(i));
+                continue;
+            }
+            if (kind == PendingFriendOp::Kind::RemoveById && friend_find(friends_, friend_ops_[i].target_id) == friends_.end()) {
+                spdlog::log(level_for(friend_refused_logged_), "[friends] {}: the removal of {} is refused: it is not on the list", name(), friend_ops_[i].target_id);
+                friend_ops_.erase(friend_ops_.begin() + static_cast<std::ptrdiff_t>(i));
+                continue;
+            }
+            FriendSide theirs;
+            if (friend_load_online_other(friend_words(friend_ops_[i].target_id), theirs)) {
+                PendingFriendOp op = std::move(friend_ops_[i]);
+                friend_ops_.erase(friend_ops_.begin() + static_cast<std::ptrdiff_t>(i));
+                if (op.kind == PendingFriendOp::Kind::SendById) {
+                    complete_send_request(conn, theirs);
+                } else if (op.kind == PendingFriendOp::Kind::AcceptById) {
+                    complete_accept_request(conn, op.target_name, theirs);
+                } else if (op.kind == PendingFriendOp::Kind::RemoveById) {
+                    complete_remove_friend(conn, op.target_id, theirs);
+                }
+                continue;
+            }
+            if (world_->try_lock_offline_friend_target(friend_ops_[i].target_id)) {
+                friend_ops_[i].target_locked = true;
+                friend_ops_[i].ticket = world_->submit_friend_lookup(friend_ops_[i].target_id, /*by_name=*/false);
+            }
+            ++i;
+            continue;
+        }
+
+        svc::CharacterResult found;
+        if (!world_->take_friend_lookup(friend_ops_[i].ticket, found)) {
+            ++i;
+            continue;
+        }
+        PendingFriendOp op = std::move(friend_ops_[i]);
+        friend_ops_.erase(friend_ops_.begin() + static_cast<std::ptrdiff_t>(i));
+        struct OfflineLockGuard {
+            const PlayerWorld* world = nullptr;
+            std::string        id;
+            bool               locked = false;
+            ~OfflineLockGuard() {
+                if (locked && world) world->unlock_offline_friend_target(id);
+            }
+        } lock_guard{world_, op.target_id, op.target_locked};
+
+        if (op.kind == PendingFriendOp::Kind::SendByName) {
+            PendingFriendOp next_op;
+            finish_send_by_name(conn, op.target_name, found, &next_op);
+            if (!next_op.target_id.empty()) {
+                friend_ops_.insert(friend_ops_.begin() + static_cast<std::ptrdiff_t>(i), std::move(next_op));
+                ++i;
+            }
+            continue;
+        }
+
+        FriendSide theirs;
+        bool have_other = friend_load_online_other(friend_words(op.target_id), theirs);
+        if (!have_other && found.status == svc::CallStatus::Ok) {
+            fill_offline(op.target_id, found.character, theirs);
+            have_other = true;
+        }
+        if (op.kind == PendingFriendOp::Kind::SendById) {
+            if (!have_other) {
+                spdlog::warn("[friends] {}: a request to {} cannot be stored: its character is not here and the character service did not answer", name(),
+                             friend_shown(op.target_name));
+                continue;
+            }
+            complete_send_request(conn, theirs);
+        } else if (op.kind == PendingFriendOp::Kind::AcceptById) {
+            if (!have_other) {
+                spdlog::warn("[friends] {}: the accept of {} cannot be stored: its character is not here and the character service did not answer", name(),
+                             friend_shown(op.target_name));
+                continue;
+            }
+            complete_accept_request(conn, op.target_name, theirs);
+        } else if (op.kind == PendingFriendOp::Kind::RemoveById) {
+            if (!have_other) {
+                spdlog::log(level_for(friend_refused_logged_), "[friends] {}: the removal of {} is refused: its character is not here and the character service did not answer",
+                            name(), op.target_id);
+                continue;
+            }
+            complete_remove_friend(conn, op.target_id, theirs);
+        }
+    }
+}
+
+void PlayerSession::on_send_friend_request(Connection& conn, const repl::ClientRpc& rpc, Clock::time_point now) {
+    (void)now;
+    const std::optional<std::string> sent = friend_name_in(rpc, "RecipientCharacterName");
+    if (!sent) {
+        if (++friend_unreadable_logged_ <= kLoggedPerKind) {
+            spdlog::warn("[friends] {}: a ServerSendFriendRequest does not read ({} parameter bits): ignored", name(), rpc.call.param_bits);
+        }
+        return;
+    }
+    const std::string target_name = *sent;
+    if (target_name.empty()) {
+        spdlog::log(level_for(friend_refused_logged_), "[friends] {}: a request with no name is refused", name());
+        return;
+    }
+    if (friend_same_name(target_name, name())) {
+        spdlog::log(level_for(friend_refused_logged_), "[friends] {}: a request to the character's own name is refused", name());
+        return;
+    }
+    if (!sink_) {
+        spdlog::warn("[friends] {}: a request by name needs the character service, and this session has none", name());
+        return;
+    }
+    if (world_) {
+        if (friend_ops_.size() >= kMaxPendingFriendOps) {
+            if (++friend_ops_dropped_ == 1) {
+                spdlog::warn("[friends] {}: {} friend operations wait for the character service: further ones are dropped", name(), friend_ops_.size());
+            }
+            return;
+        }
+        PendingFriendOp op;
+        op.kind = PendingFriendOp::Kind::SendByName;
+        op.target_name = target_name;
+        op.ticket = world_->submit_friend_lookup(target_name, /*by_name=*/true);
+        friend_ops_.push_back(std::move(op));
+        return;
+    }
+    const svc::CharacterResult found = sink_->character_by_name(target_name);
+    finish_send_by_name(conn, target_name, found, nullptr);
+}
+
 void PlayerSession::on_accept_friend_request(Connection& conn, const repl::ClientRpc& rpc, Clock::time_point now) {
     (void)now;
     const std::optional<std::string> sent = friend_name_in(rpc, "SenderCharacterName");
@@ -517,30 +876,53 @@ void PlayerSession::on_accept_friend_request(Connection& conn, const repl::Clien
         spdlog::log(level_for(friend_refused_logged_), "[friends] {}: the accept of \"{}\" is refused: no request from that name waits", name(), friend_shown(*sent));
         return;
     }
+    const std::array<uint32_t, 4> sender_guid = friend_words(pending->sender_guid);
+    const std::string sender_id = sender_guid != std::array<uint32_t, 4>{} ? friend_hex(sender_guid) : friend_norm_guid(pending->sender_guid);
+    if (sender_id.empty()) {
+        spdlog::log(level_for(friend_refused_logged_), "[friends] {}: the accept of \"{}\" is refused: pending request has no sender id", name(), friend_shown(*sent));
+        return;
+    }
+    const std::string sender_name = pending->sender_name;
     FriendSide theirs;
-    if (!friend_load_other(friend_words(pending->sender_guid), theirs)) {
-        spdlog::warn("[friends] {}: the accept of {} cannot be stored: its character is not here and the character service did not answer", name(), friend_shown(pending->sender_name));
+    if (friend_load_online_other(sender_guid, theirs)) {
+        complete_accept_request(conn, *sent, theirs);
         return;
     }
-    if (friend_is_friend(mine.friends, theirs.id) || friend_is_friend(theirs.friends, mine.id)) {
-        spdlog::log(level_for(friend_refused_logged_), "[friends] {}: the accept of {} is refused: the two are friends already", name(), friend_shown(theirs.name));
+    if (!sink_) {
+        spdlog::warn("[friends] {}: the accept of {} cannot be stored: its character is not here and this session has no character service", name(), friend_shown(sender_name));
         return;
     }
-    // (a still-friend-false entry from a one-way removal is restored in its place, not added again)
-    const bool mine_new = friend_find(mine.friends, theirs.id) == mine.friends.end();
-    const bool theirs_new = friend_find(theirs.friends, mine.id) == theirs.friends.end();
-    if ((mine_new && mine.friends.size() >= bootstrap::kMaxFriends) || (theirs_new && theirs.friends.size() >= bootstrap::kMaxFriends)) {
-        spdlog::log(level_for(friend_refused_logged_), "[friends] {}: the accept of {} is refused: the friendship would make a list 101 friends", name(), friend_shown(theirs.name));
+    if (world_) {
+        if (friend_ops_.size() >= kMaxPendingFriendOps) {
+            if (++friend_ops_dropped_ == 1) {
+                spdlog::warn("[friends] {}: {} friend operations wait for the character service: further ones are dropped", name(), friend_ops_.size());
+            }
+            return;
+        }
+        PendingFriendOp op;
+        op.kind = PendingFriendOp::Kind::AcceptById;
+        op.target_name = *sent;
+        op.target_id = sender_id;
+        if (world_->try_lock_offline_friend_target(op.target_id)) {
+            op.target_locked = true;
+            op.ticket = world_->submit_friend_lookup(op.target_id, /*by_name=*/false);
+        }
+        friend_ops_.push_back(std::move(op));
         return;
     }
-    friend_add(mine.friends, friend_make(theirs.id, theirs.name, theirs.level, theirs.class_id));
-    friend_add(theirs.friends, friend_make(mine.id, mine.name, mine.level, mine.class_id));
-    mine.requests.erase(pending);
-    if (const auto at = friend_find_request(theirs.requests, mine.id); at != theirs.requests.end()) theirs.requests.erase(at);
-    const size_t count = mine.friends.size();
-    if (!friend_store(theirs, &conn, "a friend request accepted")) return;
-    if (!friend_store(mine, &conn, "a friend request accepted")) return;
-    spdlog::log(level_for(friend_logged_, 20), "[friends] {}: accepted {} ({} friend(s) on the list, at the end)", name(), friend_shown(theirs.name), count);
+    const svc::CharacterResult found = sink_->character_by_id(sender_id);
+    if (found.status != svc::CallStatus::Ok) {
+        spdlog::warn("[friends] {}: the accept of {} cannot be stored: its character is not here and the character service did not answer", name(), friend_shown(sender_name));
+        return;
+    }
+    theirs.session = nullptr;
+    theirs.id = found.character.id.empty() ? sender_id : found.character.id;
+    theirs.name = found.character.name;
+    theirs.level = found.character.level;
+    theirs.class_id = found.character.class_id;
+    theirs.friends = found.character.friends;
+    theirs.requests = found.character.friend_requests;
+    complete_accept_request(conn, *sent, theirs);
 }
 
 void PlayerSession::on_decline_friend_request(Connection& conn, const repl::ClientRpc& rpc, Clock::time_point now) {
@@ -583,20 +965,48 @@ void PlayerSession::on_remove_friend(Connection& conn, const repl::ClientRpc& rp
         return;
     }
     // The other side first: when its record cannot be read nothing changes.  Removing the entry here and leaving still-friend true on the other side would
-    // break the one-way rule with no way to repair it (finding 9).
+    // break the one-way rule with no way to repair it.
     FriendSide theirs;
-    if (!friend_load_other(*guid, theirs)) {
+    if (friend_load_online_other(*guid, theirs)) {
+        complete_remove_friend(conn, hex, theirs);
+        return;
+    }
+    if (!sink_) {
+        spdlog::log(level_for(friend_refused_logged_), "[friends] {}: the removal of {} is refused: its character is not here and this session has no character service",
+                    name(), hex);
+        return;
+    }
+    if (world_) {
+        if (friend_ops_.size() >= kMaxPendingFriendOps) {
+            if (++friend_ops_dropped_ == 1) {
+                spdlog::warn("[friends] {}: {} friend operations wait for the character service: further ones are dropped", name(), friend_ops_.size());
+            }
+            return;
+        }
+        PendingFriendOp op;
+        op.kind = PendingFriendOp::Kind::RemoveById;
+        op.target_id = hex;
+        if (world_->try_lock_offline_friend_target(op.target_id)) {
+            op.target_locked = true;
+            op.ticket = world_->submit_friend_lookup(op.target_id, /*by_name=*/false);
+        }
+        friend_ops_.push_back(std::move(op));
+        return;
+    }
+    const svc::CharacterResult found = sink_->character_by_id(hex);
+    if (found.status != svc::CallStatus::Ok) {
         spdlog::log(level_for(friend_refused_logged_), "[friends] {}: the removal of {} is refused: its character is not here and the character service did not answer",
                     name(), hex);
         return;
     }
-    if (const auto other = friend_find(theirs.friends, mine.id); other != theirs.friends.end()) {
-        other->still_friend = false;   // (one-way: the other side keeps the entry until it removes the character too)
-        if (!friend_store(theirs, &conn, "a friend removed the character")) return;
-    }
-    mine.friends.erase(at);
-    if (!friend_store(mine, &conn, "a friend removed")) return;
-    spdlog::log(level_for(friend_logged_, 20), "[friends] {}: removed a friend ({} friend(s) on the list)", name(), mine.friends.size());
+    theirs.session = nullptr;
+    theirs.id = found.character.id.empty() ? hex : found.character.id;
+    theirs.name = found.character.name;
+    theirs.level = found.character.level;
+    theirs.class_id = found.character.class_id;
+    theirs.friends = found.character.friends;
+    theirs.requests = found.character.friend_requests;
+    complete_remove_friend(conn, hex, theirs);
 }
 
 void PlayerSession::on_check_character_name(Connection& conn, const repl::ClientRpc& rpc, Clock::time_point now) {
@@ -611,11 +1021,15 @@ void PlayerSession::on_check_character_name(Connection& conn, const repl::Client
     bool exists = false;
     if (!sent->empty() && sink_) {
         if (world_) {
-            // The lookup runs on the world's worker, off the network thread; drain_friend_checks queues the answer when it comes back (finding 6).  Only so
-            // many checks wait at once: a client that sends more than 64 before the service answers loses the extra ones, and the first drop is logged.
-            if (friend_checks_.size() >= 64) {
+            // The lookup runs on the world's worker, off the network thread; drain_friend_checks queues the answer when it comes back.  Only so
+            // many checks wait at once: when the cap is reached, the client gets an immediate false answer (bounded by room_for) and the first overflow is logged.
+            if (friend_checks_.size() >= kMaxPendingFriendChecks) {
                 if (++friend_checks_dropped_ == 1) {
-                    spdlog::warn("[friends] {}: {} name checks wait for the character service: the further ones are dropped", name(), friend_checks_.size());
+                    spdlog::warn("[friends] {}: {} name checks wait for the character service: further checks are answered false immediately", name(), friend_checks_.size());
+                }
+                if (room_for(1)) {
+                    queue("ClientCheckIfCharacterNameExistsResponse", [name = *sent](bootstrap::PlayerBootstrap& pb) { return pb.name_check_answer(name, false); }, conn,
+                          /*must_build=*/false);
                 }
                 return;
             }
@@ -628,8 +1042,10 @@ void PlayerSession::on_check_character_name(Connection& conn, const repl::Client
             spdlog::warn("[friends] {}: the name check of \"{}\" has no answer: the character service says {}", name(), friend_shown(*sent), svc::call_status_name(found.status));
         }
     }
-    queue("ClientCheckIfCharacterNameExistsResponse", [name = *sent, exists](bootstrap::PlayerBootstrap& pb) { return pb.name_check_answer(name, exists); }, conn,
-          /*must_build=*/false);
+    if (room_for(1)) {
+        queue("ClientCheckIfCharacterNameExistsResponse", [name = *sent, exists](bootstrap::PlayerBootstrap& pb) { return pb.name_check_answer(name, exists); }, conn,
+              /*must_build=*/false);
+    }
 }
 
 void PlayerSession::register_friends_rpcs(RpcTable& t) {

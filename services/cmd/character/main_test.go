@@ -27,6 +27,7 @@ import (
 	"aocrop/services/internal/character"
 	"aocrop/services/internal/charactergrpc"
 	"aocrop/services/internal/content"
+	"aocrop/services/internal/contenttest"
 	"aocrop/services/internal/customization"
 	"aocrop/services/internal/db"
 	"aocrop/services/internal/dbtest"
@@ -128,12 +129,9 @@ func TestWithoutContentDBCreationIsRefusedWithTheReason(t *testing.T) {
 
 // A content.db built by contentc before the stat program (version 3, plan B2) opens but is refused: creation says what to rebuild it with.
 func TestAContentDBFromAnOlderContentcIsRefused(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "content.db")
+	path := contenttest.EmptyDB(t, content.Create)
 	raw, err := sql.Open("sqlite", path)
 	if err != nil {
-		t.Fatal(err)
-	}
-	if err := content.Create(raw); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := raw.Exec(`INSERT INTO meta (key, value) VALUES (?, '1'), (?, 'json'), (?, '3')`,

@@ -1332,6 +1332,8 @@ void CombatWorld::start_attack(Npc& n, uint64_t target, double now, const Attack
         if (a.task) {   // (a timer the tree rolls anew each time takes a fresh number of seconds between its low and its high)
             for (const CooldownStart& c : a.task->starts) n.cooldown_until[c.name] = now + done + (c.high > c.low ? c.low + (c.high - c.low) * rng_.rand_double() : c.low);
         }
+        // a move that the tree's orbit follows stores the health share the orbit ends at, as the tree's state does when it is entered (the raven's Flap and Orbit state: the health it has then, less a quarter of it)
+        store_health_floor(n, a.ability->row.guid);
         // the owner's floor on the ability (the goblin shamans' bombs: 20 s between two throws, from the start of this cast, whichever row of the ability plays): see owner_cooldown_floor
         if (const double owner_floor = owner_cooldown_floor(a.ability->row.guid); owner_floor > 0) n.floor_until[a.ability->row.guid] = now + owner_floor;
         // (an attack whose tree walk speed the tables here do not give keeps the stop of a standing attack; so does one that stops the creature)
@@ -1591,6 +1593,8 @@ void CombatWorld::resolve_pending(double now) {
                     n.chain_from = p.task;
                 }
                 stop_cast(n);
+                // the tree moves on to the state that circles the target when the cast has succeeded (a stun, a death and a reset drop it with the cast, and a target that has gone leaves nothing to circle)
+                if (const CreatureMove* orbit = orbit_after(n, p.ability->row.guid)) begin_orbit(n, *orbit, p.target, now);
                 continue;
             }
             p.due = p.end_at;
@@ -2499,6 +2503,8 @@ void CombatWorld::begin_reset(Npc& n, double now) {
         write_stat(registry_, n.actor_id, content::kGuidHealth, max->value);
     }
     drop_attack(n);   // ... and with a fight that is reset
+    n.orbit.reset();   // (the circle ends with the fight: no pause, no timers; the NPC world's order home has ended it already)
+    n.health_floor = -1;
     n.bb_targets.clear();   // (a selector's pick was of that fight: a later fight starts with no stored target)
     // its own effects are of the fight: a reset takes them off, except the ones its Blueprint gave it from spawn (the records are infinite and persist through death)
     for (auto it = n.own_effects.begin(); it != n.own_effects.end();) it = n.starting_effects.count(it->first) == 0 ? n.own_effects.erase(it) : std::next(it);
@@ -2546,7 +2552,7 @@ bool CombatWorld::walk_by_tree(Npc& n, PlayerPort& port, const Attack* picked, d
     // the walks are in the tree's order: the first whose conditions hold decides, and only the ones whose state comes before the attack the tree would play stand in its way
     const int before = picked && picked->task ? picked->task->order : std::numeric_limits<int>::max();
     for (const CreatureMove& m : *n.moves) {
-        if (!m.usable()) continue;
+        if (!m.usable() || m.kind == CreatureMove::Kind::Orbit) continue;   // (an orbit is entered by the success of the move before it, not as a walk: combat/combat_orbit.inc)
         if (m.order >= before) break;
         if (m.max_distance >= 0 && distance > m.max_distance) continue;
         if (m.min_distance >= 0 && distance < m.min_distance) continue;
@@ -2677,7 +2683,7 @@ void CombatWorld::think(Npc& n, double now) {
     // A montage that carries the creature (a lunge) is played to the end of its carry: the client moves its copy along the whole montage, so a walk order that took the creature's feet back
     // half way would leave the server's creature behind it.  The AI's walking and turning wait until the carry is over; a reset (the way home) and a death end it.
     const bool carried = npcs_world_ && (npcs_world_->root_motion_active(n.actor_id) || npcs_world_->displaced(n.actor_id));   // (a creature that is thrown or pushed waits as well, until it comes to rest)
-    if (npcs_world_ && !o.began_reset && now >= n.hold_until && !carried) {   // (a creature that stands for a montage is not sent anywhere until it is over)
+    if (npcs_world_ && !o.began_reset && now >= n.hold_until && !carried && !n.orbit) {   // (a creature that stands for a montage is not sent anywhere until it is over, nor one that circles its target)
         switch (o.move) {
             case npc::ai::Orders::Move::ChaseTo: {
                 // (an attack that does not stop the creature may let it walk on during its montage, at the speed of the tree's own move-to-target task: a share of its run speed)
@@ -2691,7 +2697,7 @@ void CombatWorld::think(Npc& n, double now) {
             default: break;
         }
     }
-    if (o.attack && now >= n.next_attack_at && (n.cc.flags & content::kCcNoAbilities) == 0) {   // (a stunned, tripped or sleeping creature starts none; its cooldowns run on)
+    if (o.attack && now >= n.next_attack_at && (n.cc.flags & content::kCcNoAbilities) == 0 && !n.orbit) {   // (a stunned, tripped or sleeping creature starts none, nor does one that circles; its cooldowns run on)
         // A creature with its own animation starts an attack only where its tree allows one, every time: from where it stands now, facing the way it faces now.  Where the tree allows none it
         // does not cast: it turns towards the target when only its facing is wrong (it turns at its rate while it stands, and is never stopped to turn), and walks up to it when it is too far, and
         // looks again at its next look.
@@ -2773,6 +2779,7 @@ void CombatWorld::tick(double now) {
     log_crowd_control();
     log_rests();
     resolve_pending(now);
+    advance_orbits(now);
     advance_flights(now);
     advance_effects(now);
     advance_creature_zones(now);
@@ -2855,5 +2862,6 @@ void CombatWorld::tick(double now) {
 #include "combat/combat_mob_child_hits.inc"   // the hits a creature's hit fires when it lands, their effects on a player and their lingering zones
 #include "combat/combat_mob_hit_windows.inc"   // a montage's hit-window notify states and the montage a movement-event branch enters
 #include "combat/combat_mob_target_pick.inc"   // a tree's utility-score selector: the candidates it scores and the target it picks
+#include "combat/combat_orbit.inc"   // the orbit a tree enters when the move before it has succeeded (the raven family's flap back and orbit)
 
 }  // namespace aoc::worldd::combat

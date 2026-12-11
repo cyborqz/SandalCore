@@ -172,8 +172,28 @@ void CombatWorld::track_push(Npc& n, const effects::Book::Crowd& was, const effe
     const Vec3 rel{rec.push_origin_rel_x, rec.push_origin_rel_y, rec.push_origin_rel_z};
     const OriginFrame frame = origin_frame(rec.push_origin_location, rec.push_origin_orientation, rel, origin_actors(n, by));
     if (!frame.ok) {
+        if (was.push) npcs_world_->end_push(n.actor_id);
         spdlog::debug("[combat] the push {} puts its origin at {} / {}, which is not served: it pushes nobody", rec.name, rec.push_origin_location, rec.push_origin_orientation);
         return;
+    }
+    const content::ExprRow* mag_expr = rec.push_magnitude_expr != 0 ? catalog_.expr(rec.push_magnitude_expr) : nullptr;
+    const bool has_dir = std::isfinite(rec.push_dir_x) && std::isfinite(rec.push_dir_y) && std::isfinite(rec.push_dir_z) &&
+                         (rec.push_dir_x != 0.0 || rec.push_dir_y != 0.0 || rec.push_dir_z != 0.0);
+    if (!mag_expr || !has_dir) {
+        if (was.push) npcs_world_->end_push(n.actor_id);
+        spdlog::debug("[combat] the push {} has no force or direction: it pushes nobody", rec.name);
+        return;
+    }
+    {
+        char* end = nullptr;
+        const double plain = std::strtod(mag_expr->text.c_str(), &end);
+        if (end != mag_expr->text.c_str() &&
+            mag_expr->text.find_first_not_of(" \t\r\n", static_cast<size_t>(end - mag_expr->text.c_str())) == std::string::npos &&
+            (!std::isfinite(plain) || plain <= 0.0)) {
+            if (was.push) npcs_world_->end_push(n.actor_id);
+            spdlog::debug("[combat] the push {} has non-positive magnitude ({}): it pushes nobody", rec.name, mag_expr->text);
+            return;
+        }
     }
     n.push_origin = {true, frame};
     play.dir = {rec.push_dir_x, rec.push_dir_y, rec.push_dir_z};

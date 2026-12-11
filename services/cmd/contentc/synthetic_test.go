@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"aocrop/services/internal/content"
+	"aocrop/services/internal/contenttest"
 	"aocrop/services/internal/designdb"
 )
 
@@ -339,16 +340,13 @@ func syntheticSource() *source {
 // buildSynthetic runs the typed builders over src into a content.db.
 func buildSynthetic(t *testing.T, src *source) (*content.DB, error) {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "content.db")
+	path := contenttest.EmptyDB(t, content.Create)
 	sdb, err := sql.Open("sqlite", path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer sdb.Close()
 	sdb.SetMaxOpenConns(1)
-	if err := content.Create(sdb); err != nil {
-		t.Fatal(err)
-	}
 	tx, err := sdb.BeginTx(context.Background(), nil)
 	if err != nil {
 		t.Fatal(err)

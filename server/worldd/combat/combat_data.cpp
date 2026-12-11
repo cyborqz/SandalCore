@@ -6,6 +6,8 @@
 // ============================================================================
 #include "combat/combat_data.h"
 
+#include <spdlog/spdlog.h>
+
 namespace aoc::worldd::combat {
 
 std::optional<CombatData> CombatData::build(const content::CombatRows& rows, const stats::StatBundle& bundle, std::string& err) {
@@ -60,6 +62,28 @@ std::optional<CombatData> CombatData::build(const content::CombatRows& rows, con
     s.disable_evasion_hard_t1 = find("DisableEvasion_Hard_T1");
     s.disable_evasion_hard_t2 = find("DisableEvasion_Hard_T2");
     s.disable_evasion_activation = find("DisableEvasion_Activation");
+    if (!bundle.stats.empty()) {
+        std::string missing;
+        const std::pair<const char*, int64_t> disable_stats[] = {
+            {"PhysicalDisableEvasion", s.physical_disable_evasion},
+            {"MagicalDisableEvasion", s.magical_disable_evasion},
+            {"PhysicalDisableAccuracy", s.physical_disable_accuracy},
+            {"MagicalDisableAccuracy", s.magical_disable_accuracy},
+            {"DisableEvasion_Movement_T1", s.disable_evasion_movement_t1},
+            {"DisableEvasion_Movement_T2", s.disable_evasion_movement_t2},
+            {"DisableEvasion_Hard_T1", s.disable_evasion_hard_t1},
+            {"DisableEvasion_Hard_T2", s.disable_evasion_hard_t2},
+            {"DisableEvasion_Activation", s.disable_evasion_activation},
+        };
+        for (const auto& [name, guid] : disable_stats) {
+            if (guid != 0) continue;
+            if (!missing.empty()) missing += ", ";
+            missing += name;
+        }
+        if (!missing.empty()) {
+            spdlog::warn("[combat] disable-resist stats missing from stat program (resist formulas read 0): {}", missing);
+        }
+    }
     s.physical_block_chance = find("PhysicalBlockChance");
     s.magical_block_chance = find("MagicalBlockChance");
     s.threat_generation = find("ThreatGeneration");

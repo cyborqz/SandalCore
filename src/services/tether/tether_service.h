@@ -391,11 +391,23 @@ public:
 
     // ── Lifecycle ────────────────────────────────────────────────────────────
 
-    /// Bind UDP socket and start the receive loop thread. Returns true on success.
-    bool start(uint16_t port) {
+    /// Bind UDP socket and start the receive loop thread. Defaults to 127.0.0.1
+    /// so the local sign-in helper is not exposed on the LAN unless requested.
+    /// Returns true on success; fails closed on an invalid IPv4 address.
+    bool start(uint16_t port, const std::string& bind_addr = "127.0.0.1") {
+        const std::string ip = bind_addr.empty() ? std::string("127.0.0.1") : bind_addr;
+
         // Initialise Winsock (ref-counted, safe to call multiple times)
         WSADATA wsa{};
         ::WSAStartup(MAKEWORD(2, 2), &wsa);
+
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_port   = htons(port);
+        if (::inet_pton(AF_INET, ip.c_str(), &addr.sin_addr) != 1) {
+            spdlog::error("[Tether] invalid bind address '{}': expected an IPv4 address (e.g. 127.0.0.1)", ip);
+            return false;
+        }
 
         socket_ = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
         if (socket_ == INVALID_SOCKET) {
@@ -408,43 +420,45 @@ public:
         ::setsockopt(socket_, SOL_SOCKET, SO_REUSEADDR,
                      reinterpret_cast<const char*>(&reuse), sizeof(reuse));
 
-        sockaddr_in addr{};
-        addr.sin_family      = AF_INET;
-        addr.sin_port        = htons(port);
-        addr.sin_addr.s_addr = INADDR_ANY;
-
         if (::bind(socket_,
                    reinterpret_cast<const sockaddr*>(&addr),
                    sizeof(addr)) == SOCKET_ERROR) {
-            spdlog::error("[Tether] bind() failed on UDP:{}: {}",
-                          port, ::WSAGetLastError());
+            spdlog::error("[Tether] bind() failed on UDP {}:{}: {}",
+                          ip, port, ::WSAGetLastError());
             ::closesocket(socket_);
             socket_ = INVALID_SOCKET;
             return false;
         }
 
-        // Read back the actual port (in case 0 was passed)
+        // Read back the actual bound address and port (in case 0 was passed)
         sockaddr_in bound{};
         int blen = sizeof(bound);
-        ::getsockname(socket_,
-                      reinterpret_cast<sockaddr*>(&bound), &blen);
-        port_ = ntohs(bound.sin_port);
+        if (::getsockname(socket_,
+                          reinterpret_cast<sockaddr*>(&bound), &blen) == 0) {
+            port_       = ntohs(bound.sin_port);
+            bound_addr_ = bound.sin_addr;
+        } else {
+            port_       = port;
+            bound_addr_ = addr.sin_addr;
+        }
 
         running_ = true;
         thread_  = std::thread([this] { recv_loop(); });
-        spdlog::info("[Tether] UDP ARQ server bound on 0.0.0.0:{}", port_);
+        spdlog::info("[Tether] UDP ARQ server bound on {}:{}", bound_ip(), port_);
         return true;
     }
 
     /// Signal stop and join the receive thread.
     void stop() {
         if (!running_.exchange(false)) return;
-        // Wake the blocking recvfrom with a loopback datagram
+        // Wake the blocking recvfrom on the bound interface (loopback if bound to 0.0.0.0)
         if (socket_ != INVALID_SOCKET) {
             sockaddr_in self{};
             self.sin_family      = AF_INET;
             self.sin_port        = htons(port_);
-            self.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            self.sin_addr.s_addr = (bound_addr_.s_addr == INADDR_ANY)
+                                       ? htonl(INADDR_LOOPBACK)
+                                       : bound_addr_.s_addr;
             ::sendto(socket_, nullptr, 0, 0,
                      reinterpret_cast<const sockaddr*>(&self), sizeof(self));
         }
@@ -453,11 +467,19 @@ public:
             ::closesocket(socket_);
             socket_ = INVALID_SOCKET;
         }
+        port_       = 0;
+        bound_addr_ = {};
         spdlog::info("[Tether] stopped");
     }
 
-    [[nodiscard]] bool     is_running() const noexcept { return running_.load(); }
-    [[nodiscard]] uint16_t port()       const noexcept { return port_; }
+    [[nodiscard]] bool        is_running() const noexcept { return running_.load(); }
+    [[nodiscard]] uint16_t    port()       const noexcept { return port_; }
+    [[nodiscard]] std::string bound_ip()   const {
+        if (!running_.load()) return {};
+        char buf[INET_ADDRSTRLEN]{};
+        if (!::inet_ntop(AF_INET, &bound_addr_, buf, sizeof(buf))) return {};
+        return buf;
+    }
 
 private:
     // ── Timestamp helper ─────────────────────────────────────────────────────
@@ -900,9 +922,10 @@ private:
 
     // ── Members ───────────────────────────────────────────────────────────────
 
-    SOCKET             socket_  = INVALID_SOCKET;
-    uint16_t           port_    = 0;
-    std::atomic<bool>  running_ = false;
+    SOCKET             socket_     = INVALID_SOCKET;
+    uint16_t           port_       = 0;
+    in_addr            bound_addr_ {};
+    std::atomic<bool>  running_    = false;
     std::thread        thread_;
 
     TetherSession      session_;       ///< Current ARQ session (single-client)

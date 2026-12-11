@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -85,6 +86,18 @@ public:
     std::vector<int64_t>                   chain;            // the abilities the tree plays next after the cast that just ended (CreatureAbility::next)
     const CreatureAbility*                 chain_from = nullptr;   // the task of that cast: the cooldown that links it to its chain step is open for the step
     double                                 hold_until = 0;   // the creature stands still, facing as it does, until then (the montage of an attack it stands for)
+    /// The orbit it is in (combat/combat_orbit.inc): the move of its tree, whom it circles, when it began and ends, and the health share it ends at.  While it holds, the creature starts no attack and takes no walk.
+    struct OrbitRun {
+        const CreatureMove* move = nullptr;
+        uint64_t            target = 0;
+        double              began = 0, ends = 0;
+        double              floor = -1;
+        // what the log says when it ends: the creature's way round its target, from the places it had at every tick
+        double              last_x = 0, last_y = 0, last_angle = 0, walked = 0, swept = 0;
+        bool                has_last = false;
+    };
+    std::optional<OrbitRun>                orbit;
+    double                                 health_floor = -1;   // the share of its health the orbit that its move before it leads to ends at, stored when that move began (-1: none)
     double                                 attack_walk_share = 1.0;   // how much of its chase speed the tree's walk keeps while the attack it plays goes on (the task's SpeedMultiplierExpression)
     double                                 stand_off_cm = -1;   // a creature whose attacks launch projectiles closes in on its target to this distance (its tree's arrival distance) between two casts; -1: it does not
     double                                 shot_reach_cm = -1;  // ... and starts casting once its target is within this reach (the distance its tree lets it cast from)

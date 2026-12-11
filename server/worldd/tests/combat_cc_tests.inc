@@ -1820,3 +1820,335 @@ void test_bard_target_hit_requirement(Fixture& f) {
     CHECKF(bw.world->effect_stacks(wolf, hemorrhage->row.guid) == 1, "the Hemorrhage lands: its requirement is asked of the Wolf, which bleeds (%d stacks)", bw.world->effect_stacks(wolf, hemorrhage->row.guid));
 }
 AOC_REGISTER_TEST(test_bard_target_hit_requirement);
+
+void test_bard_lullaby_late_cone_targets(Fixture& f) {
+    std::printf("Area Dark Lullaby with empty trigger targets: deferred first hit fires when cone targets arrive, early targets do not double-fire, and ended or finished casts fire no extra hit\n");
+    const std::string wolf_path = wolf_archetype(f);
+    const abilities::EffectDef* stunned = f.catalog->effect_named("Status_Stunned");
+    const abilities::EffectDef* incap = f.catalog->effect_named("Status_Incapacitated");
+    const abilities::HitDef* aoe_enemy = f.catalog->hit_named("Bard_Song_Lullaby_AOE_Enemy");
+    const abilities::HitDef* aoe_stun = f.catalog->hit_named("Bard_Song_Lullaby_AOE_Stun");
+    CHECK(stunned && incap && aoe_enemy && aoe_stun && !wolf_path.empty(), "the data has the stun, Incapacitated, area damage hit, area stun hit and Wolf");
+    if (!stunned || !incap || !aoe_enemy || !aoe_stun || wolf_path.empty()) return;
+
+    const auto aoe_targeting = [&](BardMobWorld& bw, int64_t guid) -> int64_t {
+        const abilities::AbilityDef* def = bw.rig.catalog->ability(guid);
+        int64_t targeting = content::kTargetingDefaultSelf;
+        if (!def) return targeting;
+        for (const content::AbilityHitRow& h : def->hits) {
+            if (h.hit_guid != aoe_enemy->row.guid || h.source != "hit") continue;
+            for (const content::TargetingRow& tg : def->targetings) {
+                if (tg.key == h.key) targeting = tg.guid;
+            }
+        }
+        return targeting;
+    };
+
+    const auto count_confirms = [](const std::vector<Seen>& seen, int64_t record) -> size_t {
+        size_t n = 0;
+        for (const Seen& s : seen) {
+            for (const bootstrap::HitConfirm& c : s.confirmations) {
+                if (c.record_guid == record) ++n;
+            }
+        }
+        return n;
+    };
+
+    // ---- 1: trigger with empty target list, advance past the 0.01 s first notify, then deliver cone hit_request
+    {
+        BardMobWorld bw(f, wolf_path);
+        CHECKF(bw.problem.empty(), "the Bard and the world: %s", bw.problem.c_str());
+        if (bw.problem.empty()) {
+            const uint64_t wolf = bw.w.spawn(wolf_path, 600, 0, 8, 0);
+            effects::Applied asleep;
+            asleep.def = incap;
+            asleep.duration = 10.0;
+            bw.world->apply_effects(wolf, 77, {asleep}, 100.0);
+            const int64_t guid = bw.rig.ability("Bard_Song_Lullaby_AOE");
+            const int64_t targeting = aoe_targeting(bw, guid);
+            const double t = 100.0;
+            const double scale = lullaby_scale(bw);
+            TriggerInfo empty_info;
+            const Refusal ref = bw.rig.pipe->trigger(guid, bw.rig.next_client_id++, t, empty_info);
+            CHECKF(ref == Refusal::None, "the area Lullaby triggers with an empty target list (%d)", static_cast<int>(ref));
+            if (ref == Refusal::None) {
+                std::vector<Seen> seen;
+                const double after_first = t + kLullabyHits[0] * scale + 0.10;
+                bard_run(bw, t, after_first, &seen);
+                CHECKF(bard_hit_times(seen, "Bard_Song_Lullaby_AOE_Enemy", "Bard_Song_Lullaby_AOE").empty(),
+                       "no damage hit fires while no cone targets have arrived yet (%zu)", bard_hit_times(seen, "Bard_Song_Lullaby_AOE_Enemy", "Bard_Song_Lullaby_AOE").size());
+                const double req_at = after_first + 0.02;
+                const AbilityPipeline::HitVerdict v = bw.rig.pipe->hit_request(guid, targeting, aoe_enemy->row.guid, 1, 0, req_at, {wolf});
+                CHECKF(v == AbilityPipeline::HitVerdict::Quiet, "the late cone hit_request is accepted quietly (%d)", static_cast<int>(v));
+                for (Seen& s : bw.rig.take()) seen.push_back(std::move(s));
+                CHECKF(bard_hit_times(seen, "Bard_Song_Lullaby_AOE_Enemy", "Bard_Song_Lullaby_AOE").size() == 1,
+                       "the deferred first damage hit fires immediately when cone targets arrive (%zu)", bard_hit_times(seen, "Bard_Song_Lullaby_AOE_Enemy", "Bard_Song_Lullaby_AOE").size());
+                bard_run(bw, req_at + 1.0 / 15.0, t + kLullabyHits[3] * scale + 0.15, &seen);
+                const std::vector<double> at = bard_hit_times(seen, "Bard_Song_Lullaby_AOE_Enemy", "Bard_Song_Lullaby_AOE");
+                CHECKF(at.size() == 4, "all four damage hits land after late cone target arrival (%zu)", at.size());
+                CHECKF(count_confirms(seen, aoe_enemy->row.guid) == 4, "all four damage confirmations are emitted (%zu)", count_confirms(seen, aoe_enemy->row.guid));
+                if (at.size() == 4) {
+                    CHECKF(near(at[0], req_at, 1e-4), "deferred hit 1 lands when targets arrive (%.4f vs %.4f)", at[0] - t, req_at - t);
+                    for (size_t i = 1; i < 4; ++i) {
+                        CHECKF(near(at[i] - t, kLullabyHits[i] * scale, 1e-4), "hit %zu lands at its montage notify (%.4f vs %.4f)", i + 1, at[i] - t, kLullabyHits[i] * scale);
+                    }
+                    const double left = bw.world->effect_remaining(wolf, stunned->row.guid, at[3]);
+                    CHECKF(bw.world->effect_stacks(wolf, stunned->row.guid) == 1 && near(left, 6.0, 1e-6),
+                           "the final hit stuns the Incapacitated Wolf for 6 s (%.3f s left)", left);
+                    const bootstrap::HitConfirm* stun_confirm = bard_confirmed(seen, aoe_stun->row.guid);
+                    CHECKF(stun_confirm && !stun_confirm->response && stun_confirm->targets.size() == 1, "the area stun confirmation names the one Wolf");
+                }
+            }
+        }
+    }
+
+    // ---- 2: cone targets arrive BEFORE the 0.01 s first notify -> exactly 4 hits (no duplicate hit #0)
+    {
+        BardMobWorld bw(f, wolf_path);
+        CHECKF(bw.problem.empty(), "the Bard and the world: %s", bw.problem.c_str());
+        if (bw.problem.empty()) {
+            const uint64_t wolf = bw.w.spawn(wolf_path, 600, 0, 8, 0);
+            effects::Applied asleep;
+            asleep.def = incap;
+            asleep.duration = 10.0;
+            bw.world->apply_effects(wolf, 77, {asleep}, 100.0);
+            const int64_t guid = bw.rig.ability("Bard_Song_Lullaby_AOE");
+            const int64_t targeting = aoe_targeting(bw, guid);
+            const double t = 100.0;
+            const double scale = lullaby_scale(bw);
+            TriggerInfo empty_info;
+            const Refusal ref = bw.rig.pipe->trigger(guid, bw.rig.next_client_id++, t, empty_info);
+            CHECKF(ref == Refusal::None, "the area Lullaby triggers with empty targets for early arrival (%d)", static_cast<int>(ref));
+            if (ref == Refusal::None) {
+                const AbilityPipeline::HitVerdict v = bw.rig.pipe->hit_request(guid, targeting, aoe_enemy->row.guid, 1, 0, t + 0.002, {wolf});
+                CHECKF(v == AbilityPipeline::HitVerdict::Quiet, "early cone hit_request is accepted quietly (%d)", static_cast<int>(v));
+                std::vector<Seen> seen;
+                bard_run(bw, t, t + kLullabyHits[3] * scale + 0.15, &seen);
+                lullaby_check_times(seen, "Bard_Song_Lullaby_AOE", "Bard_Song_Lullaby_AOE_Enemy", t, scale);
+                CHECKF(count_confirms(seen, aoe_enemy->row.guid) == 4, "early cone targets do not double-fire hit 1 (%zu confirms)", count_confirms(seen, aoe_enemy->row.guid));
+                CHECKF(bw.world->effect_stacks(wolf, stunned->row.guid) == 1, "the final hit still stuns the Wolf");
+            }
+        }
+    }
+
+    // ---- 3: cast ended before targets arrive -> 0 hits and 0 stun
+    {
+        BardMobWorld bw(f, wolf_path);
+        CHECKF(bw.problem.empty(), "the Bard and the world: %s", bw.problem.c_str());
+        if (bw.problem.empty()) {
+            const uint64_t wolf = bw.w.spawn(wolf_path, 600, 0, 8, 0);
+            effects::Applied asleep;
+            asleep.def = incap;
+            asleep.duration = 10.0;
+            bw.world->apply_effects(wolf, 77, {asleep}, 100.0);
+            const int64_t guid = bw.rig.ability("Bard_Song_Lullaby_AOE");
+            const int64_t targeting = aoe_targeting(bw, guid);
+            const double t = 100.0;
+            const double scale = lullaby_scale(bw);
+            TriggerInfo empty_info;
+            const Refusal ref = bw.rig.pipe->trigger(guid, bw.rig.next_client_id++, t, empty_info);
+            CHECKF(ref == Refusal::None, "the area Lullaby triggers for cancel-before-targets check (%d)", static_cast<int>(ref));
+            if (ref == Refusal::None) {
+                std::vector<Seen> seen;
+                const double after_first = t + kLullabyHits[0] * scale + 0.10;
+                bard_run(bw, t, after_first, &seen);
+                bw.rig.pipe->end_request(-1, after_first + 0.01);
+                const AbilityPipeline::HitVerdict late_v = bw.rig.pipe->hit_request(guid, targeting, aoe_enemy->row.guid, 1, 0, after_first + 0.02, {wolf});
+                CHECKF(late_v == AbilityPipeline::HitVerdict::NoCast, "hit_request after cancelling before targets arrive finds no cast (%d)", static_cast<int>(late_v));
+                bard_run(bw, after_first + 0.02, t + kLullabyHits[3] * scale + 0.2, &seen);
+                CHECKF(bard_hit_times(seen, "Bard_Song_Lullaby_AOE_Enemy", "Bard_Song_Lullaby_AOE").empty(),
+                       "cancelling before cone targets arrive fires zero hits (%zu)", bard_hit_times(seen, "Bard_Song_Lullaby_AOE_Enemy", "Bard_Song_Lullaby_AOE").size());
+                CHECKF(bw.world->effect_stacks(wolf, stunned->row.guid) == 0, "cancelling before cone targets arrive applies no stun");
+            }
+        }
+    }
+
+    // ---- 4: late hit_request after the final notify never fires an extra hit or stun
+    {
+        BardMobWorld bw(f, wolf_path);
+        CHECKF(bw.problem.empty(), "the Bard and the world: %s", bw.problem.c_str());
+        if (bw.problem.empty()) {
+            const uint64_t wolf = bw.w.spawn(wolf_path, 600, 0, 8, 0);
+            effects::Applied asleep;
+            asleep.def = incap;
+            asleep.duration = 10.0;
+            bw.world->apply_effects(wolf, 77, {asleep}, 100.0);
+            const int64_t guid = bw.rig.ability("Bard_Song_Lullaby_AOE");
+            const int64_t targeting = aoe_targeting(bw, guid);
+            const double t = 100.0;
+            const double scale = lullaby_scale(bw);
+            TriggerInfo empty_info;
+            const Refusal ref = bw.rig.pipe->trigger(guid, bw.rig.next_client_id++, t, empty_info);
+            CHECKF(ref == Refusal::None, "the area Lullaby triggers for post-final-notify check (%d)", static_cast<int>(ref));
+            if (ref == Refusal::None) {
+                std::vector<Seen> seen;
+                const double after_last = t + kLullabyHits[3] * scale + 0.15;
+                bard_run(bw, t, after_last, &seen);
+                bw.rig.pipe->hit_request(guid, targeting, aoe_enemy->row.guid, 1, 0, after_last + 0.02, {wolf});
+                bard_run(bw, after_last + 0.02, t + 3.6 * scale, &seen);
+                CHECKF(bard_hit_times(seen, "Bard_Song_Lullaby_AOE_Enemy", "Bard_Song_Lullaby_AOE").empty(),
+                       "targets arriving after the final notify fire zero hits (%zu)", bard_hit_times(seen, "Bard_Song_Lullaby_AOE_Enemy", "Bard_Song_Lullaby_AOE").size());
+                CHECKF(bw.world->effect_stacks(wolf, stunned->row.guid) == 0, "targets arriving after the final notify apply no stun");
+            }
+        }
+    }
+}
+AOC_REGISTER_TEST(test_bard_lullaby_late_cone_targets);
+
+void test_bard_lullaby_miss_skips_stun(Fixture& f) {
+    std::printf("Dark Lullaby final stun: a missed final hit applies no stun on single target, and in 2-mob AOE stuns only the mob that was actually hit\n");
+    const std::string wolf_path = wolf_archetype(f);
+    const abilities::EffectDef* stunned = f.catalog->effect_named("Status_Stunned");
+    const abilities::EffectDef* incap = f.catalog->effect_named("Status_Incapacitated");
+    const abilities::EffectDef* carrier = f.catalog->effect_named("DisableEvasion_Movement_T1_Buildup");
+    const abilities::HitDef* single_enemy = f.catalog->hit_named("Bard_Song_Lullaby_Enemy");
+    const abilities::HitDef* single_stun = f.catalog->hit_named("Bard_Song_Lullaby_Stun");
+    const abilities::HitDef* aoe_enemy = f.catalog->hit_named("Bard_Song_Lullaby_AOE_Enemy");
+    const abilities::HitDef* aoe_stun = f.catalog->hit_named("Bard_Song_Lullaby_AOE_Stun");
+    const int64_t magic_evasion = f.data->ids().magical_evasion;
+    CHECK(stunned && incap && carrier && single_enemy && single_stun && aoe_enemy && aoe_stun && magic_evasion != 0 && !wolf_path.empty(),
+          "the data has the Lullaby hits, Stunned, Incapacitated, carrier effect, MagicalEvasion stat and Wolf");
+    if (!stunned || !incap || !carrier || !single_enemy || !single_stun || !aoe_enemy || !aoe_stun || magic_evasion == 0 || wolf_path.empty()) return;
+
+    const auto set_magic_evasion = [&](BardMobWorld& bw, uint64_t wolf, double value, double now) {
+        effects::Applied mod;
+        mod.def = carrier;
+        mod.stacks = 1;
+        mod.duration = effects::kForever;
+        mod.mods.push_back({magic_evasion, value});
+        bw.world->apply_effects(wolf, 77, {mod}, now);
+    };
+
+    const auto last_confirm_of = [](const std::vector<Seen>& seen, int64_t record) -> const bootstrap::HitConfirm* {
+        const bootstrap::HitConfirm* last = nullptr;
+        for (const Seen& s : seen) {
+            for (const bootstrap::HitConfirm& c : s.confirmations) {
+                if (c.record_guid == record) last = &c;
+            }
+        }
+        return last;
+    };
+
+    // ---- 1: single-target Dark Lullaby with forced miss on the 4th hit -> miss confirmed, no Status_Stunned
+    {
+        BardMobWorld bw(f, wolf_path);
+        CHECKF(bw.problem.empty(), "the Bard and the world: %s", bw.problem.c_str());
+        if (bw.problem.empty()) {
+            const uint64_t wolf = bw.w.spawn(wolf_path, 600, 0, 8, 0);
+            effects::Applied asleep;
+            asleep.def = incap;
+            asleep.duration = 10.0;
+            bw.world->apply_effects(wolf, 77, {asleep}, 100.0);
+            const double t = 100.0;
+            const double scale = lullaby_scale(bw);
+            const double before_fourth = t + kLullabyHits[2] * scale + 0.05;
+            BardCast cast = bard_cast(bw, "Bard_Song_Lullaby", {wolf}, "Bard_Song_Lullaby_Enemy", t, before_fourth);
+            CHECKF(cast.cast, "single-target Lullaby is accepted");
+            if (cast.cast) {
+                set_magic_evasion(bw, wolf, 5.0, before_fourth);
+                bard_run(bw, before_fourth + 1.0 / 15.0, t + kLullabyHits[3] * scale + 0.15, &cast.seen);
+                lullaby_check_times(cast.seen, "Bard_Song_Lullaby", "Bard_Song_Lullaby_Enemy", t, scale);
+                const bootstrap::HitConfirm* fourth = last_confirm_of(cast.seen, single_enemy->row.guid);
+                CHECKF(fourth && fourth->targets.size() == 1 && (fourth->targets[0].flags & stats::kHitMiss) != 0,
+                       "the 4th damage hit confirms a miss on the high-evasion Wolf (flags %u)",
+                       fourth && !fourth->targets.empty() ? static_cast<unsigned>(fourth->targets[0].flags) : 0u);
+                CHECKF(bw.world->effect_stacks(wolf, stunned->row.guid) == 0, "a missed 4th Lullaby hit does not apply Status_Stunned");
+                CHECKF(bard_confirmed(cast.seen, single_stun->row.guid) == nullptr, "no stun confirmation is emitted when the 4th hit misses");
+            }
+        }
+    }
+
+    // ---- 2: 2-mob Area Dark Lullaby where Mob 1 misses the 4th hit and Mob 2 connects -> only Mob 2 is stunned
+    {
+        BardMobWorld bw(f, wolf_path);
+        CHECKF(bw.problem.empty(), "the Bard and the world: %s", bw.problem.c_str());
+        if (bw.problem.empty()) {
+            const uint64_t mob1 = bw.w.spawn(wolf_path, 600, 0, 8, 0);
+            const uint64_t mob2 = bw.w.spawn(wolf_path, 600, 120, 8, 0);
+            effects::Applied asleep;
+            asleep.def = incap;
+            asleep.duration = 10.0;
+            bw.world->apply_effects(mob1, 77, {asleep}, 100.0);
+            bw.world->apply_effects(mob2, 77, {asleep}, 100.0);
+            const double t = 100.0;
+            const double scale = lullaby_scale(bw);
+            const double before_fourth = t + kLullabyHits[2] * scale + 0.05;
+            BardCast cast = bard_cast(bw, "Bard_Song_Lullaby_AOE", {mob1, mob2}, "Bard_Song_Lullaby_AOE_Enemy", t, before_fourth);
+            CHECKF(cast.cast, "2-mob area Lullaby is accepted");
+            if (cast.cast) {
+                set_magic_evasion(bw, mob1, 5.0, before_fourth);
+                set_magic_evasion(bw, mob2, -5.0, before_fourth);
+                bard_run(bw, before_fourth + 1.0 / 15.0, t + kLullabyHits[3] * scale + 0.15, &cast.seen);
+                lullaby_check_times(cast.seen, "Bard_Song_Lullaby_AOE", "Bard_Song_Lullaby_AOE_Enemy", t, scale);
+                const bootstrap::HitConfirm* fourth = last_confirm_of(cast.seen, aoe_enemy->row.guid);
+                bool mob1_missed = false, mob2_hit = false;
+                if (fourth) {
+                    for (const bootstrap::HitTargetOut& out : fourth->targets) {
+                        if (out.component.ObjectId == mob1) mob1_missed = (out.flags & stats::kHitMiss) != 0;
+                        if (out.component.ObjectId == mob2) mob2_hit = (out.flags & stats::kHitMiss) == 0;
+                    }
+                }
+                CHECKF(mob1_missed && mob2_hit, "on the 4th AOE hit, Mob 1 missed (%d) and Mob 2 connected (%d)", mob1_missed ? 1 : 0, mob2_hit ? 1 : 0);
+                CHECKF(bw.world->effect_stacks(mob1, stunned->row.guid) == 0, "Mob 1 is NOT stunned when the 4th hit misses it");
+                const std::vector<double> at = bard_hit_times(cast.seen, "Bard_Song_Lullaby_AOE_Enemy", "Bard_Song_Lullaby_AOE");
+                const double left2 = at.size() == 4 ? bw.world->effect_remaining(mob2, stunned->row.guid, at[3]) : -1.0;
+                CHECKF(bw.world->effect_stacks(mob2, stunned->row.guid) == 1 && near(left2, 6.0, 1e-6),
+                       "Mob 2 IS stunned for 6 s when the 4th hit connects on it (%.3f s left)", left2);
+                const bootstrap::HitConfirm* stun_confirm = bard_confirmed(cast.seen, aoe_stun->row.guid);
+                CHECKF(stun_confirm && stun_confirm->targets.size() == 1 && stun_confirm->targets[0].component.ObjectId == mob2,
+                       "the AOE stun confirmation names only Mob 2 (%zu target(s))", stun_confirm ? stun_confirm->targets.size() : 0);
+            }
+        }
+    }
+}
+AOC_REGISTER_TEST(test_bard_lullaby_miss_skips_stun);
+
+void test_disable_resist_stat_ids_sanity(Fixture& f) {
+    std::printf("disable-resist stat IDs: all nine disable-resist stats resolve non-zero on real content.db, and missing ones emit a warning\n");
+    const combat::CombatStatIds& id = f.data->ids();
+    const std::pair<const char*, int64_t> nine[] = {
+        {"PhysicalDisableEvasion", id.physical_disable_evasion},
+        {"MagicalDisableEvasion", id.magical_disable_evasion},
+        {"PhysicalDisableAccuracy", id.physical_disable_accuracy},
+        {"MagicalDisableAccuracy", id.magical_disable_accuracy},
+        {"DisableEvasion_Movement_T1", id.disable_evasion_movement_t1},
+        {"DisableEvasion_Movement_T2", id.disable_evasion_movement_t2},
+        {"DisableEvasion_Hard_T1", id.disable_evasion_hard_t1},
+        {"DisableEvasion_Hard_T2", id.disable_evasion_hard_t2},
+        {"DisableEvasion_Activation", id.disable_evasion_activation},
+    };
+    std::set<int64_t> unique_ids;
+    for (const auto& [name, guid] : nine) {
+        CHECKF(guid != 0, "disable-resist stat %s resolves non-zero (%lld)", name, static_cast<long long>(guid));
+        if (guid != 0) unique_ids.insert(guid);
+    }
+    CHECKF(unique_ids.size() == 9, "all nine disable-resist stat IDs are distinct (%zu)", unique_ids.size());
+
+    // Verify CombatData::build warns clearly when a disable-resist stat is missing from a non-empty bundle
+    std::string err;
+    const auto rows = f.db->combat_rows(err);
+    CHECKF(rows.has_value(), "combat rows load for warning check: %s", err.c_str());
+    if (!rows) return;
+    stats::StatBundle stripped = *f.ctx->bundle;
+    bool renamed = false;
+    for (std::string& s : stripped.strings) {
+        if (s == "DisableEvasion_Hard_T2") {
+            s = "DisableEvasion_Hard_T2_Missing";
+            renamed = true;
+        }
+    }
+    CHECK(renamed, "renamed DisableEvasion_Hard_T2 in a local copy of the stat bundle");
+    std::ostringstream warn_log;
+    const auto previous = spdlog::default_logger();
+    auto logger = std::make_shared<spdlog::logger>("disable_stat_warn_test", std::make_shared<spdlog::sinks::ostream_sink_mt>(warn_log));
+    logger->set_level(spdlog::level::warn);
+    spdlog::set_default_logger(logger);
+    const auto built = combat::CombatData::build(*rows, stripped, err);
+    logger->flush();
+    spdlog::set_default_logger(previous);
+    CHECKF(built.has_value(), "CombatData::build still succeeds when a disable stat is missing: %s", err.c_str());
+    if (built) CHECKF(built->ids().disable_evasion_hard_t2 == 0, "the renamed disable stat resolved to 0");
+    CHECKF(warn_log.str().find("DisableEvasion_Hard_T2") != std::string::npos,
+           "CombatData::build logged a warning naming the missing disable stat (%s)", warn_log.str().c_str());
+}
+AOC_REGISTER_TEST(test_disable_resist_stat_ids_sanity);

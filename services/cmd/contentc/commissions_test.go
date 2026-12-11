@@ -11,12 +11,12 @@ import (
 	"database/sql"
 	"encoding/json"
 	"io"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
 	"aocrop/services/internal/content"
+	"aocrop/services/internal/contenttest"
 	"aocrop/services/internal/designdb"
 )
 
@@ -97,16 +97,13 @@ func seedQuests(t *testing.T, tx *sql.Tx, rows ...[4]any) {
 
 func buildCommissionsOnly(t *testing.T, src *source, quests ...[4]any) (*content.DB, map[string]string, error) {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "content.db")
+	path := contenttest.EmptyDB(t, content.Create)
 	sdb, err := sql.Open("sqlite", path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer sdb.Close()
 	sdb.SetMaxOpenConns(1)
-	if err := content.Create(sdb); err != nil {
-		t.Fatal(err)
-	}
 	tx, err := sdb.BeginTx(context.Background(), nil)
 	if err != nil {
 		t.Fatal(err)

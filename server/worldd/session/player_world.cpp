@@ -5,6 +5,7 @@
 //  session/player_world.cpp
 // ============================================================================
 #include "session/player_world.h"
+#include "session/position_saver.h"
 #include "session/world_data.h"
 #include "net/tick_profile.h"
 #include "session/friend_lookups.inc"
@@ -327,7 +328,9 @@ void PlayerWorld::init_from_data() {
 }
 
 void PlayerWorld::set_position_sink(PositionSink* sink) {
+    if (sink != sink_ && friend_lookups_) friend_lookups_->detach_sink();   // drain queued lookups and wait for any in-flight call on the old sink without resetting ticket numbers
     sink_ = sink;
+    friend_join_refresh_ = (dynamic_cast<CharacterSaver*>(sink) != nullptr);
     market_listings_.set_login_check([this](const std::string& character_id) { return login_pending(character_id); });   // (a listing waits out a log-in of its seller: see submit_listing)
     market_listings_.set_mail_note([this](const std::string& character_id) { note_mail(character_id); });   // (a sale or an expiry mails the seller: see ServiceMarketStore::apply)
     market_listings_.attach(sink, content_, world_clock_);

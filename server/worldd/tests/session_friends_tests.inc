@@ -57,8 +57,8 @@ static const svc::Progress* friend_last_progress(const FriendSink& sink) { retur
 
 static void test_the_friends_and_requests_are_loaded_at_the_join_and_saved_with_the_progress() {
     std::printf("the character's friends and pending requests are held at the join and go whole with the progress\n");
-    Harness h;
     FriendSink sink;
+    Harness h;
     svc::Character rec = friends_record();
     rec.completed_ftues = {123};   // (a finished tutorial whose putting back hands the progress over)
     if (!friends_enter_world(h, sink, rec)) {
@@ -86,8 +86,8 @@ static void test_a_character_with_friends_logs_out_and_in_again_with_the_same_li
     std::printf("a character with 2 friends and 1 pending request logs out and joins again with the same lists\n");
     const svc::Character rec = friends_record();
     {
-        Harness h;
         FriendSink sink;
+        Harness h;
         if (!friends_enter_world(h, sink, rec)) {
             CHECK(false, "the first session joins");
             return;
@@ -96,8 +96,8 @@ static void test_a_character_with_friends_logs_out_and_in_again_with_the_same_li
         h.s->finish("logged out");
     }
     {
-        Harness h;
         FriendSink sink;
+        Harness h;
         if (!friends_enter_world(h, sink, rec)) {
             CHECK(false, "the session after the logout joins");
             return;
@@ -111,8 +111,8 @@ AOC_REGISTER_TEST(test_a_character_with_friends_logs_out_and_in_again_with_the_s
 
 static void test_a_login_elsewhere_keeps_the_friends_and_requests() {
     std::printf("a login elsewhere takes the friends and the pending requests from the session it replaces\n");
-    Fixture fx;
     FriendSink sink;
+    Fixture fx;
     fx.world->set_position_sink(&sink);
     EndpointConfig cfg;
     cfg.players = fx.world.get();
@@ -136,8 +136,8 @@ AOC_REGISTER_TEST(test_a_login_elsewhere_keeps_the_friends_and_requests);
 
 static void test_an_expired_request_and_a_list_over_the_cap_are_cut_at_the_join() {
     std::printf("the join leaves out an expired request and keeps the friends to their cap of 100\n");
-    Harness h;
     FriendSink sink;
+    Harness h;
     svc::Character rec = friends_record();
     for (int i = 1; i <= 101; ++i) rec.friends.push_back({extra_friend_guid(i), "Extra" + std::to_string(i), 1, 1, 0, "", true});
     rec.friend_requests.push_back({"22222222222222222222222222222222", "Tavish", kCyb, 1000000000000ll});   // (2001: stale)
@@ -155,8 +155,8 @@ AOC_REGISTER_TEST(test_an_expired_request_and_a_list_over_the_cap_are_cut_at_the
 
 static void test_a_character_without_lists_saves_them_empty() {
     std::printf("a character without lists still saves both lists as empty replacements\n");
-    Harness h;
     FriendSink sink;
+    Harness h;
     svc::Character rec = cyb_record();
     rec.completed_ftues = {123};
     if (!friends_enter_world(h, sink, rec)) {
@@ -261,8 +261,8 @@ struct PendingFriendSink : PositionSink {
 
 static void test_a_login_after_the_old_session_is_gone_takes_the_savers_lists() {
     std::printf("a login that lands after the old session was removed takes the lists the saver still holds\n");
-    Fixture fx;
     PendingFriendSink sink;
+    Fixture fx;
     const svc::Character rec = friends_record();
     sink.friends = rec.friends;
     sink.requests = rec.friend_requests;

@@ -650,9 +650,159 @@ void NpcWorld::pursue_step(Npc& n, double) {
     if (!found) n.pursue = nullptr;   // no way to the target: the AI's next order tries again (a search that fails is not repeated at every step)
 }
 
+bool NpcWorld::orbit_detour(Npc& n, const nav::Vec3& c, const nav::Vec3& g, double d, double angle, bool clockwise, double inner, double outer) {
+    constexpr double kPi = 3.14159265358979323846;
+    const double sign = clockwise ? 1.0 : -1.0;
+    // the ring beyond what stopped it: 25, 45 and 70 degrees on, on the radius it keeps and 3 m nearer to and further from the centre (inside the ring's band)
+    const double lo = std::min(inner + 100.0, (inner + outer) / 2), hi = std::max(outer - 100.0, (inner + outer) / 2);
+    const double keep = std::clamp(d, lo, hi);
+    const double radii[3] = {keep, std::max(lo, keep - 300.0), std::min(hi, keep + 300.0)};
+    for (const double ahead : {25.0, 45.0, 70.0}) {
+        for (const double r : radii) {
+            if (pathfinds_this_step_ >= cfg_.max_pathfinds_per_step || iterations_this_step_ >= cfg_.max_search_iterations_per_step) return false;
+            const double a = angle + sign * ahead * kPi / 180.0;
+            const nav::Vec3 want{c.x + r * std::cos(a), c.y + r * std::sin(a), g.z};
+            nav::Vec3 w;
+            if (!nav_->nearest_point(want, 150.0, 300.0, &w) || std::hypot(w.x - want.x, w.y - want.y) > 200.0) continue;   // (no ground there: a tree, a rock, a steep bank)
+            const double dw = std::hypot(w.x - c.x, w.y - c.y);
+            if (dw < inner || dw > outer) continue;
+            const double straight = std::hypot(w.x - g.x, w.y - g.y);
+            ++pathfinds_this_step_;
+            const nav::PathResult way = nav_->find_path(g, w, 200, 400, Mover::search_iterations(straight));
+            iterations_this_step_ += way.iterations;
+            if (!way.found || !way.complete || way.points.size() < 2 || way.length > 2.5 * straight + 300.0) continue;   // (no way, or one that goes far round)
+            if (n.mover.follow(way.points, n.orbit->play.speed)) return true;
+        }
+    }
+    return false;
+}
+
+void NpcWorld::orbit_step(Npc& n, double) {
+    if (!n.orbit || n.orbit->blocked) return;
+    constexpr double kPi = 3.14159265358979323846;
+    auto& o = *n.orbit;
+    const OrbitPlay& p = o.play;
+    nav::Vec3 c;
+    if (n.mode != Mode::Ordered || !p.centre || !p.centre(c) || !std::isfinite(c.x) || !std::isfinite(c.y)) {   // another order took over, or the target is gone
+        n.orbit.reset();
+        return;
+    }
+    const nav::Vec3 g = n.mover.ground();
+    const double dt = cfg_.step_seconds;
+    const double step = p.speed * dt;
+    if (o.detour) {   // the way round what stopped the circle is walked to its end (a step before it, the circle goes on from there, so that the creature never stands between the two)
+        if (n.mover.moving() && n.mover.remaining() > 2.0 * step) return;
+        o.detour = false;
+    }
+    double dx = g.x - c.x, dy = g.y - c.y;
+    double d = std::hypot(dx, dy);
+    if (d < 1.0) {   // (on the centre: it leaves along the way it faces)
+        dx = std::cos(n.mover.yaw_degrees() * kPi / 180.0);
+        dy = std::sin(n.mover.yaw_degrees() * kPi / 180.0);
+        d = 1.0;
+    }
+    const double inner = p.distance - p.tolerance, outer = p.distance + p.tolerance;
+    constexpr double kEdge = 150.0;   // the width of the pull back towards the ring, inside its edge
+    // How far its heading is turned from the way round towards the centre (negative: away from it): straight in beyond the ring, straight out inside it, and over the last 150 cm before its edge a turn that grows
+    // to a right angle there.  Going round a circle by straight steps also takes half a step's angle of turn inwards, so that the creature stays on the ring it is on.
+    double lean = 0;
+    if (d > outer) lean = kPi / 2;
+    else if (d < inner) lean = -kPi / 2;
+    else if (d > outer - kEdge) lean = (d - (outer - kEdge)) / kEdge * (kPi / 2);
+    else if (d < inner + kEdge) lean = -(inner + kEdge - d) / kEdge * (kPi / 2);
+    const double angle = std::atan2(dy, dx);
+    bool clockwise = p.clockwise;
+    nav::Vec3 first, second;
+    bool found = false;
+    for (int attempt = 0; attempt < 2 && !found; ++attempt) {
+        const double sign = clockwise ? 1.0 : -1.0;
+        const double turned = std::fabs(lean) >= kPi / 2 - 1e-9 ? lean : lean + (step / d) * 0.5;
+        const double heading = angle + sign * (kPi / 2 + turned);
+        const double hx = std::cos(heading), hy = std::sin(heading);
+        nav::Vec3 a{g.x + hx * step, g.y + hy * step, g.z}, b{g.x + hx * 2.0 * step, g.y + hy * 2.0 * step, g.z};
+        const double window = 80.0 + 2.0 * step;
+        double za = g.z, zb = g.z;
+        bool clear = nav_->ground_height(a.x, a.y, g.z, &za, window, window) && nav_->ground_height(b.x, b.y, za, &zb, window, window);
+        a.z = za;
+        b.z = zb;
+        clear = clear && (!nav_->on_navmesh(g) || (nav_->raycast(g, a) && nav_->raycast(a, b)));
+        if (clear) {
+            first = a;
+            second = b;
+            found = true;
+            break;
+        }
+        // Something is in the way (a tree, a rock, a bank: the ground the navmesh leaves out is spread through the real woods and hills, a few metres apart): the creature goes round it along a path to the
+        // ring beyond, nearer to the centre or further from it as the ring's band allows; where there is no way round, it turns back, once.
+        if (orbit_detour(n, c, g, d, angle, clockwise, inner, outer)) {
+            o.detour = true;
+            ++o.detours;
+            o.play.clockwise = clockwise;
+            return;
+        }
+        ++o.turns;
+        clockwise = !clockwise;
+    }
+    if (!found) {
+        o.blocked = true;
+        n.mover.stop();
+        return;
+    }
+    o.play.clockwise = clockwise;
+    if (!n.mover.follow({g, first, second}, p.speed)) {
+        o.blocked = true;
+        n.mover.stop();
+    }
+}
+
+bool NpcWorld::begin_orbit(uint64_t id, OrbitPlay play) {
+    const auto it = npcs_.find(id);
+    if (it == npcs_.end() || it->second.pending_ground || it->second.disp || !play.centre || !(play.speed > 0) || !std::isfinite(play.speed) || !(play.distance > 0) || !(play.tolerance >= 0) || !registry_.find(id)) return false;
+    Npc& n = it->second;
+    if (n.rm) finish_root_motion(n, now_);
+    n.turning = false;
+    n.pursue = nullptr;
+    n.mover.stop();
+    n.mode = Mode::Ordered;
+    n.ordered_return = false;
+    n.orbit = Npc::Orbit{std::move(play), false};
+    ++stats_.moves_started;
+    return true;
+}
+
+bool NpcWorld::end_orbit(uint64_t id) {
+    const auto it = npcs_.find(id);
+    if (it == npcs_.end() || !it->second.orbit) return false;
+    Npc& n = it->second;
+    n.orbit.reset();
+    n.mover.stop();
+    n.mode = Mode::Stand;
+    n.claimed = true;
+    commit(n, now_, true);
+    return true;
+}
+
+bool NpcWorld::orbiting(uint64_t id) const {
+    const auto it = npcs_.find(id);
+    return it != npcs_.end() && it->second.orbit.has_value();
+}
+
+bool NpcWorld::orbit_blocked(uint64_t id) const {
+    const auto it = npcs_.find(id);
+    return it != npcs_.end() && it->second.orbit && it->second.orbit->blocked;
+}
+
+NpcWorld::OrbitCounts NpcWorld::orbit_counts(uint64_t id) const {
+    const auto it = npcs_.find(id);
+    OrbitCounts out;
+    if (it != npcs_.end() && it->second.orbit) out = {it->second.orbit->turns, it->second.orbit->detours};
+    return out;
+}
+
 void NpcWorld::advance_npc(Npc& n, double t) {
     const double dt = cfg_.step_seconds;
     if (n.disp) {   // thrown, pushed or sliding: nothing else moves it, and it does nothing else (its walk goes on from where it comes to rest)
+        n.orbit.reset();
         advance_displacement(n, t);
         return;
     }
@@ -664,6 +814,7 @@ void NpcWorld::advance_npc(Npc& n, double t) {
         return;
     }
     pursue_step(n, t);
+    orbit_step(n, t);
     if (n.mode == Mode::Stand) {
         steer(n, t);
         return;
@@ -715,6 +866,7 @@ bool NpcWorld::warp(uint64_t id, double x, double y, double ground_z) {
     if (it == npcs_.end()) return false;
     Npc& n = it->second;
     if (n.rm) finish_root_motion(n, now_);
+    n.orbit.reset();
     n.turning = false;
     n.pursue = nullptr;
     n.track = nullptr;
@@ -738,6 +890,7 @@ bool NpcWorld::order_move(uint64_t id, const nav::Vec3& dest, double speed_cm_s,
     if (n.rm) finish_root_motion(n, now_);   // (an order takes the feet back from the montage)
     n.turning = false;
     n.pursue = nullptr;
+    n.orbit.reset();
     if (!n.mover.move_to(dest, speed_cm_s, stop_distance, 0)) return false;
     n.mode = Mode::Ordered;
     ++stats_.moves_started;
@@ -774,6 +927,7 @@ bool NpcWorld::stand_here(uint64_t id) {
     const auto it = npcs_.find(id);
     if (it == npcs_.end()) return false;
     Npc& n = it->second;
+    n.orbit.reset();
     if (n.rm) finish_root_motion(n, now_);
     n.turning = false;
     n.pursue = nullptr;
@@ -797,6 +951,7 @@ bool NpcWorld::halt(uint64_t id) {
     const auto it = npcs_.find(id);
     if (it == npcs_.end()) return false;
     Npc& n = it->second;
+    n.orbit.reset();
     if (n.rm) finish_root_motion(n, now_);
     end_displacement(n);
     n.turning = false;
@@ -874,6 +1029,7 @@ bool NpcWorld::order_return_home(uint64_t id) {
     if (it == npcs_.end()) return false;
     Npc& n = it->second;
     if (n.rm) finish_root_motion(n, now_);
+    n.orbit.reset();
     n.turning = false;
     n.pursue = nullptr;
     n.track = nullptr;
@@ -904,6 +1060,7 @@ bool NpcWorld::begin_root_motion(uint64_t id, RootMotionPlay play) {
     if (n.rm) finish_root_motion(n, now_);   // (one montage at a time: the one before is over)
     n.turning = false;
     n.pursue = nullptr;
+    n.orbit.reset();   // (a montage carries it: the circle is over)
     RootMotion r;
     r.play = std::move(play);
     r.start = now_;

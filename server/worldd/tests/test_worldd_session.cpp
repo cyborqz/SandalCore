@@ -80,6 +80,7 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 using namespace aoc::worldd;
@@ -577,8 +578,10 @@ struct Harness {
         for (int quiet = 0, i = 0; quiet < 3 && i < 400; ++i) {
             const size_t before = got.size();
             step();
-            const bool idle = got.size() == before && s->join_pending() == 0 && s->replies_pending() == 0;
+            const size_t lookups = s->friend_lookups_pending();
+            const bool idle = got.size() == before && s->join_pending() == 0 && s->replies_pending() == 0 && lookups == 0;
             quiet = idle ? quiet + 1 : 0;
+            if (got.size() == before && lookups > 0) std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
     }
     /// The chains the client was given on `channel` from index `from`.

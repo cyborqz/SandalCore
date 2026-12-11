@@ -15,20 +15,18 @@ import (
 
 	"aocrop/services/internal/aocexpr"
 	"aocrop/services/internal/chardef"
+	"aocrop/services/internal/contenttest"
 )
 
 // newDB makes an empty content.db with the schema and the meta rows Open needs.
 func newDB(t *testing.T, version string) string {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "content.db")
+	path := contenttest.EmptyDB(t, Create)
 	db, err := sql.Open("sqlite", path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if err := Create(db); err != nil {
-		t.Fatal(err)
-	}
 	exec(t, db, `INSERT INTO meta (key, value) VALUES (?, ?), (?, ?)`,
 		MetaSchemaVersion, version, MetaRecordEncoding, EncodingJSON)
 	return path
@@ -46,7 +44,20 @@ func exec(t *testing.T, db *sql.DB, query string, args ...any) {
 var extraDocumentedTables []string
 
 func TestCreateMakesTheDocumentedTables(t *testing.T) {
-	path := newDB(t, "1")
+	path := filepath.Join(t.TempDir(), "content.db")
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Create(raw); err != nil {
+		raw.Close()
+		t.Fatal(err)
+	}
+	exec(t, raw, `INSERT INTO meta (key, value) VALUES (?, ?), (?, ?)`,
+		MetaSchemaVersion, "1", MetaRecordEncoding, EncodingJSON)
+	if err := raw.Close(); err != nil {
+		t.Fatal(err)
+	}
 	db, err := Open(path)
 	if err != nil {
 		t.Fatal(err)

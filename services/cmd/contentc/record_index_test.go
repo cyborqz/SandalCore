@@ -8,11 +8,11 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"aocrop/services/internal/content"
+	"aocrop/services/internal/contenttest"
 )
 
 // queryer is what both a database and a transaction offer.
@@ -60,16 +60,13 @@ var recordLookups = []struct {
 // TestRecordIndexes: the indexes the build adds make every lookup by guid or by schema a search, no automatic (temporary) index is built for a join on a guid, they hold every row of
 // record (two tables may share a guid), the rows of a shared guid come back in the order a scan gives them, and no row of any table changes.
 func TestRecordIndexes(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "content.db")
+	path := contenttest.EmptyDB(t, content.Create)
 	sdb, err := sql.Open("sqlite", path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer sdb.Close()
 	sdb.SetMaxOpenConns(1)
-	if err := content.Create(sdb); err != nil {
-		t.Fatal(err)
-	}
 	if _, err := sdb.Exec(`CREATE TABLE probe (id INTEGER PRIMARY KEY, guid INTEGER NOT NULL)`); err != nil {
 		t.Fatal(err)
 	}

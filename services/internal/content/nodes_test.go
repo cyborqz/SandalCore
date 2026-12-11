@@ -7,21 +7,19 @@ package content
 import (
 	"database/sql"
 	"math"
-	"path/filepath"
 	"testing"
+
+	"aocrop/services/internal/contenttest"
 )
 
 // The town replicator sends the layout's transforms bit for bit, and retail's carry negative zeros (29 of Joeva's 85 items): a REAL column would hand them back as
 // +0.0 (SQLite stores a whole-number float as an integer), so the transform columns have no type.  This test is the reason.
 func TestNodeTransformColumnsKeepNegativeZero(t *testing.T) {
-	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "content.db"))
+	db, err := sql.Open("sqlite", contenttest.EmptyDB(t, Create))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if err := Create(db); err != nil {
-		t.Fatal(err)
-	}
 	negZero := math.Copysign(0, -1)
 	exec(t, db, `INSERT INTO node_layout_prop (layout_guid, idx, asset_set_guid, qx, qy, qz, qw, tx, ty, tz, sx, sy, sz) VALUES (1, 0, 2, ?, 0.0, ?, 1.0, ?, 5.5, 0.0, 1.0, 1.0, 1.0)`, negZero, negZero, negZero)
 	exec(t, db, `INSERT INTO node_layout_plot (layout_guid, level, idx, plot_guid, qx, qy, qz, qw, tx, ty, tz, sx, sy, sz) VALUES (1, 4, 0, 3, ?, 0.0, 0.0, 1.0, 0.0, ?, 0.0, 1.0, 1.0, 1.0)`, negZero, negZero)

@@ -228,6 +228,30 @@ public:
     /// never runs to where the target was and waits there.  It ends `stop_distance` cm short of the target (centres) and sets off again at once when the target steps away; any other order ends the pursuit.
     bool order_pursue(uint64_t actor_id, Where where, double speed_cm_s, double stop_distance);
 
+    // ---- an orbit: a creature that circles a place on the ground -------------------------------------------------------------------------------------------
+    /// What a circling creature goes by.  It goes round `centre` (asked at every step: the place its target stands at now; false when the target is gone, which ends the orbit) at `speed` cm/s.  The ring it keeps is
+    /// `distance` cm from the centre to the creature, give or take `tolerance` cm: outside the ring it heads straight for it, inside it goes round, `clockwise` the way the game's yaw turns (the angle from the centre to
+    /// the creature grows) or the other way, with a pull back towards the ring over the last 150 cm before its edge.  Where the ring is cut (a tree, a rock, a bank, a wall: the ground the navmesh leaves out) it walks a path to the ring beyond, on a ring up to 3 m nearer or further inside the band's
+    /// edges; where no path goes round it turns back, and where neither way is open the orbit is blocked (`orbit_blocked`).  Its feet stay on the ground the navmesh says, a snare slows it as it slows every walk, and what turns it (a Rotate To track) is the caller's to give.
+    struct OrbitPlay {
+        Where  centre;
+        double distance = 800, tolerance = 600;
+        double speed = 0;
+        bool   clockwise = true;
+    };
+    /// Begins the orbit from where the creature stands (its montage, walk and pursuit end).  False for an NPC the world does not hold, or one that is thrown or pushed, or a play with no centre or no speed.
+    bool begin_orbit(uint64_t actor_id, OrbitPlay play);
+    /// Ends the orbit and stands the creature where it is (the creature is claimed for the AI, as `stand_here` does).  False when it was not circling.
+    bool end_orbit(uint64_t actor_id);
+    bool orbiting(uint64_t actor_id) const;
+    /// The orbit has no way to go on in either direction (the ground ends); it stays on until `end_orbit`, standing.
+    bool orbit_blocked(uint64_t actor_id) const;
+    /// How often the circle turned back (the ground ended on one side) and how many ways round something it took, so far.
+    struct OrbitCounts {
+        int turns = 0, detours = 0;
+    };
+    OrbitCounts orbit_counts(uint64_t actor_id) const;
+
     // ---- root motion: a montage that carries its creature -----------------------------------------------------------------
     /// How far a montage carries the creature that plays it: its root bone's place, `x` cm ahead and `y` cm to the right of where the creature faces, from where it stood when the
     /// montage began, `time` seconds into the montage at a play rate of 1.
@@ -370,6 +394,13 @@ private:
         double       data_feet = 0;           // where the data put its feet at that grounding (the height the surface was searched around)
         double       ground_dz = 0;           // how far the surface it was stood on is from that (cm, over is positive)
         std::optional<RootMotion> rm;         // the montage that carries it now
+        struct Orbit {
+            OrbitPlay play;
+            bool      blocked = false;
+            bool      detour = false;   // it walks a way round something that stopped the circle (orbit_detour)
+            int       turns = 0, detours = 0;   // the times it turned back, and the ways round it took
+        };
+        std::optional<Orbit> orbit;           // the place it circles (begin_orbit)
         bool         lock_walk = false, lock_turn = false;   // crowd control holds its feet / its facing (set_locks)
         bool         turning = false;         // it turns on the spot to `turn_yaw` (degrees) at `turn_rate` degrees a second (0: its own rate)
         double       turn_yaw = 0, turn_rate = 0;
@@ -405,6 +436,10 @@ private:
     /// Whether a track (the Rotate To target of an attack, or the target of an attack that keeps turning) is running at `t`: it has one, its facing is not held, and its time is not up.
     static bool track_running(const Npc& n, double t);
     void   pursue_step(Npc& n, double t);
+    /// One step of an orbit: the way round from where the creature stands is handed to its walk, two steps long, from its place now.
+    void   orbit_step(Npc& n, double t);
+    /// A path from where it stands to the ring beyond what stopped its circle, for a creature that circles `c`: false when no ring point ahead has a way within a reasonable detour (the ones asked for are bounded by the step's budget).
+    bool   orbit_detour(Npc& n, const nav::Vec3& c, const nav::Vec3& g, double d, double angle, bool clockwise, double inner, double outer);
     void   finish_root_motion(Npc& n, double t);
     /// A montage has let go of the creature: its place will go out again at the following steps.
     void   begin_settle(Npc& n, double t);

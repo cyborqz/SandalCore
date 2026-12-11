@@ -774,6 +774,15 @@ private:
     /// of that and its distance when it does not) is ordered with `chase`; a backpedal is ordered at once and runs its seconds.  Returns whether the creature is on a walk of the tree's now (no cast
     /// starts then); false when the tree allows none, or the one it takes has the creature where it wants it.
     bool  walk_by_tree(Npc& n, PlayerPort& port, const Attack* picked, double now, const std::function<void(uint64_t, double, double)>& chase);
+    /// The orbit move of the creature's tree that follows `ability` (the ability's success enters it); null when its tree has none the world plays (combat/combat_orbit.inc).
+    const CreatureMove* orbit_after(const Npc& n, int64_t ability) const;
+    /// The health share the orbit that follows `ability` ends at, stored when the ability begins (what the tree keeps in its blackboard when it enters the state of the ability): -1 for none.
+    void  store_health_floor(Npc& n, int64_t ability);
+    /// The tree's next state after a cast that succeeded: the creature circles `target` for the orbit's seconds.  `end_orbit` is its end (the pause and the cooldowns after it), `advance_orbits` decides it every tick.
+    void  begin_orbit(Npc& n, const CreatureMove& move, uint64_t target, double now);
+    /// Ends the circle and says so in the log, with `why`.
+    void  end_orbit(Npc& n, double now, const char* why);
+    void  advance_orbits(double now);
     /// The move the tree plays next after the cast that just ended (`CreatureAbility::next`): the first of those tasks whose own conditions hold with the cooldown that links the pair open
     /// (the timer named for the move that ended or for the next one; a cooldown the pair shares stays shut).  An empty attack when none does (the chain is dropped and the tree is asked as usual).
     Attack choose_chain(Npc& n, CondContext ctx, double distance, double angle);

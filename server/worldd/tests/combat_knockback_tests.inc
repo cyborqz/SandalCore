@@ -1135,3 +1135,129 @@ void test_kb_motion_table_body_columns(Fixture&) {
     CHECK(!bad.parse(head + visuals + combat + body + "\n" + row("/Game/D.Default__D_C", "\t\t\t0\t0\t1;2;3\t10,10,10,10,10,10,10,10\t\t\tfast\t\t") + "\n", err), "a body constant that is no number is refused");
 }
 AOC_REGISTER_TEST(test_kb_motion_table_body_columns);
+
+// ---- zero-magnitude / zero-direction push refusal --------------------------------------------------------------------------------------------------------------------------
+// Prototype push records with no magnitude expression and zero direction must not hold a creature in a displaced push state.
+
+void test_kb_zero_magnitude_push_skipped(Fixture& f) {
+    std::printf("zero-magnitude prototype push (Prototype_KnockBack_Light): skipped cleanly, creature is never displaced or held in a push\n");
+    combat::NpcAbilityData tables;
+    if (!load_creature_tables(tables)) return;
+    const std::string wolf_path = creature_path(f, "/Beast/Canine/Wolf.Default__Wolf_C");
+    const abilities::EffectDef* proto_light = f.catalog->effect_named("Minotaur_BattlePriest_ShieldBash_Knockback");
+    CHECK(!wolf_path.empty() && f.motion.find(wolf_path) && tables.abilities_of(wolf_path) && proto_light && proto_light->cc &&
+              proto_light->cc->name == "Prototype_KnockBack_Light",
+          "the data has the Wolf and an effect carrying Prototype_KnockBack_Light");
+    if (wolf_path.empty() || !f.motion.find(wolf_path) || !tables.abilities_of(wolf_path) || !proto_light || !proto_light->cc) return;
+    CHECKF(proto_light->cc->push_magnitude_expr == 0 && proto_light->cc->push_dir_x == 0.0 && proto_light->cc->push_dir_y == 0.0 && proto_light->cc->push_dir_z == 0.0,
+           "Prototype_KnockBack_Light has zero magnitude_expr and zero push direction");
+
+    bool applied = false, displaced_at_apply = false, displaced_any_tick = false;
+    KbPushNow mid_push;
+    bool mid_read = false;
+    KbRun run;
+    kb_fight(f, tables, wolf_path, 2.0, 0.0, 0.0, 300.0, 0.0, [&](LungeStepContext& c) {
+        if (!applied && c.now >= 0.4 - 1e-9) {
+            applied = true;
+            c.world.fighter_of(c.creature);
+            effects::Applied a;
+            a.def = proto_light;
+            a.duration = 1.0;
+            c.world.apply_effects(c.creature, c.player.actor_id(), {a}, c.now);
+            displaced_at_apply = c.w.npcs->displaced(c.creature);
+            return;
+        }
+        if (applied) {
+            if (c.w.npcs->displaced(c.creature)) displaced_any_tick = true;
+            if (!mid_read && c.now >= 0.6 - 1e-9) {
+                mid_read = true;
+                if (const world::WorldActor* wolf = c.w.registry.find(c.creature)) mid_push = kb_push_now(*wolf);
+            }
+        }
+    }, run);
+    CHECK(run.ran && applied, "the fight runs and Prototype_KnockBack_Light is applied");
+    CHECK(!displaced_at_apply && !displaced_any_tick, "the Wolf is never displaced or held in a push by Prototype_KnockBack_Light");
+    CHECK(!mid_push.has_origin, "no push origin is cached when a zero-magnitude push is skipped");
+}
+AOC_REGISTER_TEST(test_kb_zero_magnitude_push_skipped);
+
+// ---- Tank Charge talent throw & Bard Saga Horrors Unknown throw -----------------------------------------------------------------------------------------------------------
+// Tank_Charge_Knockback_Hit throws a creature when the caster holds Tank_SkillTree_Charge_Knockback and does not throw without it; Bard_Saga_HorrorsUnknown_Hit throws a creature away.
+
+void test_kb_tank_charge_and_bard_saga_throws(Fixture& f) {
+    std::printf("Tank Charge talent throw (with and without Tank_SkillTree_Charge_Knockback) and Bard Saga Horrors Unknown throw\n");
+    combat::NpcAbilityData tables;
+    if (!load_creature_tables(tables)) return;
+    const std::string wolf_path = creature_path(f, "/Beast/Canine/Wolf.Default__Wolf_C");
+    const abilities::HitDef* charge_kb = f.catalog->hit_named("Tank_Charge_Knockback_Hit");
+    const abilities::EffectDef* charge_talent = f.catalog->effect_named("Tank_SkillTree_Charge_Knockback");
+    const abilities::HitDef* horrors = f.catalog->hit_named("Bard_Saga_HorrorsUnknown_Hit");
+    CHECK(!wolf_path.empty() && f.motion.find(wolf_path) && tables.abilities_of(wolf_path) && charge_kb && charge_talent && horrors,
+          "the data has the Wolf, Tank_Charge_Knockback_Hit, Tank_SkillTree_Charge_Knockback and Bard_Saga_HorrorsUnknown_Hit");
+    if (wolf_path.empty() || !f.motion.find(wolf_path) || !tables.abilities_of(wolf_path) || !charge_kb || !charge_talent || !horrors) return;
+
+    struct ThrowOutcome {
+        bool   ran = false, hit_ok = false, displaced = false;
+        double start_x = 0, start_y = 0, start_z = 0;
+        double max_horiz = 0, apex = 0;
+        size_t air_ticks = 0;
+    };
+
+    const auto run_throw = [&](const abilities::HitDef& hit, const abilities::EffectDef* passive_effect) -> ThrowOutcome {
+        ThrowOutcome out;
+        bool struck = false;
+        KbRun run;
+        kb_fight(f, tables, wolf_path, 2.5, 0.0, 0.0, 200.0, 0.0, [&](LungeStepContext& c) {
+            const world::WorldActor* wolf = c.w.registry.find(c.creature);
+            if (!wolf) return;
+            if (!struck && c.now >= 0.4 - 1e-9) {
+                struck = true;
+                out.start_x = wolf->x;
+                out.start_y = wolf->y;
+                out.start_z = wolf->z;
+                c.player.rig_fighter().face(0.0);
+                if (passive_effect) {
+                    stats::ActiveEffect eff;
+                    eff.effect = {stats::kRefTypeEffect, passive_effect->row.guid};
+                    eff.stacks = 1;
+                    c.player.fighter().stats().set_passives({eff});
+                } else {
+                    c.player.fighter().stats().set_passives({});
+                }
+                out.hit_ok = kb_land(c, hit);
+                out.displaced = c.w.npcs->displaced(c.creature);
+            }
+        }, run);
+        out.ran = run.ran;
+        if (!run.ran || !out.hit_ok) return out;
+        const size_t h = kb_index(run.ticks, 0.4);
+        for (size_t i = h; i < run.ticks.size(); ++i) {
+            out.apex = std::max(out.apex, run.ticks[i].z - out.start_z);
+            out.max_horiz = std::max(out.max_horiz, std::hypot(run.ticks[i].x - out.start_x, run.ticks[i].y - out.start_y));
+            if (run.ticks[i].mode == 3) ++out.air_ticks;
+        }
+        return out;
+    };
+
+    // 1: Tank_Charge_Knockback_Hit WITHOUT talent -> no throw, no displacement, no air ticks
+    const ThrowOutcome no_talent = run_throw(*charge_kb, nullptr);
+    CHECKF(no_talent.ran && no_talent.hit_ok, "Tank_Charge_Knockback_Hit lands without the talent");
+    CHECKF(!no_talent.displaced && no_talent.air_ticks == 0 && near(no_talent.apex, 0.0, 0.5),
+           "without Tank_SkillTree_Charge_Knockback the Wolf is not thrown (displaced %d, apex %.2f cm, air_ticks %zu)",
+           no_talent.displaced ? 1 : 0, no_talent.apex, no_talent.air_ticks);
+
+    // 2: Tank_Charge_Knockback_Hit WITH talent -> Wolf is thrown into the air and displaced
+    const ThrowOutcome with_talent = run_throw(*charge_kb, charge_talent);
+    CHECKF(with_talent.ran && with_talent.hit_ok, "Tank_Charge_Knockback_Hit lands with Tank_SkillTree_Charge_Knockback");
+    CHECKF(with_talent.displaced && with_talent.air_ticks >= 3 && with_talent.apex > 10.0 && with_talent.max_horiz > 30.0,
+           "with Tank_SkillTree_Charge_Knockback the Wolf is thrown (displaced %d, apex %.1f cm, horiz %.1f cm, air_ticks %zu)",
+           with_talent.displaced ? 1 : 0, with_talent.apex, with_talent.max_horiz, with_talent.air_ticks);
+
+    // 3: Bard_Saga_HorrorsUnknown_Hit -> Wolf is thrown away and goes airborne
+    const ThrowOutcome saga = run_throw(*horrors, nullptr);
+    CHECKF(saga.ran && saga.hit_ok, "Bard_Saga_HorrorsUnknown_Hit lands on the Wolf");
+    CHECKF(saga.displaced && saga.air_ticks >= 6 && saga.apex > 40.0 && saga.max_horiz > 100.0,
+           "Bard_Saga_HorrorsUnknown_Hit throws the Wolf into the air and away (displaced %d, apex %.1f cm, horiz %.1f cm, air_ticks %zu)",
+           saga.displaced ? 1 : 0, saga.apex, saga.max_horiz, saga.air_ticks);
+}
+AOC_REGISTER_TEST(test_kb_tank_charge_and_bard_saga_throws);
