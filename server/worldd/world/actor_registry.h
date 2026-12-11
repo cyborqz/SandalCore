@@ -65,6 +65,7 @@ enum class ActorKind : uint8_t {
                  // (#14 review: the pawn alone, there is no PlayerState actor for a player)
     DuelBanner,  // a duel's ADuelCenter (BP_DuelCenter_C; PvP, world/duels.h): the request, the countdown and the fight are its replicated Duel; never dormant   // #23 (MrJambix)
     Crate,       // a ground cargo crate (AAoCCargoActor; world/ground_crates.h): dropped by a player, 10 s dropper lock, 60 h lifespan
+    Site,        // a building site's scaffold (world/building_sites.h): used by its interactable component, it gives the plot the construction crate on a player's back
 };
 // [C | Y | B ~ C-O-A]
 

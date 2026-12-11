@@ -76,6 +76,20 @@ public:
     /// The items of the request, layout items first (by prop index), then the plot items in the layout's plot order.  `wire` gives the node's layout and its plots.
     /// Empty for a node that is no real node.
     std::vector<repl::NodeLayoutItem> items(const NodeWire& wire, const LayoutRequest& request) const;
+
+    /// A scaffold a building site shows: one Blueprint of `ServiceBuilding_Scaffolding*` that a valid asset definition of the plot's building, in the state it shows, lists among its
+    /// contained assets, with where it stands in the plot's frame.
+    struct SiteAsset {
+        std::string path;                 // the Blueprint class: "/Game/DesignAssets/Node/ServiceBuildings/ServiceBuilding_Scaffolding_VerySmall.ServiceBuilding_Scaffolding_VerySmall_C"
+        int64_t     asset_set = 0;        // the asset set of the building's state that holds it
+        int64_t     def = 0;              // ... and the definition of that set that is valid for the node
+        double      tx = 0, ty = 0, tz = 0;   // cm, in the plot's frame (the set member's transform with the instance's put on it), before the plot's own heading
+        double      yaw = 0;              // degrees from the plot's heading
+        double      sx = 1, sy = 1, sz = 1;
+    };
+    /// The scaffolds of a plot of the node that shows `state` (the asset sets items() sends for it, an expansion's too: the same list) for `context`, in the order of the sets and of the
+    /// definition's own list.  Each asset set contributes the first of its definitions that is valid (the definitions of a set are alternatives).  Empty for a state with none.
+    std::vector<SiteAsset> site_assets(const PlotRow& row, uint8_t state, const LayoutContext& context) const;
 // [C O A ~ C | Y | B]
 
     /// Whether some definition of the asset set is valid for the context (false for a set the data does not have).
@@ -101,10 +115,23 @@ private:
         int64_t  cultures = 0, node_types = 0, seasons = 0, biomes = 0;
     };
 
+    /// A member's place in its set and one contained asset's in its definition (node_asset_set_member, ContainedAssets' InstanceData).
+    struct Xf {
+        double qx = 0, qy = 0, qz = 0, qw = 1, tx = 0, ty = 0, tz = 0, sx = 1, sy = 1, sz = 1;
+    };
+    struct Scaffold {
+        std::string path;
+        Xf          at;
+    };
+
     bool def_valid(const Def& d, const LayoutContext& c) const;
+    /// The asset sets a plot shows in `state`: its building's for the state, and an expansion's (replacing them or added), as items() lists them.
+    std::vector<int64_t> state_list_of(const PlotRow& row, uint8_t state) const;
 
     std::map<int64_t, std::vector<Prop>>                     props_;          // by layout
     std::unordered_map<int64_t, std::vector<int64_t>>        members_;        // asset set -> definitions, in order
+    std::unordered_map<int64_t, std::vector<Xf>>             member_at_;      // ... and the place of each in the set (the same order)
+    std::unordered_map<int64_t, std::vector<Scaffold>>       scaffolds_;      // definition -> its scaffolds (only the definitions an UnderConstruction state lists are read)
     std::unordered_map<int64_t, Def>                         defs_;
     std::unordered_map<int64_t, int64_t>                     building_sets_;  // building -> its BuildingNodeAssetSets
     std::map<std::pair<int64_t, int>, std::vector<int64_t>>  state_sets_;     // (BuildingNodeAssetSets, EBuildingState) -> asset sets, in order

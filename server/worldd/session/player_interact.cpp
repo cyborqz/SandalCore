@@ -114,6 +114,8 @@ void PlayerSession::on_interact(Connection& conn, const repl::ClientRpc& rpc, Cl
     if (mounted()) return ignore("a rider does not interact (it is on its mount)");   // the mounts milestone, stage 3
     const world::WorldActor* a = registry_->find_by_component(req->interactable.ObjectId);
     if (!a) return ignore("it is no component of an actor of this world");
+    // a second interaction ends the use of a building site's scaffold that is running (a use of the same scaffold again is the use running)
+    if (site_channel_.active && !(a->kind == world::ActorKind::Site && a->id == site_channel_.actor_id)) cancel_site_use(&conn, "another interaction began");
     if (a->kind == world::ActorKind::Mount) return on_mount_interact(conn, *a, now);   // getting on
     if (a->kind == world::ActorKind::Gatherable) return on_gather_interact(conn, *a, now);   // Gathering stage 2: a resource node
     if (a->kind == world::ActorKind::Station) return on_station_interact(conn, *a, now);     // crafting, step 0: a crafting or processing station
@@ -121,6 +123,7 @@ void PlayerSession::on_interact(Connection& conn, const repl::ClientRpc& rpc, Cl
     if (a->kind == world::ActorKind::Prop && world_ && world_->commission_boards() && world_->commission_boards()->find(a->id)) return on_board_interact(conn, *a, now);   // a commission board
     if (a->kind == world::ActorKind::Prop) return on_prop_interact(conn, *a, now);           // quests part 3: a quest object
     if (a->kind == world::ActorKind::Crate) return on_crate_interact(conn, *a, now);         // ground crates: pick up a dropped crate
+    if (a->kind == world::ActorKind::Site) return on_site_interact(conn, *a, now);           // a building site's scaffold: give the crate on the back to its plot
     if (view_->state_of(a->id) != world::ClientState::Awake) return ignore("the client does not have that actor open");
     const GoodPosition at = checker_.good();
     const double distance = std::hypot(a->x - at.x, a->y - at.y);

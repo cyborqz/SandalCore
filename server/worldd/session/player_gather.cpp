@@ -226,6 +226,10 @@ void PlayerSession::on_interrupt_channel(Connection& conn, Clock::time_point now
         cancel_foliage(&conn, "the client interrupted the channel (ServerInterruptChannel)");
         return;
     }
+    if (site_channel_.active) {   // the bar of a building site's scaffold (session/player_sites.cpp): the client's cancel ends the use
+        cancel_site_use(&conn, "the client interrupted the channel (ServerInterruptChannel)");
+        return;
+    }
     if (crate_channel_.active) {
         cancel_crate_pickup(&conn, "the client interrupted the channel (ServerInterruptChannel)");
         return;

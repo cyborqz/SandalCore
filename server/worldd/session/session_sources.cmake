@@ -78,6 +78,7 @@ target_sources(worldd_core PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/session/player_quests.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/session/player_requests.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/session/player_session_util.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/session/player_sites.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/session/player_shown.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/session/player_talents.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/session/player_trade.cpp
@@ -92,6 +93,8 @@ target_sources(worldd_core PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/session/view_pool.h
     ${CMAKE_CURRENT_SOURCE_DIR}/session/view_worker.h
     ${CMAKE_CURRENT_SOURCE_DIR}/warehouse/player_warehouse.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/world/building_sites.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/world/building_sites.h
     # Node citizenship: contributed by MrJambix in #19.
     ${CMAKE_CURRENT_SOURCE_DIR}/world/citizenship.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/world/citizenship.h

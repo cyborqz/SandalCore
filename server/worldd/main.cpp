@@ -842,6 +842,12 @@ int main(int argc, char** argv) {
             people.enabled = !no_node_people;
             players.start_node_people(people);
         }
+        // The building sites: a scaffold stands at each plot under construction, once the node levels are known (it follows the town's scenery: no scenery, no sites)
+        {
+            world::BuildingSites::Config sites;
+            sites.enabled = !no_node_scenery;
+            players.start_building_sites(sites);
+        }
         // Gathering stage 2, "Harvesting": the nodes of the area can be harvested
         if (no_gathering) {
             spdlog::info("[gather] --no-gathering: the resource nodes are seen and not harvested");

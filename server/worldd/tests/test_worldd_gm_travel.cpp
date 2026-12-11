@@ -1827,6 +1827,7 @@ static void test_admin_queue() {
 #include "gm_options_tests.inc"
 #include "gm_cheats_tests.inc"
 #include "ground_placement_tests.inc"
+#include "embersprings_first_home_tests.inc"
 
 int main() {
     spdlog::set_level(std::getenv("AOC_TEST_LOG") ? spdlog::level::debug : spdlog::level::off);

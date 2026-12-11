@@ -481,3 +481,6 @@ void test_nsh_the_playtest_path_survives_a_restart() {
     fs::remove_all(dir, ec);
 }
 AOC_REGISTER_TEST(test_nsh_the_playtest_path_survives_a_restart);
+
+// ---- a character at the scaffolds of the building sites (a construction crate is given at the plot's scaffold; their own file) ---------------------------------------------------
+#include "items_session_building_sites_tests.inc"

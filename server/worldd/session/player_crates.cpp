@@ -125,6 +125,7 @@ svc::CrateBagsSnapshot PlayerSession::capture_crate_bags(const items::Inventory&
 }
 
 void PlayerSession::cancel_crate_pickup(Connection* conn, const char* why) {
+    cancel_site_use(conn, why);   // (every place that ends a crate's channel ends the use of a building site's scaffold too: an ability, a death, a sit, a mount, the client's interrupt)
     if (!crate_channel_.active) return;
     const std::string guid = crate_channel_.crate_guid;
     const FIntrepidNetworkGUID target = crate_channel_.actor_guid;

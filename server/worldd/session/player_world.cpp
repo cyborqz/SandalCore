@@ -1567,6 +1567,7 @@ void PlayerWorld::tick_world(double now_seconds) {
         profile.aftermath_us += aftermath_ms * 1000.0;
     }
     if (scenery_) scenery_->tick();   // a town whose level changed gets a new full payload (every connection that holds its replicator is sent the update)
+    if (sites_) sites_->tick();       // the building sites follow the plots: a scaffold stands while its plot is under construction
 }
 
 size_t PlayerWorld::apply_road_levels() {
@@ -1740,6 +1741,12 @@ size_t PlayerWorld::start_node_people(const spawns::NodePopulations::Config& con
         spdlog::info("[looks] with the towns' people: {} dressed in all, {} named by the data, {} by their Blueprint, {} with no name, {} left as recorded", lc.dressed, lc.named, lc.blueprint_named, lc.unnamed, lc.no_record);
     }
     return made;
+}
+
+size_t PlayerWorld::start_building_sites(const world::BuildingSites::Config& config) {
+    if (sites_ || !config.enabled || !city_nodes_ || !node_wire_ || !node_layout_data_) return 0;
+    sites_ = std::make_unique<world::BuildingSites>(registry_, *city_nodes_, *node_wire_, *node_layout_data_, [this] { return guids_.next(); }, config);
+    return sites_->start();
 }
 
 size_t PlayerWorld::start_scenery(const world::NodeScenery::Config& config) {

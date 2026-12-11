@@ -1163,6 +1163,8 @@ static void test_world() {
     fs::remove_all(dir, ec);
 }
 
+#include "building_sites_tests.inc"
+
 int main() {
     spdlog::set_level(std::getenv("AOC_TEST_LOG") ? spdlog::level::debug : spdlog::level::off);
     std::string error;
@@ -1190,6 +1192,10 @@ int main() {
     test_scenery_first();
     test_join();
     test_world();
+    test_building_sites_placement();
+    test_building_sites_follow_the_plots();
+    test_building_sites_where_the_game_puts_them();
+    test_building_site_actor();
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

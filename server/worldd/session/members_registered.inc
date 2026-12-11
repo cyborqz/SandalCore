@@ -38,6 +38,7 @@
 #include "session/members/certification.inc"
 #include "session/members/saga.inc"
 #include "session/members/party_stats.inc"
+#include "session/members/sites.inc"
 #include "session/members/resurrect.inc"
 #include "session/members/stance.inc"
 #include "session/members/pvp.inc"   // #23 (MrJambix)

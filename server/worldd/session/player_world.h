@@ -96,6 +96,7 @@
 #include "world/node_control.h"
 #include "dialogue/requirement.h"
 #include "world/node_layout_data.h"
+#include "world/building_sites.h"
 #include "world/node_scenery.h"
 #include "world/node_wire.h"
 #include "world/places.h"
@@ -614,6 +615,10 @@ public:
     /// Needs the city nodes, the node wire and the layout data; the number of actors made (0 with `config.enabled` false or without those).  Once.
     size_t start_scenery(const world::NodeScenery::Config& config);
     const world::NodeScenery* scenery() const { return scenery_.get(); }
+    /// The building sites' scaffolds (world/building_sites.h): one actor for each scaffold of a plot under construction, where a player with a construction crate on his back gives it to the
+    /// plot.  Needs the city nodes, the node wire and the layout data (call it after start_scenery); the actors made (0 with `config.enabled` false or without those).  Once.
+    size_t start_building_sites(const world::BuildingSites::Config& config);
+    const world::BuildingSites* building_sites() const { return sites_.get(); }
     // ---- Nodes 1, stage 3b: the towns' people and the roads by node level ---------------------------------------------------------------
     /// The node tables the towns' people are selected from (spawns/node_population.h); null: no town has people.  The pointer must outlive this object.
     void set_node_population_data(const spawns::NodePopulationData* data) { node_pop_data_ = data; }
@@ -1021,6 +1026,7 @@ private:
     uint64_t                             placed_seen_version_ = 0;
     const world::NodeLayoutData*         node_layout_data_ = nullptr;
     std::unique_ptr<world::NodeScenery>  scenery_;
+    std::unique_ptr<world::BuildingSites> sites_;
     const spawns::NodePopulationData*    node_pop_data_ = nullptr;
     std::unique_ptr<spawns::NodePopulations> node_pops_;   // after the NPC world, the fights and the aftermath: their hooks point at them
     std::unique_ptr<gather::Gathering>   gathering_;       // Gathering stage 2: the registry's nodes' harvest
