@@ -296,6 +296,10 @@ bool ActorView::open(Connection& conn, const world::WorldActor& a, Entry& e, boo
         spdlog::info("[scenery] open for player {} on channel {}: {} (node {}), level {}, {} items, PlotChangeVersion {}, {} payload bits, {} bits in the open", config_.player_id, channel,
                      a.scenery.name, a.scenery.node, a.scenery.level, a.scenery.items, a.scenery.plot_version, a.scenery.payload_bits, open_bits);
     }
+    if (a.kind == world::ActorKind::FishingGround || a.kind == world::ActorKind::SportFish) {   // sport fishing: the open of the ground has no recording behind it, so a player's test reads this line
+        spdlog::info("[sportfish] the open of the {} {} ({}) was sent to {} on channel {}: {} bits", a.kind == world::ActorKind::FishingGround ? "fishing ground" : "sport fish", a.id, a.npc.archetype,
+                     config_.player_name.empty() ? "player " + std::to_string(config_.player_id) : config_.player_name, channel, open_bits);
+    }
     if (a.kind == world::ActorKind::Player) log_player(a, true, nullptr);   // #14 review: every Player actor is a pawn now (it was `&& a.player.pawn`)
     if (a.kind == world::ActorKind::Foliage) {   // Gathering stage 3: the user's test reads these (the cell actor's states are what hides a cut tree; its mere presence is what lets the client offer one)
         // every cell has an actor from the start, so the opens are many: the first 100 first looks are said, and every open of a cell that was ever cut or grew (its version moved) always is

@@ -584,6 +584,8 @@ const char* kind_word(world::ActorKind k) {
         case world::ActorKind::Station: return "crafting station";
         case world::ActorKind::Shrine: return "Emberspring";
         case world::ActorKind::Prop: return "quest object";
+        case world::ActorKind::FishingGround: return "fishing ground";
+        case world::ActorKind::SportFish: return "sport fish";
         case world::ActorKind::DuelBanner: return "duel banner";   // #23 (MrJambix)
         case world::ActorKind::Crate: return "crate";
         case world::ActorKind::Site: return "building site";

@@ -1573,6 +1573,7 @@ void PlayerWorld::tick_world(double now_seconds) {
         profile.combat_us += combat_ms * 1000.0;
         profile.aftermath_us += aftermath_ms * 1000.0;
     }
+    if (sport_) sport_->tick(now_seconds);   // sport fishing: the ground expires and comes up again
     if (scenery_) scenery_->tick();   // a town whose level changed gets a new full payload (every connection that holds its replicator is sent the update)
     if (sites_) sites_->tick();       // the building sites follow the plots: a scaffold stands while its plot is under construction
     if (node_foliage_) node_foliage_->tick();   // the trees inside a town whose level changed: the new level's are cut, the old level's are not
@@ -1637,6 +1638,25 @@ bool PlayerWorld::start_fishing(const fishing::Config& config, std::string& erro
     if (!f) return false;
     fishing_ = std::move(f);
     spdlog::info("[fishing] on: {}", fishing_->describe());
+    return true;
+}
+
+bool PlayerWorld::start_sport_fishing(std::string& error, std::optional<std::pair<double, double>> place) {
+    error.clear();
+    if (sport_) return true;
+    if (!fishing_) {
+        error = "fishing is off";
+        return false;
+    }
+    if (!content_) {
+        error = "no content.db";
+        return false;
+    }
+    auto s = sportfish::SportWorld::make(content_->path(), fishing_->water(), registry_, [this] { return mint_guid(); }, server_id_, world_clock_, error, place);
+    if (!s) return false;
+    sport_ = std::move(s);
+    spdlog::info("[sportfish] on: {} lures, {} species, {} sizes; {}", sport_->data().lures.size(), sport_->data().species.size(), sportfish::kSizes,
+                 sport_->ground() ? "the ground is up" : "no ground is placed");
     return true;
 }
 

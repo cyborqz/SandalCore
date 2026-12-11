@@ -1067,6 +1067,12 @@ public:
     bool                set_trade_in_progress(bool in_progress);
     bool                set_observer_trade_in_progress(repl::Actor& shown, bool in_progress);
 
+    // ---- sport fishing (bootstrap/bootstrap_sport.cpp) ----------------------------------------------------------------------
+    /// UPlayerInfo.SportFishingData: the fish on the player's line (a null guid for none) and whether he is sport fishing; the caller sends the pawn's update.  Both members change in one call.
+    bool                set_sport_fishing(const emit::FIntrepidNetworkGUID& hooked_fish, bool is_sport_fishing);
+    /// UPlayerInfo.CurrentFishingGrounds: the fishing ground actors whose capsule holds the player.
+    bool                set_fishing_grounds(std::span<const emit::FIntrepidNetworkGUID> grounds);
+
     // ---- acknowledgements and atomicity ---------------------------------------------------------------------------
 
     /// The GUIDs whose export the client acknowledged (Emission::exported_by_bunch[i] of a delivered export part).

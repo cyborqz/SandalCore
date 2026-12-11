@@ -145,6 +145,25 @@ private:
     std::unordered_set<uint64_t>         static_ids_;
 };
 
+/// The open of a hooked sport fish of the retail data (a recorded Sturgeon), parsed once at start from the generated spawns/fish_donors.h (tools/capture/gen_fish_donors.py): one
+/// OpenTemplate (category "npc", the actor read by the hand-written ASportFish schema of spawns/extra_schemas.h) that every species is made from with its own archetype path.
+class FishDonors {
+public:
+    /// Reads the generated header. nullopt, with `error`, when a payload does not read to its last bit or a class has no schema.
+    static std::optional<FishDonors> load(std::string& error);
+
+    /// The donor of a Blueprint ("SportFish_Sturgeon"); nullptr when the captures have none.
+    const OpenTemplate* donor(const std::string& blueprint) const;
+    const std::vector<OpenTemplate>& opens() const { return opens_; }
+    /// Every NetGUID of an export link of the table: a NetGUID worldd mints for a Blueprint of its own must not be one.
+    bool static_id_in_use(uint64_t object_id) const { return static_ids_.count(object_id) != 0; }
+
+private:
+    std::vector<OpenTemplate>            opens_;
+    std::map<std::string, size_t>        by_blueprint_;
+    std::unordered_set<uint64_t>         static_ids_;
+};
+
 /// What an instance of an open needs of the world.
 struct InstanceParams {
     double      x = 0, y = 0, z = 0;       // cm

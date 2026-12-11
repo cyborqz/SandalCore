@@ -149,6 +149,7 @@ add_library(worldd_core STATIC
     bootstrap/ability_replication.h
     bootstrap/bootstrap.cpp
     bootstrap/bootstrap.h
+    bootstrap/bootstrap_sport.cpp
     bootstrap/bootstrap_trade.cpp
     bootstrap/captured_abilities.h
     bootstrap/captured_bits.h
@@ -195,6 +196,12 @@ add_library(worldd_core STATIC
     fishing/predicate.h
     fishing/water_map.cpp
     fishing/water_map.h
+    sportfish/data.cpp
+    sportfish/data.h
+    sportfish/line.cpp
+    sportfish/line.h
+    sportfish/world.cpp
+    sportfish/world.h
     foliage/foliage.cpp
     foliage/foliage.h
     foliage/foliage_cells.cpp
@@ -288,6 +295,9 @@ add_library(worldd_core STATIC
     spawns/area_spawns.h
     spawns/captured_spawns.cpp
     spawns/captured_spawns.h
+    spawns/extra_schemas.cpp
+    spawns/extra_schemas.h
+    spawns/fish_donors.h
     spawns/corpse_exports.h
     spawns/generic_npc.cpp
     spawns/gm_garden.cpp
@@ -603,6 +613,17 @@ worldd_add_test(test_worldd_fishing)
 target_compile_definitions(test_worldd_fishing PRIVATE
     FISHING_CONTENT_DB_PATH="${PROJECT_SOURCE_DIR}/dist/content/content.db"
     FISHING_WATER_PATH="${PROJECT_SOURCE_DIR}/dist/content/fishing_water.tsv")
+
+# Sport fishing: the hooked fish's retail open under the hand-written ASportFish schema, the ground's schema, the data read from content.db, the bite and the strain on a clock,
+# the ground's life and the fish's open, and the world's wire
+worldd_add_test(test_worldd_fish)
+target_compile_definitions(test_worldd_fish PRIVATE
+    FISH_CONTENT_DB_PATH="${PROJECT_SOURCE_DIR}/dist/content/content.db"
+    FISH_WATER_PATH="${PROJECT_SOURCE_DIR}/dist/content/fishing_water.tsv")
+
+worldd_add_test(test_worldd_sportfish_session)
+target_compile_definitions(test_worldd_sportfish_session PRIVATE
+    FISH_CONTENT_DB_PATH="${PROJECT_SOURCE_DIR}/dist/content/content.db")
 
 worldd_add_test(test_worldd_fishing_session)
 target_compile_definitions(test_worldd_fishing_session PRIVATE

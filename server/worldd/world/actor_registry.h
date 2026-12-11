@@ -63,6 +63,8 @@ enum class ActorKind : uint8_t {
     Player,      // multiplayer visibility, stage A: a logged-in player as the OTHER players see it, its pawn (PlayerPawn_C, a simulated proxy); `owner` is its
                  // PlayerId: that player's own view never sends it (its own four actors are the session's), every other view does, by the NPCs' rings, never dormant
                  // (#14 review: the pawn alone, there is no PlayerState actor for a player)
+    FishingGround,  // sport fishing: the AFishingGround of the Riverlands (sportfish/world.h), a plain actor with one replicated value, bIsChummed; never dormant-closed apart from the rings
+    SportFish,   // sport fishing: a hooked ASportFish, opened to its fisher alone (`owner` is his PlayerId); it is made from a creature's open but is no creature of the NPC world
     DuelBanner,  // a duel's ADuelCenter (BP_DuelCenter_C; PvP, world/duels.h): the request, the countdown and the fight are its replicated Duel; never dormant   // #23 (MrJambix)
     Crate,       // a ground cargo crate (AAoCCargoActor; world/ground_crates.h): dropped by a player, 10 s dropper lock, 60 h lifespan
     Site,        // a building site's scaffold (world/building_sites.h): used by its interactable component, it gives the plot the construction crate on a player's back

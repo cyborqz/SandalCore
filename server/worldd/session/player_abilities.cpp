@@ -580,6 +580,7 @@ void PlayerSession::on_ability_trigger(Connection& conn, const repl::ClientRpc& 
             return;
         }
     }
+    if (sport_takes_trigger(conn, ability, instance, trigger_place, item_slot, item_location, now)) return;   // sport fishing: the chum and the sport cast (session/player_sport.cpp)
     if (fishing_takes_trigger(conn, ability, instance, now)) return;   // Fishing: the cast of Economy_FishingCast is its own (session/player_fishing.cpp)
     if (pet_takes_trigger(conn, ability, instance, info, now)) return;
     // the mounts milestone: Summon_Mount is the mount controller's (the pipeline refuses an ability that names an item)
@@ -756,6 +757,7 @@ bool PlayerSession::item_casts_ability(int64_t record) const {
     const content::ContentDb* db = world_ ? world_->content() : nullptr;
     if (!db) return false;
     std::string error;
+    if (world_->sport() && world_->sport()->data().is_chum(record)) return true;   // sport fishing: a chum is thrown by its own ability (session/player_sport.cpp)
     return db->consumable_ability(record, error) != 0;
 }
 

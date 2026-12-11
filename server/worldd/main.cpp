@@ -396,6 +396,8 @@ int main(int argc, char** argv) {
     // Fishing, milestone 1: the water a line can be cast into (fishing/fishing.h); --no-gathering switches it off with the nodes
     bool no_fishing = false;
     std::string fishing_water_path = "dist/content/fishing_water.tsv";
+    bool no_sport_fishing = false;
+    app.add_flag("--no-sport-fishing", no_sport_fishing, "the kill switch for sport fishing: no fishing ground, no chum, no sport cast (their abilities are the generic runtime's)")->envname("AOC_NO_SPORT_FISHING");
     app.add_flag("--no-fishing", no_fishing, "the kill switch for fishing: the fishing ability's cast is the generic runtime's (an item and a cooldown, no loop)")->envname("AOC_NO_FISHING");
     app.add_option("--fishing-water", fishing_water_path,
                    "the lakes and rivers a line can be cast into, dist/content/fishing_water.tsv (tools/waterbodies, the extractor's waterbodies step; a missing file: no fishing)")
@@ -894,6 +896,11 @@ int main(int argc, char** argv) {
                     lines.water_path = fishing_water_path;
                     std::string fishing_error;
                     if (!players.start_fishing(lines, fishing_error)) spdlog::warn("[fishing] fishing is off: {} (the fishing ability's cast is the generic runtime's)", fishing_error);
+                    else if (no_sport_fishing) spdlog::info("[sportfish] --no-sport-fishing: the sport cast and the chum are the generic runtime's");
+                    else {
+                        std::string sport_error;
+                        if (!players.start_sport_fishing(sport_error)) spdlog::warn("[sportfish] sport fishing is off: {} (the sport cast and the chum are the generic runtime's)", sport_error);
+                    }
                 }
             }
         }

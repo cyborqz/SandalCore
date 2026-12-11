@@ -29,6 +29,7 @@ PlayerSession::TickPlan PlayerSession::tick_logic(Connection& conn, Clock::time_
     run_timers(conn, now);
     run_gather(conn, now);
     run_fishing(conn, now);
+    run_sport(conn, now);   // sport fishing: the ground the player stands in, the line and the fish on it
     run_foliage(conn, now);
     run_floor_net(conn, now);
     run_embersprings(conn, now);   // Embersprings: a shrine whose radius holds the player is discovered

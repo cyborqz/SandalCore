@@ -15,6 +15,8 @@
 #include "protocol/schema/generated/index.h"
 #include "spawns/area_spawns.h"
 #include "spawns/board_donors.h"
+#include "spawns/extra_schemas.h"
+#include "spawns/fish_donors.h"
 #include "spawns/mount_donors.h"
 #include "spawns/spawn_util.h"
 #include "world/interaction_state.h"
@@ -120,7 +122,7 @@ bool read_open(const Open& o, const Block* blocks, const Payload* payloads, cons
         ParsedBlock pb;
         pb.kind = blk.kind;
         pb.cls = blk.cls;
-        pb.schema = gen::find_class_schema(blk.cls);
+        pb.schema = spawns::find_class_schema(blk.cls);
         if (!pb.schema) {
             error = std::string("the open of ") + o.archetype + " (capture " + std::to_string(o.capture) + ", packet " + std::to_string(o.packet) + ") needs the class " +
                     blk.cls + ", which has no schema";
@@ -231,6 +233,30 @@ std::optional<BoardDonors> BoardDonors::load(std::string& error) {
 }
 
 const OpenTemplate* BoardDonors::donor(const std::string& blueprint) const {
+    const auto it = by_blueprint_.find(blueprint);
+    return it == by_blueprint_.end() ? nullptr : &opens_[it->second];
+}
+
+std::optional<FishDonors> FishDonors::load(std::string& error) {
+    FishDonors out;
+    out.opens_.reserve(std::size(fish_donors::kOpens));
+    for (const fish_donors::Open& o : fish_donors::kOpens) {
+        OpenTemplate t;
+        if (!read_open(o, fish_donors::kBlocks, fish_donors::kPayloads, fish_donors::kChains, fish_donors::kLinks, t, error)) return std::nullopt;
+        out.opens_.push_back(std::move(t));
+    }
+    for (const fish_donors::Donor& d : fish_donors::kDonors) {
+        if (d.open >= out.opens_.size()) {
+            error = "a fish donor names an open that is none";
+            return std::nullopt;
+        }
+        out.by_blueprint_[d.blueprint] = d.open;
+    }
+    for (const fish_donors::Link& l : fish_donors::kLinks) out.static_ids_.insert(l.id);
+    return out;
+}
+
+const OpenTemplate* FishDonors::donor(const std::string& blueprint) const {
     const auto it = by_blueprint_.find(blueprint);
     return it == by_blueprint_.end() ? nullptr : &opens_[it->second];
 }

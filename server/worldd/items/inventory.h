@@ -96,7 +96,7 @@ namespace equip {
 inline constexpr uint8_t Helmet = 1, Chest = 2, Wrists = 3, Hands = 4, Legs = 5, Feet = 6, Shoulders = 7, Back = 8, Belt = 9;
 inline constexpr uint8_t RingRight = 10, RingLeft = 11, Necklace = 12, EarRight = 13, EarLeft = 14;
 inline constexpr uint8_t Primary = 15, Secondary = 16, Ranged = 17, RangedOffHand = 18;
-inline constexpr uint8_t Shirt = 19, ResourceBag0 = 23, ResourceBag1 = 24, ResourceBag2 = 25, Pickaxe = 26, Axe = 29, Sickle = 33, FishingRod = 35, Bow = 38, Crowbar = 41;
+inline constexpr uint8_t Shirt = 19, ResourceBag0 = 23, ResourceBag1 = 24, ResourceBag2 = 25, Pickaxe = 26, Axe = 29, Sickle = 33, FishingRod = 35, Bow = 38, Crowbar = 41, FishingLure = 74;
 inline constexpr uint8_t Costume = 71, PrimaryCosmetic = 75, CloakCosmetic = 79;
 /// The slot a carried crate stands in (the construction, trade, relic and fishing crates list only this one).
 inline constexpr uint8_t CargoHold = 53;

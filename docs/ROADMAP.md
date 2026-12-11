@@ -120,6 +120,7 @@ Phases 1-5 (the network protocol, login, entering the world, stats and mounts) a
 - Seeing other players (first nine parts): players within 150 m of each other are shown to each other as their characters, standing, walking, stopping, and riding their mounts, with the gear they wear, the weapons in their hands, their level, their live Health and Mana and their corruption kept current; a dead player is shown dead and a Cleric's Resurrection revives him in place; a player's combat stance follows his (the draw, the fight, the PvP combat, the PvP key and the name colour of his flag), his casts, weapon swings, combos, Sprint, Dodge, channels, fishing, mount summons and emotes play with their animations, projectiles, ground circles and hits, also for a player who comes into range during a cast, and stop when they end, are cancelled or interrupted, or he dies, his stealth and its level are shown to the others and his stealth breaks when he gathers, fishes, interacts, summons a mount, takes damage or dies (an ability that stealth allows does not break it), one player's heals, buffs, cleanses and Resurrect reach another, the rules between players decide a harmful ability (the PvP key, the combatant flag, corruption and duels), and a party's window shows its members' live health, mana, level, alive state, place and heading. Still to come: suppression areas, guards and pets, and guild and node wars.
 - The world clock: the day runs 6 game seconds per real second and the night 9, so a game day takes 200 minutes. One clock drives the sky and the hour the mobs spawn for, and every server start begins at 7 in the morning. Still to come: a command to skip ahead, and mobs that change at dawn and dusk.
 - Stealth: the full-bag pile on the ground, the client's own Camouflage look pinned on the wire, and creatures that detect a stealthed player by the game's rule.
+- Sport fishing (first part): the Riverlands' fishing ground and its chum, the lure slot, the bite, the fish on the line with its size, length and weight, the 75 hook experience and the line's strain that snaps it and uses a lure.
 
 ### Left
 - Quests: objects that stand in the map itself (the Harbinger quests), the few Destiny tasks still open, quests that start from an item, hand-ins by tag or rarity, group quests and events.
@@ -140,7 +141,7 @@ Phases 1-5 (the network protocol, login, entering the world, stats and mounts) a
 - Caravans and trade routes: buying one, loading its cargo, and raiding it on the road.
 - Conversations: NPC voice and animation while they talk.
 - Infrastructure: multi-process cell sharding for crowded worlds.
-- Fishing: sport fishing (the lure, the fish that is fought with the line, and the fishing grounds with their fish).
+- Fishing: sport fishing's answers to the fish's moves, the landing, the catch and its crate (the fishing ground, the lure, the chum, the bite and the line's strain are in).
 - Professions: the artisan-building recipe vendors, the node's artisan buildings and the higher-tier stations inside them (most Journeyman recipes need both), freeholds, and the materials that have no source in the world yet.
 
 ---

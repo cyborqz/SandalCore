@@ -43,6 +43,8 @@
 #include "combat/rewards.h"
 #include "content/content_db.h"
 #include "fishing/fishing.h"
+#include "sportfish/line.h"
+#include "sportfish/world.h"
 #include "foliage/foliage.h"
 #include "foliage/node_foliage.h"
 #include "gather/gathering.h"
@@ -649,6 +651,10 @@ public:
     bool start_fishing(const fishing::Config& config, std::string& error);
     fishing::Fishing*        fishing() { return fishing_.get(); }
     const fishing::Fishing*  fishing() const { return fishing_.get(); }
+    /// Sport fishing (sportfish/world.h): the Riverlands' fishing ground and the fish on the players' lines.  False, with `error`, when fishing is off or content.db lacks the data;
+    /// the world then has no sport fishing and its abilities are the generic runtime's, as before.  After start_fishing (the ground is an actor of the registry).
+    bool start_sport_fishing(std::string& error, std::optional<std::pair<double, double>> place = std::nullopt);
+    sportfish::SportWorld*       sport() const { return sport_.get(); }
     /// Gathering stage 2: the stacks of a harvest that a full bag could not take, as a pile where the player stands (the aftermath's public loot pile, the one a death makes).
     /// The pile's actor id; 0, with `error`, when the world has no loot piles (--no-loot, or no area).  `pile_hook` replaces the aftermath in a test that has none.
     uint64_t drop_harvest_pile(double x, double y, double z, const protocol::repl::GuidValue& owner, const std::string& name, std::vector<combat::LootStack> stacks, std::string& error);
@@ -1041,6 +1047,7 @@ private:
     std::unique_ptr<foliage::NodeFoliageData> node_foliage_data_;   // the towns' trees (after foliage_: node_foliage_ points into both)
     std::unique_ptr<foliage::NodeFoliage> node_foliage_;
     std::unique_ptr<fishing::Fishing>    fishing_;         // Fishing, milestone 1: the water and the cast's planning (after gathering_: it points into it)
+    std::unique_ptr<sportfish::SportWorld> sport_;         // sport fishing: the fishing ground and the hooked fish (after fishing_: it points into its water map)
     PileHook                             pile_hook_;
     int                                  road_default_level_ = 0;
     uint64_t                             roads_seen_version_ = ~0ull;

@@ -330,6 +330,7 @@ void PlayerSession::make_gather_pile(GatherPile& pile) {
 
 void PlayerSession::end_gathering(const char* why) {
     end_fishing(why);   // Fishing: a cast that runs ends with the session
+    end_sport(why);     // sport fishing: a fish on the line is lost with the session, and costs its lure
     cancel_gather(nullptr, why);   // Gathering stage 2: a node this player channels is available again
     // a pile that still waits for its time is made now: the stacks a full bag could not take are not lost with the session
     while (!gather_piles_.empty()) {
