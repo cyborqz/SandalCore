@@ -244,6 +244,8 @@ int main(int argc, char** argv) {
     std::string roads_levels_path = "dist/content/roads_levels.tsv";
     app.add_flag("--no-node-people", no_node_people, "no town people: the layouts' and buildings' populations (vendors, clerks, guards, villagers) are not spawned, and a node's level does not change them")
         ->envname("AOC_NO_NODE_PEOPLE");
+    bool no_camp_props = false;
+    app.add_flag("--no-camp-props", no_camp_props, "the goblin camps' tents, banner, totems and tower top (static meshes among a node's people: Winstead's) are not made")->envname("AOC_NO_CAMP_PROPS");
     app.add_option("--roads-levels", roads_levels_path,
                    "the roads of every node level with their owner zones (contentc roads --levels): a road is worth what its zone's node level makes it; used instead of --roads when the file exists")
         ->envname("AOC_ROADS_LEVELS")
@@ -863,6 +865,8 @@ int main(int argc, char** argv) {
         {
             spawns::NodePopulations::Config people;
             people.enabled = !no_node_people;
+            people.camp_props = !no_camp_props;
+            if (no_camp_props) spdlog::info("[people] --no-camp-props: the goblin camps' static-mesh props are not made");
             players.start_node_people(people);
         }
         // The building sites: a scaffold stands at each plot under construction, once the node levels are known (it follows the town's scenery: no scenery, no sites)

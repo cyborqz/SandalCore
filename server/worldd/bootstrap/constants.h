@@ -57,6 +57,10 @@ repl::ExportChain lingering_effect_archetype_export();
 /// Default__NodeLayoutReplicator in /Script/GameSystemsPlugin: the archetype of a town's scenery replicator (Nodes 1, stage 3a; 96 opens in 15 retail captures, all the same:
 /// id 1074022900247277291, checksum 4242000812; tools/capture/gen_node_layout.py reads it from them).
 repl::ExportChain node_layout_archetype_export();
+/// Default__AoCStaticMeshActor in /Script/GameSystemsPlugin: the archetype of a goblin camp's tent, banner or totem (City Nodes, the Wilderness camp; spawns/camp_props.h).  No capture
+/// opened one: its NetGUID is worldd's own, the static id of the path "/Script/GameSystemsPlugin.Default__AoCStaticMeshActor" (spawns::static_object_id), its package the retail package's
+/// (the one every GameSystemsPlugin export names), its checksum 0 (the client does not compare it: spawns/generic_npc.h).
+repl::ExportChain static_mesh_actor_archetype_export();
 /// /Script/GameSystemsPlugin.ResourceStorageComponent, the pawn's dynamic subobject class (pkt#107).
 repl::ExportChain resource_storage_class_export();
 /// /Script/GameSystemsPlugin.WarehouseResourceStorageComponent, the dynamic subobject class of a warehouse's material and cargo tabs (storage clerks, step 0; the retail export of a

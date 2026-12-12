@@ -15,6 +15,8 @@
 //    - ULevelingComponent (plan D1, the PlayerController's XPTracker): five fast maps (fields 2-6) and three RPCs, with SerializeInt max 11;
 //    - UMountComponent (mounts, stage 1): 12 commands, 11 net fields, the three export names of a mount's component and the alias MountComponent_C;
 //    - UIntrepidSocialComponent (friends): the PlayerController's SocialComponent, 6 commands, 17 net fields, 11 RPCs (all mail), the friend list's and the pending requests' item layouts;
+//    - AAoCStaticMeshActor and UStaticMeshComponent (City Nodes, the Wilderness camp): the goblin camps' tents, banner and totems: an actor with AActor's 18 commands and no property of its own,
+//      and its mesh component, whose one property of its own, StaticMesh, is handle 18;
 //  plus the invariants the replicator relies on: handle == index + 1, field
 //  index == position, sorted lookup tables, RPC <-> field cross references,
 //  element ranges in bounds, and the index's native / Blueprint / component
@@ -616,7 +618,7 @@ static void test_index() {
     bool sorted = true;
     auto all = all_class_schemas();
     for (size_t i = 0; i + 1 < all.size(); ++i) sorted = sorted && std::strcmp(all[i]->name, all[i + 1]->name) < 0;
-    CHECK(all.size() == 67 && sorted, "67 schemas (63 native, 4 Blueprint), sorted by name (an alias is not one of them); AIntrepidStateIFA and UIntrepidFoliageStateComponent joined with Gathering stage 3, the crafting stations' four classes with the crafting milestone, the PlayerController's tutorial component with missing systems, step 0, its quest component with the quests, the pawn's two warehouse container classes with storage clerks, step 0, the two Emberspring classes (AAoCPlayerSpawner, AAoCAttunablePlayerSpawner) with the Embersprings, the quest objects' actor class (AInteractableStateMachineBase) with the quest objects, the PlayerController's social component (UIntrepidSocialComponent) with the friends list, the duel's banner (ADuelCenter) with PvP's duels, the pawn's guild component (UIntrepidGuildComponent) with the guilds, and the ground cargo crate actor (AAoCCargoActor) with ground crates");   // #23 (MrJambix)
+    CHECK(all.size() == 73 && sorted, "73 schemas (69 native, 4 Blueprint), sorted by name (an alias is not one of them); AAoCStaticMeshActor, AStaticMeshActor, UMeshComponent, UPrimitiveComponent, USceneComponent and UStaticMeshComponent joined with the goblin camps' props of City Nodes; AIntrepidStateIFA and UIntrepidFoliageStateComponent joined with Gathering stage 3, the crafting stations' four classes with the crafting milestone, the PlayerController's tutorial component with missing systems, step 0, its quest component with the quests, the pawn's two warehouse container classes with storage clerks, step 0, the two Emberspring classes (AAoCPlayerSpawner, AAoCAttunablePlayerSpawner) with the Embersprings, the quest objects' actor class (AInteractableStateMachineBase) with the quest objects, the PlayerController's social component (UIntrepidSocialComponent) with the friends list, the duel's banner (ADuelCenter) with PvP's duels, the pawn's guild component (UIntrepidGuildComponent) with the guilds, and the ground cargo crate actor (AAoCCargoActor) with ground crates");   // #23 (MrJambix)
     const ClassSchema* cargo = find_class_schema("AAoCCargoActor");
     CHECK(cargo && cargo->is_actor && same(cargo->super_name, "AAoCActor") && cargo->commands.size() == 29 &&
               cmd_is(*cargo, 19, "CargoRecord", PropType::Int64, 64) && cmd_is(*cargo, 20, "bCracked", PropType::Bool, 1) &&
@@ -652,6 +654,39 @@ static void test_duel_center() {
           "fields: Duel 13, then the InterServer RPCs 14-18 by name");
 }
 
+/// City Nodes, the Wilderness camp: the class the goblin camps' tents, banner, totems and tower top are on the client, and the mesh component that carries the mesh each shows.  Generated from the client's class
+/// layout like every other: the actor adds no replicated property to AActor's (it has no function either), and UStaticMeshComponent adds exactly one to USceneComponent's, StaticMesh, an object reference.
+static void test_static_mesh_classes() {
+    std::printf("AAoCStaticMeshActor and UStaticMeshComponent (the goblin camps' props)\n");
+    const ClassSchema* actor = find_class_schema("AAoCStaticMeshActor");
+    const ClassSchema* base = find_class_schema("AActor");
+    CHECK(actor && actor->is_actor && same(actor->super_name, "AStaticMeshActor") && find_class_schema("AStaticMeshActor") && same(find_class_schema("AStaticMeshActor")->super_name, "AActor"),
+          "AAoCStaticMeshActor is an actor class on AStaticMeshActor, which is on AActor");
+    if (!actor || !base) return;
+    CHECK(actor->commands.size() == base->commands.size() && actor->commands.size() == 18 && actor->num_fields() == base->num_fields() && actor->rpcs.empty() && actor->first_own_handle == 19,
+          "its layout is AActor's: 18 commands, the same net fields, no RPC, nothing of its own (its own would start at handle 19)");
+    bool same_commands = true;
+    for (size_t i = 0; i < base->commands.size(); ++i) same_commands = same_commands && same(actor->commands[i].path, base->commands[i].path) && actor->commands[i].type == base->commands[i].type;
+    CHECK(same_commands, "every command of it is AActor's, in AActor's order");
+    CHECK(cmd_is(*actor, 1, "AuthServerIDReplicated", PropType::UInt32, 32) && cmd_is(*actor, 8, "RemoteRole", PropType::Enum, 3) && cmd_is(*actor, 16, "Role", PropType::Enum, 3),
+          "handles 1 AuthServerIDReplicated, 8 RemoteRole and 16 Role, the three a plain actor's open sets");
+
+    const ClassSchema* mesh = find_class_schema("UStaticMeshComponent");
+    CHECK(mesh && !mesh->is_actor && same(mesh->super_name, "UMeshComponent") && find_class_schema("UMeshComponent") && same(find_class_schema("UMeshComponent")->super_name, "UPrimitiveComponent") &&
+              find_class_schema("UPrimitiveComponent") && same(find_class_schema("UPrimitiveComponent")->super_name, "USceneComponent") && find_class_schema("USceneComponent") &&
+              same(find_class_schema("USceneComponent")->super_name, "UActorComponent"),
+          "UStaticMeshComponent is a component class: UMeshComponent, UPrimitiveComponent, USceneComponent, UActorComponent");
+    if (!mesh) return;
+    CHECK(mesh->commands.size() == 18 && mesh->num_fields() == 18 && mesh->field_max() == 19 && mesh->rpcs.empty() && mesh->first_own_handle == 18 && mesh->first_own_field == 17,
+          "18 commands and 18 net fields (SerializeInt max 19), no RPC; its own property starts at handle 18");
+    CHECK(cmd_is(*mesh, 18, "StaticMesh", PropType::Object, 128) && same(mesh->command(18)->owner, "UStaticMeshComponent"), "handle 18 is StaticMesh, an object reference (128 bits), the class's own");
+    CHECK(cmd_is(*mesh, 1, "bReplicates", PropType::Bool, 1) && cmd_is(*mesh, 6, "RelativeLocation", PropType::NetSerializeStruct, 192, "FVector") &&
+              cmd_is(*mesh, 8, "RelativeScale3D", PropType::NetSerializeStruct, 192, "FVector"),
+          "before it: UActorComponent's bReplicates and USceneComponent's RelativeLocation and RelativeScale3D (three doubles each)");
+    CHECK(find_component_schema("StaticMeshComponent0") == mesh && field_is(*mesh, 17, "StaticMesh", FieldKind::Property),
+          "the actor's default component is found by its engine name, StaticMeshComponent0; StaticMesh is net field 17");
+}
+
 int main() {
     test_actor_and_pawn_handles();
     test_player_controller();
@@ -662,6 +697,7 @@ int main() {
     test_mount_component();
     test_social_component();
     test_guild_component();
+    test_static_mesh_classes();
     test_invariants();
     test_index();
     test_duel_center();   // #23 (MrJambix)

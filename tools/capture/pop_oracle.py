@@ -109,8 +109,8 @@ class Data:
         self.db = sqlite3.connect('file:' + content_db.replace('\\', '/') + '?mode=ro', uri=True)
         Q = lambda s: self.db.execute(s).fetchall()
         self.assets = {}
-        for r in Q("SELECT guid,name,archetype_path,dev_only,filter,tags,appearance_guid FROM npc_asset"):
-            self.assets[r[0]] = dict(guid=r[0], name=r[1], path=r[2], dev=bool(r[3]), filter=json.loads(r[4]), tags=json.loads(r[5]) if r[5] else [], appearance=r[6] or 0)
+        for r in Q("SELECT guid,name,archetype_path,dev_only,filter,tags,appearance_guid,asset_ref FROM npc_asset"):
+            self.assets[r[0]] = dict(guid=r[0], name=r[1], path=r[2], dev=bool(r[3]), filter=json.loads(r[4]), tags=json.loads(r[5]) if r[5] else [], appearance=r[6] or 0, ref=r[7] or '')
         self.asset_sets = collections.defaultdict(list)
         self.asset_set_tags = {}
         for r in Q("SELECT guid,tags FROM npc_asset_set"):
@@ -162,6 +162,14 @@ class Data:
         self.captured_npc = set(re.findall(r'\{"npc", "ANPCCharacter", "([^"]+)"', src))
 
 
+# City Nodes, the Wilderness camp (spawns/camp_props.h): the folder of the Sotari structures' static meshes.  An asset whose AssetRef is in it is a goblin camp's prop (a mesh, no pawn).
+CAMP_PROP_FOLDER = '/Game/ENV/Races/World_Props/Sotari/Structures/Meshes/'
+
+
+def is_camp_prop(a):
+    return a['ref'].startswith(CAMP_PROP_FOLDER)
+
+
 def is_station(path):
     """A crafting or processing station Blueprint (under /Artisanship/): worldd makes its open from a station a capture opened (its own or its family's), so it always has a template."""
     leaf = path.rsplit('.', 1)[-1]
@@ -185,6 +193,7 @@ class Context:
         self.enabled = True
         self.zone = 0                      # Nodes 1, stage 3b: the context's own zone of influence, used when the point has none (a node's)
         self.active_gates = set()          # Nodes 1, stage 3b: the spawn sources that are running (a node's populations: Layout, BuildingLevelSpawn)
+        self.camp_props = False            # City Nodes, the Wilderness camp: the context is a node that shows its goblin camps' static-mesh props (node_pop_oracle.CAMP_PROP_NODES)
         self.looks_ok = None               # People's looks: a function of an asset (node_pop_oracle.Looks.can_dress) that lets a humanoid through; None: only the shown ones pass
 # [C.O.A - Cyb]
 
@@ -277,6 +286,8 @@ def f_asset(d, ws, s, i, asset_set, a, ctx, zoi):
     w = f_filter(f, tags, ctx, zoi)
     if w != 'Spawns':
         return w
+    if ctx.camp_props and is_camp_prop(a):
+        return 'Spawns'
     if 'npc.type.prop' in a['tags']:
         return 'Prop'
     return f_visuals(d, a, ctx)

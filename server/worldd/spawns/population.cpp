@@ -205,6 +205,9 @@ bool spawn_point(const content::PopulationData& data, const TemplateSource& temp
         Verdict                     why;
         Why                         filtered = Why::Spawns;   // the spawn filter's verdict on the asset
         int64_t                     asset_set = 0;            // the instance's AssetSet it is drawn from
+        bool                        camp = false;             // a goblin camp's static-mesh prop (spawns/camp_props.h): no template, made by make_camp_prop_actor
+        /// What the draw below can pick: an asset the filter passed that has a template, or is a camp prop.
+        bool drawable() const { return filtered == Why::Spawns && (open || camp); }
     };
     std::vector<Candidate> all, shown;
     for (const int64_t set_guid : inst.asset_sets) {
@@ -219,6 +222,13 @@ bool spawn_point(const content::PopulationData& data, const TemplateSource& temp
                     all.push_back(cand);
                     continue;
                 }
+            }
+            if (filter && filter->keeps_camp_prop(a->second)) {   // a goblin camp's tent, banner or totem: a static mesh, no pawn and no template; it is made as an AAoCStaticMeshActor
+                Candidate prop{&a->second, weight > 0 ? weight : 1.0, nullptr, false, Verdict::Generic, Why::Spawns, set_guid};
+                prop.camp = true;
+                all.push_back(prop);
+                shown.push_back(prop);
+                continue;
             }
             bool is_generic = false;
             Verdict why = Verdict::Generic;
@@ -258,14 +268,14 @@ bool spawn_point(const content::PopulationData& data, const TemplateSource& temp
     const auto waits = [&](const Candidate& c) { return c.filtered == Why::Appearance && templates.looks && templates.looks->waits_for_its_fights(*c.asset); };
     double total = 0;
     for (const Candidate& c : all) {
-        if (waits(c) || (c.filtered == Why::Spawns && c.open)) total += c.weight;
+        if (waits(c) || c.drawable()) total += c.weight;
     }
     double r = unit(mix(h ^ 0xA55E7ull)) * total;
     const Candidate* chosen = &shown.back();
     const Candidate* held = nullptr;
     for (const Candidate& c : all) {
         const bool holds = waits(c);
-        if (!holds && !(c.filtered == Why::Spawns && c.open)) continue;
+        if (!holds && !c.drawable()) continue;
         if (r < c.weight) {
             (holds ? held : chosen) = &c;
             break;
@@ -307,6 +317,12 @@ bool spawn_point(const content::PopulationData& data, const TemplateSource& temp
     s.key = pt.key;
     s.seed = h;
     s.zoi = static_cast<uint64_t>(zoi);
+    if (chosen->camp) {   // a goblin camp's prop: kept apart from the people (it is no NPC: not counted as spawned, not an archetype of the people)
+        s.camp_prop = true;
+        out = s;
+        ++stats.camp_props;
+        return true;
+    }
     out = s;
     if (zoi != 0) ++stats.by_zoi[static_cast<uint64_t>(zoi)];
     ++stats.spawned;

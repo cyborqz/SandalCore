@@ -110,6 +110,11 @@ struct AreaReport {
 std::optional<world::WorldActor> make_data_actor(const DataSpawn& spawn, const Minter& mint, uint32_t server_id, double world_time, InstanceParams* params, std::string& error,
                                                  const content::ObjectData* objects = nullptr);
 
+/// City Nodes, the Wilderness camp: a goblin camp's tent, banner, totem or tower top made an actor (spawns/camp_props.h).  `spawn` is a point whose camp_prop is set (spawn_point marks it): the actor is
+/// an AAoCStaticMeshActor of the point's place, yaw and scale (the asset's ScaleMin to ScaleMax) with one UStaticMeshComponent named StaticMeshComponent0 at +2 whose StaticMesh is the mesh the asset's AssetRef
+/// names, exported with the open.  It has no controller, no collision cylinder and no interactable.  nullopt, with `error`, when the point is no camp prop or the open refuses a value.
+std::optional<world::WorldActor> make_camp_prop_actor(const DataSpawn& spawn, const Minter& mint, std::string& error);
+
 /// Fills `registry`. nullopt, with `error` set, when a source cannot be read at all (the population chain). `server_id` is the ServerId the
 /// actors carry (AuthServerIDReplicated); `world_time` seconds is the timestamp their movement starts at.
 std::optional<AreaReport> load_area(world::ActorRegistry& registry, const AreaSources& sources, const AreaConfig& area, const Minter& mint, uint32_t server_id,

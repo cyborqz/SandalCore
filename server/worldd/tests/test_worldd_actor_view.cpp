@@ -28,12 +28,17 @@
 #include "world/actor_registry.h"
 #include "world/relevancy.h"
 
+#include <spdlog/sinks/ostream_sink.h>
+#include <spdlog/spdlog.h>
+
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <map>
+#include <memory>
 #include <set>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -776,6 +781,58 @@ static void test_state_actor() {
     CHECK(v.state_of(5000) == world::ClientState::None || v.tracked() == 0, "a removed actor is let go");
 }
 
+/// How many times `needle` is in `text`.
+static size_t lines_with(const std::string& text, const char* needle) {
+    size_t n = 0;
+    for (size_t at = text.find(needle); at != std::string::npos; at = text.find(needle, at + 1)) ++n;
+    return n;
+}
+
+/// City Nodes, the Wilderness camp: a camp prop's open has no retail recording behind it, so a player's test reads the log for the opens that went out.  The first 40 opens of a prop (ActorKind::MeshProp)
+/// of the run are said at info, with the actor, its asset, its mesh, its place, the player, the channel and the bits; the rest at debug; no other kind says one.
+static void test_mesh_prop_open_log() {
+    std::printf("the view: the first opens of a camp prop are said at info (id, asset, mesh, place, player, channel, bits), the rest at debug; an NPC's open says no such line\n");
+    std::ostringstream captured;
+    auto logger = std::make_shared<spdlog::logger>("mesh_prop_opens", std::make_shared<spdlog::sinks::ostream_sink_mt>(captured));
+    logger->set_level(spdlog::level::info);
+    const auto previous = spdlog::default_logger();
+    spdlog::set_default_logger(logger);
+    world::ActorRegistry reg;
+    Pair p;
+    ActorView::Config cfg = view_config();
+    cfg.player_id = 7;
+    cfg.player_name = "Tester";
+    ActorView v(reg, cfg, reserved_3_to_6());
+    world::WorldActor tent = make_npc(8000, 5000, 0, "Sotari_Tent01");
+    tent.kind = world::ActorKind::MeshProp;
+    tent.npc.name = "Destructible_Sotari_Tent01";
+    tent.npc.archetype = "/Game/ENV/Races/World_Props/Sotari/Structures/Meshes/Sotari_Tent01.Sotari_Tent01";
+    reg.add(std::move(tent));
+    reg.add(make_npc(8100, 6000, 0, "Wolf"));
+    run(v, p, 0, 0, 2);
+    const std::string first = captured.str();
+    const uint32_t channel = v.channel_of(8000);
+    spdlog::set_default_logger(previous);
+    CHECK(channel != 0 && v.state_of(8000) == world::ClientState::Awake && v.state_of(8100) == world::ClientState::Awake, "a prop and a wolf in range are both opened");
+    CHECK(lines_with(first, "[camp props]") == 1, "one line for the open of the prop, none for the wolf's");
+    CHECK(first.find("camp prop 8000") != std::string::npos && first.find("Destructible_Sotari_Tent01") != std::string::npos &&
+              first.find("mesh /Game/ENV/Races/World_Props/Sotari/Structures/Meshes/Sotari_Tent01.Sotari_Tent01") != std::string::npos && first.find("(5000, 0, 12000)") != std::string::npos &&
+              first.find("sent to Tester on channel " + std::to_string(channel) + ":") != std::string::npos && first.find(" bits") != std::string::npos,
+          "the line names the prop, its asset, its mesh, its place, the player, the channel and the bits");
+
+    // 44 more props: the 45 opens of the run say 40 at info (the 41st to 45th are at debug, not in this log)
+    spdlog::set_default_logger(logger);
+    for (int i = 1; i < 45; ++i) {
+        world::WorldActor more = make_npc(8200 + i * 2, 5000 + i * 100, 0, "Sotari_Tent01");
+        more.kind = world::ActorKind::MeshProp;
+        reg.add(std::move(more));
+    }
+    run(v, p, 0, 0, 6);
+    const std::string all = captured.str();
+    spdlog::set_default_logger(previous);
+    CHECK(v.stats().opens >= 46 && lines_with(all, "[camp props]") == 40, "45 prop opens (and the wolf's): 40 lines at info, the rest said at debug");
+}
+
 #include "actor_view_registered.inc"
 
 int main() {
@@ -788,6 +845,7 @@ int main() {
     test_view_never_dormant_and_removal();
     test_view_cap_and_exports();
     test_state_actor();
+    test_mesh_prop_open_log();
     g_fail += aoc_tests::run();   // every check registered in actor_view_registered.inc
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;

@@ -35,6 +35,7 @@ NODE_TYPES = ['Default', 'Scientific', 'Divine', 'Martial', 'Economic']
 BIOMES = ["Default", "AlpineForest", "AncientForest", "ArcticTundra", "Asian", "Badlands", "Desert", "Fjords", "Glacier", "Grasslands", "Iceland", "Jungle", "MagicalForest",
           "RedwoodForest", "Riverlands", "Swamp", "Taiga", "TabletopMountains", "Tropics", "Volcano", "UnderRealm", "Highlands"]
 GATES = {'Layout', 'BuildingLevelSpawn'}
+CAMP_PROP_NODES = {'Verra_RVR_Winstead'}    # City Nodes, the Wilderness camp: the nodes (by record name) whose goblin camps show their static-mesh props (spawns/camp_props.h kCampPropNodes)
 PHI = 0x9E3779B97F4A7C15
 
 
@@ -93,6 +94,7 @@ def node_context(base, node, level, zones):
     ctx.biome = BIOMES[z['biome']] if z else ''
     ctx.zone = node['zoi']
     ctx.active_gates = set(GATES)
+    ctx.camp_props = node['name'] in CAMP_PROP_NODES
     return ctx
 
 
@@ -166,10 +168,11 @@ def select_node(d, nd, node, level, base_ctx, contains, shown_extra=()):
                     if w != 'Spawns':
                         allc.append((a, wgt if wgt > 0 else 1.0, False, w))
                         continue
-                    ok = bool(a['path']) and (a['path'] in d.captured_npc or a['path'] in d.motion or P.is_station(a['path']))
+                    camp = ctx.camp_props and P.is_camp_prop(a)   # a goblin camp's tent, banner or totem: a mesh, no template needed
+                    ok = camp or (bool(a['path']) and (a['path'] in d.captured_npc or a['path'] in d.motion or P.is_station(a['path'])))
                     allc.append((a, wgt if wgt > 0 else 1.0, ok, 'Spawns'))
                     if ok:
-                        shown.append((a, wgt if wgt > 0 else 1.0))
+                        shown.append((a, wgt if wgt > 0 else 1.0, camp))
             h = P.point_hash(inst['guid'], s['guid'], placement, p['key'])
             if not allc:
                 st['no_asset'] += 1
@@ -188,6 +191,9 @@ def select_node(d, nd, node, level, base_ctx, contains, shown_extra=()):
                     chosen = c
                     break
                 r -= c[1]
+            if chosen[2]:   # a goblin camp's prop: kept apart from the people (no NPC, not in the Blueprints or the digest)
+                st['props_' + kind] += 1
+                continue
             lo, hi = inst['lmin'], inst['lmax']
             if hi < lo:
                 hi = lo

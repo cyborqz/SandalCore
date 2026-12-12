@@ -85,6 +85,7 @@ struct NodePopStats {
     size_t sets[2] = {0, 0};        // sets placed, by source
     size_t points[2] = {0, 0};      // points of those sets (before any filter)
     size_t spawned[2] = {0, 0};
+    size_t props[2] = {0, 0};       // the goblin camps' static-mesh props kept, by source (spawns/camp_props.h): they are no NPCs, so not in `spawned`, and no loss either
     size_t missing_sets = 0;        // a set the data names that is no row
     size_t outside = 0;             // points outside the area
     PopulationStats pop;            // the spawn filter's reasons, templates and the NPCs by Blueprint
@@ -137,8 +138,10 @@ struct PlacedSet {
 std::vector<PlacedSet> placed_sets(const NodePopulationData& data, const world::NodeWire& wire, const NodeSite& site);
 
 /// The node's people: every set of `placed_sets` through the spawn filter `filter` (built from node_spawn_context).  Points outside `area` are dropped (the ground ends there).
+/// City Nodes, the Wilderness camp: a point of a goblin camp's static-mesh prop at a node that shows them (NodeSite::name in spawns/camp_props.h) is no person: it is counted in `stats.props` and, when `camp_props`
+/// is given, appended there (a NodeSpawn whose spawn.camp_prop is set, with the identity a person has), instead of being dropped by the filter or for want of a template.
 std::vector<NodeSpawn> select_node_spawns(const content::PopulationData& population, const TemplateSource& templates, const NodePopulationData& data, const world::NodeWire& wire,
-                                          const NodeSite& site, const AreaConfig& area, const SpawnFilter& filter, NodePopStats& stats);
+                                          const NodeSite& site, const AreaConfig& area, const SpawnFilter& filter, NodePopStats& stats, std::vector<NodeSpawn>* camp_props = nullptr);
 
 /// Crafting, step 0 (the GM station): the spawn of ONE station on a service plot, as a building of that plot would put it there.  Each building the plot may take (`buildings`) is looked at
 /// as built (Operational) at the node's level: its spawn sets are placed at the plot's transform in the node's frame, the way placed_sets places a building's, and the point whose

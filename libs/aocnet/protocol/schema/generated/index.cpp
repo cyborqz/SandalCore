@@ -26,6 +26,7 @@
 #include "protocol/schema/generated/AAoCPlayerController.h"
 #include "protocol/schema/generated/AAoCPlayerSpawner.h"
 #include "protocol/schema/generated/AAoCPlayerState.h"
+#include "protocol/schema/generated/AAoCStaticMeshActor.h"
 #include "protocol/schema/generated/AAutonomousPlayerCharacter.h"
 #include "protocol/schema/generated/ABaseCharacter.h"
 #include "protocol/schema/generated/ACharacter.h"
@@ -47,6 +48,7 @@
 #include "protocol/schema/generated/APlayerLootPile.h"
 #include "protocol/schema/generated/APlayerState.h"
 #include "protocol/schema/generated/AProcessingStationActor.h"
+#include "protocol/schema/generated/AStaticMeshActor.h"
 #include "protocol/schema/generated/AoCGameStateBP_C.h"
 #include "protocol/schema/generated/AoCPlayerControllerBP_C.h"
 #include "protocol/schema/generated/AoCPlayerStateBP_C.h"
@@ -71,6 +73,7 @@
 #include "protocol/schema/generated/ULevelingComponent.h"
 #include "protocol/schema/generated/ULootComponent.h"
 #include "protocol/schema/generated/UMapRegistrationComponent.h"
+#include "protocol/schema/generated/UMeshComponent.h"
 #include "protocol/schema/generated/UMountComponent.h"
 #include "protocol/schema/generated/UNPCAppearanceComponent.h"
 #include "protocol/schema/generated/UNPCCombatInfo.h"
@@ -80,9 +83,12 @@
 #include "protocol/schema/generated/UOwnerInfoComponent.h"
 #include "protocol/schema/generated/UPlayerCombatInfo.h"
 #include "protocol/schema/generated/UPlayerInfo.h"
+#include "protocol/schema/generated/UPrimitiveComponent.h"
 #include "protocol/schema/generated/UQuestConsumerComponent.h"
 #include "protocol/schema/generated/UResourceStorageComponent.h"
 #include "protocol/schema/generated/URewardStorageComponent.h"
+#include "protocol/schema/generated/USceneComponent.h"
+#include "protocol/schema/generated/UStaticMeshComponent.h"
 #include "protocol/schema/generated/UWarehouseResourceStorageComponent.h"
 
 #include <algorithm>
@@ -105,6 +111,7 @@ constexpr Entry kByName[] = {
     {"AAoCPlayerController", &kAAoCPlayerController},
     {"AAoCPlayerSpawner", &kAAoCPlayerSpawner},
     {"AAoCPlayerState", &kAAoCPlayerState},
+    {"AAoCStaticMeshActor", &kAAoCStaticMeshActor},
     {"AAutonomousPlayerCharacter", &kAAutonomousPlayerCharacter},
     {"ABaseCharacter", &kABaseCharacter},
     {"ACharacter", &kACharacter},
@@ -126,6 +133,7 @@ constexpr Entry kByName[] = {
     {"APlayerLootPile", &kAPlayerLootPile},
     {"APlayerState", &kAPlayerState},
     {"AProcessingStationActor", &kAProcessingStationActor},
+    {"AStaticMeshActor", &kAStaticMeshActor},
     {"AoCGameStateBP_C", &kAoCGameStateBP_C},
     {"AoCPlayerControllerBP_C", &kAoCPlayerControllerBP_C},
     {"AoCPlayerStateBP_C", &kAoCPlayerStateBP_C},
@@ -151,6 +159,7 @@ constexpr Entry kByName[] = {
     {"ULevelingComponent", &kULevelingComponent},
     {"ULootComponent", &kULootComponent},
     {"UMapRegistrationComponent", &kUMapRegistrationComponent},
+    {"UMeshComponent", &kUMeshComponent},
     {"UMountComponent", &kUMountComponent},
     {"UNPCAppearanceComponent", &kUNPCAppearanceComponent},
     {"UNPCCombatInfo", &kUNPCCombatInfo},
@@ -160,9 +169,12 @@ constexpr Entry kByName[] = {
     {"UOwnerInfoComponent", &kUOwnerInfoComponent},
     {"UPlayerCombatInfo", &kUPlayerCombatInfo},
     {"UPlayerInfo", &kUPlayerInfo},
+    {"UPrimitiveComponent", &kUPrimitiveComponent},
     {"UQuestConsumerComponent", &kUQuestConsumerComponent},
     {"UResourceStorageComponent", &kUResourceStorageComponent},
     {"URewardStorageComponent", &kURewardStorageComponent},
+    {"USceneComponent", &kUSceneComponent},
+    {"UStaticMeshComponent", &kUStaticMeshComponent},
     {"UWarehouseResourceStorageComponent", &kUWarehouseResourceStorageComponent},
 };
 
@@ -190,6 +202,7 @@ constexpr Entry kComponents[] = {
     {"QuestStorageComponent", &kUItemStorageComponent},
     {"RewardStorageComponent", &kURewardStorageComponent},
     {"SocialComponent", &kUIntrepidSocialComponent},
+    {"StaticMeshComponent0", &kUStaticMeshComponent},
     {"StatsComponent", &kUAoCStatsComponent},
     {"XPTracker", &kULevelingComponent},
 };
@@ -205,6 +218,7 @@ constexpr const ClassSchema* kAll[] = {
     &kAAoCPlayerController,
     &kAAoCPlayerSpawner,
     &kAAoCPlayerState,
+    &kAAoCStaticMeshActor,
     &kAAutonomousPlayerCharacter,
     &kABaseCharacter,
     &kACharacter,
@@ -226,6 +240,7 @@ constexpr const ClassSchema* kAll[] = {
     &kAPlayerLootPile,
     &kAPlayerState,
     &kAProcessingStationActor,
+    &kAStaticMeshActor,
     &kAoCGameStateBP_C,
     &kAoCPlayerControllerBP_C,
     &kAoCPlayerStateBP_C,
@@ -250,6 +265,7 @@ constexpr const ClassSchema* kAll[] = {
     &kULevelingComponent,
     &kULootComponent,
     &kUMapRegistrationComponent,
+    &kUMeshComponent,
     &kUMountComponent,
     &kUNPCAppearanceComponent,
     &kUNPCCombatInfo,
@@ -259,9 +275,12 @@ constexpr const ClassSchema* kAll[] = {
     &kUOwnerInfoComponent,
     &kUPlayerCombatInfo,
     &kUPlayerInfo,
+    &kUPrimitiveComponent,
     &kUQuestConsumerComponent,
     &kUResourceStorageComponent,
     &kURewardStorageComponent,
+    &kUSceneComponent,
+    &kUStaticMeshComponent,
     &kUWarehouseResourceStorageComponent,
 };
 

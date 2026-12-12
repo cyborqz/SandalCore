@@ -10,12 +10,17 @@
 #include "respawn/make_shrines.h"
 #include "spawns/generic_npc.h"
 
+#include "bootstrap/constants.h"
 #include "market/market.h"
+#include "protocol/schema/generated/index.h"
+#include "spawns/camp_props.h"
 #include "spawns/npc_looks.h"
+#include "spawns/spawn_util.h"
 #include "world/interaction_state.h"
 
 #include <spdlog/spdlog.h>
 
+#include <bit>
 #include <cmath>
 #include <sstream>
 
@@ -147,6 +152,112 @@ std::optional<world::WorldActor> make_data_actor(const DataSpawn& s, const Minte
         w->npc.loot_tables.insert(w->npc.loot_tables.end(), s.instance->loot_tables.begin(), s.instance->loot_tables.end());
         w->npc.respawn_rule = s.instance->respawn_rule;
     }
+    return w;
+}
+
+std::optional<world::WorldActor> make_camp_prop_actor(const DataSpawn& s, const Minter& mint, std::string& error) {
+    namespace gen = ::aoc::protocol::schema::gen;
+    namespace repl = ::aoc::protocol::repl;
+    namespace schema = ::aoc::protocol::schema;
+    using protocol::emit::FIntrepidNetworkGUID;
+    error.clear();
+    if (!mint) {
+        error = "no GUID minter for a camp prop";
+        return std::nullopt;
+    }
+    if (!s.camp_prop || !s.asset || !is_camp_prop_asset(*s.asset)) {
+        error = "the point is no goblin camp prop";
+        return std::nullopt;
+    }
+    if (!std::isfinite(s.x) || !std::isfinite(s.y) || !std::isfinite(s.z) || !std::isfinite(s.yaw)) {
+        error = "a camp prop's place is not finite";
+        return std::nullopt;
+    }
+    // the mesh: the asset's AssetRef "<package>.<object>" is the mesh object's own path
+    const std::string& mesh_path = s.asset->asset_ref;
+    const size_t dot = mesh_path.rfind('.');
+    if (dot == std::string::npos || dot == 0 || dot + 1 >= mesh_path.size()) {
+        error = "the camp prop's asset names no mesh object (" + mesh_path + ")";
+        return std::nullopt;
+    }
+    const std::string package = mesh_path.substr(0, dot), object = mesh_path.substr(dot + 1);
+    const schema::ClassSchema* actor_schema = gen::find_class_schema("AAoCStaticMeshActor");
+    const schema::ClassSchema* mesh_schema = gen::find_class_schema("UStaticMeshComponent");
+    if (!actor_schema || !mesh_schema) {
+        error = "missing generated schema for AAoCStaticMeshActor or UStaticMeshComponent";
+        return std::nullopt;
+    }
+    // the actor, then its one component at +2: a prop has no controller and no collision cylinder, so nothing else is named
+    const FIntrepidNetworkGUID actor_guid = mint();
+    const FIntrepidNetworkGUID mesh_guid = mint();
+    // the mesh object and its package, exported by path with NetGUIDs of worldd's own (the same for every actor that shows the mesh) and checksum 0 (the client does not compare it: spawns/generic_npc.h)
+    repl::ExportLink mesh_obj, mesh_pkg;
+    mesh_obj.guid = FIntrepidNetworkGUID::from_u64(static_object_id(mesh_path, nullptr));
+    mesh_obj.name = object;
+    mesh_obj.has_checksum = true;
+    mesh_obj.checksum = 0;
+    mesh_pkg.guid = FIntrepidNetworkGUID::from_u64(static_object_id(package + "#package", nullptr));
+    mesh_pkg.name = package;
+    mesh_pkg.has_checksum = true;
+    mesh_pkg.checksum = 0;
+
+    repl::Subobject component;
+    component.guid = mesh_guid;
+    component.name = std::string(kStaticMeshComponentName);
+    component.checksum = 0;
+    component.obj.schema = mesh_schema;
+    if (!component.obj.state.set(*mesh_schema, "StaticMesh", repl::Value(mesh_obj.guid))) {
+        error = "UStaticMeshComponent refused the camp prop's mesh";
+        return std::nullopt;
+    }
+
+    world::WorldActor w;
+    w.id = actor_guid.ObjectId;
+    w.kind = world::ActorKind::MeshProp;
+    w.x = s.x;
+    w.y = s.y;
+    w.z = s.z;
+    w.yaw_degrees = s.yaw;
+    w.label = "camp prop";
+    w.npc.name = s.asset->name;
+    w.npc.archetype = mesh_path;
+    w.npc.source = world::Source::Data;
+    w.npc.asset_guid = s.asset->guid;
+    w.npc.instance_guid = s.instance ? s.instance->guid : 0;
+    w.npc.home_x = s.x;
+    w.npc.home_y = s.y;
+    w.npc.home_z = s.z;
+    w.npc.spawn_tags = s.tags;
+    repl::Actor& a = w.actor;
+    a.guid = actor_guid;
+    a.obj.schema = actor_schema;
+    a.open.archetype = bootstrap::static_mesh_actor_archetype_export();
+    a.open.level = bootstrap::persistent_level_export();
+    a.open.spawn.location = repl::quantize_vector(10, s.x, s.y, s.z);
+    a.open.spawn.rotation = repl::Rot{0, util::angle16(s.yaw), 0};
+    a.open.spawn.velocity.reset();
+    // the asset's scale (ScaleMin to ScaleMax: a range is drawn from the point's seed, the scale-2 tents' is 2 to 2) goes in the spawn's scale, as a building site's does
+    double scale = s.asset->scale_min;
+    if (s.asset->scale_max > s.asset->scale_min) {
+        uint64_t seed = s.seed ? s.seed : w.id;
+        scale += (s.asset->scale_max - s.asset->scale_min) * (static_cast<double>(util::splitmix(seed) >> 11) * (1.0 / 9007199254740992.0));
+    }
+    if (!(scale > 0.0) || !std::isfinite(scale)) scale = 1.0;
+    if (scale != 1.0) {
+        const int64_t bits = static_cast<int64_t>(std::bit_cast<uint64_t>(scale));
+        a.open.spawn.scale = repl::QuantVec{repl::QuantVec::Mode::RawDouble, bits, bits, bits};
+    }
+    // the actor's own properties, as every plain actor's: the original server's class default, the roles a replicated world actor has.  The place is the open's; the mesh is the component's.
+    const bool ok = a.obj.state.set(*actor_schema, "AuthServerIDReplicated", repl::Value::u64(bootstrap::kAuthServerIdReplicated)) &&
+                    a.obj.state.set(*actor_schema, "RemoteRole", repl::Value::u64(1)) &&   // SimulatedProxy
+                    a.obj.state.set(*actor_schema, "Role", repl::Value::u64(4));           // Authority, as the client receives it
+    if (!ok) {
+        error = "a camp prop's actor refused one of its replicated properties";
+        return std::nullopt;
+    }
+    a.subobjects.push_back(std::move(component));
+    // the mesh the component names is an object the client has no other way to find: it goes out with the open
+    w.open_exports.push_back(repl::ExportChain{std::move(mesh_obj), std::move(mesh_pkg)});
     return w;
 }
 

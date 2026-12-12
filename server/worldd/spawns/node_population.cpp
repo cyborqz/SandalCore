@@ -6,6 +6,8 @@
 // ============================================================================
 #include "spawns/node_population.h"
 
+#include "spawns/camp_props.h"
+
 #include <sqlite3.h>
 
 #include <algorithm>
@@ -146,6 +148,7 @@ SpawnContext node_spawn_context(const SpawnContext& base, const NodeSite& site, 
     c.active_gates.insert(kLayoutGate);
     c.active_gates.insert(kBuildingGate);
     c.shown_humanoids.insert(shown.begin(), shown.end());
+    c.camp_props = camp_props_at(site.name);
     return c;
 }
 // (CoA : C_Y_B)
@@ -207,7 +210,7 @@ std::vector<PlacedSet> placed_sets(const NodePopulationData& data, const world::
 }
 
 std::vector<NodeSpawn> select_node_spawns(const content::PopulationData& population, const TemplateSource& templates, const NodePopulationData& data, const world::NodeWire& wire,
-                                          const NodeSite& site, const AreaConfig& area, const SpawnFilter& filter, NodePopStats& stats) {
+                                          const NodeSite& site, const AreaConfig& area, const SpawnFilter& filter, NodePopStats& stats, std::vector<NodeSpawn>* camp_props) {
     std::vector<NodeSpawn> out;
     for (const PlacedSet& ps : placed_sets(data, wire, site)) {
         const size_t src = ps.source == PopSource::Layout ? 0 : 1;
@@ -250,6 +253,11 @@ std::vector<NodeSpawn> select_node_spawns(const content::PopulationData& populat
             n.source = ps.source;
             n.plot = ps.plot;
             n.ident = point_hash(0, ps.set, ps.placement, pt.key);
+            if (spawn.camp_prop) {   // a goblin camp's tent, banner or totem: kept apart from the people
+                ++stats.props[src];
+                if (camp_props) camp_props->push_back(n);
+                continue;
+            }
             out.push_back(n);
             ++stats.spawned[src];
         }

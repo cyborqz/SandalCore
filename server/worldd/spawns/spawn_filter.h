@@ -78,6 +78,8 @@ struct SpawnContext {
     /// People's looks (spawns/npc_looks.h): true when a person of this asset is dressed from the data, so that its body is merged and it shows.  Unset: only `shown_humanoids` and `humanoids`
     /// let a humanoid through.  A humanoid hostile to players is dressed only where its fights are built (fighting_humanoid in spawns/generic_npc.h); the others stay out.
     std::function<bool(const content::NpcAssetRow&)> looks_ok;
+    /// City Nodes, the Wilderness camp: the context is a node whose goblin camps show their static-mesh props (spawns/camp_props.h).  Such an asset is then no `Why::Prop` and needs no template.
+    bool camp_props = false;
 };
 
 /// Why a point or an asset does not spawn, in the order the filter asks.
@@ -132,6 +134,10 @@ public:
 
     /// A Blueprint's visuals (the part of `asset` that needs the motion table).
     Why visuals(const content::NpcAssetRow& asset) const;
+
+    /// Whether `asset` is a goblin camp's static-mesh prop in a context that shows them: it passes `asset` (its own filter, level range and the rest still count) without the prop
+    /// refusal and the Blueprint's visuals, and the selection keeps it without a template (spawns/population.cpp spawn_point).
+    bool keeps_camp_prop(const content::NpcAssetRow& asset) const;
 
     /// The level the Blueprint names for itself (npc/motion_table.h `blueprint_level`): what a spawn whose records name no level takes.  0 with no motion table, or none named.
     int blueprint_level(const std::string& archetype_path) const { return motion_ ? motion_->blueprint_level(archetype_path) : 0; }

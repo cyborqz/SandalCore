@@ -50,6 +50,7 @@ std::vector<uint64_t> NodePopulations::actors_of(int64_t node) const {
     const auto it = states_.find(node);
     if (it == states_.end()) return out;
     for (const auto& [ident, l] : it->second.live) {
+        if (l.spawn.spawn.camp_prop) continue;   // (a camp prop is no NPC: props_of)
         if (l.actor != 0 && registry_.find(l.actor)) out.push_back(l.actor);
     }
     std::sort(out.begin(), out.end());
@@ -64,6 +65,17 @@ std::optional<NodePopulations::Placement> NodePopulations::placement_of(uint64_t
         }
     }
     return std::nullopt;
+}
+
+std::vector<uint64_t> NodePopulations::props_of(int64_t node) const {
+    std::vector<uint64_t> out;
+    const auto it = states_.find(node);
+    if (it == states_.end()) return out;
+    for (const auto& [ident, l] : it->second.live) {
+        if (l.spawn.spawn.camp_prop && l.actor != 0 && registry_.find(l.actor)) out.push_back(l.actor);
+    }
+    std::sort(out.begin(), out.end());
+    return out;
 }
 
 bool NodePopulations::in_area(const world::CityNodeInfo& info) const {
@@ -85,13 +97,38 @@ bool NodePopulations::same_point(const NodeSpawn& a, const NodeSpawn& b) {
            std::fabs(x.z - y.z) < 1.0 && std::fabs(x.yaw - y.yaw) < 0.01;
 }
 
-void NodePopulations::remove(uint64_t actor) {
+void NodePopulations::remove(uint64_t actor, bool prop) {
     if (actor == 0) return;
-    if (registry_.remove(actor)) ++removed_;
-    if (hooks_.despawned) hooks_.despawned(actor);
+    if (registry_.remove(actor)) ++(prop ? props_removed_ : removed_);
+    if (!prop && hooks_.despawned) hooks_.despawned(actor);   // (a camp prop is no creature: the fights have nothing to forget)
+}
+
+uint64_t NodePopulations::make_prop(Live& l, const world::CityNodeInfo& info) {
+    std::string why;
+    DataSpawn at = l.spawn.spawn;   // (the point keeps the data's height: it is what the identity compares; the actor stands on the ground)
+    if (hooks_.terrain) {
+        double ground = 0;
+        if (hooks_.terrain(at.x, at.y, &ground) && std::isfinite(ground)) at.z = ground;
+    }
+    auto w = make_camp_prop_actor(at, mint_, why);
+    if (!w) {
+        spdlog::warn("[people] {}: a camp prop ({}) was refused: {}", info.display_name, l.spawn.spawn.asset ? l.spawn.spawn.asset->name : std::string("?"), why);
+        l.actor = 0;
+        return 0;
+    }
+    const uint64_t id = w->id;
+    if (!registry_.add(std::move(*w))) {
+        spdlog::warn("[people] {}: a camp prop ({}) was refused by the registry", info.display_name, l.spawn.spawn.asset ? l.spawn.spawn.asset->name : std::string("?"));
+        l.actor = 0;
+        return 0;
+    }
+    l.actor = id;
+    ++props_made_;
+    return id;
 }
 
 uint64_t NodePopulations::make(Live& l, double now, const world::CityNodeInfo& info) {
+    if (l.spawn.spawn.camp_prop) return make_prop(l, info);   // a goblin camp's tent or totem: a static mesh, no person (spawns/camp_props.h)
     std::string why;
     auto w = make_data_actor(l.spawn.spawn, mint_, server_id_, now, nullptr, why);
     if (!w) {
@@ -134,23 +171,29 @@ size_t NodePopulations::apply(const world::CityNodeInfo& info, int level, double
     const SpawnContext ctx = node_spawn_context(base_, site, config_.shown_humanoids);
     const SpawnFilter filter(ctx, motion_);
     NodePopStats stats;
-    std::vector<NodeSpawn> want = select_node_spawns(*population_, templates_, data_, wire_, site, area_, filter, stats);
+    std::vector<NodeSpawn> props;
+    std::vector<NodeSpawn> want = select_node_spawns(*population_, templates_, data_, wire_, site, area_, filter, stats, &props);
     std::map<uint64_t, NodeSpawn> next;
     for (NodeSpawn& w : want) next.emplace(w.ident, std::move(w));
+    if (config_.camp_props) {   // the camps' tents, banner and totems stand like people do: by their identity across a level change
+        for (NodeSpawn& p : props) next.emplace(p.ident, std::move(p));
+    }
 
     State& st = states_[info.guid];
-    size_t removed = 0, kept = 0, added = 0;
+    size_t removed = 0, kept = 0, added = 0;   // the people's; the camp props' (they stand by the same rule) are counted apart
+    size_t props_removed = 0, props_kept = 0, props_added = 0;
     for (auto it = st.live.begin(); it != st.live.end();) {
         const auto n = next.find(it->first);
+        const bool prop = it->second.spawn.spawn.camp_prop;
         if (n == next.end() || !same_point(it->second.spawn, n->second)) {
             // the point is gone or stands for another NPC now: its NPC (or corpse) leaves, and a respawn that names it does nothing
-            remove(it->second.actor);
+            remove(it->second.actor, prop);
             slots_[it->second.slot].open = false;
             it = st.live.erase(it);
-            ++removed;
+            ++(prop ? props_removed : removed);
         } else {
             it->second.spawn = n->second;   // (the same point: refresh the pointers)
-            ++kept;
+            ++(prop ? props_kept : kept);
             ++it;
         }
     }
@@ -161,23 +204,35 @@ size_t NodePopulations::apply(const world::CityNodeInfo& info, int level, double
         l.slot = static_cast<uint32_t>(slots_.size());
         slots_.push_back({info.guid, ident, true});
         make(l, now, info);
+        ++(l.spawn.spawn.camp_prop ? props_added : added);
         st.live.emplace(ident, std::move(l));
-        ++added;
     }
     Entry& e = entries_[info.guid];
     e.node = info.guid;
     e.level = level;
     e.plots_revision = nodes_.plots_revision(info.guid);   // #19 (MrJambix)
-    e.desired = st.live.size();
     e.by_source[0] = e.by_source[1] = 0;
+    e.desired = 0;
     e.npcs = 0;
     e.stations = 0;
+    e.props = 0;
+    e.props_desired = 0;
     for (const auto& [ident, l] : st.live) {
+        if (l.spawn.spawn.camp_prop) {   // (a camp prop: counted apart, it is no person)
+            ++e.props_desired;
+            if (l.actor != 0 && registry_.find(l.actor)) ++e.props;
+            continue;
+        }
         ++e.by_source[l.spawn.source == PopSource::Layout ? 0 : 1];
+        ++e.desired;
         if (l.actor == 0) continue;
         const world::WorldActor* made = registry_.find(l.actor);
         if (made && made->kind == world::ActorKind::Station) ++e.stations;
         else ++e.npcs;
+    }
+    if (e.props_desired != 0 || props_removed != 0) {
+        spdlog::info("[people] {}: {} camp props stand ({} stay, {} leave, {} arrive; {} points of the camps' tents, banner and totems)", info.display_name, e.props, props_kept, props_removed, props_added,
+                     e.props_desired);
     }
     if (first) {
         spdlog::info("[people] {} ({}, {}): {} NPCs and {} crafting stations ({} from {} layout sets, {} from {} building sets); the rest dropped by {}", info.display_name, node_level_name(level),
@@ -236,6 +291,7 @@ uint64_t NodePopulations::respawn(uint32_t ref, double now) {
         slot.open = false;
         return 0;
     }
+    if (it->second.spawn.spawn.camp_prop) return 0;   // (a camp prop has no reference of its own and nothing dies there: it is made once, with its point)
     const world::CityNodeInfo* info = nodes_.by_guid(slot.node);
     if (!info) return 0;
     const uint64_t id = make(it->second, now, *info);

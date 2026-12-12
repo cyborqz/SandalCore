@@ -56,10 +56,15 @@ public:
         bool enabled = true;
         /// Blueprints (leaf names) whose NPC a retail capture opened and whose body needs an NPCAppearanceComponent: the open carries one, so they are shown (see node_population.h).
         std::set<std::string> shown_humanoids;
+        /// City Nodes, the Wilderness camp: the goblin camps' static-mesh props of the nodes in spawns/camp_props.h are made too (off: they are not made, as before; --no-camp-props).
+        bool camp_props = true;
     };
     struct Hooks {
         std::function<void(uint64_t actor, const content::NpcInstanceRow* instance, const content::NpcRouteRow* route, const world::CityNodeInfo& node, int64_t plot)> spawned;
         std::function<void(uint64_t actor)> despawned;
+        /// City Nodes, the Wilderness camp: the landscape's height under (x, y) (the baked terrain's own samples), true when there is one.  A camp prop's instance says SnapToGround, so it is made standing on it
+        /// (the data's own height is only a first guess for such a point); the people keep theirs.  Empty, or false: the prop stands at the data's height.
+        std::function<bool(double x, double y, double* z)> terrain;
     };
 
     /// All the pointers must outlive the manager.  `population` is the chain the area was selected from (AreaReport::data), `base` the world's spawn context (the filter's switches, the hour,
@@ -84,13 +89,15 @@ public:
         int      level = -1;           // the level the people show (-1: never built)
         size_t   npcs = 0;             // NPCs that exist now (alive or a corpse that is lying there)
         size_t   stations = 0;         // crafting stations that exist now (crafting, step 0)
-        size_t   desired = 0;          // the points the selection has
+        size_t   desired = 0;          // the points the selection has (the people's; the camp props are counted apart)
+        size_t   props = 0;            // goblin camp props that exist now (City Nodes, the Wilderness camp: AAoCStaticMeshActors, no people)
+        size_t   props_desired = 0;    // the camp props the selection has
         size_t   by_source[2] = {0, 0};   // desired, layout and building
         uint64_t plots_revision = 0;   // CityNodes::plots_revision the people show (the node's buildings)   // #19 (MrJambix)
     };
     const std::map<int64_t, Entry>& entries() const { return entries_; }
     const Entry* entry_of(int64_t node) const;
-    /// NPCs of the node that exist now (their actor ids).
+    /// NPCs of the node that exist now (their actor ids).  A camp prop is no NPC: props_of has those.
     std::vector<uint64_t> actors_of(int64_t node) const;
     /// Where the manager placed the NPC `actor`: the node it belongs to and the service plot of the building it stands at (plot 0: a person of the layout).  Read-only, from the live
     /// spawns (nothing is kept apart, so an NPC that came back after a respawn or stands again after a rebuild answers with its present point); nullopt for an actor this manager did not make.
@@ -99,11 +106,16 @@ public:
         int64_t plot = 0;
     };
     std::optional<Placement> placement_of(uint64_t actor) const;
+    /// The goblin camp props of the node that exist now (their actor ids), ascending.
+    std::vector<uint64_t> props_of(int64_t node) const;
     /// The nodes' NPCs made in all, removed in all, respawned, and the rebuilds done after the start.
     uint64_t made() const { return made_; }
     uint64_t removed() const { return removed_; }
     uint64_t respawned() const { return respawned_; }
     uint64_t rebuilds() const { return rebuilds_; }
+    /// The camp props made in all and taken away in all (they are not in made() and removed()).
+    uint64_t props_made() const { return props_made_; }
+    uint64_t props_removed() const { return props_removed_; }
     size_t   nodes() const { return entries_.size(); }
     const Config& config() const { return config_; }
     /// The spawn context a node is judged in at its level now (for the tests and the log).
@@ -129,7 +141,8 @@ private:
     /// Selects the people of `info` at `level` and makes the registry match; returns the NPCs made.
     size_t   apply(const world::CityNodeInfo& info, int level, double now, bool first);
     uint64_t make(Live& l, double now, const world::CityNodeInfo& info);
-    void     remove(uint64_t actor);
+    uint64_t make_prop(Live& l, const world::CityNodeInfo& info);
+    void     remove(uint64_t actor, bool prop = false);
     static bool same_point(const NodeSpawn& a, const NodeSpawn& b);
 
     world::ActorRegistry&                       registry_;
@@ -150,6 +163,7 @@ private:
     std::vector<Slot>                           slots_;
     uint64_t                                    seen_version_ = 0;
     uint64_t                                    made_ = 0, removed_ = 0, respawned_ = 0, rebuilds_ = 0;
+    uint64_t                                    props_made_ = 0, props_removed_ = 0;
     bool                                        started_ = false;
 };
 

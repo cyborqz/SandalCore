@@ -83,6 +83,8 @@ ExportChain lingering_effect_archetype_export() {
 ExportChain node_layout_archetype_export() {
     return gameplay_class(1074022900247277291ull, "Default__NodeLayoutReplicator", 4242000812u);
 }
+
+ExportChain static_mesh_actor_archetype_export() { return gameplay_class(18366146401778353047ull, "Default__AoCStaticMeshActor", 0u); }
 // C-O-A with C_Y_B
 
 ExportChain resource_storage_class_export() {

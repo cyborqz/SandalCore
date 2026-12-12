@@ -17,6 +17,7 @@
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <unordered_set>
 
@@ -32,6 +33,10 @@ constexpr size_t kMaxRoutes = 4096;
 /// Multiplayer visibility: how many "X now sees Y" / "X no longer sees Y" lines a view says at info (two players walking in and out of each other's ring all day
 /// would fill the log); the rest go to debug.
 constexpr size_t kPlayersLogged = 200;
+/// City Nodes, the Wilderness camp: how many opens of a camp prop (ActorKind::MeshProp) the server says at info, counted over the whole run and every connection (a camp's props are all opened at
+/// the first look, so a test run sees them all, and the rest of a long run does not fill the log); the rest go to debug.
+constexpr size_t kMeshPropOpensLogged = 40;
+std::atomic<size_t> g_mesh_prop_opens_logged{0};
 
 /// A creature's attack names its montage by an id the client knows only from the montage's export: the export goes with the AbilityComponent's block, and with the actor's own
 /// (the creature's RepRootMotion names the montage too, and an update may carry that block alone; a chain the connection acknowledged is left out, one named twice is written once).
@@ -299,6 +304,11 @@ bool ActorView::open(Connection& conn, const world::WorldActor& a, Entry& e, boo
     if (a.kind == world::ActorKind::FishingGround || a.kind == world::ActorKind::SportFish) {   // sport fishing: the open of the ground has no recording behind it, so a player's test reads this line
         spdlog::info("[sportfish] the open of the {} {} ({}) was sent to {} on channel {}: {} bits", a.kind == world::ActorKind::FishingGround ? "fishing ground" : "sport fish", a.id, a.npc.archetype,
                      config_.player_name.empty() ? "player " + std::to_string(config_.player_id) : config_.player_name, channel, open_bits);
+    }
+    if (a.kind == world::ActorKind::MeshProp) {   // the Wilderness camp: the open of a camp prop has no recording behind it either, so a player's test reads these lines (the first kMeshPropOpensLogged)
+        const bool say = g_mesh_prop_opens_logged.fetch_add(1, std::memory_order_relaxed) < kMeshPropOpensLogged;
+        spdlog::log(say ? spdlog::level::info : spdlog::level::debug, "[camp props] the open of the camp prop {} ({}, mesh {}) at ({:.0f}, {:.0f}, {:.0f}) was sent to {} on channel {}: {} bits", a.id, a.npc.name,
+                    a.npc.archetype, a.x, a.y, a.z, config_.player_name.empty() ? "player " + std::to_string(config_.player_id) : config_.player_name, channel, open_bits);
     }
     if (a.kind == world::ActorKind::Player) log_player(a, true, nullptr);   // #14 review: every Player actor is a pawn now (it was `&& a.player.pawn`)
     if (a.kind == world::ActorKind::Foliage) {   // Gathering stage 3: the user's test reads these (the cell actor's states are what hides a cut tree; its mere presence is what lets the client offer one)

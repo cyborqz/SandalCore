@@ -63,6 +63,7 @@ struct DataSpawn {
     const OpenTemplate*          open = nullptr;
     bool                         generic = false; // made from the generic donor (no capture opened the Blueprint)
     bool                         from_area = false; // a PopulationArea's random point: `z` is the circle's, the ground decides
+    bool                         camp_prop = false; // a goblin camp's static-mesh prop (spawns/camp_props.h): no template, made by make_camp_prop_actor; `asset` is the mesh's asset
     int64_t                      placement = 0;   // the WorldSpawn
     int64_t                      asset_set = 0;   // the AssetSet of the instance the asset was drawn from (a name may be listed there)
     std::vector<std::string>     tags;            // the gameplay tags of the spawn: its instance's, set's, asset's and asset set's, as the spawn filter unions them (SpawnFilter::spawn_tags)
@@ -85,6 +86,7 @@ struct PopulationStats {
     size_t no_asset = 0;                 // the instance names no asset set or the sets hold no asset
     size_t no_template = 0;              // no asset of the point has an archetype a capture opened
     size_t spawned = 0;
+    size_t camp_props = 0;               // the goblin camps' static-mesh props the selection kept (they are no NPCs: not in `spawned`, `by_archetype` or the losses)
     std::map<std::string, size_t> by_archetype;     // spawned NPCs by archetype leaf
     std::map<uint64_t, size_t>    by_zoi;           // spawned NPCs by the zone of influence they stand in (the Riverlands; empty for a circle)
     std::map<std::string, size_t> missing;          // points lost to a missing template, by the leaf of the blueprint that would have been drawn

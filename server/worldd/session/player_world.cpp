@@ -1884,6 +1884,16 @@ size_t PlayerWorld::start_node_people(const spawns::NodePopulations::Config& con
         if (boards_) boards_->remove(id);   // (a commission board of a town whose level changed)
         mayoral_.remove_board(id);
     };
+    // City Nodes, the Wilderness camp: a camp prop stands on the ground under its place (its instance says SnapToGround).  Inside a town's footprint that ground is the town's floor, the platform the
+    // client shows (or the hill of the landscape that pokes through it: bowl_floor_at); the baked landscape there is the pit, 50 m under the platform, and a prop stood on it is never seen.  Only
+    // outside every footprint is the landscape's own height the answer, and where neither has one the prop keeps the data's height.
+    hooks.terrain = [this](double x, double y, double* z) {
+        if (const auto bowl = bowl_floor_at(x, y)) {
+            *z = bowl->z;
+            return true;
+        }
+        return nav_ && nav_->terrain_height(x, y, z);
+    };
     const spawns::TemplateSource templates{&*captured_, &*generic_, looks_.get()};
     node_pops_ = std::make_unique<spawns::NodePopulations>(registry_, *city_nodes_, *node_wire_, *node_pop_data_, area_report_->data, templates, spawn_context_,
                                                            motion_loaded_ ? &motion_ : nullptr, area_, [this] { return guids_.next(); }, server_id_, std::move(hooks), config);

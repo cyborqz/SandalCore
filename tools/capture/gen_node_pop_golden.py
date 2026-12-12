@@ -58,7 +58,8 @@ def render(results):
 //  biome and zone, the Layout and BuildingLevelSpawn sources running, the siege tags any-of, the humanoids a retail capture opened shown, and the humanoids the data dresses: not hostile
 //  to players, with a look that has a shared appearance info and an outfit with items): the sets and points of the layout (L) and of the buildings (B), the NPCs spawned from each, the
 //  points dropped for want of a template or an asset or for being outside the area, the points dropped by the spawn filter by reason, the NPCs by Blueprint, and a digest of the whole
-//  list (the multiset of x and y in cm, level and Blueprint, FNV-1a each, summed).
+//  list (the multiset of x and y in cm, level and Blueprint, FNV-1a each, summed).  City Nodes, the Wilderness camp: the goblin camps' props (tents, banner, totems, tower top: static meshes
+//  that are no NPCs) of the nodes that show them (Winstead's) are counted apart, in props_layout and props_building: they are not dropped by the filter (Prop) or for want of a template.
 // ============================================================================
 #pragma once
 
@@ -72,6 +73,7 @@ struct NodePopCase {
     int         level;         // ENodeLevel
     unsigned    sets_layout, sets_building, points_layout, points_building;
     unsigned    spawned_layout, spawned_building;
+    unsigned    props_layout, props_building;   // the goblin camps' static-mesh props kept (no NPCs: not in spawned_*, the Blueprints or the digest)
     unsigned    no_template, no_asset, outside;
     const char* filtered;      // "Why:count;Why:count" by name
     const char* blueprints;    // "Blueprint:count;..." by name
@@ -80,8 +82,9 @@ struct NodePopCase {
 
 inline constexpr NodePopCase kNodePopCases[] = {''']
     for name, level, st, filt, by, spawned in results:
-        out.append('    {"%s", %d, %d, %d, %d, %d, %d, %d, %d, %d, %d,' % (name, level, st['sets_layout'], st['sets_building'], st['points_layout'], st['points_building'],
-                                                                      st['spawned_layout'], st['spawned_building'], st['no_template'], st['no_asset'], st['outside']))
+        out.append('    {"%s", %d, %d, %d, %d, %d, %d, %d, %d, %d, %d, %d, %d,' % (name, level, st['sets_layout'], st['sets_building'], st['points_layout'], st['points_building'],
+                                                                              st['spawned_layout'], st['spawned_building'], st['props_layout'], st['props_building'], st['no_template'], st['no_asset'],
+                                                                              st['outside']))
         out.append('     "%s",' % ';'.join('%s:%d' % (k, filt[k]) for k in sorted(filt)))
         out.append('     "%s",' % ';'.join('%s:%d' % (k, by[k]) for k in sorted(by)))
         out.append('     %dull},' % N.digest(spawned))

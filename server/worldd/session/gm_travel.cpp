@@ -589,6 +589,7 @@ const char* kind_word(world::ActorKind k) {
         case world::ActorKind::DuelBanner: return "duel banner";   // #23 (MrJambix)
         case world::ActorKind::Crate: return "crate";
         case world::ActorKind::Site: return "building site";
+        case world::ActorKind::MeshProp: return "camp prop";
     }
     return "actor";
 }
