@@ -337,7 +337,7 @@ void PlayerSession::buy_from_town_shop(Connection& conn, const repl::VendorPurch
     // actions that write the bags are refused for it (PlayerSession::node_job).  on_vendor_purchase already refuses every purchase while a commit this session is part of is out; the
     // commit the world still saves for the character (a session that ended left it) is not seen there, so a purchase that writes the purse waits for both
     const bool node_holds_bags = node_bags_in_flight();
-    const bool trade_holds_bags = trade_commit_pending() || crate_op_pending() || world_->trade_saving(character_id_) || world_->crate_saving(character_id_);
+    const bool trade_holds_bags = bags_commit_pending() || world_bags_saving();
     if (in_node && (node_holds_bags || trade_holds_bags)) {
         // a call of the node's store is out with these bags (a join, the dues, a crate, a taxed purchase): were it refused, its undo would take this purchase back too (the Marketplace and
         // the mail wait for it the same way).  Nothing is taken; the player is told why (the node's line for a call of the node's store, node_job's line for a trade, as node_job tells

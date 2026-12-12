@@ -861,6 +861,57 @@ static void test_guild_war_wire_and_rpcs() {
     const auto act_parsed = act_c ? parse_receive_active_wars(*act_c) : std::nullopt;
     CHECK(act_parsed && act_parsed->first.size() == 1 && act_parsed->first[0] == disp && act_parsed->second == 1,
           "ClientReceiveActiveWars round-trips ActiveWarDisplayData + WarType=1");
+
+    // ServerSurrenderWar (PlayerController -> Server)
+    RpcParams surr_p;
+    const auto* surr_rpc = pc_cls.rpc("ServerSurrenderWar");
+    CHECK(surr_rpc != nullptr, "AoCPlayerControllerBP_C has ServerSurrenderWar schema");
+    if (surr_rpc) {
+        set_rpc_param(*surr_rpc, surr_p, "WarType", Value::u64(1));
+        set_rpc_param(*surr_rpc, surr_p, "WarGuid.A", Value::i64(static_cast<int32_t>(we.war.war_guid.a)));
+        set_rpc_param(*surr_rpc, surr_p, "WarGuid.B", Value::i64(static_cast<int32_t>(we.war.war_guid.b)));
+        set_rpc_param(*surr_rpc, surr_p, "WarGuid.C", Value::i64(static_cast<int32_t>(we.war.war_guid.c)));
+        set_rpc_param(*surr_rpc, surr_p, "WarGuid.D", Value::i64(static_cast<int32_t>(we.war.war_guid.d)));
+        const auto surr_c = trip_rpc(pc_cls, "ServerSurrenderWar", surr_p);
+        const auto surr_parsed = surr_c ? parse_surrender_war(*surr_c) : std::nullopt;
+        CHECK(surr_parsed && surr_parsed->war_type == 1 && surr_parsed->war_guid == we.war.war_guid,
+              "ServerSurrenderWar round-trips WarType + WarGuid");
+    }
+
+    // ClientNotifyWarEnd (Server -> Pawn)
+    NotifyWarEndData end_surr;
+    end_surr.historical.war_guid = we.war.war_guid;
+    end_surr.historical.war_record_id = 6064634127369637112ll;
+    end_surr.historical.war_type = 1;
+    end_surr.historical.date_started = 1771000000ull;
+    end_surr.historical.date_ended = 1771002500ull;
+    end_surr.historical.declaring_org_guid = g.info.guid;
+    end_surr.historical.target_org_guid = we.guild_guid;
+    end_surr.historical.declaring_org_score = 42;
+    end_surr.historical.target_org_score = 17;
+    end_surr.historical.war_end_reason = WarEndReason::Surrender;
+    end_surr.historical.surrendering_org_guid = g.info.guid;
+    end_surr.declaring_org_name = "Ashen Vanguard";
+    end_surr.target_org_name = "Iron Pact";
+    const auto* end_rpc = pawn_cls.rpc("ClientNotifyWarEnd");
+    CHECK(end_rpc != nullptr, "PlayerPawn_C has ClientNotifyWarEnd schema");
+    if (end_rpc) {
+        const auto end_p = notify_war_end_params(*end_rpc, end_surr);
+        const auto end_c = end_p ? trip_rpc(pawn_cls, "ClientNotifyWarEnd", *end_p) : std::nullopt;
+        const auto end_parsed = end_c ? parse_notify_war_end(*end_c) : std::nullopt;
+        CHECK(end_parsed && *end_parsed == end_surr,
+              "ClientNotifyWarEnd round-trips FHistoricalWarInfo + org names (Surrender)");
+
+        NotifyWarEndData end_tie = end_surr;
+        end_tie.historical.war_end_reason = WarEndReason::Finished;
+        end_tie.historical.surrendering_org_guid = GuidValue{};
+        end_tie.historical.target_org_score = 42;
+        const auto tie_p = notify_war_end_params(*end_rpc, end_tie);
+        const auto tie_c = tie_p ? trip_rpc(pawn_cls, "ClientNotifyWarEnd", *tie_p) : std::nullopt;
+        const auto tie_parsed = tie_c ? parse_notify_war_end(*tie_c) : std::nullopt;
+        CHECK(tie_parsed && *tie_parsed == end_tie,
+              "ClientNotifyWarEnd round-trips zero SurrenderingOrgGuid (Finished tie)");
+    }
 }
 
 #include "test_repl_mail_codecs.inc"

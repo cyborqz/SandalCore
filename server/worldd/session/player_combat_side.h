@@ -112,6 +112,7 @@ public:
     void pvp_kill(const combat::PvpKill& kill, double) override {
         if (pvp_kills.size() < 16) pvp_kills.push_back(kill);
     }
+    void war_healed_ally(uint64_t target_actor_id, int64_t healed_hp) override { s_.war_on_healed_ally(target_actor_id, healed_hp); }
 
     // Fighter
     uint64_t id() const override { return actor_id(); }

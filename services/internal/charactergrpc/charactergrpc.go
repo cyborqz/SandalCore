@@ -1409,9 +1409,11 @@ func toStatus(ctx context.Context, err error) error {
 	switch {
 	case errors.Is(err, character.ErrCharacterLimit):
 		return status.Error(codes.ResourceExhausted, err.Error())
-	case errors.Is(err, character.ErrNameTaken), errors.Is(err, character.ErrIDTaken), errors.Is(err, character.ErrGuildNameTaken), errors.Is(err, character.ErrListingSaved), errors.Is(err, character.ErrWorldCrateConflict):
+	case errors.Is(err, character.ErrNameTaken), errors.Is(err, character.ErrIDTaken), errors.Is(err, character.ErrGuildNameTaken), errors.Is(err, character.ErrListingSaved), errors.Is(err, character.ErrWorldCrateConflict), errors.Is(err, character.ErrWarAlreadyActive), errors.Is(err, character.ErrWarConflict):
 		return status.Error(codes.AlreadyExists, err.Error())
-	case errors.Is(err, character.ErrGuildVersion), errors.Is(err, character.ErrMailStale), errors.Is(err, character.ErrTradeCommitted):
+	case errors.Is(err, character.ErrWarPermission):
+		return status.Error(codes.PermissionDenied, err.Error())
+	case errors.Is(err, character.ErrGuildVersion), errors.Is(err, character.ErrMailStale), errors.Is(err, character.ErrTradeCommitted), errors.Is(err, character.ErrWarActiveCap), errors.Is(err, character.ErrWarChargesExhausted):
 		return status.Error(codes.FailedPrecondition, err.Error())
 	case errors.Is(err, character.ErrMailClaimed):
 		return status.Error(codes.AlreadyExists, err.Error())

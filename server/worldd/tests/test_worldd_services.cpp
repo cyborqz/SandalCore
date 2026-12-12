@@ -465,6 +465,69 @@ struct Characters final : characterv1::CharacterService::Service {
         }
         return grpc::Status::OK;
     }
+
+    // Guild Wars (migration 0047)
+    grpc::StatusCode war_code = grpc::StatusCode::OK;
+    std::string war_err = "war refused";
+    bool war_replayed = false;
+    bool war_updated = true;
+    bool war_transitioned = true;
+    characterv1::DeclareGuildWarRequest got_war_declare;
+    characterv1::UpdateGuildWarStateRequest got_war_state;
+    characterv1::FlushGuildWarStatsRequest got_war_flush;
+    characterv1::FinishGuildWarRequest got_war_finish;
+    characterv1::ListGuildWarsRequest got_war_list;
+    characterv1::ListGuildWarsResponse reply_war_list;
+
+    grpc::Status DeclareGuildWar(grpc::ServerContext* ctx, const characterv1::DeclareGuildWarRequest* req,
+                                 characterv1::DeclareGuildWarResponse* resp) override {
+        auth = auth_of(ctx);
+        got_war_declare = *req;
+        if (war_code != grpc::StatusCode::OK) return grpc::Status(war_code, war_err);
+        resp->set_replayed(war_replayed);
+        *resp->mutable_war() = req->war();
+        return grpc::Status::OK;
+    }
+    grpc::Status UpdateGuildWarState(grpc::ServerContext* ctx, const characterv1::UpdateGuildWarStateRequest* req,
+                                     characterv1::UpdateGuildWarStateResponse* resp) override {
+        auth = auth_of(ctx);
+        got_war_state = *req;
+        if (war_code != grpc::StatusCode::OK) return grpc::Status(war_code, war_err);
+        resp->set_updated(war_updated);
+        return grpc::Status::OK;
+    }
+    grpc::Status FlushGuildWarStats(grpc::ServerContext* ctx, const characterv1::FlushGuildWarStatsRequest* req,
+                                    characterv1::FlushGuildWarStatsResponse* resp) override {
+        auth = auth_of(ctx);
+        got_war_flush = *req;
+        if (war_code != grpc::StatusCode::OK) return grpc::Status(war_code, war_err);
+        resp->set_updated(war_updated);
+        return grpc::Status::OK;
+    }
+    grpc::Status FinishGuildWar(grpc::ServerContext* ctx, const characterv1::FinishGuildWarRequest* req,
+                                characterv1::FinishGuildWarResponse* resp) override {
+        auth = auth_of(ctx);
+        got_war_finish = *req;
+        if (war_code != grpc::StatusCode::OK) return grpc::Status(war_code, war_err);
+        resp->set_transitioned(war_transitioned);
+        auto* w = resp->mutable_war();
+        w->set_war_guid(req->war_guid());
+        w->set_end_reason(req->end_reason());
+        w->set_date_ended_ms(req->date_ended_ms());
+        w->set_surrendering_guild_id(req->surrendering_guild_id());
+        w->set_declaring_score(req->declaring_score());
+        w->set_target_score(req->target_score());
+        w->set_winner_guild_id("22222222222222222222222222222222");
+        return grpc::Status::OK;
+    }
+    grpc::Status ListGuildWars(grpc::ServerContext* ctx, const characterv1::ListGuildWarsRequest* req,
+                               characterv1::ListGuildWarsResponse* resp) override {
+        auth = auth_of(ctx);
+        got_war_list = *req;
+        if (war_code != grpc::StatusCode::OK) return grpc::Status(war_code, war_err);
+        *resp = reply_war_list;
+        return grpc::Status::OK;
+    }
 };
 
 struct Mesh final : meshv1::MeshService::Service {
@@ -1676,6 +1739,122 @@ int main() {
         ch.crate_code = grpc::StatusCode::UNAVAILABLE;
         CHECK(s.drop_world_crate(drop_req).status == svc::CallStatus::Unavailable, "DropWorldCrate Unavailable -> Unavailable");
         ch.crate_code = grpc::StatusCode::OK;
+    }
+
+    std::printf("guild wars (migration 0047)\n");
+    {
+        svc::DeclareGuildWarRequest dreq;
+        dreq.character_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        dreq.war.war_guid = "99990000000000000000000000000001";
+        dreq.war.war_record_id = 6064634127369637112ll;
+        dreq.war.war_type = 1;
+        dreq.war.declaring_guild_id = "11111111111111111111111111111111";
+        dreq.war.target_guild_id = "22222222222222222222222222222222";
+        dreq.war.declaring_guild_name = "Alpha";
+        dreq.war.target_guild_name = "Beta";
+        dreq.war.current_phase = 0;
+        dreq.war.date_started_ms = 1771500000000ll;
+        dreq.war.date_phase_started_ms = 1771500000000ll;
+        dreq.war.phase_duration_ms = 300000ll;
+        dreq.war.kill_cap = 100;
+        dreq.consumed_at_ms = 1771500000000ll;
+        dreq.charge_recovery_ms = 86400000ll;
+        dreq.max_charges = 3;
+        dreq.max_active_wars = 3;
+        dreq.update_inventory = true;
+        dreq.bags.replace_effects = true;
+        ch.war_replayed = true;
+        const auto dres = s.declare_guild_war(dreq);
+        CHECK(dres.status == svc::CallStatus::Ok && dres.replayed && dres.war == dreq.war &&
+                  ch.got_war_declare.character_id() == dreq.character_id &&
+                  ch.got_war_declare.update_inventory() && ch.got_war_declare.inventory().replace_effects(),
+              "DeclareGuildWar maps war state, bags, token, and replayed flag");
+
+        ch.war_code = grpc::StatusCode::FAILED_PRECONDITION;
+        ch.war_err = "declaration charges exhausted";
+        const auto dres_cap = s.declare_guild_war(dreq);
+        CHECK(dres_cap.status == svc::CallStatus::Refused &&
+                  dres_cap.refusal == svc::DeclareGuildWarRefusal::ChargesExhausted,
+              "DeclareGuildWar maps charges exhausted refusal");
+
+        ch.war_err = "active war cap reached";
+        CHECK(s.declare_guild_war(dreq).refusal == svc::DeclareGuildWarRefusal::ActiveCap,
+              "DeclareGuildWar maps active war cap refusal");
+
+        ch.war_code = grpc::StatusCode::ALREADY_EXISTS;
+        CHECK(s.declare_guild_war(dreq).refusal == svc::DeclareGuildWarRefusal::AlreadyActive,
+              "DeclareGuildWar maps ALREADY_EXISTS -> AlreadyActive");
+
+        ch.war_code = grpc::StatusCode::OK;
+
+        svc::UpdateGuildWarStateRequest ureq;
+        ureq.war_guid = dreq.war.war_guid;
+        ureq.current_phase = 1;
+        ureq.date_phase_started_ms = 1771500300000ll;
+        ureq.phase_duration_ms = 7200000ll;
+        ureq.declaring_score = 3;
+        ureq.target_score = 1;
+        const auto ures = s.update_guild_war_state(ureq);
+        CHECK(ures.status == svc::CallStatus::Ok && ures.updated && ch.got_war_state.current_phase() == 1 &&
+                  ch.got_war_state.phase_duration_ms() == 7200000ll,
+              "UpdateGuildWarState maps phase transition and scores");
+
+        svc::FlushGuildWarStatsRequest sreq;
+        sreq.war_guid = dreq.war.war_guid;
+        sreq.declaring_score = 5;
+        sreq.declaring_phase_score = 5;
+        sreq.stats.push_back({dreq.war.war_guid, dreq.character_id, dreq.war.declaring_guild_id, "Hero",
+                              5, 1, 2, 12500, 3200, 900, 5});
+        const auto sres = s.flush_guild_war_stats(sreq);
+        CHECK(sres.status == svc::CallStatus::Ok && sres.updated && ch.got_war_flush.stats_size() == 1 &&
+                  ch.got_war_flush.stats(0).damage_done() == 12500 &&
+                  ch.got_war_flush.stats(0).victory_points() == 5,
+              "FlushGuildWarStats maps player combat stats and scores");
+
+        svc::FinishGuildWarRequest freq;
+        freq.war_guid = dreq.war.war_guid;
+        freq.end_reason = 4;
+        freq.date_ended_ms = 1771500600000ll;
+        freq.surrendering_guild_id = dreq.war.declaring_guild_id;
+        freq.declaring_score = 5;
+        freq.target_score = 2;
+        freq.final_stats = sreq.stats;
+        const auto fres = s.finish_guild_war(freq);
+        CHECK(fres.status == svc::CallStatus::Ok && fres.transitioned &&
+                  fres.war.winner_guild_id == dreq.war.target_guild_id &&
+                  ch.got_war_finish.end_reason() == 4 && ch.got_war_finish.final_stats_size() == 1,
+              "FinishGuildWar maps surrender, final stats, and winner");
+
+        ch.reply_war_list = characterv1::ListGuildWarsResponse{};
+        auto* lw = ch.reply_war_list.add_wars();
+        lw->set_war_guid(dreq.war.war_guid);
+        lw->set_war_record_id(dreq.war.war_record_id);
+        lw->set_declaring_guild_id(dreq.war.declaring_guild_id);
+        lw->set_target_guild_id(dreq.war.target_guild_id);
+        auto* lc = ch.reply_war_list.add_charges();
+        lc->set_guild_id(dreq.war.declaring_guild_id);
+        lc->set_consumed_at_ms(dreq.consumed_at_ms);
+        lc->set_war_guid(dreq.war.war_guid);
+        auto* ls = ch.reply_war_list.add_player_stats();
+        ls->set_war_guid(dreq.war.war_guid);
+        ls->set_character_id(dreq.character_id);
+        ls->set_victory_points(5);
+        auto* lo = ch.reply_war_list.add_org_stats();
+        lo->set_guild_id(dreq.war.target_guild_id);
+        lo->set_guild_name("Beta");
+        lo->set_wins(1);
+        ch.reply_war_list.add_missing_guild_ids("33333333333333333333333333333333");
+        const auto lres = s.list_guild_wars(1771500700000ll, 86400000ll, dreq.war.declaring_guild_id, true);
+        CHECK(lres.status == svc::CallStatus::Ok && lres.wars.size() == 1 && lres.charges.size() == 1 &&
+                  lres.player_stats.size() == 1 && lres.org_stats.size() == 1 &&
+                  lres.org_stats[0].wins == 1 && lres.missing_guild_ids.size() == 1 &&
+                  ch.got_war_list.include_history(),
+              "ListGuildWars maps wars, rolling charges, player stats, org stats, and missing guild IDs");
+
+        ch.war_code = grpc::StatusCode::UNIMPLEMENTED;
+        CHECK(s.list_guild_wars(1771500700000ll).status == svc::CallStatus::Unsupported,
+              "ListGuildWars Unimplemented -> Unsupported");
+        ch.war_code = grpc::StatusCode::OK;
     }
 
     std::printf("save_position (plan A6)\n");

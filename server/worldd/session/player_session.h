@@ -367,6 +367,7 @@ bootstrap::LoginIdentity make_login_identity(const std::optional<LoginMessage>& 
 inline constexpr std::string_view kCombatEchoPrefix = "CharacterInGameSettings.";
 
 class PlayerSession {
+    friend class PlayerWorld;
 public:
     /// Reply steps that may wait for the window at once; more are dropped (a client that sends ServerRequestClientLoad
     /// in a loop).

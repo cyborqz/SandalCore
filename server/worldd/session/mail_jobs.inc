@@ -304,6 +304,7 @@ bool PlayerWorld::character_writes_pending(const std::string& character_id) cons
     // below, and a write the saver still holds is never missed between the two.
     if (trade_saving(character_id)) return true;
     if (crate_saving(character_id)) return true;
+    if (guild_war_saving(character_id)) return true;
     if (market_listings_.saving(character_id)) return true;
     const MailJobs* jobs = mail_jobs(false);
     if (jobs && jobs->claim_open(character_id)) return true;

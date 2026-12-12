@@ -334,6 +334,40 @@ public:
         (void)item_record_id;
         (void)delta;
     }
+    /// Guild Wars (migration 0047): true on persistent savers (CharacterSaver) that execute DB war RPCs.
+    virtual bool keeps_guild_wars() const { return false; }
+    virtual svc::DeclareGuildWarResult declare_guild_war_now(const svc::DeclareGuildWarRequest& request) {
+        (void)request;
+        svc::DeclareGuildWarResult result;
+        result.status = svc::CallStatus::Unavailable;
+        return result;
+    }
+    virtual svc::UpdateGuildWarStateResult update_guild_war_state_now(const svc::UpdateGuildWarStateRequest& request) {
+        (void)request;
+        svc::UpdateGuildWarStateResult result;
+        result.status = svc::CallStatus::Unavailable;
+        return result;
+    }
+    virtual svc::FlushGuildWarStatsResult flush_guild_war_stats_now(const svc::FlushGuildWarStatsRequest& request) {
+        (void)request;
+        svc::FlushGuildWarStatsResult result;
+        result.status = svc::CallStatus::Unavailable;
+        return result;
+    }
+    virtual svc::FinishGuildWarResult finish_guild_war_now(const svc::FinishGuildWarRequest& request) {
+        (void)request;
+        svc::FinishGuildWarResult result;
+        result.status = svc::CallStatus::Unavailable;
+        return result;
+    }
+    virtual svc::ListGuildWarsResult list_guild_wars(int64_t now_ms, int64_t charge_recovery_ms = 86400000ll,
+                                                     const std::string& guild_id = {}, bool include_history = false) {
+        (void)now_ms;
+        (void)charge_recovery_ms;
+        (void)guild_id;
+        (void)include_history;
+        return {};
+    }
 };
 
 class CharacterSaver : public PositionSink {
@@ -421,6 +455,13 @@ public:
     svc::ExpireWorldCratesResult expire_world_crates_now(int64_t now_ms) override;
     svc::CharacterApi::CommodityTurnInsResult load_commodity_turnins(int32_t window_days = 7) override;
     void save_commodity_turnin(int64_t node_guid, int64_t item_record_id, int32_t delta = 1) override;
+    bool keeps_guild_wars() const override { return true; }
+    svc::DeclareGuildWarResult     declare_guild_war_now(const svc::DeclareGuildWarRequest& request) override;
+    svc::UpdateGuildWarStateResult update_guild_war_state_now(const svc::UpdateGuildWarStateRequest& request) override;
+    svc::FlushGuildWarStatsResult  flush_guild_war_stats_now(const svc::FlushGuildWarStatsRequest& request) override;
+    svc::FinishGuildWarResult      finish_guild_war_now(const svc::FinishGuildWarRequest& request) override;
+    svc::ListGuildWarsResult       list_guild_wars(int64_t now_ms, int64_t charge_recovery_ms = 86400000ll,
+                                                   const std::string& guild_id = {}, bool include_history = false) override;
 
     /// Waits until the queue is empty and no call is running, at most `max_wait`; true when it was.
     bool flush(std::chrono::milliseconds max_wait);
@@ -469,6 +510,8 @@ private:
     bool claim_the_inventory_write(const std::string& character_id);
     /// Waits until both in-flight and queued inventory writes for this character finish on the saver thread, without dropping queued saves.  False when the saver is stopping.
     bool drain_the_inventory_write(const std::string& character_id);
+    /// Waits until neither character_id's inventory write nor declaring/target guild writes are queued or running on the saver thread.
+    bool drain_guild_war_prereqs(const std::string& character_id, const std::string& declaring_guild_id, const std::string& target_guild_id);
     /// Waits until neither `a` nor `b` has an in-flight inventory write and drops any queued older inventory writes for both.
     bool claim_two_inventory_writes(const std::string& a, const std::string& b);
     void save_inventory_entry(const std::string& character_id, std::vector<svc::InventoryItem> items, std::optional<std::vector<svc::WalletEntry>> wallet,

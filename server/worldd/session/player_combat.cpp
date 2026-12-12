@@ -126,7 +126,12 @@ void PlayerSession::take_hit(Connection& conn, const combat::IncomingHit& in, Cl
         pipeline_->raise_hit_taken(h, ability_seconds(now));
         return;
     }
+    double hp_before = 0.0;
+    if (const stats::StatValue* hp = stats_ ? stats_->find(content::kGuidHealth) : nullptr) hp_before = hp->value;
     pipeline_->receive_hit(h, ability_seconds(now));
+    double hp_after = hp_before;
+    if (const stats::StatValue* hp = stats_ ? stats_->find(content::kGuidHealth) : nullptr) hp_after = hp->value;
+    war_on_harmful_hit(h, std::max<int64_t>(0, static_cast<int64_t>(std::llround(hp_before - hp_after))), now);
     if (duel_lost && duel_book_) duel_book_->defeated(pb_.setup().character_guid, pvp_world_now(now));   // #23 (MrJambix)
     if (mounts_ && (h.flags & stats::kHitMiss) == 0) {
         for (const combat::ResolvedMod& m : h.mods) {
@@ -298,6 +303,7 @@ void PlayerSession::die(Connection& conn, Clock::time_point now) {
     trade_interrupted(now, "player died");
     // what he put on the creatures ends at once, not at the next tick of an effect; PvP: the player whose blow it was hears of the kill, while the victim's flag is as it was
     if (combat_side_ && npc_world_ && npc_world_->combat()) npc_world_->combat()->player_died(combat_side_->actor_id(), last_blow_by_, pvp_world_now(now));
+    war_on_player_died(conn, last_blow_by_, now);
     const combat::pvp::Flag flag_at_death = pvp_state_;
     const int tier_at_death = combat::pvp::corruption_tier(corruption_);   // PvP: what a corrupted death costs is the tier he died with
     last_blow_by_ = 0;

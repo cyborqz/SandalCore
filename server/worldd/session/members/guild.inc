@@ -51,6 +51,9 @@ public:
     const std::string& guild_name() const { return guild_name_; }
     /// The guild's 128-bit GUID words, or zeros when the session is in no guild (tests).
     std::array<uint32_t, 4> guild_id() const { return guild_ ? guild_->id : std::array<uint32_t, 4>{}; }
+    bool guild_war_declare_pending() const { return guild_war_declare_.has_value() || guild_war_left_in_flight_ || guild_war_undecided_; }
+    bool guild_war_undecided() const { return guild_war_undecided_; }
+    bool matches_war_declare_ticket(uint64_t ticket) const { return guild_war_declare_ && guild_war_declare_->ticket == ticket; }
     /// The session's rank in its guild (0 leader, 1 officer, 2 member; -1 when it is in none).
     int guild_rank() const { return guild_rank_; }
     /// The invite the session has waiting (the inviter's name and the guild's), or empty names (tests).
@@ -97,10 +100,24 @@ private:
     void on_guild_get_guilds_list(Connection& conn, Clock::time_point now);
     void on_guild_declare_war(Connection& conn, const protocol::repl::ClientRpc& rpc, Clock::time_point now);
     void on_guild_get_active_wars(Connection& conn, const protocol::repl::ClientRpc& rpc, Clock::time_point now);
+    void on_guild_surrender_war(Connection& conn, const protocol::repl::ClientRpc& rpc, Clock::time_point now);
+    bool try_surrender_war_command(Connection& conn, const std::string& raw, Clock::time_point now);
+    void surrender_war_from_chat(Connection& conn, const std::string& arg, Clock::time_point now);
+    void handle_surrender_war(Connection& conn, const std::optional<std::array<uint32_t, 4>>& war_guid,
+                              const std::string& selector, bool from_chat, Clock::time_point now);
     void guild_report_error(Connection& conn, uint8_t guild_error);
     void guild_push_war_updates(Guild& g, const char* why);
     void guild_close_wars_on_disband(Guild& g, const char* why);
     void guild_drain_war_toasts(Connection& conn);
+    void guild_drain_war_ends(Connection& conn);
+    void on_guild_war_declare_completed(uint64_t ticket, const svc::DeclareGuildWarRequest& req,
+                                        const svc::DeclareGuildWarResult& res, bool undecided);
+    bool guild_war_defers_hand_over(const char* why, bool periodic);
+    void leave_guild_wars(const char* why);
+    void war_on_harmful_hit(const combat::IncomingHit& h, int64_t hp_damage, Clock::time_point now);
+    void war_on_player_died(Connection& conn, uint64_t killer_actor_id, Clock::time_point now);
+    void war_on_healed_ally(uint64_t target_actor_id, int64_t healed_hp);
+    PlayerSession* war_find_online_by_actor(uint64_t actor_id) const;
     int64_t guild_war_now_sec() const;
 
     /// The request's answer on the guild component, with the client's request type and the game's text.
@@ -146,5 +163,29 @@ private:
     std::string    guild_pending_name_, guild_pending_inviter_;   // the invitation this session has waiting
     Clock::time_point guild_pending_expires_{};
     size_t         guild_logged_ = 0, guild_refused_logged_ = 0, guild_unreadable_logged_ = 0;
-    uint64_t       guild_war_seen_version_ = 0;
-    uint64_t       guild_war_toast_seq_ = 0;
+    struct PendingWarDeclare {
+        uint64_t                ticket = 0;
+        std::array<uint32_t, 4> target_guild_guid{};
+        int64_t                 war_record_id = 0;
+        svc::InventoryItem      scroll_item;
+        int64_t                 consumed_at_sec = 0;
+        svc::CrateBagsSnapshot  before_bags;
+        bool                    save_before_on_refusal = false;
+        bool                    saved_effects = false;
+        bool                    saved_effects_non_empty = false;
+    };
+    struct LastWarBlow {
+        uint64_t                actor_id = 0;
+        std::string             character_id;
+        std::string             character_name;
+        std::array<uint32_t, 4> guild_id{};
+    };
+    std::optional<PendingWarDeclare> guild_war_declare_;
+    bool                             guild_war_left_in_flight_ = false;
+    bool                             guild_war_undecided_ = false;
+    bool                             guild_war_bag_held_ = false;
+    uint64_t                         guild_war_seen_version_ = 0;
+    uint64_t                         guild_war_toast_seq_ = 0;
+    uint64_t                         guild_war_end_seq_ = 0;
+    LastWarBlow                      last_war_blow_;
+private:

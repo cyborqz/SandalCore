@@ -247,6 +247,7 @@ public:
     virtual void set_in_pvp_combat(bool /*on*/, double /*now*/) {}
     /// The player's harmful hit was the last one another player took before he fell.
     virtual void pvp_kill(const PvpKill& /*kill*/, double /*now*/) {}
+    virtual void war_healed_ally(uint64_t /*target_actor_id*/, int64_t /*healed_hp*/) {}
 };
 
 /// What a player asks about a target before it acts on it.

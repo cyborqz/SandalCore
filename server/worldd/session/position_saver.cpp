@@ -412,6 +412,34 @@ bool CharacterSaver::drain_the_inventory_write(const std::string& character_id) 
     return !(stop_ || abandon_);
 }
 
+bool CharacterSaver::drain_guild_war_prereqs(const std::string& character_id,
+                                             const std::string& declaring_guild_id,
+                                             const std::string& target_guild_id) {
+    const std::string ka = declaring_guild_id.empty() ? std::string() : (std::string(kGuildKey) + declaring_guild_id);
+    const std::string kb = target_guild_id.empty() ? std::string() : (std::string(kGuildKey) + target_guild_id);
+    std::unique_lock<std::mutex> lock(mu_);
+    if (stop_ || abandon_) return false;
+    idle_cv_.wait(lock, [this, &character_id, &ka, &kb] {
+        if (stop_ || abandon_) return true;
+        if (in_flight_) {
+            if (in_flight_inventory_ && in_flight_character_ == character_id) return false;
+            if ((!ka.empty() && in_flight_character_ == ka) || (!kb.empty() && in_flight_character_ == kb)) return false;
+        }
+        const auto cit = entries_.find(character_id);
+        if (cit != entries_.end() && cit->second.inventory) return false;
+        if (!ka.empty()) {
+            const auto git = entries_.find(ka);
+            if (git != entries_.end() && git->second.guild) return false;
+        }
+        if (!kb.empty()) {
+            const auto git = entries_.find(kb);
+            if (git != entries_.end() && git->second.guild) return false;
+        }
+        return true;
+    });
+    return !(stop_ || abandon_);
+}
+
 bool CharacterSaver::claim_two_inventory_writes(const std::string& a, const std::string& b) {
     std::unique_lock<std::mutex> lock(mu_);
     if (stop_ || abandon_) return false;
@@ -515,6 +543,76 @@ svc::ExpireWorldCratesResult CharacterSaver::expire_world_crates_now(int64_t now
     } catch (const std::exception& e) {
         spdlog::error("[saver] expiring world crates threw {}", e.what());
         svc::ExpireWorldCratesResult result;
+        result.status = svc::CallStatus::Unavailable;
+        result.reason = "the call threw";
+        return result;
+    }
+}
+
+svc::DeclareGuildWarResult CharacterSaver::declare_guild_war_now(const svc::DeclareGuildWarRequest& request) {
+    svc::DeclareGuildWarResult result;
+    result.status = svc::CallStatus::Unavailable;
+    result.reason = "the saver is stopping";
+    if (!drain_guild_war_prereqs(request.character_id, request.war.declaring_guild_id, request.war.target_guild_id)) return result;
+    try {
+        result = api_.declare_guild_war(request);
+        if (result.status == svc::CallStatus::Ok && request.update_inventory) {
+            std::lock_guard<std::mutex> lock(mu_);
+            ++inventories_saved_;
+        }
+        return result;
+    } catch (const std::exception& e) {
+        spdlog::error("[saver] guild war declare {} ({}) threw {}", request.war.war_guid, request.character_id, e.what());
+        result = {};
+        result.status = svc::CallStatus::Unavailable;
+        result.reason = "the call threw";
+        return result;
+    }
+}
+
+svc::UpdateGuildWarStateResult CharacterSaver::update_guild_war_state_now(const svc::UpdateGuildWarStateRequest& request) {
+    try {
+        return api_.update_guild_war_state(request);
+    } catch (const std::exception& e) {
+        spdlog::error("[saver] guild war state {} threw {}", request.war_guid, e.what());
+        svc::UpdateGuildWarStateResult result;
+        result.status = svc::CallStatus::Unavailable;
+        result.reason = "the call threw";
+        return result;
+    }
+}
+
+svc::FlushGuildWarStatsResult CharacterSaver::flush_guild_war_stats_now(const svc::FlushGuildWarStatsRequest& request) {
+    try {
+        return api_.flush_guild_war_stats(request);
+    } catch (const std::exception& e) {
+        spdlog::error("[saver] guild war stats {} threw {}", request.war_guid, e.what());
+        svc::FlushGuildWarStatsResult result;
+        result.status = svc::CallStatus::Unavailable;
+        result.reason = "the call threw";
+        return result;
+    }
+}
+
+svc::FinishGuildWarResult CharacterSaver::finish_guild_war_now(const svc::FinishGuildWarRequest& request) {
+    try {
+        return api_.finish_guild_war(request);
+    } catch (const std::exception& e) {
+        spdlog::error("[saver] guild war finish {} threw {}", request.war_guid, e.what());
+        svc::FinishGuildWarResult result;
+        result.status = svc::CallStatus::Unavailable;
+        result.reason = "the call threw";
+        return result;
+    }
+}
+
+svc::ListGuildWarsResult CharacterSaver::list_guild_wars(int64_t now_ms, int64_t charge_recovery_ms,
+                                                         const std::string& guild_id, bool include_history) {
+    try {
+        return api_.list_guild_wars(now_ms, charge_recovery_ms, guild_id, include_history);
+    } catch (const std::exception& e) {
+        spdlog::error("[saver] listing guild wars threw {}", e.what());
+        svc::ListGuildWarsResult result;
         result.status = svc::CallStatus::Unavailable;
         result.reason = "the call threw";
         return result;

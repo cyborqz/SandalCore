@@ -124,6 +124,13 @@ Delivery CombatWorld::apply_hit_to_player(uint64_t target, uint64_t attacker, co
         std::vector<double> effective;
         p->receive_player_hit(ally, effective);
         d.effective = std::move(effective);
+        if (by && target != attacker) {
+            double healed = 0.0;
+            for (size_t i = 0; i < r.mods.size() && i < d.effective.size(); ++i) {
+                if (r.mods[i].stat_guid == content::kGuidHealth && d.effective[i] > 0.0) healed += d.effective[i];
+            }
+            if (healed > 0.0) by->war_healed_ally(target, static_cast<int64_t>(std::llround(healed)));
+        }
         if (between_players && pvp::flags(side_a, side_b, pair, pvp::kSupport)) by->pvp_flagged(target, pvp::kIntentionSupport, now);
         return d;
     }

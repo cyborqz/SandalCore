@@ -53,6 +53,11 @@ const (
 	CharacterService_ExpireWorldCrates_FullMethodName           = "/aoc.character.v1.CharacterService/ExpireWorldCrates"
 	CharacterService_GetCommodityTurnIns_FullMethodName         = "/aoc.character.v1.CharacterService/GetCommodityTurnIns"
 	CharacterService_RecordCommodityTurnIn_FullMethodName       = "/aoc.character.v1.CharacterService/RecordCommodityTurnIn"
+	CharacterService_DeclareGuildWar_FullMethodName             = "/aoc.character.v1.CharacterService/DeclareGuildWar"
+	CharacterService_UpdateGuildWarState_FullMethodName         = "/aoc.character.v1.CharacterService/UpdateGuildWarState"
+	CharacterService_FlushGuildWarStats_FullMethodName          = "/aoc.character.v1.CharacterService/FlushGuildWarStats"
+	CharacterService_FinishGuildWar_FullMethodName              = "/aoc.character.v1.CharacterService/FinishGuildWar"
+	CharacterService_ListGuildWars_FullMethodName               = "/aoc.character.v1.CharacterService/ListGuildWars"
 )
 
 // CharacterServiceClient is the client API for CharacterService service.
@@ -166,6 +171,12 @@ type CharacterServiceClient interface {
 	GetCommodityTurnIns(ctx context.Context, in *GetCommodityTurnInsRequest, opts ...grpc.CallOption) (*GetCommodityTurnInsResponse, error)
 	// Crates (migration 0044): increments today's commodity crate turn-in count at a destination node and returns the updated rolling total.
 	RecordCommodityTurnIn(ctx context.Context, in *RecordCommodityTurnInRequest, opts ...grpc.CallOption) (*RecordCommodityTurnInResponse, error)
+	// Guild Wars (migration 0047): atomic declaration + scroll consume + charge tracking, phase/score/stat flushes, once-only end resolution, and boot reload
+	DeclareGuildWar(ctx context.Context, in *DeclareGuildWarRequest, opts ...grpc.CallOption) (*DeclareGuildWarResponse, error)
+	UpdateGuildWarState(ctx context.Context, in *UpdateGuildWarStateRequest, opts ...grpc.CallOption) (*UpdateGuildWarStateResponse, error)
+	FlushGuildWarStats(ctx context.Context, in *FlushGuildWarStatsRequest, opts ...grpc.CallOption) (*FlushGuildWarStatsResponse, error)
+	FinishGuildWar(ctx context.Context, in *FinishGuildWarRequest, opts ...grpc.CallOption) (*FinishGuildWarResponse, error)
+	ListGuildWars(ctx context.Context, in *ListGuildWarsRequest, opts ...grpc.CallOption) (*ListGuildWarsResponse, error)
 }
 
 type characterServiceClient struct {
@@ -476,6 +487,56 @@ func (c *characterServiceClient) RecordCommodityTurnIn(ctx context.Context, in *
 	return out, nil
 }
 
+func (c *characterServiceClient) DeclareGuildWar(ctx context.Context, in *DeclareGuildWarRequest, opts ...grpc.CallOption) (*DeclareGuildWarResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(DeclareGuildWarResponse)
+	err := c.cc.Invoke(ctx, CharacterService_DeclareGuildWar_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *characterServiceClient) UpdateGuildWarState(ctx context.Context, in *UpdateGuildWarStateRequest, opts ...grpc.CallOption) (*UpdateGuildWarStateResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(UpdateGuildWarStateResponse)
+	err := c.cc.Invoke(ctx, CharacterService_UpdateGuildWarState_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *characterServiceClient) FlushGuildWarStats(ctx context.Context, in *FlushGuildWarStatsRequest, opts ...grpc.CallOption) (*FlushGuildWarStatsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(FlushGuildWarStatsResponse)
+	err := c.cc.Invoke(ctx, CharacterService_FlushGuildWarStats_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *characterServiceClient) FinishGuildWar(ctx context.Context, in *FinishGuildWarRequest, opts ...grpc.CallOption) (*FinishGuildWarResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(FinishGuildWarResponse)
+	err := c.cc.Invoke(ctx, CharacterService_FinishGuildWar_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *characterServiceClient) ListGuildWars(ctx context.Context, in *ListGuildWarsRequest, opts ...grpc.CallOption) (*ListGuildWarsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListGuildWarsResponse)
+	err := c.cc.Invoke(ctx, CharacterService_ListGuildWars_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // CharacterServiceServer is the server API for CharacterService service.
 // All implementations must embed UnimplementedCharacterServiceServer
 // for forward compatibility.
@@ -587,6 +648,12 @@ type CharacterServiceServer interface {
 	GetCommodityTurnIns(context.Context, *GetCommodityTurnInsRequest) (*GetCommodityTurnInsResponse, error)
 	// Crates (migration 0044): increments today's commodity crate turn-in count at a destination node and returns the updated rolling total.
 	RecordCommodityTurnIn(context.Context, *RecordCommodityTurnInRequest) (*RecordCommodityTurnInResponse, error)
+	// Guild Wars (migration 0047): atomic declaration + scroll consume + charge tracking, phase/score/stat flushes, once-only end resolution, and boot reload
+	DeclareGuildWar(context.Context, *DeclareGuildWarRequest) (*DeclareGuildWarResponse, error)
+	UpdateGuildWarState(context.Context, *UpdateGuildWarStateRequest) (*UpdateGuildWarStateResponse, error)
+	FlushGuildWarStats(context.Context, *FlushGuildWarStatsRequest) (*FlushGuildWarStatsResponse, error)
+	FinishGuildWar(context.Context, *FinishGuildWarRequest) (*FinishGuildWarResponse, error)
+	ListGuildWars(context.Context, *ListGuildWarsRequest) (*ListGuildWarsResponse, error)
 	mustEmbedUnimplementedCharacterServiceServer()
 }
 
@@ -686,6 +753,21 @@ func (UnimplementedCharacterServiceServer) GetCommodityTurnIns(context.Context, 
 }
 func (UnimplementedCharacterServiceServer) RecordCommodityTurnIn(context.Context, *RecordCommodityTurnInRequest) (*RecordCommodityTurnInResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method RecordCommodityTurnIn not implemented")
+}
+func (UnimplementedCharacterServiceServer) DeclareGuildWar(context.Context, *DeclareGuildWarRequest) (*DeclareGuildWarResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method DeclareGuildWar not implemented")
+}
+func (UnimplementedCharacterServiceServer) UpdateGuildWarState(context.Context, *UpdateGuildWarStateRequest) (*UpdateGuildWarStateResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method UpdateGuildWarState not implemented")
+}
+func (UnimplementedCharacterServiceServer) FlushGuildWarStats(context.Context, *FlushGuildWarStatsRequest) (*FlushGuildWarStatsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method FlushGuildWarStats not implemented")
+}
+func (UnimplementedCharacterServiceServer) FinishGuildWar(context.Context, *FinishGuildWarRequest) (*FinishGuildWarResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method FinishGuildWar not implemented")
+}
+func (UnimplementedCharacterServiceServer) ListGuildWars(context.Context, *ListGuildWarsRequest) (*ListGuildWarsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListGuildWars not implemented")
 }
 func (UnimplementedCharacterServiceServer) mustEmbedUnimplementedCharacterServiceServer() {}
 func (UnimplementedCharacterServiceServer) testEmbeddedByValue()                          {}
@@ -1248,6 +1330,96 @@ func _CharacterService_RecordCommodityTurnIn_Handler(srv interface{}, ctx contex
 	return interceptor(ctx, in, info, handler)
 }
 
+func _CharacterService_DeclareGuildWar_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DeclareGuildWarRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CharacterServiceServer).DeclareGuildWar(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: CharacterService_DeclareGuildWar_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CharacterServiceServer).DeclareGuildWar(ctx, req.(*DeclareGuildWarRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _CharacterService_UpdateGuildWarState_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(UpdateGuildWarStateRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CharacterServiceServer).UpdateGuildWarState(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: CharacterService_UpdateGuildWarState_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CharacterServiceServer).UpdateGuildWarState(ctx, req.(*UpdateGuildWarStateRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _CharacterService_FlushGuildWarStats_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(FlushGuildWarStatsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CharacterServiceServer).FlushGuildWarStats(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: CharacterService_FlushGuildWarStats_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CharacterServiceServer).FlushGuildWarStats(ctx, req.(*FlushGuildWarStatsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _CharacterService_FinishGuildWar_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(FinishGuildWarRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CharacterServiceServer).FinishGuildWar(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: CharacterService_FinishGuildWar_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CharacterServiceServer).FinishGuildWar(ctx, req.(*FinishGuildWarRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _CharacterService_ListGuildWars_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListGuildWarsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CharacterServiceServer).ListGuildWars(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: CharacterService_ListGuildWars_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CharacterServiceServer).ListGuildWars(ctx, req.(*ListGuildWarsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // CharacterService_ServiceDesc is the grpc.ServiceDesc for CharacterService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -1374,6 +1546,26 @@ var CharacterService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "RecordCommodityTurnIn",
 			Handler:    _CharacterService_RecordCommodityTurnIn_Handler,
+		},
+		{
+			MethodName: "DeclareGuildWar",
+			Handler:    _CharacterService_DeclareGuildWar_Handler,
+		},
+		{
+			MethodName: "UpdateGuildWarState",
+			Handler:    _CharacterService_UpdateGuildWarState_Handler,
+		},
+		{
+			MethodName: "FlushGuildWarStats",
+			Handler:    _CharacterService_FlushGuildWarStats_Handler,
+		},
+		{
+			MethodName: "FinishGuildWar",
+			Handler:    _CharacterService_FinishGuildWar_Handler,
+		},
+		{
+			MethodName: "ListGuildWars",
+			Handler:    _CharacterService_ListGuildWars_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

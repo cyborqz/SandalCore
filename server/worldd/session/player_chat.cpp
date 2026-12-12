@@ -248,6 +248,7 @@ void PlayerSession::on_send_chat_message(Connection& conn, const repl::ClientRpc
         return;
     }
     const std::string from = name();
+    if (try_surrender_war_command(conn, line, now)) return;
     if (chat_category == kSayCategory) {
         if (!room_for(1)) {
             ++chat_refused_;

@@ -173,7 +173,7 @@ void PlayerSession::run_sites(Connection& conn, Clock::time_point now) {
     if (dead_) return cancel_site_use(&conn, "the player died");
     if (mounted()) return cancel_site_use(&conn, "the player mounted");
     if (gather_.node != 0 || foliage_.row != kNoInstance || quick_active() || fishing_.has_value() || crate_channel_.active || prop_using_) return cancel_site_use(&conn, "another channel started");
-    if (trade_commit_pending() || !mail_claim_in_flight_.empty() || !market_pending_.empty() || node_bags_in_flight()) return cancel_site_use(&conn, "another inventory action started");
+    if (bags_commit_pending() || world_bags_saving() || !mail_claim_in_flight_.empty() || !market_pending_.empty() || node_bags_in_flight()) return cancel_site_use(&conn, "another inventory action started");
     const GoodPosition at = checker_.good();
     if (std::hypot(at.x - site_channel_.start_x, at.y - site_channel_.start_y) > kDriftCm) {
         return cancel_site_use(&conn, "the player moved", "The work on the construction site was interrupted.");

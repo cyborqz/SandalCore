@@ -5,6 +5,7 @@
 //  tests/ability_session_pvp_guild_war_tests.inc: Guild Wars Tier 7 PvP,
 //  0-Corruption kills, CC on war enemies, and outsider/party healer flagging
 // ============================================================================
+#include "protocol/repl/guild_war_rpc.h"
 
 namespace {
 
@@ -206,3 +207,280 @@ static void test_pvp_guild_war_combat_and_outsider_healing() {
     leave_guild_clean(b);
 }
 AOC_REGISTER_TEST(test_pvp_guild_war_combat_and_outsider_healing);
+
+static void test_pvp_guild_war_combat_scoring_assists_and_kill_cap() {
+    using namespace pvp_tests;
+    namespace pvp = combat::pvp;
+    std::printf("PvP: Guild Wars Phase 1 scoring, damage/healing/assists, DB stat flush, and 100-kill victory\n");
+
+    struct CombatWarSink final : PositionSink {
+        mutable std::mutex mu;
+        std::vector<svc::FlushGuildWarStatsRequest> flushes;
+        std::vector<svc::FinishGuildWarRequest>     finishes;
+        bool keeps_guild_wars() const override { return true; }
+        void save(const std::string&, const svc::Position&) override {}
+        void save_progress(const std::string&, svc::Progress) override {}
+        svc::FlushGuildWarStatsResult flush_guild_war_stats_now(const svc::FlushGuildWarStatsRequest& req) override {
+            std::lock_guard<std::mutex> lock(mu);
+            flushes.push_back(req);
+            svc::FlushGuildWarStatsResult r;
+            r.status = svc::CallStatus::Ok;
+            r.updated = true;
+            return r;
+        }
+        svc::FinishGuildWarResult finish_guild_war_now(const svc::FinishGuildWarRequest& req) override {
+            std::lock_guard<std::mutex> lock(mu);
+            finishes.push_back(req);
+            svc::FinishGuildWarResult r;
+            r.status = svc::CallStatus::Ok;
+            r.transitioned = true;
+            r.war.war_guid = req.war_guid;
+            r.war.end_reason = req.end_reason;
+            return r;
+        }
+        size_t flush_count() const {
+            std::lock_guard<std::mutex> lock(mu);
+            return flushes.size();
+        }
+        size_t finish_count() const {
+            std::lock_guard<std::mutex> lock(mu);
+            return finishes.size();
+        }
+    } combat_sink;
+
+    Duo d;
+    if (!d.start()) {
+        CHECK(false, "Duo starts for war scoring test");
+        return;
+    }
+    Run& a = *d.a;
+    Run& b = *d.b;
+    PlayerWorld& world = *a.h.fx.world;
+    int64_t wall_sec = 1'771'900'000ll;
+    world.set_wall_clock_for_test([&] { return wall_sec * 1000ll; });
+    PlayerSession::wall_clock_for_test = [&] { return wall_sec * 1000ll; };
+    world.set_position_sink(&combat_sink);
+    struct CleanupGuard {
+        PlayerWorld* w;
+        ~CleanupGuard() {
+            w->set_position_sink(nullptr);
+            w->set_wall_clock_for_test({});
+            PlayerSession::wall_clock_for_test = nullptr;
+        }
+    } guard{&world};
+
+    const std::string g_alpha = "Score Alpha";
+    const std::string g_beta = "Score Beta";
+    CHECK(join_with_guild(a, g_alpha.c_str()) && join_with_guild(b, g_beta.c_str()), "a and b join Alpha and Beta");
+
+    svc::Character ra2 = bard25_bagged();
+    ra2.id = "aa110000000000000000000000000002";
+    ra2.name = "ScoreAlly";
+    Run a2(0, true, &ra2, std::function<void(PlayerWorld&)>{}, &world);
+    a2.play(0.5, false);
+    phase_in(a2);
+    CHECK(join_with_guild(a2, g_alpha.c_str()), "a2 joins Score Alpha");
+    const bs::PlayerSetup sa2 = a2.h.s->bootstrap().setup();
+
+    auto step_all = [&](double sec) {
+        const int n = std::max(1, static_cast<int>(std::llround(sec * 10)));
+        for (int i = 0; i < n; ++i) {
+            a.play(0.1, false);
+            b.play(0.1, false);
+            a2.play(0.1, false);
+            world.tick_world(a.now());
+        }
+    };
+    step_all(0.2);
+
+    const auto ga_id = a.h.s->guild_id();
+    const auto gb_id = b.h.s->guild_id();
+    const world::SupportedWarRule* rule = world.guild_wars().supported_war(world::kGuildWarDeathmatchV2Guid);
+    CHECK(rule != nullptr, "Deathmatch V2 rule present");
+    if (!rule) return;
+
+    const world::GuildWar war = world.guild_wars().declare_war(*rule, ga_id, g_alpha, gb_id, g_beta, wall_sec);
+    wall_sec += 300;  // Enter Phase 1 (kill_value == 1, kill_cap == 100)
+    step_all(0.2);
+
+    // 1. Alpha killer `a` + supporter `a2` damage `b`, and `a2` heals `a` before `a` delivers killing blow to `b`
+    combat::Resolved chip;
+    chip.mods.push_back({1, content::kGuidHealth, -120.0});
+    world.combat()->apply_hit_to_player(d.sb.guids.pawn.ObjectId, d.sa.guids.pawn.ObjectId, chip, a.now(), nullptr);
+    world.combat()->apply_hit_to_player(d.sb.guids.pawn.ObjectId, sa2.guids.pawn.ObjectId, chip, a2.now(), nullptr);
+    world.combat()->apply_hit_to_player(d.sa.guids.pawn.ObjectId, d.sb.guids.pawn.ObjectId, chip, b.now(), nullptr);
+    step_all(0.2);
+
+    combat::Resolved heal;
+    heal.mods.push_back({1, content::kGuidHealth, 50.0});
+    world.combat()->apply_hit_to_player(d.sa.guids.pawn.ObjectId, sa2.guids.pawn.ObjectId, heal, a2.now(), nullptr);
+    step_all(0.2);
+
+    combat::Resolved lethal;
+    lethal.mods.push_back({1, content::kGuidHealth, -1.0e9});
+    world.combat()->apply_hit_to_player(d.sb.guids.pawn.ObjectId, d.sa.guids.pawn.ObjectId, lethal, a.now(), nullptr);
+    step_all(0.3);
+
+    auto read_guild_war_score = [](const PlayerSession& s) -> std::optional<uint16_t> {
+        for (const repl::Subobject& sub : s.bootstrap().pawn().subobjects) {
+            if (!sub.obj.schema || std::string(sub.obj.schema->name) != "UIntrepidGuildComponent") continue;
+            const repl::Value* v = sub.obj.state.get(*sub.obj.schema, "GuildWarData");
+            const auto* arr = v ? v->get_if<repl::ArrayValue>() : nullptr;
+            if (!arr) return std::nullopt;
+            const auto parsed = repl::parse_war_display_array(repl::property_elements_of(*sub.obj.schema, "GuildWarData"), *arr);
+            if (!parsed || parsed->empty()) return std::nullopt;
+            return parsed->front().declaring_org_score;
+        }
+        return std::nullopt;
+    };
+
+    const world::GuildWar* after_k1 = world.guild_wars().find_war(war.war_guid);
+    const std::optional<uint16_t> wire_score_a = read_guild_war_score(*a.h.s);
+    const std::optional<uint16_t> wire_score_b = read_guild_war_score(*b.h.s);
+    CHECK(after_k1 && after_k1->declaring_score == 1 && after_k1->declaring_phase_score == 1 && after_k1->target_score == 0 &&
+              wire_score_a == 1 && wire_score_b == 1,
+          "war kill 1 advances scores and replicates live GuildWarData score=1 to both guilds");
+    if (after_k1) {
+        const auto a_it = after_k1->player_stats.find(a.h.s->character_id());
+        const auto a2_it = after_k1->player_stats.find(a2.h.s->character_id());
+        const auto b_it = after_k1->player_stats.find(b.h.s->character_id());
+        CHECK(a_it != after_k1->player_stats.end() && a_it->second.killing_blows == 1 &&
+                  a_it->second.victory_points == 1 && a_it->second.damage_done >= 120 && a_it->second.damage_taken >= 120,
+              "killer player stats record killing_blows=1, victory_points=1, damage_done, and damage_taken");
+        CHECK(a2_it != after_k1->player_stats.end() && a2_it->second.assists == 1 &&
+                  a2_it->second.damage_done >= 120 && a2_it->second.healing_done > 0,
+              "assisting ally records assists=1, damage_done, and healing_done");
+        CHECK(b_it != after_k1->player_stats.end() && b_it->second.deaths == 1 && b_it->second.damage_taken >= 240,
+              "victim player stats record deaths=1 and damage_taken");
+    }
+    CHECK(about(a.h.s->corruption(), 0.0) && about(a.h.s->blight(), 0.0), "war kill grants 0 corruption and 0 blight");
+
+    for (int wait_i = 0; wait_i < 60 && combat_sink.flush_count() == 0; ++wait_i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        step_all(0.1);
+    }
+    CHECK(combat_sink.flush_count() >= 1, "FlushGuildWarStats queued asynchronously to Postgres sink");
+
+    // 1b. Warring guild members in an active duel do NOT accrue war damage stats (Known Issue 8)
+    CHECK(b.h.s->gm_revive(b.h.conn, b.h.t, "war-duel").ok && !b.h.s->dead(), "victim revived for duel exclusion check");
+    step_all(0.2);
+    const auto* pre_duel_war = world.guild_wars().find_war(war.war_guid);
+    const auto a_duel_pre = pre_duel_war ? pre_duel_war->player_stats.find(a.h.s->character_id()) : pre_duel_war->player_stats.end();
+    const auto b_duel_pre = pre_duel_war ? pre_duel_war->player_stats.find(b.h.s->character_id()) : pre_duel_war->player_stats.end();
+    const int64_t a_dmg_before_duel = (pre_duel_war && a_duel_pre != pre_duel_war->player_stats.end()) ? a_duel_pre->second.damage_done : 0;
+    const int64_t b_dmg_before_duel = (pre_duel_war && b_duel_pre != pre_duel_war->player_stats.end()) ? b_duel_pre->second.damage_done : 0;
+    send_on_pawn(a, duel_request(d.rb.name));
+    step_all(0.5);
+    send_on_pawn(b, duel_call("ServerAcceptDuel", d.sa.character_guid));
+    step_all(5.2);
+    CHECK(a.h.s->duel_book_for_test() && a.h.s->duel_book_for_test()->fighting_key(d.sa.character_guid) != 0,
+          "warring guild enemies enter an active duel fight");
+    world.combat()->apply_hit_to_player(d.sb.guids.pawn.ObjectId, d.sa.guids.pawn.ObjectId, chip, a.now(), nullptr);
+    world.combat()->apply_hit_to_player(d.sa.guids.pawn.ObjectId, d.sb.guids.pawn.ObjectId, chip, b.now(), nullptr);
+    step_all(0.2);
+    {
+        const world::GuildWar* after_duel_hit = world.guild_wars().find_war(war.war_guid);
+        const auto a_post = after_duel_hit ? after_duel_hit->player_stats.find(a.h.s->character_id()) : after_duel_hit->player_stats.end();
+        const auto b_post = after_duel_hit ? after_duel_hit->player_stats.find(b.h.s->character_id()) : after_duel_hit->player_stats.end();
+        const int64_t a_dmg_after_duel = (after_duel_hit && a_post != after_duel_hit->player_stats.end()) ? a_post->second.damage_done : 0;
+        const int64_t b_dmg_after_duel = (after_duel_hit && b_post != after_duel_hit->player_stats.end()) ? b_post->second.damage_done : 0;
+        CHECK(a_dmg_after_duel == a_dmg_before_duel && b_dmg_after_duel == b_dmg_before_duel,
+              "dueling war enemies do not accrue war damage stats");
+    }
+    send_on_pawn(a, duel_call("ServerForfeitDuel", d.sa.character_guid));
+    step_all(0.5);
+    CHECK(a.h.s->duel_book_for_test() && a.h.s->duel_book_for_test()->duels() == 0,
+          "duel ends cleanly on forfeit before 100-kill loop");
+
+    const size_t a_got_before_cap = a.h.got.size();
+    const size_t b_got_before_cap = b.h.got.size();
+    // 2. Drive remaining 99 kills in Phase 1 -> 100-kill victory ends war cleanly with FinishGuildWar + ClientNotifyWarEnd(Finished)
+    bool all_revives_ok = true;
+    int fail_kill = 0;
+    std::string fail_why;
+    for (int kill_n = 2; kill_n <= 100; ++kill_n) {
+        if (b.h.s->dead()) {
+            all_revives_ok = false;
+            fail_kill = kill_n;
+            fail_why = "already dead before lethal blow";
+            break;
+        }
+        world.combat()->apply_hit_to_player(d.sb.guids.pawn.ObjectId, d.sa.guids.pawn.ObjectId, lethal, a.now(), nullptr);
+        step_all(0.2);
+        b.h.settle();
+        a.h.settle();
+        a2.h.settle();
+        if (!b.h.s->dead()) {
+            all_revives_ok = false;
+            fail_kill = kill_n;
+            fail_why = "lethal blow did not kill victim";
+            break;
+        }
+        if (kill_n < 100) {
+            const auto rev = b.h.s->gm_revive(b.h.conn, b.h.t, "war-killcap");
+            if (!rev.ok || b.h.s->dead()) {
+                all_revives_ok = false;
+                fail_kill = kill_n;
+                fail_why = rev.ok ? "still dead after gm_revive" : ("gm_revive refused: " + rev.refusal);
+                break;
+            }
+            step_all(0.2);
+            b.h.settle();
+            a.h.settle();
+            a2.h.settle();
+        }
+    }
+    if (!all_revives_ok) {
+        std::printf("  (kill=%d: %s, replies=%zu)\n", fail_kill, fail_why.c_str(), b.h.s->replies_pending());
+    }
+    CHECK(all_revives_ok, "victim revived cleanly across all 99 remaining kill-cap blows");
+    for (int wait_i = 0; wait_i < 100 && combat_sink.finish_count() == 0; ++wait_i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        step_all(0.1);
+    }
+    auto count_notify_war_end_finished = [](const Run& r, size_t from) -> size_t {
+        size_t cnt = 0;
+        const uint32_t pawn_ch = r.h.s->channel_of(bs::Role::Pawn);
+        for (size_t i = from; i < r.h.got.size(); ++i) {
+            const fake::Delivered& del = r.h.got[i];
+            if (del.channel != pawn_ch || del.open || del.close) continue;
+            const auto blocks = repl::read_content_blocks(del.content.data(), del.content.bit_pos(), 0);
+            if (!blocks) continue;
+            for (const repl::BlockView& blk : *blocks) {
+                if (!blk.header.is_actor || blk.header.has_rep_layout) continue;
+                size_t pos = blk.payload_pos;
+                const auto calls = repl::read_rpc_fields(class_named("PlayerPawn_C"), del.content.data(), blk.payload_pos + blk.payload_bits, pos);
+                if (!calls) continue;
+                for (const repl::RpcCall& c : *calls) {
+                    if (const auto parsed = repl::parse_notify_war_end(c)) {
+                        if (parsed->historical.war_end_reason == repl::WarEndReason::Finished &&
+                            parsed->historical.declaring_org_score == 100) {
+                            ++cnt;
+                        }
+                    }
+                }
+            }
+        }
+        return cnt;
+    };
+    const world::GuildWar* after_cap = world.guild_wars().find_war(war.war_guid);
+    CHECK(after_cap && !after_cap->active && after_cap->declaring_score == 100 &&
+              !world.guild_wars().has_active_war_between(ga_id, gb_id) &&
+              combat_sink.finish_count() >= 1 &&
+              count_notify_war_end_finished(a, a_got_before_cap) == 1 &&
+              count_notify_war_end_finished(b, b_got_before_cap) == 1 &&
+              !holds(alignments_of(a.h.s->bootstrap().pawn(), d.sa.guids.alignment), pvp::kGuildWarInstigator) &&
+              !holds(alignments_of(b.h.s->bootstrap().pawn(), d.sb.guids.alignment), pvp::kGuildWarRecipient),
+          "100-kill cap ends war cleanly, strips war alignments, sends ClientNotifyWarEnd(Finished) to both guilds, and queues FinishGuildWar");
+    {
+        std::lock_guard<std::mutex> lock(combat_sink.mu);
+        CHECK(!combat_sink.finishes.empty() && combat_sink.finishes.back().declaring_score == 100 &&
+                  combat_sink.finishes.back().end_reason == 3,
+              "FinishGuildWar carries final score=100 and EndReason::Finished(3)");
+    }
+
+    leave_guild_clean(a2);
+    leave_guild_clean(a);
+    leave_guild_clean(b);
+}
+AOC_REGISTER_TEST(test_pvp_guild_war_combat_scoring_assists_and_kill_cap);

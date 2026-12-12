@@ -433,4 +433,92 @@ std::optional<std::pair<std::vector<WarDisplayEntry>, uint8_t>> parse_receive_ac
     return std::make_pair(std::move(entries), static_cast<uint8_t>(*wt));
 }
 
+std::optional<SurrenderWarCall> parse_surrender_war(const RpcCall& call) {
+    if (!decoded_as(call, "ServerSurrenderWar")) return std::nullopt;
+    const schema::RpcSchema& rpc = *call.rpc;
+    const auto wt = rpcf::uint_or(rpcf::value_of(rpc, call.params, "WarType"), 0);
+    const auto ga = rpcf::int_or(rpcf::value_of(rpc, call.params, "WarGuid.A"), 0);
+    const auto gb = rpcf::int_or(rpcf::value_of(rpc, call.params, "WarGuid.B"), 0);
+    const auto gc = rpcf::int_or(rpcf::value_of(rpc, call.params, "WarGuid.C"), 0);
+    const auto gd = rpcf::int_or(rpcf::value_of(rpc, call.params, "WarGuid.D"), 0);
+    if (!wt || !ga || !gb || !gc || !gd) return std::nullopt;
+    return SurrenderWarCall{
+        static_cast<uint8_t>(*wt),
+        {static_cast<uint32_t>(*ga), static_cast<uint32_t>(*gb), static_cast<uint32_t>(*gc), static_cast<uint32_t>(*gd)},
+    };
+}
+
+std::optional<RpcParams> notify_war_end_params(const schema::RpcSchema& rpc, const NotifyWarEndData& data) {
+    if (!is_rpc(rpc, "ClientNotifyWarEnd")) return std::nullopt;
+    if (!fstring_fits(data.declaring_org_name) || !fstring_fits(data.target_org_name)) return std::nullopt;
+    const HistoricalWarInfo& h = data.historical;
+    RpcParams p;
+    auto set_guid = [&](const std::string& prefix, const GuidValue& g) -> bool {
+        return set_rpc_param(rpc, p, prefix + ".A", word(g.a)) &&
+               set_rpc_param(rpc, p, prefix + ".B", word(g.b)) &&
+               set_rpc_param(rpc, p, prefix + ".C", word(g.c)) &&
+               set_rpc_param(rpc, p, prefix + ".D", word(g.d));
+    };
+    if (!set_guid("HistoricalWarInfo.WarGuid", h.war_guid) ||
+        !set_rpc_param(rpc, p, "HistoricalWarInfo.WarRecordId", Value::i64(h.war_record_id)) ||
+        !set_rpc_param(rpc, p, "HistoricalWarInfo.WarType", Value::u64(h.war_type)) ||
+        !set_rpc_param(rpc, p, "HistoricalWarInfo.DateStarted", Value::u64(h.date_started)) ||
+        !set_rpc_param(rpc, p, "HistoricalWarInfo.DateEnded", Value::u64(h.date_ended)) ||
+        !set_guid("HistoricalWarInfo.DeclaringOrgGuid", h.declaring_org_guid) ||
+        !set_guid("HistoricalWarInfo.TargetOrgGuid", h.target_org_guid) ||
+        !set_rpc_param(rpc, p, "HistoricalWarInfo.DeclaringOrgScore", Value::u64(h.declaring_org_score)) ||
+        !set_rpc_param(rpc, p, "HistoricalWarInfo.TargetOrgScore", Value::u64(h.target_org_score)) ||
+        !set_rpc_param(rpc, p, "HistoricalWarInfo.WarEndReason", Value::u64(static_cast<uint64_t>(h.war_end_reason))) ||
+        !set_guid("HistoricalWarInfo.SurrenderingOrgGuid", h.surrendering_org_guid) ||
+        !set_rpc_param(rpc, p, "DeclaringOrgName", Value::str(data.declaring_org_name)) ||
+        !set_rpc_param(rpc, p, "TargetOrgName", Value::str(data.target_org_name))) {
+        return std::nullopt;
+    }
+    if (!rpc_params_match(rpc, p)) return std::nullopt;
+    return p;
+}
+
+std::optional<NotifyWarEndData> parse_notify_war_end(const RpcCall& call) {
+    if (!decoded_as(call, "ClientNotifyWarEnd")) return std::nullopt;
+    const schema::RpcSchema& rpc = *call.rpc;
+    const auto get_i = [&](const std::string& path) { return rpcf::int_or(rpcf::value_of(rpc, call.params, path), 0); };
+    const auto get_u = [&](const std::string& path) { return rpcf::uint_or(rpcf::value_of(rpc, call.params, path), 0); };
+    const auto read_guid = [&](const std::string& prefix) -> std::optional<GuidValue> {
+        const auto a = get_i(prefix + ".A"), b = get_i(prefix + ".B"), c = get_i(prefix + ".C"), d = get_i(prefix + ".D");
+        if (!a || !b || !c || !d) return std::nullopt;
+        return GuidValue{static_cast<uint32_t>(*a), static_cast<uint32_t>(*b), static_cast<uint32_t>(*c), static_cast<uint32_t>(*d)};
+    };
+    const auto war_g = read_guid("HistoricalWarInfo.WarGuid");
+    const auto decl_g = read_guid("HistoricalWarInfo.DeclaringOrgGuid");
+    const auto tgt_g = read_guid("HistoricalWarInfo.TargetOrgGuid");
+    const auto surr_g = read_guid("HistoricalWarInfo.SurrenderingOrgGuid");
+    const auto rec = get_i("HistoricalWarInfo.WarRecordId");
+    const auto wt = get_u("HistoricalWarInfo.WarType");
+    const auto ds = get_u("HistoricalWarInfo.DateStarted");
+    const auto de = get_u("HistoricalWarInfo.DateEnded");
+    const auto s1 = get_u("HistoricalWarInfo.DeclaringOrgScore");
+    const auto s2 = get_u("HistoricalWarInfo.TargetOrgScore");
+    const auto reason = get_u("HistoricalWarInfo.WarEndReason");
+    if (!war_g || !decl_g || !tgt_g || !surr_g || !rec || !wt || !ds || !de || !s1 || !s2 || !reason || *reason > 5) {
+        return std::nullopt;
+    }
+    NotifyWarEndData out;
+    out.historical.war_guid = *war_g;
+    out.historical.war_record_id = *rec;
+    out.historical.war_type = static_cast<uint8_t>(*wt);
+    out.historical.date_started = *ds;
+    out.historical.date_ended = *de;
+    out.historical.declaring_org_guid = *decl_g;
+    out.historical.target_org_guid = *tgt_g;
+    out.historical.declaring_org_score = static_cast<uint16_t>(*s1);
+    out.historical.target_org_score = static_cast<uint16_t>(*s2);
+    out.historical.war_end_reason = static_cast<WarEndReason>(*reason);
+    out.historical.surrendering_org_guid = *surr_g;
+    if (const std::string* s = rpcf::as<std::string>(rpcf::value_of(rpc, call.params, "DeclaringOrgName"))) out.declaring_org_name = *s;
+    else if (rpcf::value_of(rpc, call.params, "DeclaringOrgName") != nullptr) return std::nullopt;
+    if (const std::string* s = rpcf::as<std::string>(rpcf::value_of(rpc, call.params, "TargetOrgName"))) out.target_org_name = *s;
+    else if (rpcf::value_of(rpc, call.params, "TargetOrgName") != nullptr) return std::nullopt;
+    return out;
+}
+
 }}}  // namespace aoc::protocol::repl

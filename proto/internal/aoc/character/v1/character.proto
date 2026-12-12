@@ -117,6 +117,13 @@ service CharacterService {
   rpc GetCommodityTurnIns(GetCommodityTurnInsRequest) returns (GetCommodityTurnInsResponse);
   // Crates (migration 0044): increments today's commodity crate turn-in count at a destination node and returns the updated rolling total.
   rpc RecordCommodityTurnIn(RecordCommodityTurnInRequest) returns (RecordCommodityTurnInResponse);
+
+  // Guild Wars (migration 0047): atomic declaration + scroll consume + charge tracking, phase/score/stat flushes, once-only end resolution, and boot reload
+  rpc DeclareGuildWar(DeclareGuildWarRequest) returns (DeclareGuildWarResponse);
+  rpc UpdateGuildWarState(UpdateGuildWarStateRequest) returns (UpdateGuildWarStateResponse);
+  rpc FlushGuildWarStats(FlushGuildWarStatsRequest) returns (FlushGuildWarStatsResponse);
+  rpc FinishGuildWar(FinishGuildWarRequest) returns (FinishGuildWarResponse);
+  rpc ListGuildWars(ListGuildWarsRequest) returns (ListGuildWarsResponse);
 }
 
 message Position {
@@ -1073,4 +1080,136 @@ message RecordCommodityTurnInRequest {
 
 message RecordCommodityTurnInResponse {
   int32 total_count = 1;             // updated rolling window count for (node_guid, item_record_id)
+}
+
+// Guild Wars (migration 0047): persistent war lifecycle, scoring, charges, player scoreboards, and org W/L/T records.
+message GuildWarState {
+  string war_guid = 1;
+  int64 war_record_id = 2;
+  int32 war_type = 3;
+  string declaring_guild_id = 4;
+  string target_guild_id = 5;
+  string declaring_guild_name = 6;
+  string target_guild_name = 7;
+  int32 current_phase = 8;
+  int64 date_started_ms = 9;
+  int64 date_ended_ms = 10;
+  int64 date_phase_started_ms = 11;
+  int64 phase_duration_ms = 12;
+  int32 declaring_score = 13;
+  int32 declaring_phase_score = 14;
+  int32 target_score = 15;
+  int32 target_phase_score = 16;
+  int32 kill_cap = 17;
+  int32 end_reason = 18;
+  string surrendering_guild_id = 19;
+  string winner_guild_id = 20;
+}
+
+message GuildWarCharge {
+  string guild_id = 1;
+  int64 consumed_at_ms = 2;
+  string war_guid = 3;
+}
+
+message GuildWarPlayerStat {
+  string war_guid = 1;
+  string character_id = 2;
+  string guild_id = 3;
+  string character_name = 4;
+  int32 killing_blows = 5;
+  int32 deaths = 6;
+  int32 assists = 7;
+  int64 damage_done = 8;
+  int64 damage_taken = 9;
+  int64 healing_done = 10;
+  int32 victory_points = 11;
+}
+
+message GuildOrgWarStats {
+  string guild_id = 1;
+  string guild_name = 2;
+  int32 wins = 3;
+  int32 losses = 4;
+  int32 ties = 5;
+  int32 wars_declared = 6;
+  int32 wars_received = 7;
+  int32 total_kills = 8;
+  int32 total_deaths = 9;
+}
+
+message DeclareGuildWarRequest {
+  string character_id = 1;
+  GuildWarState war = 2;
+  int64 consumed_at_ms = 3;
+  int64 charge_recovery_ms = 4;
+  int32 max_charges = 5;
+  int32 max_active_wars = 6;
+  bool update_inventory = 7;
+  SaveInventoryRequest inventory = 8; // id ignored; character_id names the character
+}
+
+message DeclareGuildWarResponse {
+  bool replayed = 1;
+  GuildWarState war = 2;
+}
+
+message UpdateGuildWarStateRequest {
+  string war_guid = 1;
+  int32 current_phase = 2;
+  int64 date_phase_started_ms = 3;
+  int64 phase_duration_ms = 4;
+  int32 declaring_score = 5;
+  int32 declaring_phase_score = 6;
+  int32 target_score = 7;
+  int32 target_phase_score = 8;
+}
+
+message UpdateGuildWarStateResponse {
+  bool updated = 1;
+}
+
+message FlushGuildWarStatsRequest {
+  string war_guid = 1;
+  int32 declaring_score = 2;
+  int32 declaring_phase_score = 3;
+  int32 target_score = 4;
+  int32 target_phase_score = 5;
+  repeated GuildWarPlayerStat stats = 6;
+}
+
+message FlushGuildWarStatsResponse {
+  bool updated = 1;
+}
+
+message FinishGuildWarRequest {
+  string war_guid = 1;
+  int32 end_reason = 2;
+  int64 date_ended_ms = 3;
+  string surrendering_guild_id = 4;
+  int32 declaring_score = 5;
+  int32 declaring_phase_score = 6;
+  int32 target_score = 7;
+  int32 target_phase_score = 8;
+  repeated GuildWarPlayerStat final_stats = 9;
+}
+
+message FinishGuildWarResponse {
+  bool transitioned = 1;
+  GuildWarState war = 2;
+}
+
+message ListGuildWarsRequest {
+  int64 now_ms = 1;
+  int64 charge_recovery_ms = 2;
+  string guild_id = 3;
+  bool include_history = 4;
+}
+
+message ListGuildWarsResponse {
+  repeated GuildWarState wars = 1;
+  repeated GuildWarCharge charges = 2;
+  repeated GuildWarPlayerStat player_stats = 3;
+  repeated GuildOrgWarStats org_stats = 4;
+  repeated string missing_guild_ids = 5;
 }

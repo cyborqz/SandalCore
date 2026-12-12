@@ -78,6 +78,7 @@ void PlayerSession::on_play_emote(Connection& conn, const repl::ClientRpc& rpc, 
     const repl::Value* value = repl::rpcf::value_of(*rpc.call.rpc, rpc.call.params, "EmoteName");
     const std::string* text = value ? value->get_if<std::string>() : nullptr;
     const std::string word = text ? *text : std::string();
+    if (try_surrender_war_command(conn, word, now)) return;
     const content::EmoteCommand* emote = content::find_emote_command(word);
     if (!emote) {
         ++emotes_refused_;

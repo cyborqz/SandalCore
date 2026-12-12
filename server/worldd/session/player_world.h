@@ -99,6 +99,7 @@
 #include "trade/trade_jobs.h"
 #include "world/ground_crates.h"
 #include "world/guild_wars.h"
+#include "svc/guild_war_jobs.h"
 #include "world/node_control.h"
 #include "dialogue/requirement.h"
 #include "world/node_layout_data.h"
@@ -255,6 +256,19 @@ public:
     std::shared_ptr<world::GroundCrates> ground_crates() const { return ground_crates_; }
     /// Guild wars active in this world (world/guild_wars.h).
     world::GuildWarBook& guild_wars() const { return guild_wars_; }
+    void                 reload_guild_wars_from_sink();
+    void                 settle_guild_wars(std::chrono::milliseconds max_wait);
+    void                 set_guild_war_job_config(GuildWarJobs::Config config);
+    bool                 guild_war_saving(const std::string& character_id) const;
+    struct OrphanWarDeclare {
+        uint64_t               ticket = 0;
+        std::string            character_id;
+        svc::CrateBagsSnapshot before_bags;
+        bool                   save_before_on_refusal = false;
+    };
+    GuildWarJobs*        guild_war_jobs() const;
+    void                 adopt_orphan_war_declare(OrphanWarDeclare op) const;
+    void                 drain_guild_war_completions() const;
     /// The CrateRecordBase guid (`item_crate.crate_guid`) for a crate item record (0 if none).
     int64_t       crate_record_for_item(int64_t item_record_id) const;
     /// A test's mapping from crate item record to CrateRecordBase guid.
@@ -930,14 +944,19 @@ private:
     mutable std::unique_ptr<world::CrateJobs> crate_jobs_;
     mutable std::mutex                        crate_jobs_mu_;
     world::CrateJobsConfig                    crate_job_config_;
-    world::CrateJobs* ensure_crate_jobs() const;
+    world::CrateJobs*                         ensure_crate_jobs() const;
+    mutable std::unique_ptr<GuildWarJobs>     guild_war_jobs_;
+    mutable std::mutex                        guild_war_jobs_mu_;
+    GuildWarJobs::Config                      guild_war_job_config_;
+    mutable std::unordered_map<uint64_t, OrphanWarDeclare> orphan_war_declares_;
+    GuildWarJobs*                             ensure_guild_war_jobs() const;
     std::function<int64_t()>                  wall_clock_for_test_;
     mutable std::map<int64_t, int64_t>        crate_record_cache_;
     world::ActorRegistry                 registry_;
     std::shared_ptr<world::DuelBook>     duel_book_ = std::make_shared<world::DuelBook>(&registry_, [this] { return guids_.next(); });   // PvP: the duels (after the registry it names)   // #23 (MrJambix)
     std::shared_ptr<trade::TradeBook>    trade_book_ = std::make_shared<trade::TradeBook>(&registry_);
     std::shared_ptr<world::GroundCrates> ground_crates_ = std::make_shared<world::GroundCrates>(&registry_, [this] { return guids_.next(); });
-    mutable world::GuildWarBook          guild_wars_{world::GuildWarBook::NextGuid([this] { return guids_.next().ObjectId; })};
+    mutable world::GuildWarBook          guild_wars_{world::GuildWarBook::NextGuid([this] { return (static_cast<uint64_t>(guids_.randomizer()) << 32) ^ guids_.next().ObjectId; })};
     spawns::AreaConfig                   area_;
     std::optional<spawns::CapturedData>  captured_;
     std::optional<spawns::BoardDonors>   board_donors_;   // the commission boards' opens (spawns/board_donors.h): generic_config_ names them

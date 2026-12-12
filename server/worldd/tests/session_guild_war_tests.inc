@@ -693,3 +693,1026 @@ static void test_guild_war_multi_war_alignments_relog_and_target_cap() {
     w.settle();
 }
 AOC_REGISTER_TEST(test_guild_war_multi_war_alignments_relog_and_target_cap);
+
+namespace {
+
+struct FakeWarDbSink final : TestGuildSink {
+    mutable std::mutex                          mu;
+    svc::CallStatus                             declare_status = svc::CallStatus::Ok;
+    svc::DeclareGuildWarRefusal                 declare_refusal = svc::DeclareGuildWarRefusal::None;
+    std::string                                 declare_reason;
+    std::chrono::milliseconds                   delay_declare{0};
+    svc::ListGuildWarsResult                    initial_list;
+    std::vector<svc::DeclareGuildWarRequest>    declares;
+    std::vector<svc::UpdateGuildWarStateRequest> state_updates;
+    std::vector<svc::FlushGuildWarStatsRequest> stats_flushes;
+    std::vector<svc::FinishGuildWarRequest>     finishes;
+    std::vector<svc::CrateBagsSnapshot>         inv_saves;
+    std::vector<svc::Mail>                      reply_mails;
+    std::chrono::milliseconds                   delay_claim{0};
+    size_t                                      mail_claims = 0;
+
+    FakeWarDbSink() {
+        initial_list.status = svc::CallStatus::Ok;
+    }
+
+    bool keeps_guild_wars() const override { return true; }
+
+    svc::MailsResult load_mails(const std::string&) override {
+        std::lock_guard<std::mutex> lock(mu);
+        svc::MailsResult r;
+        r.status = svc::CallStatus::Ok;
+        r.mails = reply_mails;
+        return r;
+    }
+
+    svc::MailClaimResult claim_mail_items(const std::string&, const std::vector<svc::MailClaim>&,
+                                          std::vector<svc::InventoryItem>, std::vector<svc::WalletEntry>,
+                                          std::vector<svc::ProcessingJob>, std::vector<int64_t>,
+                                          std::vector<svc::WarehouseItem>) override {
+        std::chrono::milliseconds d{0};
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            ++mail_claims;
+            d = delay_claim;
+        }
+        if (d.count() > 0) std::this_thread::sleep_for(d);
+        svc::MailClaimResult r;
+        r.status = svc::CallStatus::Ok;
+        r.claimed = 1;
+        return r;
+    }
+
+    using TestGuildSink::save_inventory;
+    void save_inventory(const std::string&, std::vector<svc::InventoryItem> items, std::vector<svc::WalletEntry> wallet,
+                        std::vector<svc::ProcessingJob> jobs, std::vector<int64_t> recipes,
+                        std::vector<svc::WarehouseItem> warehouse, std::vector<svc::SavedEffect> effects) override {
+        std::lock_guard<std::mutex> lock(mu);
+        inv_saves.push_back({std::move(items), std::move(wallet), std::move(jobs), std::move(recipes), std::move(warehouse), std::move(effects), true});
+    }
+
+    svc::DeclareGuildWarResult declare_guild_war_now(const svc::DeclareGuildWarRequest& request) override {
+        std::chrono::milliseconds delay{0};
+        svc::DeclareGuildWarResult out;
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            declares.push_back(request);
+            delay = delay_declare;
+            out.status = declare_status;
+            out.refusal = declare_refusal;
+            out.reason = declare_reason;
+            if (out.status == svc::CallStatus::Ok) out.war = request.war;
+        }
+        if (delay.count() > 0) std::this_thread::sleep_for(delay);
+        return out;
+    }
+
+    svc::UpdateGuildWarStateResult update_guild_war_state_now(const svc::UpdateGuildWarStateRequest& request) override {
+        std::lock_guard<std::mutex> lock(mu);
+        state_updates.push_back(request);
+        svc::UpdateGuildWarStateResult r;
+        r.status = svc::CallStatus::Ok;
+        r.updated = true;
+        return r;
+    }
+
+    svc::FlushGuildWarStatsResult flush_guild_war_stats_now(const svc::FlushGuildWarStatsRequest& request) override {
+        std::lock_guard<std::mutex> lock(mu);
+        stats_flushes.push_back(request);
+        svc::FlushGuildWarStatsResult r;
+        r.status = svc::CallStatus::Ok;
+        r.updated = true;
+        return r;
+    }
+
+    svc::FinishGuildWarResult finish_guild_war_now(const svc::FinishGuildWarRequest& request) override {
+        std::lock_guard<std::mutex> lock(mu);
+        finishes.push_back(request);
+        svc::FinishGuildWarResult r;
+        r.status = svc::CallStatus::Ok;
+        r.transitioned = true;
+        r.war.war_guid = request.war_guid;
+        r.war.end_reason = request.end_reason;
+        r.war.date_ended_ms = request.date_ended_ms;
+        r.war.surrendering_guild_id = request.surrendering_guild_id;
+        return r;
+    }
+
+    svc::ListGuildWarsResult list_guild_wars(int64_t, int64_t, const std::string&, bool) override {
+        std::lock_guard<std::mutex> lock(mu);
+        return initial_list;
+    }
+
+    size_t finish_count() const {
+        std::lock_guard<std::mutex> lock(mu);
+        return finishes.size();
+    }
+    size_t declare_count() const {
+        std::lock_guard<std::mutex> lock(mu);
+        return declares.size();
+    }
+};
+
+static bool test_war_surrender_rpc(PartyWorld& w, size_t who, uint8_t war_type, const std::array<uint32_t, 4>& war_guid) {
+    if (!w[who].s) return false;
+    const schema::ClassSchema& pc = class_named("AoCPlayerControllerBP_C");
+    const schema::RpcSchema* rpc = pc.rpc("ServerSurrenderWar");
+    repl::RpcParams params;
+    if (!rpc || !repl::set_rpc_param(*rpc, params, "WarType", repl::Value::u64(war_type)) ||
+        !test_guild_put_words(*rpc, params, "WarGuid", war_guid)) {
+        return false;
+    }
+    const BunchWriter bw = client_rpc(pc, "ServerSurrenderWar", params);
+    if (bw.bit_pos() == 0) return false;
+    w.client_sends(w[who], {w[who].client.actor(w[who].s->channel_of(bs::Role::PlayerController), bw, true)});
+    return true;
+}
+
+static bool test_war_send_chat(PartyWorld& w, size_t who, const std::string& quote) {
+    if (!w[who].s) return false;
+    const schema::ClassSchema& pc = class_named("AoCPlayerControllerBP_C");
+    const schema::RpcSchema* rpc = pc.rpc("SendChatMessage");
+    repl::RpcParams params;
+    bool ok = rpc != nullptr;
+    auto put = [&](const char* path, repl::Value v) {
+        if (ok) ok = repl::set_rpc_param(*rpc, params, path, std::move(v));
+    };
+    put("ChatData.m_bIsSelf", repl::Value::boolean(false));
+    put("ChatData.SubjectName", repl::Value::str(w[who].s->name()));
+    put("ChatData.Subject", repl::Value(repl::NameValue::hardcoded_name(0)));
+    put("ChatData.TargetName", repl::Value::str(std::string()));
+    put("ChatData.TargetGender", repl::Value::u64(0));
+    put("ChatData.Target", repl::Value(repl::NameValue::hardcoded_name(0)));
+    put("ChatData.Verb2nd", repl::Value(repl::TextValue{}));
+    put("ChatData.Verb3rd", repl::Value(repl::TextValue{}));
+    put("ChatData.Quote", repl::Value::str(quote));
+    put("ChatData.Language", repl::Value(repl::NameValue::hardcoded_name(0)));
+    put("ChatData.bCanLanguageBeUnderstood", repl::Value::boolean(true));
+    put("ChatData.ChatCategory", repl::Value::u64(1));
+    put("ChatData.DistanceSquared", repl::Value::f32(0.0f));
+    put("ChatData.bSentFromGM", repl::Value::boolean(false));
+    put("ChatData.LocationX", repl::Value::f32(0.0f));
+    put("ChatData.LocationY", repl::Value::f32(0.0f));
+    put("ChatData.EmblemDecorators", repl::Value::str(std::string()));
+    put("ChatData.ItemAssociatedData", repl::Value(repl::ItemInstance{}));
+    if (!ok) return false;
+    const BunchWriter bw = client_rpc(pc, "SendChatMessage", params);
+    if (bw.bit_pos() == 0) return false;
+    w.client_sends(w[who], {w[who].client.actor(w[who].s->channel_of(bs::Role::PlayerController), bw, true)});
+    return true;
+}
+
+static bool test_war_send_play_emote(PartyWorld& w, size_t who, const std::string& emote_name) {
+    if (!w[who].s) return false;
+    const schema::ClassSchema& pc = class_named("AoCPlayerControllerBP_C");
+    const schema::RpcSchema* rpc = pc.rpc("ServerPlayEmote");
+    repl::RpcParams params;
+    if (!rpc || !repl::set_rpc_param(*rpc, params, "EmoteName", repl::Value::str(emote_name))) return false;
+    const BunchWriter bw = client_rpc(pc, "ServerPlayEmote", params);
+    if (bw.bit_pos() == 0) return false;
+    w.client_sends(w[who], {w[who].client.actor(w[who].s->channel_of(bs::Role::PlayerController), bw, true)});
+    return true;
+}
+
+static std::vector<repl::NotifyWarEndData> test_war_end_notifications(const PartyWorld& w, size_t who, size_t from) {
+    std::vector<repl::NotifyWarEndData> out;
+    for (const repl::RpcCall& c : test_war_pawn_calls(w, who, from)) {
+        if (const auto parsed = repl::parse_notify_war_end(c)) out.push_back(*parsed);
+    }
+    return out;
+}
+
+static std::vector<std::string> test_war_chat_texts(const PartyWorld& w, size_t who, size_t from) {
+    std::vector<std::string> out;
+    for (const repl::RpcCall& c : test_guild_pc_calls(w, who, from)) {
+        if (!c.decoded || !c.rpc || std::string(c.rpc->name) != "ClientReceiveChatMessages") continue;
+        const repl::Value* msgs = repl::rpcf::value_of(*c.rpc, c.params, "Messages");
+        const auto* list = msgs ? msgs->get_if<repl::ArrayValue>() : nullptr;
+        if (!list) continue;
+        for (const repl::ElementState& e : list->elements) {
+            const repl::Value* msg = repl::rpcf::element_value(e, 1);
+            if (const auto* s = msg ? msg->get_if<std::string>() : nullptr) out.push_back(*s);
+        }
+    }
+    return out;
+}
+
+static bool test_war_guid_eq(const repl::GuidValue& g, const std::array<uint32_t, 4>& w) {
+    return g.a == w[0] && g.b == w[1] && g.c == w[2] && g.d == w[3];
+}
+
+template <typename Pred>
+static void wait_war_until(PartyWorld& w, Pred&& pred) {
+    for (int i = 0; i < 200 && !pred(); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        w.step();
+        w.fx.world->tick_world(world_time_at(w.t));
+    }
+    w.settle();
+}
+
+}  // namespace
+
+static void test_guild_war_persistence_async_declare_relog_and_boot_hydrate() {
+    std::printf("guild wars: async Postgres declare/refusal rollback, disconnect barrier, and boot hydration\n");
+    std::fflush(stdout);
+    FakeWarDbSink sink;
+    PartyWorld w(war_fixture_db().string());
+    w.fx.world->set_position_sink(&sink);
+    int64_t wall_sec = 1'771'700'000ll;
+    w.fx.world->set_wall_clock_for_test([&] { return wall_sec * 1000ll; });
+    PlayerSession::wall_clock_for_test = [&] { return wall_sec * 1000ll; };
+    struct Guard {
+        PlayerWorld* world;
+        ~Guard() {
+            world->set_position_sink(nullptr);
+            world->set_wall_clock_for_test({});
+            PlayerSession::wall_clock_for_test = nullptr;
+        }
+    } guard{w.fx.world.get()};
+
+    const std::string ga_id_str = test_war_guild_id(20);
+    const std::string gb_id_str = test_war_guild_id(21);
+    const std::string gc_id_str = test_war_guild_id(22);
+    svc::Character ra = party_record("db_war_alpha", {0x8101, 0, 0, 1});
+    svc::Character rb = party_record("db_war_beta", {0x8102, 0, 0, 2});
+    svc::Character rc = party_record("db_war_gamma", {0x8103, 0, 0, 3});
+    ra = test_war_guild_char("db_war_alpha", {0x8101, 0, 0, 1}, ga_id_str, "War DB Alpha", 0, {{&ra, 0}}, 3, 5000);
+    rb = test_war_guild_char("db_war_beta", {0x8102, 0, 0, 2}, gb_id_str, "War DB Beta", 0, {{&rb, 0}}, 1, 5100);
+    rc = test_war_guild_char("db_war_gamma", {0x8103, 0, 0, 3}, gc_id_str, "War DB Gamma", 0, {{&rc, 0}}, 1, 5200);
+
+    CHECK(w.enter(0, ra, identity()) && w.enter(1, rb, identity()) && w.enter(2, rc, identity()),
+          "all three DB-backed war sessions enter");
+    if (!w[0].s || !w[1].s || !w[2].s) return;
+    const auto ga_guid = w[0].s->guild_id();
+    const auto gb_guid = w[1].s->guild_id();
+    const auto gc_guid = w[2].s->guild_id();
+
+    // 1. Async refusal rolls back declarer cleanly without consuming scroll or creating war
+    {
+        std::lock_guard<std::mutex> lock(sink.mu);
+        sink.declare_status = svc::CallStatus::Refused;
+        sink.declare_refusal = svc::DeclareGuildWarRefusal::ChargesExhausted;
+        sink.declare_reason = "declaration charges exhausted";
+        sink.delay_declare = std::chrono::milliseconds(20);
+    }
+    const size_t g0_ref = w[0].got.size();
+    CHECK(test_war_declare(w, 0, gb_guid), "send ServerDeclareWar expecting async DB refusal");
+    CHECK(w[0].s->guild_war_declare_pending() && w[0].s->bags_commit_pending() &&
+              test_war_has_scroll(w, 0, 4, test_war_scroll_guid(5000)),
+          "in-flight async declare locks bags_commit_pending and leaves scroll intact until DB answer");
+    wait_war_until(w, [&] { return !w[0].s->guild_war_declare_pending(); });
+    const auto errs_ref = test_war_errors(test_guild_replies(w, 0, g0_ref));
+    CHECK(errs_ref.size() == 1 && errs_ref[0] == repl::guild_error::kDeclaringOrgOnCooldown &&
+              test_war_has_scroll(w, 0, 4, test_war_scroll_guid(5000)) &&
+              !w.fx.world->guild_wars().has_active_war_between(ga_guid, gb_guid),
+          "async DB ChargesExhausted sends cooldown guild error, keeps scroll, and creates no war");
+
+    // 2. Async success consumes scroll in post-scroll DB snapshot & opens Phase 0 war across both guilds
+    {
+        std::lock_guard<std::mutex> lock(sink.mu);
+        sink.declare_status = svc::CallStatus::Ok;
+        sink.declare_refusal = svc::DeclareGuildWarRefusal::None;
+        sink.declare_reason.clear();
+        sink.delay_declare = std::chrono::milliseconds(30);
+    }
+    const size_t g0_ok = w[0].got.size();
+    CHECK(test_war_declare(w, 0, gb_guid), "send ServerDeclareWar expecting async DB commit");
+    // Second declare while first commit is in flight is rejected immediately by bags_commit_pending()
+    const size_t g0_dup = w[0].got.size();
+    CHECK(test_war_declare(w, 0, gc_guid), "concurrent second ServerDeclareWar while in-flight is rejected");
+    w.step();
+    CHECK(test_war_errors(test_guild_replies(w, 0, g0_dup)).size() == 1,
+          "concurrent declare while committing bags is refused immediately");
+    wait_war_until(w, [&] { return !w[0].s->guild_war_declare_pending(); });
+    CHECK(test_guild_slot_is_empty(w, 0, 4) && !w[0].s->inventory_dirty() &&
+              w.fx.world->guild_wars().has_active_war_between(ga_guid, gb_guid) &&
+              test_war_display(*w[0].s)->size() == 1 && test_war_display(*w[1].s)->size() == 1 &&
+              test_guild_data(*w[0].s)->war_charges.size() == 1,
+          "async DB Ok removes scroll, clears inventory_dirty_, installs Phase 0 war on both guilds, and records 1 charge");
+    {
+        std::lock_guard<std::mutex> lock(sink.mu);
+        CHECK(sink.declares.size() == 2 && sink.declares.back().update_inventory &&
+                  sink.declares.back().bags.items.size() + 1 == ra.items.size(),
+              "DeclareGuildWar sent post-scroll bags snapshot cleanly to character service");
+    }
+    (void)g0_ok;
+
+    // 3. Disconnect mid-Declare defers final stale hand_over_inventory, holds character_writes_pending, and commits war cleanly
+    {
+        std::lock_guard<std::mutex> lock(sink.mu);
+        sink.delay_declare = std::chrono::milliseconds(50);
+        sink.inv_saves.clear();
+    }
+    CHECK(test_war_declare(w, 0, gc_guid), "declare second war Alpha->Gamma before abrupt disconnect");
+    CHECK(w[0].s->guild_war_declare_pending() && w.fx.world->character_writes_pending(ra.id),
+          "in-flight war declare blocks re-login via character_writes_pending");
+    w[0].s->finish("abrupt disconnect mid-declare");
+    w[0].s.reset();
+    {
+        std::lock_guard<std::mutex> lock(sink.mu);
+        CHECK(sink.inv_saves.empty(), "finish() mid-declare did NOT flush stale pre-consume bags over DeclareGuildWar");
+    }
+    wait_war_until(w, [&] { return !w.fx.world->character_writes_pending(ra.id); });
+    CHECK(w.fx.world->guild_wars().has_active_war_between(ga_guid, gc_guid) &&
+              test_war_display(*w[2].s)->size() == 1,
+          "after disconnect mid-declare settles, login lock clears and Alpha->Gamma war activates for Gamma");
+
+    // 4. World boot hydration: reload active Phase 0 war (+310s elapsed -> Phase 1), orphan missing-guild war -> OrgDisbanded, + rolling charge
+    const std::string gd_id_str = test_war_guild_id(23);
+    const std::string ge_id_str = test_war_guild_id(24);
+    const std::string gf_missing = test_war_guild_id(25);
+    FakeWarDbSink boot_sink;
+    svc::GuildWarRecord rec_live;
+    rec_live.war_guid = "aaaaaaaaaaaaaaaa0000000000000001";
+    rec_live.war_record_id = 6064634127369637112ll;
+    rec_live.war_type = 1;
+    rec_live.declaring_guild_id = gd_id_str;
+    rec_live.target_guild_id = ge_id_str;
+    rec_live.declaring_guild_name = "Boot Delta";
+    rec_live.target_guild_name = "Boot Epsilon";
+    rec_live.current_phase = 0;
+    rec_live.date_started_ms = (wall_sec - 310) * 1000ll;
+    rec_live.date_phase_started_ms = (wall_sec - 310) * 1000ll;
+    rec_live.phase_duration_ms = 300000ll;
+    rec_live.kill_cap = 100;
+
+    svc::GuildWarRecord rec_orphan;
+    rec_orphan.war_guid = "aaaaaaaaaaaaaaaa0000000000000002";
+    rec_orphan.war_record_id = 6064634127369637112ll;
+    rec_orphan.war_type = 1;
+    rec_orphan.declaring_guild_id = gf_missing;
+    rec_orphan.target_guild_id = gd_id_str;
+    rec_orphan.declaring_guild_name = "Ghost Guild";
+    rec_orphan.target_guild_name = "Boot Delta";
+    rec_orphan.current_phase = 1;
+    rec_orphan.date_started_ms = (wall_sec - 500) * 1000ll;
+    rec_orphan.date_phase_started_ms = (wall_sec - 200) * 1000ll;
+    rec_orphan.phase_duration_ms = 7200000ll;
+    rec_orphan.kill_cap = 100;
+
+    boot_sink.initial_list.wars = {rec_live, rec_orphan};
+    boot_sink.initial_list.charges = {{gd_id_str, (wall_sec - 120) * 1000ll, rec_live.war_guid}};
+    boot_sink.initial_list.missing_guild_ids = {gf_missing};
+
+    PartyWorld w_boot(war_fixture_db().string());
+    w_boot.fx.world->set_wall_clock_for_test([&] { return wall_sec * 1000ll; });
+    w_boot.fx.world->set_position_sink(&boot_sink);
+    struct BootGuard {
+        PlayerWorld* world;
+        ~BootGuard() {
+            world->set_position_sink(nullptr);
+            world->set_wall_clock_for_test({});
+        }
+    } boot_guard{w_boot.fx.world.get()};
+
+    wait_war_until(w_boot, [&] { return boot_sink.finish_count() >= 1; });
+    svc::Character rd = party_record("boot_d", {0x8104, 0, 0, 4});
+    svc::Character re = party_record("boot_e", {0x8105, 0, 0, 5});
+    rd = test_war_guild_char("boot_d", {0x8104, 0, 0, 4}, gd_id_str, "Boot Delta", 0, {{&rd, 0}}, 0, 5300);
+    re = test_war_guild_char("boot_e", {0x8105, 0, 0, 5}, ge_id_str, "Boot Epsilon", 0, {{&re, 0}}, 0, 5400);
+    CHECK(w_boot.enter(0, rd, identity()) && w_boot.enter(1, re, identity()), "hydrated players enter restarted world");
+    if (w_boot[0].s && w_boot[1].s) {
+        const auto gd_guid = w_boot[0].s->guild_id();
+        const auto ge_guid = w_boot[1].s->guild_id();
+        const auto gd_disp = test_war_display(*w_boot[0].s);
+        const repl::GuildData* d_data = test_guild_data(*w_boot[0].s);
+        CHECK(w_boot.fx.world->guild_wars().are_guilds_at_war_flagged(gd_guid, ge_guid) &&
+                  gd_disp && gd_disp->size() == 1 && (*gd_disp)[0].current_phase_index == 1 &&
+                  d_data && d_data->war_charges.size() == 1 &&
+                  test_war_own_has_alignment(w_boot, 0, kTestWarInstigator) &&
+                  test_war_own_has_alignment(w_boot, 1, kTestWarRecipient),
+              "boot hydration restores live war into Phase 1, restores rolling charge, and attaches alignments");
+        bool saw_boot_orphan_disband = false;
+        {
+            std::lock_guard<std::mutex> lock(boot_sink.mu);
+            for (const auto& f : boot_sink.finishes) {
+                if (f.war_guid == rec_orphan.war_guid &&
+                    f.end_reason == static_cast<int32_t>(repl::WarEndReason::OrgDisbanded)) {
+                    saw_boot_orphan_disband = true;
+                }
+            }
+        }
+        CHECK(saw_boot_orphan_disband, "boot hydration closes war involving missing_guild_ids with OrgDisbanded");
+    }
+}
+AOC_REGISTER_TEST(test_guild_war_persistence_async_declare_relog_and_boot_hydrate);
+
+static void test_guild_war_surrender_disband_and_expiry_notify() {
+    std::printf("guild wars: ServerSurrenderWar, /surrenderwar, OrgDisbanded, and 2h expiry ClientNotifyWarEnd\n");
+    std::fflush(stdout);
+    FakeWarDbSink sink;
+    PartyWorld w(war_fixture_db().string());
+    w.fx.world->set_position_sink(&sink);
+    int64_t wall_sec = 1'771'800'000ll;
+    w.fx.world->set_wall_clock_for_test([&] { return wall_sec * 1000ll; });
+    PlayerSession::wall_clock_for_test = [&] { return wall_sec * 1000ll; };
+    struct Guard {
+        PlayerWorld* world;
+        ~Guard() {
+            world->set_position_sink(nullptr);
+            world->set_wall_clock_for_test({});
+            PlayerSession::wall_clock_for_test = nullptr;
+        }
+    } guard{w.fx.world.get()};
+
+    const std::string ga_id_str = test_war_guild_id(30);
+    const std::string gb_id_str = test_war_guild_id(31);
+    const std::string gc_id_str = test_war_guild_id(32);
+    svc::Character ra = party_record("surr_a_lead", {0x8201, 0, 0, 1});
+    svc::Character ra2 = party_record("surr_a_mem", {0x8202, 0, 0, 2});
+    svc::Character rb = party_record("surr_b_lead", {0x8203, 0, 0, 3});
+    svc::Character rc = party_record("surr_c_lead", {0x8204, 0, 0, 4});
+    svc::Character rg = party_record("surr_noguild", {0x8205, 0, 0, 5});
+
+    ra = test_war_guild_char("surr_a_lead", {0x8201, 0, 0, 1}, ga_id_str, "Surr Alpha", 0, {{&ra, 0}, {&ra2, 2}}, 3, 6000);
+    ra2 = test_war_guild_char("surr_a_mem", {0x8202, 0, 0, 2}, ga_id_str, "Surr Alpha", 2, {{&ra, 0}, {&ra2, 2}}, 0, 6100);
+    rb = test_war_guild_char("surr_b_lead", {0x8203, 0, 0, 3}, gb_id_str, "Surr Beta", 0, {{&rb, 0}}, 2, 6200);
+    rc = test_war_guild_char("surr_c_lead", {0x8204, 0, 0, 4}, gc_id_str, "Surr Gamma", 0, {{&rc, 0}}, 1, 6300);
+
+    CHECK(w.enter(0, ra, identity()) && w.enter(1, ra2, identity()) &&
+              w.enter(2, rb, identity()) && w.enter(3, rc, identity()) && w.enter(4, rg, identity()),
+          "all five surrender/expiry test sessions enter");
+    if (!w[0].s || !w[1].s || !w[2].s || !w[3].s || !w[4].s) return;
+
+    const auto ga_guid = w[0].s->guild_id();
+    const auto gb_guid = w[2].s->guild_id();
+    const auto gc_guid = w[3].s->guild_id();
+
+    // Declare Alpha->Beta (async DB)
+    CHECK(test_war_declare(w, 0, gb_guid), "Alpha declares war 1 vs Beta");
+    wait_war_until(w, [&] { return !w[0].s->guild_war_declare_pending(); });
+    const auto w_ab_opt = w.fx.world->guild_wars().active_war_between(ga_guid, gb_guid);
+    CHECK(w_ab_opt.has_value(), "Alpha->Beta war exists in Phase 0");
+    if (!w_ab_opt) return;
+    const auto war_ab_guid = w_ab_opt->war_guid;
+
+    // 1. Surrender blocked in Phase 0 spinup
+    size_t g0 = w[0].got.size();
+    CHECK(test_war_surrender_rpc(w, 0, 1, war_ab_guid), "leader calls ServerSurrenderWar during Phase 0");
+    w.settle();
+    auto errs0 = test_war_errors(test_guild_replies(w, 0, g0));
+    CHECK(errs0.size() == 1 && errs0[0] == repl::guild_error::kInvalidGuildWarDeclaration &&
+              w.fx.world->guild_wars().has_active_war_between(ga_guid, gb_guid),
+          "Phase 0 surrender is refused and war remains active");
+
+    // Advance +300s -> Phase 1 active
+    wall_sec += 300;
+    w.settle();
+    CHECK(w.fx.world->guild_wars().are_guilds_at_war_flagged(ga_guid, gb_guid) &&
+              test_war_own_has_alignment(w, 0, kTestWarInstigator, &war_ab_guid) &&
+              test_war_shown_has_alignment(w, 0, kTestWarInstigator),
+          "Phase 1 attaches Instigator/Recipient on own and observer pawns");
+
+    // 2. Guildless & non-permitted Member surrender blocked
+    size_t g4 = w[4].got.size();
+    CHECK(test_war_surrender_rpc(w, 4, 1, war_ab_guid), "guildless sends ServerSurrenderWar");
+    w.settle();
+    CHECK(test_war_errors(test_guild_replies(w, 4, g4)) == std::vector<uint8_t>{repl::guild_error::kNotInAGuild},
+          "guildless surrender gets kNotInAGuild");
+
+    size_t g1 = w[1].got.size();
+    CHECK(test_war_surrender_rpc(w, 1, 1, war_ab_guid), "Member without bit 32 sends ServerSurrenderWar");
+    w.settle();
+    CHECK(test_war_errors(test_guild_replies(w, 1, g1)) == std::vector<uint8_t>{repl::guild_error::kInvalidGuildWarDeclaration} &&
+              w.fx.world->guild_wars().has_active_war_between(ga_guid, gb_guid),
+          "Member without permission cannot surrender war");
+
+    // 3. Leader calls ServerSurrenderWar -> ends war, sends ClientNotifyWarEnd to ALL online members of BOTH guilds, clears alignments, preserves charges
+    g0 = w[0].got.size();
+    g1 = w[1].got.size();
+    size_t g2 = w[2].got.size();
+    const size_t fin_before = sink.finish_count();
+    CHECK(test_war_surrender_rpc(w, 0, 1, war_ab_guid), "Alpha leader surrenders Phase 1 war via RPC");
+    wait_war_until(w, [&] { return sink.finish_count() > fin_before; });
+
+    const auto ends0 = test_war_end_notifications(w, 0, g0);
+    const auto ends1 = test_war_end_notifications(w, 1, g1);
+    const auto ends2 = test_war_end_notifications(w, 2, g2);
+    CHECK(ends0.size() == 1 && ends1.size() == 1 && ends2.size() == 1 &&
+              test_war_guid_eq(ends0[0].historical.war_guid, war_ab_guid) &&
+              ends0[0].historical.war_end_reason == repl::WarEndReason::Surrender &&
+              test_war_guid_eq(ends0[0].historical.surrendering_org_guid, ga_guid) &&
+              ends0[0].declaring_org_name == "Surr Alpha" && ends0[0].target_org_name == "Surr Beta" &&
+              ends2[0].historical.war_end_reason == repl::WarEndReason::Surrender,
+          "ServerSurrenderWar sends ClientNotifyWarEnd(Surrender) to all members of both Alpha and Beta");
+    CHECK(!w.fx.world->guild_wars().has_active_war_between(ga_guid, gb_guid) &&
+              test_war_display(*w[0].s)->empty() && test_war_display(*w[2].s)->empty() &&
+              !test_war_own_has_alignment(w, 0, kTestWarInstigator) &&
+              !test_war_shown_has_alignment(w, 0, kTestWarInstigator) &&
+              !test_war_own_has_alignment(w, 2, kTestWarRecipient) &&
+              test_guild_data(*w[0].s)->war_charges.size() == 1,
+          "surrender clears GuildWarData + alignments on self/observer pawns and preserves spent charge");
+
+    // 4. Multi-war /surrenderwar chat command disambiguation + opponent-name selection, followed by OrgDisbanded & 2h Expiry
+    CHECK(test_war_declare(w, 0, gb_guid), "Alpha declares war 2 vs Beta");
+    wait_war_until(w, [&] { return !w[0].s->guild_war_declare_pending(); });
+    CHECK(test_war_declare(w, 0, gc_guid), "Alpha declares war 3 vs Gamma");
+    wait_war_until(w, [&] { return !w[0].s->guild_war_declare_pending(); });
+    wall_sec += 300;
+    w.settle();
+
+    g0 = w[0].got.size();
+    CHECK(test_war_send_chat(w, 0, "/surrenderwar"), "ambiguous bare /surrenderwar sent across 2 active wars");
+    w.settle();
+    const auto chat0 = test_war_chat_texts(w, 0, g0);
+    bool saw_disambig = false;
+    for (const std::string& line : chat0) {
+        if (line.find("1)") != std::string::npos && line.find("2)") != std::string::npos) saw_disambig = true;
+    }
+    CHECK(saw_disambig && w.fx.world->guild_wars().active_war_count(ga_guid) == 2,
+          "ambiguous /surrenderwar lists active wars and surrenders neither");
+
+    // Specify Beta by name via /surrenderwar
+    g0 = w[0].got.size();
+    g2 = w[2].got.size();
+    size_t g3 = w[3].got.size();
+    const size_t fin_chat = sink.finish_count();
+    CHECK(test_war_send_chat(w, 0, "/surrenderwar Surr Beta"), "leader surrenders Beta war via /surrenderwar <name>");
+    wait_war_until(w, [&] { return sink.finish_count() > fin_chat; });
+    CHECK(test_war_end_notifications(w, 0, g0).size() == 1 &&
+              test_war_end_notifications(w, 2, g2).size() == 1 &&
+              test_war_end_notifications(w, 3, g3).empty() &&
+              !w.fx.world->guild_wars().has_active_war_between(ga_guid, gb_guid) &&
+              w.fx.world->guild_wars().has_active_war_between(ga_guid, gc_guid),
+          "/surrenderwar Surr Beta surrenders only Beta war and notifies Alpha + Beta without touching Gamma");
+
+    // 5. OrgDisbanded via ServerDisbandGuild delivers ClientNotifyWarEnd(OrgDisbanded) to BOTH guilds and calls FinishGuildWar
+    g0 = w[0].got.size();
+    g3 = w[3].got.size();
+    const size_t fin_disband = sink.finish_count();
+    CHECK(test_guild_disband(w, 3), "Gamma leader disbands Gamma while at war with Alpha");
+    wait_war_until(w, [&] { return sink.finish_count() > fin_disband; });
+    const auto d_ends0 = test_war_end_notifications(w, 0, g0);
+    const auto d_ends3 = test_war_end_notifications(w, 3, g3);
+    CHECK(d_ends0.size() == 1 && d_ends3.size() == 1 &&
+              d_ends0[0].historical.war_end_reason == repl::WarEndReason::OrgDisbanded &&
+              d_ends3[0].historical.war_end_reason == repl::WarEndReason::OrgDisbanded &&
+              !w.fx.world->guild_wars().has_active_war_between(ga_guid, gc_guid),
+          "disbanding Gamma sends ClientNotifyWarEnd(OrgDisbanded) to both Alpha and Gamma and closes war");
+
+    // 6. 2h Phase 1 duration expiry (300s + 7200s) delivers ClientNotifyWarEnd(Finished) & FinishGuildWar(Finished)
+    // Refresh a fresh charge on Alpha via Beta declaring Beta->Alpha
+    CHECK(test_war_declare(w, 2, ga_guid), "Beta declares war on Alpha for 2h expiry test");
+    wait_war_until(w, [&] { return !w[2].s->guild_war_declare_pending(); });
+    wall_sec += 300;
+    w.settle();
+    g0 = w[0].got.size();
+    g2 = w[2].got.size();
+    const size_t fin_exp = sink.finish_count();
+    wall_sec += 7200;
+    wait_war_until(w, [&] { return sink.finish_count() > fin_exp; });
+    const auto e_ends0 = test_war_end_notifications(w, 0, g0);
+    const auto e_ends2 = test_war_end_notifications(w, 2, g2);
+    CHECK(e_ends0.size() == 1 && e_ends2.size() == 1 &&
+              e_ends0[0].historical.war_end_reason == repl::WarEndReason::Finished &&
+              e_ends2[0].historical.war_end_reason == repl::WarEndReason::Finished &&
+              !test_war_own_has_alignment(w, 0, kTestWarRecipient) &&
+              !test_war_own_has_alignment(w, 2, kTestWarInstigator) &&
+              test_war_display(*w[0].s)->empty(),
+          "2h Phase 1 expiry closes war with ClientNotifyWarEnd(Finished) and strips alignments cleanly");
+}
+AOC_REGISTER_TEST(test_guild_war_surrender_disband_and_expiry_notify);
+
+static void test_guild_war_play_emote_surrender() {
+    std::printf("guild wars: /surrenderwar routed through ServerPlayEmote, dead surrender, numbered suffix, and emote isolation\n");
+    std::fflush(stdout);
+    const std::string db = party_real_db();
+    CHECK(fs::exists(db), ("the real content.db is there for emote surrender test: " + db).c_str());
+    if (!fs::exists(db)) return;
+
+    FakeWarDbSink sink;
+    PartyWorld w(db);
+    w.fx.world->set_position_sink(&sink);
+    int64_t wall_sec = 1'771'850'000ll;
+    w.fx.world->set_wall_clock_for_test([&] { return wall_sec * 1000ll; });
+    PlayerSession::wall_clock_for_test = [&] { return wall_sec * 1000ll; };
+    struct Guard {
+        PlayerWorld* world;
+        ~Guard() {
+            world->set_position_sink(nullptr);
+            world->set_wall_clock_for_test({});
+            PlayerSession::wall_clock_for_test = nullptr;
+        }
+    } guard{w.fx.world.get()};
+
+    const std::string ga_id_str = test_war_guild_id(35);
+    const std::string gb_id_str = test_war_guild_id(36);
+    const std::string gc_id_str = test_war_guild_id(37);
+    svc::Character ra = party_record("emo_a_lead", {0x8251, 0, 0, 1});
+    svc::Character rb = party_record("emo_b_lead", {0x8252, 0, 0, 2});
+    svc::Character rc = party_record("emo_c_lead", {0x8253, 0, 0, 3});
+    ra = test_war_guild_char("emo_a_lead", {0x8251, 0, 0, 1}, ga_id_str, "Emo Alpha", 0, {{&ra, 0}}, 3, 6500);
+    rb = test_war_guild_char("emo_b_lead", {0x8252, 0, 0, 2}, gb_id_str, "Emo Beta", 0, {{&rb, 0}}, 1, 6600);
+    rc = test_war_guild_char("emo_c_lead", {0x8253, 0, 0, 3}, gc_id_str, "Emo Gamma", 0, {{&rc, 0}}, 0, 6700);
+
+    CHECK(w.enter(0, ra, identity()) && w.enter(1, rb, identity()) && w.enter(2, rc, identity()),
+          "all three emote surrender test sessions enter");
+    if (!w[0].s || !w[1].s || !w[2].s) return;
+    w.settle();
+
+    const auto ga_guid = w[0].s->guild_id();
+    const auto gb_guid = w[1].s->guild_id();
+    const auto gc_guid = w[2].s->guild_id();
+
+    // 1. Single active Phase 1 war: "wave" plays Emote_Wave, "surrender" routes to Emote_Surrender (not war surrender),
+    //    "surrenderwarriors" is refused as unknown emote, and "surrenderwar" surrenders cleanly
+    CHECK(test_war_declare(w, 0, gb_guid), "Alpha declares war 1 vs Beta");
+    wait_war_until(w, [&] { return !w[0].s->guild_war_declare_pending(); });
+    wall_sec += 300;
+    w.settle();
+    CHECK(w.fx.world->guild_wars().are_guilds_at_war_flagged(ga_guid, gb_guid), "war 1 entered Phase 1");
+
+    const size_t played0 = w[0].s->emotes_played();
+    const size_t refused0 = w[0].s->emotes_refused();
+    CHECK(test_war_send_play_emote(w, 0, "wave"), "send ServerPlayEmote(wave)");
+    w.settle();
+    CHECK(w[0].s->emotes_played() == played0 + 1 && w[0].s->emotes_refused() == refused0 &&
+              w.fx.world->guild_wars().has_active_war_between(ga_guid, gb_guid),
+          "ServerPlayEmote(wave) still plays normal emotes and leaves active war untouched");
+
+    spdlog::default_logger()->flush();
+    const size_t log_surr = g_log.str().size();
+    CHECK(test_war_send_play_emote(w, 0, "surrender"), "send ServerPlayEmote(surrender)");
+    w.settle();
+    spdlog::default_logger()->flush();
+    const std::string surr_log = g_log.str().substr(log_surr);
+    CHECK(surr_log.find("Emote_Surrender") != std::string::npos &&
+              w.fx.world->guild_wars().has_active_war_between(ga_guid, gb_guid),
+          "ServerPlayEmote(surrender) routes to Emote_Surrender and leaves active war untouched");
+
+    const size_t refused_pre_bad = w[0].s->emotes_refused();
+    const size_t log_bad = g_log.str().size();
+    CHECK(test_war_send_play_emote(w, 0, "surrenderwarriors"), "send ServerPlayEmote(surrenderwarriors)");
+    w.settle();
+    spdlog::default_logger()->flush();
+    const std::string bad_log = g_log.str().substr(log_bad);
+    CHECK(w[0].s->emotes_refused() == refused_pre_bad + 1 &&
+              bad_log.find("is not an emote") != std::string::npos &&
+              w.fx.world->guild_wars().has_active_war_between(ga_guid, gb_guid),
+          "ServerPlayEmote(surrenderwarriors) is refused as unknown emote and leaves war untouched");
+
+    size_t g0 = w[0].got.size();
+    size_t g1 = w[1].got.size();
+    const size_t fin1 = sink.finish_count();
+    const size_t refused_pre_surr = w[0].s->emotes_refused();
+    CHECK(test_war_send_play_emote(w, 0, "surrenderwar"), "send ServerPlayEmote(surrenderwar)");
+    wait_war_until(w, [&] { return sink.finish_count() > fin1; });
+    const auto ends0 = test_war_end_notifications(w, 0, g0);
+    const auto ends1 = test_war_end_notifications(w, 1, g1);
+    const auto chat_ok = test_war_chat_texts(w, 0, g0);
+    bool saw_surrender_line = false;
+    for (const std::string& line : chat_ok) {
+        if (line.find("surrendered the war") != std::string::npos) saw_surrender_line = true;
+    }
+    CHECK(!w.fx.world->guild_wars().has_active_war_between(ga_guid, gb_guid) &&
+              w[0].s->emotes_refused() == refused_pre_surr &&
+              ends0.size() == 1 && ends0[0].historical.war_end_reason == repl::WarEndReason::Surrender &&
+              ends1.size() == 1 && ends1[0].historical.war_end_reason == repl::WarEndReason::Surrender &&
+              saw_surrender_line,
+          "ServerPlayEmote(surrenderwar) surrenders war cleanly with ClientNotifyWarEnd, chat notice, DB finish, and 0 emote refusals");
+
+    // 2. Multi-war disambiguation via bare "surrenderwar" and numbered selection via "surrenderwar2"
+    CHECK(test_war_declare(w, 0, gb_guid), "Alpha declares war 2 vs Beta");
+    wait_war_until(w, [&] { return !w[0].s->guild_war_declare_pending(); });
+    CHECK(test_war_declare(w, 0, gc_guid), "Alpha declares war 3 vs Gamma");
+    wait_war_until(w, [&] { return !w[0].s->guild_war_declare_pending(); });
+    wall_sec += 300;
+    w.settle();
+    CHECK(w.fx.world->guild_wars().active_war_count(ga_guid) == 2, "Alpha holds 2 active Phase 1 wars");
+
+    g0 = w[0].got.size();
+    const size_t fin_ambig = sink.finish_count();
+    CHECK(test_war_send_play_emote(w, 0, "surrenderwar"), "send bare ServerPlayEmote(surrenderwar) with 2 wars");
+    w.settle();
+    const auto disambig_chat = test_war_chat_texts(w, 0, g0);
+    bool saw_disambig = false;
+    for (const std::string& line : disambig_chat) {
+        if (line.find("1)") != std::string::npos && line.find("2)") != std::string::npos) saw_disambig = true;
+    }
+    CHECK(saw_disambig && w.fx.world->guild_wars().active_war_count(ga_guid) == 2 &&
+              sink.finish_count() == fin_ambig && w[0].s->emotes_refused() == refused_pre_surr,
+          "bare ServerPlayEmote(surrenderwar) across 2 wars lists disambiguation without surrendering or counting emote refusal");
+
+    g0 = w[0].got.size();
+    g1 = w[1].got.size();
+    size_t g2 = w[2].got.size();
+    const size_t fin2 = sink.finish_count();
+    CHECK(test_war_send_play_emote(w, 0, "surrenderwar2"), "send ServerPlayEmote(surrenderwar2) to surrender 2nd war");
+    wait_war_until(w, [&] { return sink.finish_count() > fin2; });
+    CHECK(!w.fx.world->guild_wars().has_active_war_between(ga_guid, gc_guid) &&
+              w.fx.world->guild_wars().has_active_war_between(ga_guid, gb_guid) &&
+              test_war_end_notifications(w, 0, g0).size() == 1 &&
+              test_war_end_notifications(w, 2, g2).size() == 1 &&
+              test_war_end_notifications(w, 1, g1).empty() &&
+              w[0].s->emotes_refused() == refused_pre_surr,
+          "ServerPlayEmote(surrenderwar2) surrenders only 2nd active war (Gamma) and notifies Alpha + Gamma");
+
+    // 3. Dead guild leader can still surrender via ServerPlayEmote(surrenderwar), while normal "surrender" emote is refused when dead
+    const size_t fin_beta_clear = sink.finish_count();
+    CHECK(test_war_send_play_emote(w, 0, "surrenderwar1"), "clear remaining Beta war via surrenderwar1");
+    wait_war_until(w, [&] { return sink.finish_count() > fin_beta_clear; });
+
+    CHECK(test_war_declare(w, 1, ga_guid), "Beta declares war vs Alpha for dead-leader emote surrender test");
+    wait_war_until(w, [&] { return !w[1].s->guild_war_declare_pending(); });
+    wall_sec += 300;
+    w.settle();
+
+    CHECK(w[0].s->gm_kill(w[0].conn, w.t, "dead emote surrender test").ok && w[0].s->dead(), "Alpha leader killed");
+    w.settle();
+    const size_t refused_dead_pre = w[0].s->emotes_refused();
+    CHECK(test_war_send_play_emote(w, 0, "surrender"), "dead Alpha leader sends regular surrender emote");
+    w.settle();
+    CHECK(w[0].s->emotes_refused() == refused_dead_pre + 1 &&
+              w.fx.world->guild_wars().has_active_war_between(gb_guid, ga_guid),
+          "dead leader is still refused normal surrender emote");
+
+    g0 = w[0].got.size();
+    g1 = w[1].got.size();
+    const size_t fin3 = sink.finish_count();
+    const size_t refused_dead_war = w[0].s->emotes_refused();
+    CHECK(test_war_send_play_emote(w, 0, "surrenderwar"), "dead Alpha leader sends ServerPlayEmote(surrenderwar)");
+    wait_war_until(w, [&] { return sink.finish_count() > fin3; });
+    CHECK(!w.fx.world->guild_wars().has_active_war_between(gb_guid, ga_guid) &&
+              test_war_end_notifications(w, 0, g0).size() == 1 &&
+              test_war_end_notifications(w, 1, g1).size() == 1 &&
+              w[0].s->emotes_refused() == refused_dead_war,
+          "dead guild leader surrenders active war cleanly via ServerPlayEmote(surrenderwar)");
+}
+AOC_REGISTER_TEST(test_guild_war_play_emote_surrender);
+
+static void test_guild_war_multiboot_guid_uniqueness() {
+    std::printf("guild wars: multi-boot war_guid uniqueness across fresh PlayerWorld instances\n");
+    std::fflush(stdout);
+    PartyWorld w1(war_fixture_db().string());
+    PartyWorld w2(war_fixture_db().string());
+    const std::array<uint32_t, 4> ga{0x101u, 0, 0, 1};
+    const std::array<uint32_t, 4> gb{0x102u, 0, 0, 2};
+    const world::SupportedWarRule* r1 = w1.fx.world->guild_wars().supported_war(kTestWarV2);
+    const world::SupportedWarRule* r2 = w2.fx.world->guild_wars().supported_war(kTestWarV2);
+    CHECK(r1 != nullptr && r2 != nullptr, "both worlds load Deathmatch V2 rule");
+    if (!r1 || !r2) return;
+    const svc::GuildWarRecord g1 = w1.fx.world->guild_wars().build_declare_record(*r1, ga, "A", gb, "B", 1'772'000'000ll);
+    const svc::GuildWarRecord g2 = w2.fx.world->guild_wars().build_declare_record(*r2, ga, "A", gb, "B", 1'772'000'000ll);
+    CHECK(!g1.war_guid.empty() && !g2.war_guid.empty() && g1.war_guid != g2.war_guid &&
+              g1.war_guid != "00000000000000000000000000000000",
+          "two fresh worlds generate non-zero distinct war_guid values on boot");
+}
+AOC_REGISTER_TEST(test_guild_war_multiboot_guid_uniqueness);
+
+static void test_guild_war_exclusion_undecided_disband_mid_declare_and_surrender_wartype() {
+    std::printf("guild wars: cross-subsystem exclusions, undecided latch, orphan refusal save, disband-mid-declare, and WarType validation\n");
+    std::fflush(stdout);
+    FakeWarDbSink sink;
+    PartyWorld w(war_fixture_db().string());
+    w.fx.world->set_position_sink(&sink);
+    int64_t wall_sec = 1'772'100'000ll;
+    w.fx.world->set_wall_clock_for_test([&] { return wall_sec * 1000ll; });
+    PlayerSession::wall_clock_for_test = [&] { return wall_sec * 1000ll; };
+    struct Guard {
+        PlayerWorld* world;
+        ~Guard() {
+            world->set_position_sink(nullptr);
+            world->set_wall_clock_for_test({});
+            PlayerSession::wall_clock_for_test = nullptr;
+        }
+    } guard{w.fx.world.get()};
+
+    const std::string ga_id_str = test_war_guild_id(40);
+    const std::string gb_id_str = test_war_guild_id(41);
+    const std::string gc_id_str = test_war_guild_id(42);
+    svc::Character ra = party_record("blk_alpha", {0x8301, 0, 0, 1});
+    svc::Character rb = party_record("blk_beta", {0x8302, 0, 0, 2});
+    svc::Character rc = party_record("blk_gamma", {0x8303, 0, 0, 3});
+    ra = test_war_guild_char("blk_alpha", {0x8301, 0, 0, 1}, ga_id_str, "Blk Alpha", 0, {{&ra, 0}}, 3, 7000);
+    rb = test_war_guild_char("blk_beta", {0x8302, 0, 0, 2}, gb_id_str, "Blk Beta", 0, {{&rb, 0}}, 1, 7100);
+    rc = test_war_guild_char("blk_gamma", {0x8303, 0, 0, 3}, gc_id_str, "Blk Gamma", 0, {{&rc, 0}}, 2, 7200);
+
+    CHECK(w.enter(0, ra, identity()) && w.enter(1, rb, identity()) && w.enter(2, rc, identity()),
+          "all three blocker test sessions enter");
+    if (!w[0].s || !w[1].s || !w[2].s) return;
+    const auto ga_guid = w[0].s->guild_id();
+    const auto gb_guid = w[1].s->guild_id();
+    const auto gc_guid = w[2].s->guild_id();
+
+    // 1. Cross-subsystem exclusions: login_check rejects submit, and in-flight declare blocks leave/disband/peer bag writers
+    w.fx.world->login_began(ra.id, 999);
+    const size_t g0_login = w[0].got.size();
+    CHECK(test_war_declare(w, 0, gb_guid), "ServerDeclareWar sent while login_pending is active");
+    w.settle();
+    {
+        svc::DeclareGuildWarRequest login_req;
+        login_req.character_id = ra.id;
+        CHECK(w.fx.world->guild_war_jobs()->submit_declare(std::move(login_req)) == 0,
+              "GuildWarJobs::submit_declare directly refuses while login_check is true");
+    }
+    CHECK(!w[0].s->guild_war_declare_pending() && !w.fx.world->guild_war_saving(ra.id) &&
+              test_war_errors(test_guild_replies(w, 0, g0_login)).size() == 1 &&
+              test_war_has_scroll(w, 0, 4, test_war_scroll_guid(7000)),
+          "login_pending blocks GuildWarJobs::submit_declare without locking session or spending scroll");
+    w.fx.world->login_ended(999);
+
+    // Put Declare in-flight with 60ms delay; verify peer subsystem exclusion (leave, disband) AND mid-declare target disband cleanup!
+    {
+        std::lock_guard<std::mutex> lock(sink.mu);
+        sink.declare_status = svc::CallStatus::Ok;
+        sink.delay_declare = std::chrono::milliseconds(60);
+    }
+    CHECK(test_war_declare(w, 0, gb_guid), "Alpha submits DeclareGuildWar vs Beta before mid-declare disband");
+    CHECK(w[0].s->bags_commit_pending() && w[0].s->guild_war_declare_pending(),
+          "in-flight guild war declare holds bags_commit_pending()");
+
+    const size_t g0_lv = w[0].got.size();
+    CHECK(test_guild_leave(w, 0), "Alpha leader tries ServerLeaveGuild while war declare is in flight");
+    w.step();
+    const auto lv_rep = test_guild_reply(test_guild_replies(w, 0, g0_lv), "ClientGuildRequestFailed");
+    CHECK(lv_rep && test_guild_reply_text(*lv_rep, "Message") == "A guild war declaration is in progress.",
+          "ServerLeaveGuild is refused while guild war declare is in flight");
+
+    const size_t g0_dis = w[0].got.size();
+    CHECK(test_guild_disband(w, 0), "Alpha leader tries ServerDisbandGuild while war declare is in flight");
+    w.step();
+    const auto dis_rep = test_guild_reply(test_guild_replies(w, 0, g0_dis), "ClientGuildRequestFailed");
+    CHECK(dis_rep && test_guild_reply_text(*dis_rep, "Message") == "A guild war declaration is in progress.",
+          "ServerDisbandGuild is refused while guild war declare is in flight");
+
+    // Now Beta disbands BEFORE Alpha's DeclareGuildWar commits -> post-commit reconciliation closes zombie war cleanly!
+    const size_t fin_mid = sink.finish_count();
+    CHECK(test_guild_disband(w, 1), "Beta disbands while Alpha's DeclareGuildWar is in flight");
+    wait_war_until(w, [&] { return !w[0].s->guild_war_declare_pending() && sink.finish_count() > fin_mid; });
+    CHECK(!w.fx.world->guild_wars().has_active_war_between(ga_guid, gb_guid),
+          "post-commit disband reconciliation closes war immediately when target disbanded mid-declare");
+    bool saw_mid_org_disband = false;
+    {
+        std::lock_guard<std::mutex> lock(sink.mu);
+        for (const auto& f : sink.finishes) {
+            if (f.end_reason == static_cast<int32_t>(repl::WarEndReason::OrgDisbanded)) saw_mid_org_disband = true;
+        }
+    }
+    CHECK(saw_mid_org_disband && test_war_display(*w[0].s)->empty(),
+          "mid-declare disbanded target emits FinishGuildWar(OrgDisbanded) and leaves Alpha with no zombie war");
+
+    // 2. Surrender WarType check (Blocker 5) + kGuildFinishWarType (11) check
+    {
+        std::lock_guard<std::mutex> lock(sink.mu);
+        sink.delay_declare = std::chrono::milliseconds(0);
+    }
+    CHECK(test_war_declare(w, 0, gc_guid), "Alpha declares war on Gamma for WarType surrender test");
+    wait_war_until(w, [&] { return !w[0].s->guild_war_declare_pending(); });
+    wall_sec += 300;
+    w.settle();
+    const auto w_ac = w.fx.world->guild_wars().active_war_between(ga_guid, gc_guid);
+    CHECK(w_ac.has_value(), "Alpha->Gamma war entered Phase 1");
+    if (w_ac) {
+        size_t g0_wt = w[0].got.size();
+        CHECK(test_war_surrender_rpc(w, 0, 2, w_ac->war_guid), "send ServerSurrenderWar with invalid WarType=2");
+        w.settle();
+        const auto wt_replies = test_guild_replies(w, 0, g0_wt);
+        const auto wt_fail = test_guild_reply(wt_replies, "ClientGuildRequestFailed");
+        CHECK(test_war_errors(wt_replies) == std::vector<uint8_t>{repl::guild_error::kInvalidGuildWarDeclaration} &&
+                  wt_fail && test_guild_reply_whole(*wt_fail, "RequestType") == 11 &&
+                  w.fx.world->guild_wars().has_active_war_between(ga_guid, gc_guid),
+              "ServerSurrenderWar(WarType=2) is refused with kGuildFinishWarType(11) and war remains active");
+
+        size_t g0_ok_s = w[0].got.size();
+        const size_t fin_wt = sink.finish_count();
+        CHECK(test_war_surrender_rpc(w, 0, 1, w_ac->war_guid), "send ServerSurrenderWar with WarType=1");
+        wait_war_until(w, [&] { return sink.finish_count() > fin_wt; });
+        const auto s_ok = test_guild_reply(test_guild_replies(w, 0, g0_ok_s), "ClientGuildRequestSucceeded");
+        CHECK(s_ok && test_guild_reply_whole(*s_ok, "RequestType") == 11,
+              "valid WarType=1 surrender sends ClientGuildRequestSucceeded with kGuildFinishWarType(11)");
+    }
+
+    // 3. Unavailable exhausts retries -> undecided latch blocks finish() from overwriting DB bags
+    w.fx.world->set_guild_war_job_config({1, std::chrono::milliseconds(0)});
+    {
+        std::lock_guard<std::mutex> lock(sink.mu);
+        sink.declare_status = svc::CallStatus::Unavailable;
+        sink.declare_reason = "timed out";
+        sink.inv_saves.clear();
+    }
+    CHECK(test_war_declare(w, 0, gc_guid), "Alpha sends DeclareGuildWar hitting Unavailable");
+    wait_war_until(w, [&] { return w[0].s->guild_war_undecided(); });
+    CHECK(w[0].s->guild_war_undecided() && w[0].s->failed() && w[0].s->bags_commit_pending(),
+          "Unavailable DeclareGuildWar latches guild_war_undecided_ and fails session closed");
+    {
+        std::lock_guard<std::mutex> lock(sink.mu);
+        // Only the pre-declare flush (before submit) ran; finish() on undecided NEVER overwrote DB bags!
+        CHECK(sink.inv_saves.empty(), "undecided session never overwrites DB bags on failure/finish");
+    }
+
+    // 4. Disconnect mid-refusal with dirty pre-declare bags flushes before_bags on clean Refused completion
+    w[2].s->finish("reenter");
+    w[2].s.reset();
+    svc::Character rc_relog = test_guild_relog(rc, sink, gc_id_str);
+    if (!rc_relog.guild.has_value()) rc_relog.guild = rc.guild;
+    CHECK(w.enter(2, rc_relog, identity()), "Gamma leader enters for disconnect+refusal before_bags test");
+    if (w[2].s) {
+        // 4a. Mismatched-ticket commit installs war cleanly into world even when online session doesn't hold ticket
+        {
+            std::lock_guard<std::mutex> lock(sink.mu);
+            sink.declare_status = svc::CallStatus::Ok;
+            sink.declare_refusal = svc::DeclareGuildWarRefusal::None;
+            sink.delay_declare = std::chrono::milliseconds(0);
+        }
+        const std::string gd_id_str = test_war_guild_id(43);
+        svc::Character rd = party_record("blk_delta", {0x8304, 0, 0, 4});
+        rd = test_war_guild_char("blk_delta", {0x8304, 0, 0, 4}, gd_id_str, "Blk Delta", 0, {{&rd, 0}}, 1, 7300);
+        CHECK(w.enter(3, rd, identity()), "Delta session enters for mismatched-ticket commit test");
+        if (w[3].s) {
+            const auto gd_guid = w[3].s->guild_id();
+            const world::SupportedWarRule* dm = w.fx.world->guild_wars().supported_war(kTestWarV2);
+            if (dm) {
+                svc::DeclareGuildWarRequest direct_req;
+                direct_req.character_id = rc_relog.id;
+                direct_req.war = w.fx.world->guild_wars().build_declare_record(*dm, gc_guid, "Blk Gamma", gd_guid, "Blk Delta", wall_sec);
+                direct_req.consumed_at_ms = wall_sec * 1000ll;
+                const uint64_t t_ext = w.fx.world->guild_war_jobs()->submit_declare(std::move(direct_req));
+                CHECK(t_ext > 0, "external DeclareGuildWar submitted for Gamma without session ticket");
+                wait_war_until(w, [&] { return w.fx.world->guild_wars().has_active_war_between(gc_guid, gd_guid); });
+                CHECK(w.fx.world->guild_wars().has_active_war_between(gc_guid, gd_guid) &&
+                          test_war_display(*w[2].s)->size() == 1,
+                      "mismatched-ticket Ok completion installs war cleanly into world for online session");
+            }
+        }
+
+        // 4b. Two-way bag exclusion with Mail claim (declare->mail deferral and mail->declare refusal)
+        const std::string kWarMailId = "77770000000000000000000000000001";
+        {
+            svc::Mail m;
+            m.id = kWarMailId;
+            m.sender = "Courier";
+            m.subject = "Supplies";
+            m.issued_at_ms = wall_sec * 1000ll;
+            svc::MailItem mi;
+            mi.item.item_record_id = 6064630214426886486ll;
+            mi.item.instance_guid = test_war_scroll_guid(7999);
+            mi.item.quantity = 1;
+            mi.item.quality = 1;
+            mi.item.created_at_ms = wall_sec * 1000ll;
+            m.items.push_back(mi);
+            std::lock_guard<std::mutex> lock(sink.mu);
+            sink.reply_mails = {m};
+            sink.mail_claims = 0;
+            sink.delay_claim = std::chrono::milliseconds(50);
+        }
+        CHECK(test_mail_refresh(w, 2) && test_mail_detail(w, 2, kWarMailId), "Gamma opens mail item ready to claim");
+        w.settle();
+        // Hold mail claim in flight and verify ServerDeclareWar is refused!
+        const size_t g2_mail_block = w[2].got.size();
+        const std::string ge_id_str = test_war_guild_id(44);
+        svc::Character re = party_record("blk_eps", {0x8305, 0, 0, 5});
+        re = test_war_guild_char("blk_eps", {0x8305, 0, 0, 5}, ge_id_str, "Blk Epsilon", 0, {{&re, 0}}, 0, 7400);
+        CHECK(w.enter(4, re, identity()), "Epsilon enters for mail exclusion target");
+        if (w[4].s) {
+            const auto ge_guid = w[4].s->guild_id();
+            CHECK(test_mail_claim(w, 2, kWarMailId, 0, false), "Gamma starts Mail claim in flight");
+            w.step();
+            CHECK(test_war_declare(w, 2, ge_guid), "Gamma attempts ServerDeclareWar while mail claim is in flight");
+            w.step();
+            CHECK(test_war_errors(test_guild_replies(w, 2, g2_mail_block)).size() == 1 &&
+                      !w[2].s->guild_war_declare_pending() &&
+                      test_war_has_scroll(w, 2, 4, test_war_scroll_guid(7200)),
+                  "in-flight mail claim refuses concurrent ServerDeclareWar and preserves scroll");
+            wait_war_until(w, [&] { return w[2].s->mail_pending() == 0; });
+
+            // Now hold DeclareGuildWar in flight and verify ServerClaimMailItem is deferred by mail_claims_held()!
+            {
+                std::lock_guard<std::mutex> lock(sink.mu);
+                sink.mail_claims = 0;
+                sink.declare_status = svc::CallStatus::Refused;
+                sink.declare_refusal = svc::DeclareGuildWarRefusal::ChargesExhausted;
+                sink.delay_declare = std::chrono::milliseconds(50);
+            }
+            CHECK(test_war_declare(w, 2, ge_guid), "Gamma holds DeclareGuildWar in flight before mail claim");
+            CHECK(test_mail_claim(w, 2, kWarMailId, 0, false), "Gamma sends ServerClaimMailItem during in-flight Declare");
+            w.step();
+            {
+                std::lock_guard<std::mutex> lock(sink.mu);
+                CHECK(sink.mail_claims == 0, "in-flight DeclareGuildWar defers concurrent Mail claim via mail_claims_held()");
+            }
+            wait_war_until(w, [&] { return !w[2].s->guild_war_declare_pending() && w[2].s->mail_pending() == 0; });
+        }
+
+        // 4c. Mutate bags so inventory_dirty_ is true before declaring war + disconnect -> refusal flushes before_bags!
+        w[2].s->inventory_may_be_unsaved();
+        {
+            std::lock_guard<std::mutex> lock(sink.mu);
+            sink.declare_status = svc::CallStatus::Refused;
+            sink.declare_refusal = svc::DeclareGuildWarRefusal::ChargesExhausted;
+            sink.declare_reason = "charges exhausted";
+            sink.delay_declare = std::chrono::milliseconds(40);
+            sink.inv_saves.clear();
+        }
+        CHECK(test_war_declare(w, 2, ga_guid), "Gamma declares war with dirty inventory before immediate disconnect");
+        w[2].s->finish("disconnect before refusal answer");
+        w[2].s.reset();
+        wait_war_until(w, [&] { return !w.fx.world->guild_war_saving(rc_relog.id); });
+        {
+            std::lock_guard<std::mutex> lock(sink.mu);
+            CHECK(!sink.inv_saves.empty(),
+                  "clean refusal after disconnect flushes pre-declare before_bags cleanly to sink");
+        }
+    }
+}
+AOC_REGISTER_TEST(test_guild_war_exclusion_undecided_disband_mid_declare_and_surrender_wartype);

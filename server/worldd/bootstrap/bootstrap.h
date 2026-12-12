@@ -444,6 +444,8 @@ public:
     std::optional<Send> show_war_toast(const repl::WarToastData& toast);
     std::optional<Send> player_at_war_toast_on_login(uint8_t war_type);
     std::optional<Send> receive_active_wars(const std::vector<repl::WarDisplayEntry>& wars, uint8_t war_type);
+    /// Social, Guild Wars (S2): ClientNotifyWarEnd(HistoricalWarInfo, DeclaringOrgName, TargetOrgName) on the pawn.
+    std::optional<Send> notify_war_end(const repl::NotifyWarEndData& end);
 
     // ---- mail (the mailbox's window, its list and detail, the claims, and the social component's unread count) ---------
 

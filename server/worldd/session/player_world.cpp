@@ -356,7 +356,27 @@ void PlayerWorld::set_position_sink(PositionSink* sink) {
             }
             spdlog::info("[crates] loaded {} recent commodity turn-in count(s) from character service", commodity_turnins_.size());
         }
+        if (sink_->keeps_guild_wars()) {
+            GuildWarJobs* gwj = ensure_guild_war_jobs();
+            gwj->set_login_check([this](const std::string& character_id) { return login_pending(character_id); });
+            gwj->start(sink_, guild_war_job_config_);
+            guild_wars_.set_jobs(gwj);
+            reload_guild_wars_from_sink();
+        } else {
+            guild_wars_.set_jobs(nullptr);
+            std::unique_ptr<GuildWarJobs> old_gw;
+            {
+                std::lock_guard<std::mutex> lock(guild_war_jobs_mu_);
+                old_gw = std::move(guild_war_jobs_);
+            }
+        }
     } else {
+        guild_wars_.set_jobs(nullptr);
+        std::unique_ptr<GuildWarJobs> old_gw;
+        {
+            std::lock_guard<std::mutex> lock(guild_war_jobs_mu_);
+            old_gw = std::move(guild_war_jobs_);
+        }
         if (trade_book_) trade_book_->detach_jobs();
         if (ground_crates_) ground_crates_->attach(nullptr, nullptr);
         std::unique_ptr<world::CrateJobs> old_crates;
@@ -394,7 +414,6 @@ void PlayerWorld::settle_crates(std::chrono::milliseconds max_wait) {
     const auto deadline = std::chrono::steady_clock::now() + max_wait;
     while (cj->has_open_ops()) {
         if (ground_crates_) ground_crates_->tick(wall_now_ms());
-    guild_wars_.tick(wall_now_ms() / 1000);
         if (!cj->has_open_ops()) break;
         const auto now = std::chrono::steady_clock::now();
         if (now >= deadline) break;
@@ -402,10 +421,60 @@ void PlayerWorld::settle_crates(std::chrono::milliseconds max_wait) {
         cj->wait_for_progress(std::min(remain, std::chrono::milliseconds(50)));
     }
     if (ground_crates_) ground_crates_->tick(wall_now_ms());
-    guild_wars_.tick(wall_now_ms() / 1000);
     if (cj->has_open_ops()) {
         spdlog::warn("[crates] shutdown waited {} ms; unresolved crate operation(s) remain undecided (no stale bags written)", max_wait.count());
     }
+}
+
+GuildWarJobs* PlayerWorld::ensure_guild_war_jobs() const {
+    std::lock_guard<std::mutex> lock(guild_war_jobs_mu_);
+    if (!guild_war_jobs_) guild_war_jobs_ = std::make_unique<GuildWarJobs>();
+    return guild_war_jobs_.get();
+}
+
+GuildWarJobs* PlayerWorld::guild_war_jobs() const {
+    std::lock_guard<std::mutex> lock(guild_war_jobs_mu_);
+    return guild_war_jobs_.get();
+}
+
+void PlayerWorld::set_guild_war_job_config(GuildWarJobs::Config config) {
+    GuildWarJobs* gwj = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(guild_war_jobs_mu_);
+        guild_war_job_config_ = config;
+        gwj = guild_war_jobs_.get();
+    }
+    if (gwj && sink_ && sink_->keeps_guild_wars()) gwj->start(sink_, config);
+}
+
+bool PlayerWorld::guild_war_saving(const std::string& character_id) const {
+    std::lock_guard<std::mutex> lock(guild_war_jobs_mu_);
+    return guild_war_jobs_ && guild_war_jobs_->saving(character_id);
+}
+
+void PlayerWorld::reload_guild_wars_from_sink() {
+    if (!sink_ || !sink_->keeps_guild_wars()) return;
+    const svc::ListGuildWarsResult loaded = sink_->list_guild_wars(wall_now_ms(), guild_wars_.charge_recovery_sec() * 1000);
+    if (loaded.status == svc::CallStatus::Ok) {
+        guild_wars_.hydrate(loaded, wall_now_ms() / 1000);
+        spdlog::info("[guild_wars] loaded {} active war(s) and {} active charge(s) from character service",
+                     guild_wars_.active_war_count_all(), loaded.charges.size());
+    } else if (loaded.status != svc::CallStatus::Unsupported) {
+        spdlog::warn("[guild_wars] list_guild_wars failed ({}): {}", static_cast<int>(loaded.status), loaded.reason);
+    }
+}
+
+void PlayerWorld::adopt_orphan_war_declare(OrphanWarDeclare op) const {
+    if (op.ticket == 0) return;
+    orphan_war_declares_[op.ticket] = std::move(op);
+}
+
+void PlayerWorld::settle_guild_wars(std::chrono::milliseconds max_wait) {
+    guild_wars_.flush_all_dirty_stats();
+    GuildWarJobs* gwj = guild_war_jobs();
+    if (!gwj) return;
+    gwj->flush(max_wait);
+    drain_guild_war_completions();
 }
 
 int64_t PlayerWorld::wall_now_ms() const {
@@ -1571,6 +1640,7 @@ void PlayerWorld::tick_world(double now_seconds) {
     if (trade_book_) trade_book_->tick(now_seconds);
     if (ground_crates_) ground_crates_->tick(wall_now_ms());
     guild_wars_.tick(wall_now_ms() / 1000);
+    drain_guild_war_completions();
     const double combat_ms = ms(t);
     window_cost_.max_combat_ms = std::max(window_cost_.max_combat_ms, combat_ms);
     t = std::chrono::steady_clock::now();

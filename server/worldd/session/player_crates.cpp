@@ -64,23 +64,29 @@ bool PlayerSession::crate_op_pending() const {
 }
 
 bool PlayerSession::bags_commit_pending() const {
-    return trade_commit_pending() || crate_op_pending();
+    return trade_commit_pending() || trade_undecided_ || crate_op_pending() || guild_war_declare_pending();
 }
 
 bool PlayerSession::world_bags_saving() const {
-    return world_ && (world_->trade_saving(character_id_) || world_->crate_saving(character_id_));
+    return world_ && (world_->trade_saving(character_id_) || world_->crate_saving(character_id_) || world_->guild_war_saving(character_id_));
 }
 
 const char* PlayerSession::bags_commit_refusal() const {
-    if (trade_commit_pending() || (world_ && world_->trade_saving(character_id_))) {
+    if (trade_commit_pending() || trade_undecided_ || (world_ && world_->trade_saving(character_id_))) {
         return "a player trade commit is in progress";
+    }
+    if (guild_war_declare_pending() || (world_ && world_->guild_war_saving(character_id_))) {
+        return "a guild war declaration is in progress";
     }
     return "a ground crate commit is in progress";
 }
 
 const char* PlayerSession::bags_committing_reason() const {
-    if (trade_commit_pending() || (world_ && world_->trade_saving(character_id_))) {
+    if (trade_commit_pending() || trade_undecided_ || (world_ && world_->trade_saving(character_id_))) {
         return "a player trade is committing";
+    }
+    if (guild_war_declare_pending() || (world_ && world_->guild_war_saving(character_id_))) {
+        return "a guild war declaration is committing";
     }
     return "a ground crate is committing";
 }
@@ -232,13 +238,12 @@ void PlayerSession::commit_crate_pickup_local(Connection& conn, const svc::World
 
 void PlayerSession::drop_crate(Connection& conn, Clock::time_point now) {
     if (finished_ || failed_ || dead_ || !world_ || !world_->ground_crates()) return;
-    if (trade_commit_pending() || crate_op_pending() || !mail_claim_in_flight_.empty() ||
+    if (bags_commit_pending() || !mail_claim_in_flight_.empty() ||
         !market_pending_.empty() || !market_queue_.empty() || node_bags_in_flight()) {
         return;
     }
-    if (world_->trade_saving(character_id_) || world_->crate_saving(character_id_) ||
-        world_->market_saving(character_id_) || world_->mail_claim_open(character_id_) ||
-        world_->login_pending(character_id_)) {
+    if (world_bags_saving() || world_->market_saving(character_id_) ||
+        world_->mail_claim_open(character_id_) || world_->login_pending(character_id_)) {
         return;
     }
     const svc::InventoryItem* crate = inventory_.at(svc::ItemContainer::Equipment, items::equip::CargoHold);
@@ -316,16 +321,15 @@ void PlayerSession::on_crate_interact(Connection& conn, const world::WorldActor&
     if (finished_ || failed_ || dead_ || mounted()) return ignore("character cannot interact right now");
     if (!world_ || !world_->ground_crates() || !view_) return ignore("world has no ground crates");
     if (view_->state_of(actor.id) != world::ClientState::Awake) return ignore("client does not have that crate open");
-    if (crate_op_pending() || trade_commit_pending() || !mail_claim_in_flight_.empty() ||
+    if (bags_commit_pending() || !mail_claim_in_flight_.empty() ||
         !market_pending_.empty() || !market_queue_.empty() || node_bags_in_flight()) {
         return ignore("another inventory action is in flight");
     }
     if (gather_.node != 0 || foliage_.row != kNoInstance || quick_active() || fishing_.has_value() || sport_.has_value()) {
         return ignore("another channel is active");
     }
-    if (world_->trade_saving(character_id_) || world_->crate_saving(character_id_) ||
-        world_->market_saving(character_id_) || world_->mail_claim_open(character_id_) ||
-        world_->login_pending(character_id_)) {
+    if (world_bags_saving() || world_->market_saving(character_id_) ||
+        world_->mail_claim_open(character_id_) || world_->login_pending(character_id_)) {
         return ignore("character writes are still pending");
     }
 
@@ -467,7 +471,7 @@ void PlayerSession::run_crates(Connection& conn, Clock::time_point now) {
     if (gather_.node != 0 || foliage_.row != kNoInstance || quick_active() || fishing_.has_value() || sport_.has_value()) {
         return cancel_crate_pickup(&conn, "another channel started");
     }
-    if (trade_commit_pending() || !mail_claim_in_flight_.empty() || !market_pending_.empty() || node_bags_in_flight()) {
+    if (trade_commit_pending() || trade_undecided_ || guild_war_declare_pending() || world_bags_saving() || !mail_claim_in_flight_.empty() || !market_pending_.empty() || node_bags_in_flight()) {
         return cancel_crate_pickup(&conn, "another inventory action started");
     }
     if (inventory_.at(svc::ItemContainer::Equipment, items::equip::CargoHold) != nullptr) {

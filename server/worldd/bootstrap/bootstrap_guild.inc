@@ -299,3 +299,15 @@ std::optional<Send> PlayerBootstrap::receive_active_wars(const std::vector<repl:
     call.params = *params;
     return rpcs(Role::Pawn, "ClientReceiveActiveWars", std::span<const repl::RpcRequest>(&call, 1));
 }
+
+std::optional<Send> PlayerBootstrap::notify_war_end(const repl::NotifyWarEndData& end) {
+    if (!ok_ || !second_state_added_ || !pawn_.obj.schema) return std::nullopt;
+    const schema::RpcSchema* rpc = pawn_.obj.schema->rpc("ClientNotifyWarEnd");
+    if (!rpc) return std::nullopt;
+    const auto params = repl::notify_war_end_params(*rpc, end);
+    if (!params) return std::nullopt;
+    repl::RpcRequest call;
+    call.rpc = "ClientNotifyWarEnd";
+    call.params = *params;
+    return rpcs(Role::Pawn, "ClientNotifyWarEnd", std::span<const repl::RpcRequest>(&call, 1));
+}

@@ -391,7 +391,7 @@ void PlayerSession::run_quick_make(Connection& conn, Clock::time_point now) {
         return;
     }
     if (now < quick_.ready) return;
-    if (trade_commit_pending() || crate_op_pending()) return;   // defer completion until the in-flight trade/crate commit settles
+    if (bags_commit_pending() || world_bags_saving()) return;   // defer completion until the in-flight trade/crate/guild-war commit settles
     if (!room_for(24)) return;   // the replies are full: the next tick tries again
     complete_quick_make(conn, now);   // (a craft that cannot be made now says why in the log and is over)
 }

@@ -107,7 +107,7 @@ void PlayerSession::drain_duels(Connection& conn, Clock::time_point now) {
             const stats::StatValue* max_hp = stats_->find(content::kGuidMaxHealth);
             const stats::StatValue* hp = stats_->find(content::kGuidHealth);
             const double want = max_hp ? max_hp->value * duel_book_->settings().health_recovery : 0.0;
-            if (hp && hp->value < want) set_current_value(content::kGuidHealth, static_cast<float>(want));
+            if (hp && hp->value > 0.0f && hp->value < want) set_current_value(content::kGuidHealth, static_cast<float>(want));
         }
     }
     for (const world::DuelNotice& n : duel_book_->take_notices(pb_.setup().character_guid)) {

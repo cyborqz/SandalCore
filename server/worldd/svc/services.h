@@ -911,6 +911,156 @@ struct RegisterResult {
     int64_t heartbeat_interval_ms = 0;
 };
 
+// ---- Guild Wars (migration 0047) ----
+struct GuildWarRecord {
+    std::string war_guid;
+    int64_t     war_record_id = 0;
+    int32_t     war_type = 0;
+    std::string declaring_guild_id;
+    std::string target_guild_id;
+    std::string declaring_guild_name;
+    std::string target_guild_name;
+    int32_t     current_phase = 0;
+    int64_t     date_started_ms = 0;
+    int64_t     date_ended_ms = 0;
+    int64_t     date_phase_started_ms = 0;
+    int64_t     phase_duration_ms = 0;
+    int32_t     declaring_score = 0;
+    int32_t     declaring_phase_score = 0;
+    int32_t     target_score = 0;
+    int32_t     target_phase_score = 0;
+    int32_t     kill_cap = 100;
+    int32_t     end_reason = 0;
+    std::string surrendering_guild_id;
+    std::string winner_guild_id;
+    bool operator==(const GuildWarRecord&) const = default;
+};
+
+struct GuildWarChargeRecord {
+    std::string guild_id;
+    int64_t     consumed_at_ms = 0;
+    std::string war_guid;
+    bool operator==(const GuildWarChargeRecord&) const = default;
+};
+
+struct GuildWarPlayerStatRecord {
+    std::string war_guid;
+    std::string character_id;
+    std::string guild_id;
+    std::string character_name;
+    int32_t     killing_blows = 0;
+    int32_t     deaths = 0;
+    int32_t     assists = 0;
+    int64_t     damage_done = 0;
+    int64_t     damage_taken = 0;
+    int64_t     healing_done = 0;
+    int32_t     victory_points = 0;
+    bool operator==(const GuildWarPlayerStatRecord&) const = default;
+};
+
+struct GuildOrgWarStatsRecord {
+    std::string guild_id;
+    std::string guild_name;
+    int32_t     wins = 0;
+    int32_t     losses = 0;
+    int32_t     ties = 0;
+    int32_t     wars_declared = 0;
+    int32_t     wars_received = 0;
+    int32_t     total_kills = 0;
+    int32_t     total_deaths = 0;
+    bool operator==(const GuildOrgWarStatsRecord&) const = default;
+};
+
+enum class DeclareGuildWarRefusal : uint8_t {
+    None = 0,
+    PermissionDenied,
+    AlreadyActive,
+    ActiveCap,
+    ChargesExhausted,
+    NotFound,
+    Other,
+};
+
+struct DeclareGuildWarRequest {
+    std::string        character_id;
+    GuildWarRecord     war;
+    int64_t            consumed_at_ms = 0;
+    int64_t            charge_recovery_ms = 86400000ll;
+    int32_t            max_charges = 3;
+    int32_t            max_active_wars = 3;
+    bool               update_inventory = false;
+    CrateBagsSnapshot  bags;
+};
+
+struct DeclareGuildWarResult {
+    CallStatus             status = CallStatus::Unsupported;
+    bool                   replayed = false;
+    DeclareGuildWarRefusal refusal = DeclareGuildWarRefusal::None;
+    std::string            reason;
+    GuildWarRecord         war;
+};
+
+struct UpdateGuildWarStateRequest {
+    std::string war_guid;
+    int32_t     current_phase = 0;
+    int64_t     date_phase_started_ms = 0;
+    int64_t     phase_duration_ms = 0;
+    int32_t     declaring_score = 0;
+    int32_t     declaring_phase_score = 0;
+    int32_t     target_score = 0;
+    int32_t     target_phase_score = 0;
+};
+
+struct UpdateGuildWarStateResult {
+    CallStatus  status = CallStatus::Unsupported;
+    bool        updated = false;
+    std::string reason;
+};
+
+struct FlushGuildWarStatsRequest {
+    std::string                           war_guid;
+    int32_t                               declaring_score = 0;
+    int32_t                               declaring_phase_score = 0;
+    int32_t                               target_score = 0;
+    int32_t                               target_phase_score = 0;
+    std::vector<GuildWarPlayerStatRecord> stats;
+};
+
+struct FlushGuildWarStatsResult {
+    CallStatus  status = CallStatus::Unsupported;
+    bool        updated = false;
+    std::string reason;
+};
+
+struct FinishGuildWarRequest {
+    std::string                           war_guid;
+    int32_t                               end_reason = 0;
+    int64_t                               date_ended_ms = 0;
+    std::string                           surrendering_guild_id;
+    int32_t                               declaring_score = 0;
+    int32_t                               declaring_phase_score = 0;
+    int32_t                               target_score = 0;
+    int32_t                               target_phase_score = 0;
+    std::vector<GuildWarPlayerStatRecord> final_stats;
+};
+
+struct FinishGuildWarResult {
+    CallStatus     status = CallStatus::Unsupported;
+    bool           transitioned = false;
+    std::string    reason;
+    GuildWarRecord war;
+};
+
+struct ListGuildWarsResult {
+    CallStatus                            status = CallStatus::Unsupported;
+    std::string                           reason;
+    std::vector<GuildWarRecord>           wars;
+    std::vector<GuildWarChargeRecord>     charges;
+    std::vector<GuildWarPlayerStatRecord> player_stats;
+    std::vector<GuildOrgWarStatsRecord>   org_stats;
+    std::vector<std::string>              missing_guild_ids;
+};
+
 class GatewayApi {
 public:
     virtual ~GatewayApi() = default;
@@ -1165,6 +1315,31 @@ public:
         (void)delta;
         (void)recorded_at_ms;
         (void)window_days;
+        return {};
+    }
+
+    virtual DeclareGuildWarResult declare_guild_war(const DeclareGuildWarRequest& request) {
+        (void)request;
+        return {};
+    }
+    virtual UpdateGuildWarStateResult update_guild_war_state(const UpdateGuildWarStateRequest& request) {
+        (void)request;
+        return {};
+    }
+    virtual FlushGuildWarStatsResult flush_guild_war_stats(const FlushGuildWarStatsRequest& request) {
+        (void)request;
+        return {};
+    }
+    virtual FinishGuildWarResult finish_guild_war(const FinishGuildWarRequest& request) {
+        (void)request;
+        return {};
+    }
+    virtual ListGuildWarsResult list_guild_wars(int64_t now_ms, int64_t charge_recovery_ms = 86400000ll,
+                                                const std::string& guild_id = {}, bool include_history = false) {
+        (void)now_ms;
+        (void)charge_recovery_ms;
+        (void)guild_id;
+        (void)include_history;
         return {};
     }
 };

@@ -115,4 +115,45 @@ std::optional<uint8_t>                      parse_player_at_war_toast_on_login(c
 std::optional<RpcParams>                    receive_active_wars_params(const schema::RpcSchema& rpc, const std::vector<WarDisplayEntry>& wars, uint8_t war_type);
 std::optional<std::pair<std::vector<WarDisplayEntry>, uint8_t>> parse_receive_active_wars(const RpcCall& call);
 
+enum class WarEndReason : uint8_t {
+    InProgress   = 0,
+    InvalidWar   = 1,
+    OrgDisbanded = 2,
+    Finished     = 3,
+    Surrender    = 4,
+    GMForce      = 5,
+};
+
+struct SurrenderWarCall {
+    uint8_t   war_type = 0;
+    GuidValue war_guid{};
+    bool operator==(const SurrenderWarCall&) const = default;
+};
+
+struct HistoricalWarInfo {
+    GuidValue    war_guid{};
+    int64_t      war_record_id = 0;
+    uint8_t      war_type = 0;
+    uint64_t     date_started = 0;
+    uint64_t     date_ended = 0;
+    GuidValue    declaring_org_guid{};
+    GuidValue    target_org_guid{};
+    uint16_t     declaring_org_score = 0;
+    uint16_t     target_org_score = 0;
+    WarEndReason war_end_reason = WarEndReason::InProgress;
+    GuidValue    surrendering_org_guid{};
+    bool operator==(const HistoricalWarInfo&) const = default;
+};
+
+struct NotifyWarEndData {
+    HistoricalWarInfo historical;
+    std::string       declaring_org_name;
+    std::string       target_org_name;
+    bool operator==(const NotifyWarEndData&) const = default;
+};
+
+std::optional<SurrenderWarCall> parse_surrender_war(const RpcCall& call);
+std::optional<RpcParams>        notify_war_end_params(const schema::RpcSchema& rpc, const NotifyWarEndData& data);
+std::optional<NotifyWarEndData> parse_notify_war_end(const RpcCall& call);
+
 }}}  // namespace aoc::protocol::repl

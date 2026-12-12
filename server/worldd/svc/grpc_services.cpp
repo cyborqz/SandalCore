@@ -1776,6 +1776,233 @@ CharacterApi::RecordCommodityTurnInResult GrpcServices::record_commodity_turnin(
 }
 // ~ Cyb - C O A ~
 
+namespace {
+
+void fill_guild_war_state(characterv1::GuildWarState& out, const GuildWarRecord& w) {
+    out.set_war_guid(w.war_guid);
+    out.set_war_record_id(w.war_record_id);
+    out.set_war_type(w.war_type);
+    out.set_declaring_guild_id(w.declaring_guild_id);
+    out.set_target_guild_id(w.target_guild_id);
+    out.set_declaring_guild_name(w.declaring_guild_name);
+    out.set_target_guild_name(w.target_guild_name);
+    out.set_current_phase(w.current_phase);
+    out.set_date_started_ms(w.date_started_ms);
+    out.set_date_ended_ms(w.date_ended_ms);
+    out.set_date_phase_started_ms(w.date_phase_started_ms);
+    out.set_phase_duration_ms(w.phase_duration_ms);
+    out.set_declaring_score(w.declaring_score);
+    out.set_declaring_phase_score(w.declaring_phase_score);
+    out.set_target_score(w.target_score);
+    out.set_target_phase_score(w.target_phase_score);
+    out.set_kill_cap(w.kill_cap);
+    out.set_end_reason(w.end_reason);
+    out.set_surrendering_guild_id(w.surrendering_guild_id);
+    out.set_winner_guild_id(w.winner_guild_id);
+}
+
+GuildWarRecord guild_war_of(const characterv1::GuildWarState& w) {
+    GuildWarRecord out;
+    out.war_guid = w.war_guid();
+    out.war_record_id = w.war_record_id();
+    out.war_type = w.war_type();
+    out.declaring_guild_id = w.declaring_guild_id();
+    out.target_guild_id = w.target_guild_id();
+    out.declaring_guild_name = w.declaring_guild_name();
+    out.target_guild_name = w.target_guild_name();
+    out.current_phase = w.current_phase();
+    out.date_started_ms = w.date_started_ms();
+    out.date_ended_ms = w.date_ended_ms();
+    out.date_phase_started_ms = w.date_phase_started_ms();
+    out.phase_duration_ms = w.phase_duration_ms();
+    out.declaring_score = w.declaring_score();
+    out.declaring_phase_score = w.declaring_phase_score();
+    out.target_score = w.target_score();
+    out.target_phase_score = w.target_phase_score();
+    out.kill_cap = w.kill_cap();
+    out.end_reason = w.end_reason();
+    out.surrendering_guild_id = w.surrendering_guild_id();
+    out.winner_guild_id = w.winner_guild_id();
+    return out;
+}
+
+void fill_war_player_stat(characterv1::GuildWarPlayerStat& out, const GuildWarPlayerStatRecord& st) {
+    out.set_war_guid(st.war_guid);
+    out.set_character_id(st.character_id);
+    out.set_guild_id(st.guild_id);
+    out.set_character_name(st.character_name);
+    out.set_killing_blows(st.killing_blows);
+    out.set_deaths(st.deaths);
+    out.set_assists(st.assists);
+    out.set_damage_done(st.damage_done);
+    out.set_damage_taken(st.damage_taken);
+    out.set_healing_done(st.healing_done);
+    out.set_victory_points(st.victory_points);
+}
+
+GuildWarPlayerStatRecord war_player_stat_of(const characterv1::GuildWarPlayerStat& st) {
+    GuildWarPlayerStatRecord out;
+    out.war_guid = st.war_guid();
+    out.character_id = st.character_id();
+    out.guild_id = st.guild_id();
+    out.character_name = st.character_name();
+    out.killing_blows = st.killing_blows();
+    out.deaths = st.deaths();
+    out.assists = st.assists();
+    out.damage_done = st.damage_done();
+    out.damage_taken = st.damage_taken();
+    out.healing_done = st.healing_done();
+    out.victory_points = st.victory_points();
+    return out;
+}
+
+}  // namespace
+
+DeclareGuildWarResult GrpcServices::declare_guild_war(const DeclareGuildWarRequest& request) {
+    grpc::ClientContext ctx;
+    prepare(ctx, save_timeout_);
+    characterv1::DeclareGuildWarRequest req;
+    req.set_character_id(request.character_id);
+    fill_guild_war_state(*req.mutable_war(), request.war);
+    req.set_consumed_at_ms(request.consumed_at_ms);
+    req.set_charge_recovery_ms(request.charge_recovery_ms);
+    req.set_max_charges(request.max_charges);
+    req.set_max_active_wars(request.max_active_wars);
+    req.set_update_inventory(request.update_inventory);
+    if (request.update_inventory) {
+        req.mutable_inventory()->set_id(request.character_id);
+        fill_inventory_request(*req.mutable_inventory(), request.bags.items, request.bags.wallet, /*with_wallet=*/true,
+                               &request.bags.jobs, &request.bags.known_recipes, &request.bags.warehouse,
+                               request.bags.replace_effects ? &request.bags.effects : nullptr);
+    }
+    characterv1::DeclareGuildWarResponse resp;
+    const grpc::Status s = stubs_->character->DeclareGuildWar(&ctx, req, &resp);
+    DeclareGuildWarResult r;
+    r.status = (s.error_code() == grpc::StatusCode::FAILED_PRECONDITION) ? CallStatus::Refused : map_grpc_status(s);
+    if (r.status == CallStatus::Ok) {
+        r.replayed = resp.replayed();
+        if (resp.has_war()) r.war = guild_war_of(resp.war());
+        return r;
+    }
+    r.reason = s.error_message();
+    switch (s.error_code()) {
+    case grpc::StatusCode::PERMISSION_DENIED:
+        r.refusal = DeclareGuildWarRefusal::PermissionDenied;
+        break;
+    case grpc::StatusCode::ALREADY_EXISTS:
+        r.refusal = DeclareGuildWarRefusal::AlreadyActive;
+        break;
+    case grpc::StatusCode::NOT_FOUND:
+        r.refusal = DeclareGuildWarRefusal::NotFound;
+        break;
+    case grpc::StatusCode::FAILED_PRECONDITION:
+        if (r.reason.find("charges exhausted") != std::string::npos) r.refusal = DeclareGuildWarRefusal::ChargesExhausted;
+        else if (r.reason.find("active war cap") != std::string::npos) r.refusal = DeclareGuildWarRefusal::ActiveCap;
+        else r.refusal = DeclareGuildWarRefusal::Other;
+        break;
+    case grpc::StatusCode::INVALID_ARGUMENT:
+        r.refusal = DeclareGuildWarRefusal::Other;
+        break;
+    default:
+        break;
+    }
+    return r;
+}
+
+UpdateGuildWarStateResult GrpcServices::update_guild_war_state(const UpdateGuildWarStateRequest& request) {
+    grpc::ClientContext ctx;
+    prepare(ctx, save_timeout_);
+    characterv1::UpdateGuildWarStateRequest req;
+    req.set_war_guid(request.war_guid);
+    req.set_current_phase(request.current_phase);
+    req.set_date_phase_started_ms(request.date_phase_started_ms);
+    req.set_phase_duration_ms(request.phase_duration_ms);
+    req.set_declaring_score(request.declaring_score);
+    req.set_declaring_phase_score(request.declaring_phase_score);
+    req.set_target_score(request.target_score);
+    req.set_target_phase_score(request.target_phase_score);
+    characterv1::UpdateGuildWarStateResponse resp;
+    const grpc::Status s = stubs_->character->UpdateGuildWarState(&ctx, req, &resp);
+    UpdateGuildWarStateResult r;
+    r.status = map_grpc_status(s);
+    if (r.status == CallStatus::Ok) r.updated = resp.updated();
+    else r.reason = s.error_message();
+    return r;
+}
+
+FlushGuildWarStatsResult GrpcServices::flush_guild_war_stats(const FlushGuildWarStatsRequest& request) {
+    grpc::ClientContext ctx;
+    prepare(ctx, save_timeout_);
+    characterv1::FlushGuildWarStatsRequest req;
+    req.set_war_guid(request.war_guid);
+    req.set_declaring_score(request.declaring_score);
+    req.set_declaring_phase_score(request.declaring_phase_score);
+    req.set_target_score(request.target_score);
+    req.set_target_phase_score(request.target_phase_score);
+    for (const auto& st : request.stats) fill_war_player_stat(*req.add_stats(), st);
+    characterv1::FlushGuildWarStatsResponse resp;
+    const grpc::Status s = stubs_->character->FlushGuildWarStats(&ctx, req, &resp);
+    FlushGuildWarStatsResult r;
+    r.status = map_grpc_status(s);
+    if (r.status == CallStatus::Ok) r.updated = resp.updated();
+    else r.reason = s.error_message();
+    return r;
+}
+
+FinishGuildWarResult GrpcServices::finish_guild_war(const FinishGuildWarRequest& request) {
+    grpc::ClientContext ctx;
+    prepare(ctx, save_timeout_);
+    characterv1::FinishGuildWarRequest req;
+    req.set_war_guid(request.war_guid);
+    req.set_end_reason(request.end_reason);
+    req.set_date_ended_ms(request.date_ended_ms);
+    req.set_surrendering_guild_id(request.surrendering_guild_id);
+    req.set_declaring_score(request.declaring_score);
+    req.set_declaring_phase_score(request.declaring_phase_score);
+    req.set_target_score(request.target_score);
+    req.set_target_phase_score(request.target_phase_score);
+    for (const auto& st : request.final_stats) fill_war_player_stat(*req.add_final_stats(), st);
+    characterv1::FinishGuildWarResponse resp;
+    const grpc::Status s = stubs_->character->FinishGuildWar(&ctx, req, &resp);
+    FinishGuildWarResult r;
+    r.status = map_grpc_status(s);
+    if (r.status == CallStatus::Ok) {
+        r.transitioned = resp.transitioned();
+        if (resp.has_war()) r.war = guild_war_of(resp.war());
+    } else {
+        r.reason = s.error_message();
+    }
+    return r;
+}
+
+ListGuildWarsResult GrpcServices::list_guild_wars(int64_t now_ms, int64_t charge_recovery_ms,
+                                                                const std::string& guild_id, bool include_history) {
+    grpc::ClientContext ctx;
+    prepare(ctx, timeout_);
+    characterv1::ListGuildWarsRequest req;
+    req.set_now_ms(now_ms);
+    req.set_charge_recovery_ms(charge_recovery_ms);
+    req.set_guild_id(guild_id);
+    req.set_include_history(include_history);
+    characterv1::ListGuildWarsResponse resp;
+    const grpc::Status s = stubs_->character->ListGuildWars(&ctx, req, &resp);
+    ListGuildWarsResult r;
+    r.status = map_grpc_status(s);
+    if (r.status != CallStatus::Ok) {
+        r.reason = s.error_message();
+        return r;
+    }
+    for (const auto& w : resp.wars()) r.wars.push_back(guild_war_of(w));
+    for (const auto& ch : resp.charges()) r.charges.push_back({ch.guild_id(), ch.consumed_at_ms(), ch.war_guid()});
+    for (const auto& st : resp.player_stats()) r.player_stats.push_back(war_player_stat_of(st));
+    for (const auto& os : resp.org_stats()) {
+        r.org_stats.push_back({os.guild_id(), os.guild_name(), os.wins(), os.losses(), os.ties(),
+                               os.wars_declared(), os.wars_received(), os.total_kills(), os.total_deaths()});
+    }
+    for (const auto& mid : resp.missing_guild_ids()) r.missing_guild_ids.push_back(mid);
+    return r;
+}
+
 RegisterResult GrpcServices::register_server(const std::string& address,
                                              const std::vector<std::string>& regions) {
     grpc::ClientContext ctx;
