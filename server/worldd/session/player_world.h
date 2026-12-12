@@ -616,6 +616,14 @@ public:
     void tick_buildings(int64_t now_ms) const;
     /// The node's plots at its level now as the buildings' rules take them (NodeWire::plot_infos); empty without the node data.
     std::vector<world::PlotInfo> node_plots(int64_t node) const;
+    /// Whether the expansion record `expansion` is built on the plot `plot` of the node `node` now: the plot is one of the node's own and the rank that builds the expansion is in its live
+    /// `ranks` (the plot window's bEnabled).  An unknown node, plot or expansion, a plot of another node, an expansion still being bought or built and a world whose node records are not
+    /// read give false.  It reads the node's state at the time it is asked: nothing is kept.
+    bool plot_expansion_enabled(int64_t node, int64_t plot, int64_t expansion) const;
+    /// What a shop's predicates may ask about the plot the shopkeeper `actor` stands at (vendor/town_shops.h): the service plot the town's people placed it for (0 for an actor they did not
+    /// make, or a person of the layout) and plot_expansion_enabled for the expansion check, which answers only for the node the town's people placed it in (a plot is the same record in every
+    /// node's layout, so the node decides whose buildings are asked).  The answer must be used at once: it points at this world.
+    vendor::ShopkeeperPlot shopkeeper_plot(uint64_t actor) const;
     /// Shows the node's buildings: its live plots to the registry (CityNodes::set_live_plots: the summary, the scenery and the people follow) and its running
     /// modifications to the boons (building_mods).
     void show_node_plots(int64_t node) const;

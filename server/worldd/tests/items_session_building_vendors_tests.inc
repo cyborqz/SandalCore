@@ -9,8 +9,9 @@
 //  The eleven ServiceBuilding_*_Vendor defs that sell recipe items (the Textile Mill's Tailoring, the Hideworks' Leatherworking, the Smithy's Armorsmithing, the Woodshop's Carpentry and
 //  Lumberjacking, the Stoneworks' Jeweler and Mining, the Laboratory's Scribe, the Cookhouse's Fishing and Hunting, the Agricultural Supply's Herbalism) are open shops.  Each has five tabs,
 //  the first three of which sell: the Novice tab (T1), the Apprentice tab (T2) and the Journeyman tab (T3).  Recipe items are a flat 43, 598 and 2,560 copper before the node's tax of half the
-//  price, which makes 65, 897 and 3,840.  The T3 tab's own condition is the plot's expansion (Node_IsPlotExpansionEnabled), which the shops' evaluator does not answer yet (the next slice):
-//  the window reports the tab unavailable with the data's failure line, and nothing on it is sold.
+//  price, which makes 65, 897 and 3,840.  The T3 tab's own condition is the plot's expansion (Node_IsPlotExpansionEnabled), which the shops' evaluator answers from the node's live buildings
+//  (items_session_building_vendors_t3_tests.inc): at a vendor with no plot, as this file places them, it is false, so the window reports the tab unavailable with the data's failure line and
+//  nothing on it is sold.
 //
 //  The data test reads the real content.db through the shops' own quote; the session test uses the real shopkeepers' links (the Smithy's asset and its instance) and the real purchase path.
 // ============================================================================
@@ -179,7 +180,7 @@ void test_abv_shops_are_open_and_priced() {
         }
     }
 
-    // the quote: with the expansion's answer "no" (the evaluator does not know it) and every other condition holding, a T1 and a T2 recipe item sell at 65 and 897 and a T3 one is refused whole
+    // the quote: with the expansion's answer "no" and every other condition holding, a T1 and a T2 recipe item sell at 65 and 897 and a T3 one is refused whole
     // with the data's failure line, for each of the eleven
     const vendor::TownShops::Holds holds_but_expansion = [](const content::VendorPredicateRow& p) { return !abv_data::is_expansion_gate(p); };
     size_t t1_quoted = 0, t1_defs = 0, t2_quoted = 0, t3_refused = 0;
@@ -226,7 +227,7 @@ AOC_REGISTER_TEST(test_abv_shops_are_open_and_priced);
 // ---- the Smithy's vendor: the window, T1 and T2 sell, T3 waits -------------------------------------------------------------------
 
 void test_abv_smithy_vendor_opens_t1_t2_sell_t3_waits() {
-    std::printf("artisan building vendors 1: at the Smithy building's vendor the window opens, a T1 and a T2 recipe item sell at 65 and 897 copper and the T3 tab is unavailable\n");
+    std::printf("artisan building vendors 1: at the Smithy building's vendor (placed by asset: no plot) the window opens, a T1 and a T2 recipe item sell at 65 and 897 copper and the T3 tab is unavailable\n");
     if (!ws_real_db()) {
         std::printf("  [skip] no real content.db: the building vendor tests are skipped\n");
         return;

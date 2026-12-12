@@ -136,6 +136,11 @@ struct PlotNow {
 };
 PlotNow now_of(const NodeBuildings& b, const PlotInfo& p);
 
+/// Whether the expansion record `expansion` is built on a plot: the skill rank that builds it (TreeNode::expansion) is among the plot's `ranks`, which is what the plot window reports as
+/// the expansion's bEnabled.  `live` is the plot's state (PlotNow::live; null: nothing happened to the plot, so nothing was bought).  An expansion still being bought or built (exp_state,
+/// exp_rank) is not built yet, and a record that no rank builds (0 too) is never enabled.
+bool expansion_enabled(const PlotState* live, int64_t expansion);
+
 /// The node's money and stores can pay `cost` (copper and items, times `scale`).
 bool can_pay(const NodeElection& n, int64_t cost, double scale = 1.0);
 /// Takes `cost` from the node (as much as there is: the caller checked); the copper it took.

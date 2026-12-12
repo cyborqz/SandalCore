@@ -56,6 +56,16 @@ std::vector<uint64_t> NodePopulations::actors_of(int64_t node) const {
     return out;
 }
 
+std::optional<NodePopulations::Placement> NodePopulations::placement_of(uint64_t actor) const {
+    if (actor == 0) return std::nullopt;
+    for (const auto& [node, st] : states_) {
+        for (const auto& [ident, l] : st.live) {
+            if (l.actor == actor) return Placement{node, l.spawn.plot};
+        }
+    }
+    return std::nullopt;
+}
+
 bool NodePopulations::in_area(const world::CityNodeInfo& info) const {
     return info.map_name == kMasterMap && wire_.is_real_node(info.guid) && wire_.layout_of(info.guid) != 0 && area_.contains(info.x, info.y);
 }

@@ -55,14 +55,14 @@ namespace aoc::worldd::vendor {
 /// world spawns at their plots): the Smithy and the Woodshop sell the pickaxe, sickle, hunting bow and fishing pole reagents the gathering-tool recipes take, the Textile Mill and the
 /// Hideworks sell the Tailoring and Leatherworking recipe items and the reagents of the Weaving, Tanning, Tailoring and Leatherworking chains (their listings are gated by the node's
 /// biome), and the Laboratory and the Stoneworks sell the reagents of the Alchemy, Arcane Engineering, Scribe, Jeweler, Mining and Stonemasonry tabs, the Mining bag, and the Scribe and
-/// Jeweler recipe items (their six tabs have no biome condition: every listing is sold wherever the shopkeeper stands).  The other shops that list these items belong to service
-/// buildings no node has built or to no NPC at all, so without these six those recipes have no source in the live world.  The last is the citizen vendor of the Town Halls (the Town
+/// Jeweler recipe items (their six tabs have no biome condition: every listing is sold wherever the shopkeeper stands).  The same recipe items are also sold by the vendors of the artisan
+/// buildings (the last eleven), once a node has built the building; these six outposts stand from the start of the world.  The next is the citizen vendor of the Town Halls (the Town
 /// Hall's type vendor opens it): it sells the 12 Scribe enchanting scroll recipe items, 3 for each node type, the cloaks and the commodity certificates, all for node currency, and its
 /// tabs and listings are held by the citizenship and the node type of the settlement the shopkeeper stands in.  The last eleven are the vendors of the artisan buildings (the Smithy's
 /// Armorsmithing, the Textile Mill's Tailoring, the Hideworks' Leatherworking, the Woodshop's Carpentry and Lumberjacking, the Stoneworks' Jeweler and Mining, the Laboratory's Scribe, the
 /// Cookhouse's Fishing and Hunting and the Agricultural Supply's Herbalism): they stand while their building does, and sell the Novice and Apprentice recipe items of their professions.  The
-/// Journeyman tab of each asks for the plot's expansion (Node_IsPlotExpansionEnabled), which ShopFacts does not answer yet: its window reports the tab unavailable with the data's failure
-/// line and nothing on it is sold.
+/// Journeyman tab of each asks for the plot's expansion (Node_IsPlotExpansionEnabled, which ShopFacts answers from the node's live buildings): it sells once the building's expansion is built
+/// on that plot, and until then its window reports the tab unavailable with the data's failure line and nothing on it is sold.
 inline constexpr const char* kOpenShops[] = {"Marketplace_Vendor", "Node_Vendor_BlackMarket", "Caravansary_VendorDef", "ServiceBuilding_TownHallAdmin_Vendor", "ArtisanshipPOI_Smithy_Vendor",
                                              "ArtisanshipPOI_Woodshop_Vendor", "ArtisanshipPOI_TextileMill_Vendor", "ArtisanshipPOI_Hideworks_Vendor", "ArtisanshipPOI_Laboratory_Vendor",
                                              "ArtisanshipPOI_Stoneworks_Vendor", "Node_Citizen_Vendor",
@@ -125,16 +125,28 @@ inline int64_t taxed_unit(int64_t price, const TaxRate& rate) {
     return price + static_cast<int64_t>(std::ceil(tax));
 }
 
+/// What a shop's predicates may ask about the plot a building's shopkeeper stands at: the service plot the town's people placed it for (0: none, as for a shopkeeper the layout or a test
+/// placed, or an outpost's) and whether an expansion record is built on a plot of a node now (null: never; the caller may answer only for the node the shopkeeper was placed in, since a plot
+/// is the same record in every node's layout).  The caller answers from the node's live buildings when the window opens and again when a cart is bought, so the window holds nothing: an
+/// expansion finished while a window is open shows at the next open, and a purchase is judged on the state at its own time.
+struct ShopkeeperPlot {
+    int64_t                                                            plot = 0;
+    std::function<bool(int64_t node, int64_t plot, int64_t expansion)> expansion_built;
+};
+
 /// What a shop's predicates are asked against: the node the player stands in and, for a shop a shopkeeper opens, the node the shopkeeper stands in.  GetPlayer, GetInteractionTarget,
 /// GetCurrentNode, GetNodeBiome (the biome of the shopkeeper's node, or of the player's when no shopkeeper is given), Node_GetActorCityNode, Node_GetNodeType, Node_InLevelRangeInclusive
-/// and GetNodeToPlayerReputationRank are the functions the shops' own predicates use (Node_IsPlayerCitizen and Node_IsPlayerCitizenOfNode are answered too); any other function
-/// ends the evaluation with no value, and the predicate does not hold.   // #19 (MrJambix)
+/// and GetNodeToPlayerReputationRank are the functions the shops' own predicates use (Node_IsPlayerCitizen and Node_IsPlayerCitizenOfNode are answered too), and so are the two that gate
+/// a building vendor's Journeyman tab, Node_GetActorPlotRecord (the shopkeeper's plot, 0 for the player and for a shopkeeper with none) and Node_IsPlotExpansionEnabled (true only when the
+/// plot of that node has the expansion built: an unknown node, plot or expansion, or a plot of another node, gives false); any other function ends the evaluation with no value, and the
+/// predicate does not hold.   // #19 (MrJambix)
 class ShopFacts final : public dialogue::ExprHost {
 public:
     const world::CityNodes* nodes = nullptr;
     double                  player_x = 0, player_y = 0;
     bool                    has_npc = false;
     double                  npc_x = 0, npc_y = 0;
+    ShopkeeperPlot          keeper_plot;
     // Node citizenship: contributed by MrJambix in #19.
     int64_t                 citizen_node = 0;   // the node the player is a citizen of (0: none)
     int                     reputation_rank = 5;   // ENodeReputationRank with the shopkeeper's settlement (world/node_reputation.h); 5 (cCount): none, no citizen of it
@@ -154,6 +166,17 @@ public:
             const world::NodeSite site = nodes->node_at(npc_x, npc_y);
             const world::CityNodeInfo* n = nodes->by_rank(site.node_rank);
             return ExprValue::of(n ? n->guid : 0);
+        }
+        if (name == "Node_GetActorPlotRecord") {
+            // the plot of a building's shopkeeper, from the town's people that placed it (the player, and a shopkeeper placed for no plot, have none: 0, which no plot is)
+            if (args.size() != 1) return std::nullopt;
+            return ExprValue::of(args[0].i == kNpc && has_npc ? keeper_plot.plot : 0);
+        }
+        if (name == "Node_IsPlotExpansionEnabled") {
+            // the gate of a building vendor's Journeyman tab: the expansion record is built on that plot of that node.  Anything that is not a node, a plot and an expansion the caller knows fails closed
+            if (args.size() != 3) return std::nullopt;
+            const bool enabled = args[0].i != 0 && args[1].i != 0 && args[2].i != 0 && keeper_plot.expansion_built && keeper_plot.expansion_built(args[0].i, args[1].i, args[2].i);
+            return ExprValue::of(enabled ? 1 : 0);
         }
         // Node citizenship: contributed by MrJambix in #19.
         if (name == "Node_IsPlayerCitizen") return ExprValue::of(citizen_node != 0 ? 1 : 0);
@@ -414,13 +437,15 @@ private:
 /// What the window of `shop` hides or greys out for a player standing at (player_x, player_y) cm, the shopkeeper at (npc_x, npc_y): the shop's predicates asked of the same facts a
 /// purchase asks them of (ShopFacts, the shopkeeper's node and the player's), so that the window shows what the cart is sold.  Every shop's window carries this list, whether a
 /// conversation opened it or the shopkeeper's use link did.  A predicate that does not evaluate does not hold; `unreadable`, when given, is set then.  `citizen_node` is the node the
-/// player is a citizen of (0: none) and `reputation_rank` the player's rank with the shopkeeper's settlement (5: none), for the shops' citizenship predicates.
+/// player is a citizen of (0: none) and `reputation_rank` the player's rank with the shopkeeper's settlement (5: none), for the shops' citizenship predicates.  `keeper_plot` is the plot the
+/// shopkeeper was placed for and the way to ask whether an expansion is built on it, for a building vendor's Journeyman tab (none given: no expansion is built anywhere).
 inline protocol::repl::UnavailableList window_unavailable(const TownShops& shops, int64_t shop, const world::CityNodes* nodes, double player_x, double player_y, double npc_x, double npc_y,
-                                                          bool* unreadable = nullptr, int64_t citizen_node = 0, int reputation_rank = 5) {
+                                                          bool* unreadable = nullptr, int64_t citizen_node = 0, int reputation_rank = 5, const ShopkeeperPlot& keeper_plot = {}) {
     ShopFacts facts;
     facts.nodes = nodes;
     facts.citizen_node = citizen_node;
     facts.reputation_rank = reputation_rank;
+    facts.keeper_plot = keeper_plot;
     facts.player_x = player_x;
     facts.player_y = player_y;
     facts.has_npc = true;

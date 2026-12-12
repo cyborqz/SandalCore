@@ -8,3 +8,4 @@
 
 #include "items_session_recipe_shops_outposts_tests.inc"
 #include "items_session_building_vendors_tests.inc"
+#include "items_session_building_vendors_t3_tests.inc"

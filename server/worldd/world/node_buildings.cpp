@@ -264,6 +264,15 @@ PlotNow now_of(const NodeBuildings& b, const PlotInfo& p) {
     return n;
 }
 
+bool expansion_enabled(const PlotState* live, int64_t expansion) {
+    if (!live || expansion == 0) return false;
+    for (const int64_t rank : live->ranks) {
+        const TreeNode* t = rank_node(rank);
+        if (t && t->expansion == expansion) return true;
+    }
+    return false;
+}
+
 bool can_pay(const NodeElection& n, int64_t cost_guid, double scale) {
     Bill b;
     b.add(cost_guid, scale);

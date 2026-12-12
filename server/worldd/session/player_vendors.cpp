@@ -65,10 +65,12 @@ using protocol::emit::FIntrepidNetworkGUID;
 namespace {
 
 // Node citizenship: contributed by MrJambix in #19.
-/// What a shop's predicates are asked: the node the player stands in, the node the player is a citizen of and the node the shopkeeper stands in.
-vendor::ShopFacts shop_facts_for(const world::CityNodes* nodes, const GoodPosition& player, const world::WorldActor* npc, int64_t citizen_node, int reputation_rank) {
+/// What a shop's predicates are asked: the node the player stands in, the node the player is a citizen of, the node the shopkeeper stands in and the plot it was placed for.
+vendor::ShopFacts shop_facts_for(const world::CityNodes* nodes, const GoodPosition& player, const world::WorldActor* npc, int64_t citizen_node, int reputation_rank,
+                                 const vendor::ShopkeeperPlot& keeper_plot) {
     vendor::ShopFacts facts;
     facts.nodes = nodes;
+    facts.keeper_plot = keeper_plot;
     facts.player_x = player.x;
     facts.player_y = player.y;
     // Node citizenship: contributed by MrJambix in #19.
@@ -116,7 +118,8 @@ bool PlayerSession::open_talk_shop(Connection& conn, const world::WorldActor& np
     // what the window hides or greys out for this player and this shopkeeper
     bool unreadable = false;
     repl::UnavailableList unavailable =
-        vendor::window_unavailable(*shops, def, world_->city_nodes(), at.x, at.y, npc.x, npc.y, &unreadable, pb_.setup().citizen_node, reputation_rank_at(citizenship_node_at(npc.x, npc.y).first));
+        vendor::window_unavailable(*shops, def, world_->city_nodes(), at.x, at.y, npc.x, npc.y, &unreadable, pb_.setup().citizen_node, reputation_rank_at(citizenship_node_at(npc.x, npc.y).first),
+                                  world_->shopkeeper_plot(npc.id));
     size_t hidden_tabs = 0, listings = 0;
     for (const repl::UnavailableTab& t : unavailable) {
         hidden_tabs += t.inventory.hidden ? 1 : 0;
@@ -309,7 +312,8 @@ void PlayerSession::buy_from_town_shop(Connection& conn, const repl::VendorPurch
     const world::WorldActor* keeper = registry_ ? registry_->find(vendor_actor_) : nullptr;
     // Node citizenship: contributed by MrJambix in #19.
     const int64_t keeper_node = keeper ? citizenship_node_at(keeper->x, keeper->y).first : 0;
-    const vendor::ShopFacts facts = shop_facts_for(world_->city_nodes(), at, keeper, pb_.setup().citizen_node, reputation_rank_at(keeper_node));
+    // the plot of a building's shopkeeper is asked again here, so that the purchase is judged on the node's buildings now, whatever the window showed when it opened
+    const vendor::ShopFacts facts = shop_facts_for(world_->city_nodes(), at, keeper, pb_.setup().citizen_node, reputation_rank_at(keeper_node), world_->shopkeeper_plot(vendor_actor_));
     bool unreadable = false;
     const vendor::TownShops::Holds holds = [&](const content::VendorPredicateRow& p) {
         const auto v = dialogue::evaluate_expression(p.expression, facts);

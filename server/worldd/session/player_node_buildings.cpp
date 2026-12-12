@@ -130,6 +130,26 @@ std::vector<world::PlotInfo> PlayerWorld::node_plots(int64_t node) const {
     return node_wire_->plot_infos(node, city_nodes_->level_of(node));
 }
 
+bool PlayerWorld::plot_expansion_enabled(int64_t node, int64_t plot, int64_t expansion) const {
+    if (node == 0 || plot == 0 || expansion == 0) return false;
+    const world::Elections* el = elections();
+    const world::NodeElection* e = el ? el->node(node) : nullptr;
+    if (!e) return false;
+    const std::vector<world::PlotInfo> plots = node_plots(node);
+    const world::PlotInfo* p = plot_in(plots, plot);   // (a plot of another node, or one the node's level has not, is not found)
+    return p && nb::expansion_enabled(nb::now_of(e->buildings, *p).live, expansion);
+}
+
+vendor::ShopkeeperPlot PlayerWorld::shopkeeper_plot(uint64_t actor) const {
+    vendor::ShopkeeperPlot out;
+    const std::optional<spawns::NodePopulations::Placement> placed = node_pops_ ? node_pops_->placement_of(actor) : std::nullopt;
+    out.plot = placed ? placed->plot : 0;
+    // a plot is the same record in every node's layout, so the node the shopkeeper was placed in decides whose buildings are asked: the answer of another node is never taken for it
+    const int64_t placed_node = placed ? placed->node : 0;
+    out.expansion_built = [this, placed_node](int64_t node, int64_t plot, int64_t expansion) { return placed_node != 0 && node == placed_node && plot_expansion_enabled(node, plot, expansion); };
+    return out;
+}
+
 const std::vector<int64_t>& PlayerWorld::building_mods(int64_t node) const {
     static const std::vector<int64_t> kNone;
     if (const auto t = mods_for_test_.find(node); t != mods_for_test_.end()) return t->second;

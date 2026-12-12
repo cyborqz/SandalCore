@@ -40,6 +40,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -91,6 +92,13 @@ public:
     const Entry* entry_of(int64_t node) const;
     /// NPCs of the node that exist now (their actor ids).
     std::vector<uint64_t> actors_of(int64_t node) const;
+    /// Where the manager placed the NPC `actor`: the node it belongs to and the service plot of the building it stands at (plot 0: a person of the layout).  Read-only, from the live
+    /// spawns (nothing is kept apart, so an NPC that came back after a respawn or stands again after a rebuild answers with its present point); nullopt for an actor this manager did not make.
+    struct Placement {
+        int64_t node = 0;
+        int64_t plot = 0;
+    };
+    std::optional<Placement> placement_of(uint64_t actor) const;
     /// The nodes' NPCs made in all, removed in all, respawned, and the rebuilds done after the start.
     uint64_t made() const { return made_; }
     uint64_t removed() const { return removed_; }

@@ -2760,6 +2760,26 @@ static void test_building_vendors_follow_the_state() {
             CHECK(def_counts(arrived) == want, (label + " Operational: each of the building's vendors stands exactly once").c_str());
             CHECK(rig.pops->entry_of(town.guid)->plots_revision == nodes->plots_revision(town.guid), (label + " Operational: the manager shows the node's current plots").c_str());
 
+            // each vendor of the building knows where the manager placed it: this node and the building's plot (what the shops' expansion gate asks), and the node its own place is in is the
+            // same (the shops' evaluator names a shopkeeper's node by where it stands); the town's others are placed for this node and for no plot of this building, and an id the manager
+            // did not make is placed nowhere
+            size_t vendors_seen = 0, placed_right = 0;
+            for (const uint64_t id : arrived) {
+                const world::WorldActor* a = rig.registry.find(id);
+                if (!a || !is_building_vendor_def(linked_def_of(*vendors, a->npc.instance_guid, a->npc.asset_guid))) continue;
+                ++vendors_seen;
+                const auto where = rig.pops->placement_of(id);
+                const world::CityNodeInfo* stands_in = nodes->by_rank(nodes->node_at(a->x, a->y).node_rank);
+                placed_right += where && where->node == town.guid && where->plot == plot.plot && stands_in && stands_in->guid == town.guid ? 1 : 0;
+            }
+            CHECK(vendors_seen == ab.vendors.size() && placed_right == vendors_seen, (label + " Operational: each of the building's vendors is placed for this node and this plot, and stands in that node").c_str());
+            bool others_placed = !base_set.empty();
+            for (const uint64_t id : base_set) {
+                const auto where = rig.pops->placement_of(id);
+                others_placed = others_placed && where && where->node == town.guid && where->plot != plot.plot;
+            }
+            CHECK(others_placed && !rig.pops->placement_of(0) && !rig.pops->placement_of(~uint64_t{0}), (label + " Operational: the town's other people are placed for the node but not for this plot, and an unknown id has no place").c_str());
+
             // Disarray (3) and Demolition (7): the same people, none made, none removed
             for (const uint8_t state : {world::kPlotDisarray, world::kPlotDemolition}) {
                 const size_t made_before = rig.pops->made(), removed_before = rig.pops->removed();
@@ -2777,6 +2797,9 @@ static void test_building_vendors_follow_the_state() {
             for (const uint64_t id : arrived) gone = gone && rig.registry.find(id) == nullptr;
             std::snprintf(msg, sizeof msg, "%s UnderConstruction: the building's people leave and the town's are as they were (rebuilt %zu, %zu now, %zu before)", label.c_str(), to1, at1.size(), base_set.size());
             CHECK(to1 == 1 && gone && at1 == base_set && rig.despawned.size() - despawned_at_start == arrived.size(), msg);
+            bool unplaced = true;
+            for (const uint64_t id : arrived) unplaced = unplaced && !rig.pops->placement_of(id).has_value();
+            CHECK(unplaced, (label + " UnderConstruction: the people who left are placed nowhere").c_str());
 
             // Operational again, then Empty (0) straight from Operational: they leave again
             flip(world::kPlotOperational);
