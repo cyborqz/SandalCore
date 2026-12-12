@@ -62,8 +62,9 @@ public:
     struct Hooks {
         std::function<void(uint64_t actor, const content::NpcInstanceRow* instance, const content::NpcRouteRow* route, const world::CityNodeInfo& node, int64_t plot)> spawned;
         std::function<void(uint64_t actor)> despawned;
-        /// City Nodes, the Wilderness camp: the landscape's height under (x, y) (the baked terrain's own samples), true when there is one.  A camp prop's instance says SnapToGround, so it is made standing on it
-        /// (the data's own height is only a first guess for such a point); the people keep theirs.  Empty, or false: the prop stands at the data's height.
+        /// City Nodes, the Wilderness camp: the ground's height under (x, y), true when there is one: the town's floor inside a town's footprint (the platform, or the hill of the landscape that pokes through
+        /// it), the baked landscape outside every footprint.  A camp prop's instance says SnapToGround, so it is made standing on it (the data's own height is only a first guess for such a point); the people
+        /// keep theirs.  Empty, or false: the prop stands at the data's height.
         std::function<bool(double x, double y, double* z)> terrain;
     };
 

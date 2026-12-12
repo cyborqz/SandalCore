@@ -35,7 +35,7 @@ NODE_TYPES = ['Default', 'Scientific', 'Divine', 'Martial', 'Economic']
 BIOMES = ["Default", "AlpineForest", "AncientForest", "ArcticTundra", "Asian", "Badlands", "Desert", "Fjords", "Glacier", "Grasslands", "Iceland", "Jungle", "MagicalForest",
           "RedwoodForest", "Riverlands", "Swamp", "Taiga", "TabletopMountains", "Tropics", "Volcano", "UnderRealm", "Highlands"]
 GATES = {'Layout', 'BuildingLevelSpawn'}
-CAMP_PROP_NODES = {'Verra_RVR_Winstead'}    # City Nodes, the Wilderness camp: the nodes (by record name) whose goblin camps show their static-mesh props (spawns/camp_props.h kCampPropNodes)
+CAMP_PROP_NODES = {'Verra_RVR_Winstead', 'Verra_RVR_NewAela', 'Verra_RVR_Joeva', 'Verra_RVR_Halcyon', 'Verra_RVR_Miraleth'}    # City Nodes, the Wilderness camp: the nodes (by record name) whose goblin camps show their static-mesh props (spawns/camp_props.h kCampPropNodes)
 PHI = 0x9E3779B97F4A7C15
 
 

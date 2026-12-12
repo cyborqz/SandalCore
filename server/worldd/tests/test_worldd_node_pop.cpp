@@ -15,11 +15,12 @@
 //    the golden      for every city node inside the Riverlands at each of the 7 node levels (70 cases) the selection equals the independent Python port's counts (tests/node_pop_golden.h,
 //                    tools/capture/node_pop_oracle.py): the sets and points of the layout and the buildings, the NPCs from each, the points lost by reason, the NPCs by Blueprint and the digest of
 //                    the whole list
-//    the camp props  (City Nodes, the Wilderness camp) Winstead's two goblin camps keep their 10 props (6 tents, 3 of them double size, a banner, 2 totems, a tower top) at every node level at the
-//                    data's places: each is an AAoCStaticMeshActor whose open (the actor's block, one UStaticMeshComponent at +2 with the mesh) is written and read back with the generated schema; the
-//                    manager makes them, keeps them by identity across level changes and takes them away with their point; the other four towns still drop theirs.  On the REAL ground
-//                    (area_nav.bin and town_platforms.bin, no opt-in: a missing file fails) the ten stand on the town's platform within 1 m of the data's heights, not on the baked pit 50 m under
-//                    it; outside every footprint the baked ground is still what they stand on
+//    the camp props  (City Nodes, the Wilderness camp) the goblin camps of the five towns keep their 66 props (Winstead 10, New Aela 10, Joeva 10, Halcyon 18, Miraleth 18: tents, a banner, totems, a
+//                    tower top) at every node level at the data's places: each is an AAoCStaticMeshActor whose open (the actor's block, one UStaticMeshComponent at +2 with the mesh) is written and
+//                    read back with the generated schema; the manager makes them, keeps them by identity across level changes and takes them away with their point.  On the REAL ground
+//                    (area_nav.bin and town_platforms.bin, no opt-in: a missing file fails) the 66 stand on the town's platform within 1 m of the data's heights (two ledge tents pinned to the
+//                    platform at their point), not on the baked pit 50 m under it; with no platforms file they keep the data's height and the start log says so once; outside every footprint the
+//                    baked ground is still what they stand on
 //    the manager     spawns/node_populations.h: at the seed's levels each node has the golden number of NPCs; a level change spawns the NPCs the new level adds, removes the ones it no longer
 //                    has and leaves the rest alone (their actors keep their ids); the hooks see every spawn and removal; a respawn comes back from the node's current selection, and a point the
 //                    level took away does not come back; the people of a node outside the area are not made
@@ -134,7 +135,7 @@ static std::string motion_path() {
     return env && *env ? env : NODES_MOTION_PATH;
 }
 
-static constexpr int64_t kJoeva = 108646121231993ll, kHalcyon = 108646610851452ll, kWinstead = 108646108518008ll;
+static constexpr int64_t kJoeva = 108646121231993ll, kHalcyon = 108646610851452ll, kWinstead = 108646108518008ll, kNewAela = 108646608033403ll, kMiraleth = 108646615701117ll;
 
 // ---- the world the tests share -------------------------------------------------------------------------------------------------------------
 
@@ -1096,6 +1097,74 @@ static const CampPropWant kWinsteadProps[] = {
 };
 static constexpr const char* kTentMesh = "/Game/ENV/Races/World_Props/Sotari/Structures/Meshes/Sotari_Tent01.Sotari_Tent01";
 
+/// The other four towns' camp props (City Nodes, the Wilderness camp, the last slice), worked out apart from worldd the same way from content.db: the node record's frame times the set member's offset,
+/// rotated by the node's yaw.  New Aela and Joeva (Layout_Flat_D) each get the ten of Flat_A_Inner_Ring_C_Goblin_Camp_West (262 to 328 m from the record); Halcyon and Miraleth (Layout_River_C) each get
+/// the six of Pop_River_C_Outer_Ring_B_Wooded_Plateau (a plateau) and the twelve of Pop_River_C_Outer_Ring_G_Goblin_Woods (269 to 329 m); the set's node filter (West: New Aela, Joeva, Halcyon; East: Winstead,
+/// Miraleth) and the layout's own sets choose them.  `camp` names the set for the playtest.
+struct TownPropWant {
+    int64_t     node;
+    const char* camp;
+    CampPropWant want;
+};
+static const TownPropWant kTownProps[] = {
+    {kNewAela, "Goblin Camp West", {"Destructible_Sotari_Tent01", 1, -1135767.881, 884331.459, 12941.306}},
+    {kNewAela, "Goblin Camp West", {"Destructible_Sotari_Tent01", 1, -1138258.734, 885281.961, 12871.222}},
+    {kNewAela, "Goblin Camp West", {"Destructible_Sotari_Tent01", 1, -1139006.449, 879120.310, 12598.647}},
+    {kNewAela, "Goblin Camp West", {"Destructible_Sotari_Tent01", 1, -1130365.549, 886005.762, 13327.933}},
+    {kNewAela, "Goblin Camp West", {"Destructible_Sotari_Tent01", 1, -1129941.479, 885015.324, 13283.549}},
+    {kNewAela, "Goblin Camp West", {"Destructible_Sotari_Tent01", 1, -1131464.721, 884352.131, 13324.669}},
+    {kNewAela, "Goblin Camp West", {"Destructible_Structure_Tower_Top", 1, -1136955.527, 881077.257, 12763.355}},
+    {kNewAela, "Goblin Camp West", {"Destructible_Goblin_Totem", 1, -1129965.378, 885345.872, 13264.807}},
+    {kNewAela, "Goblin Camp West", {"Destructible_Goblin_Totem", 1, -1139705.883, 879576.544, 12547.122}},
+    {kNewAela, "Goblin Camp West", {"Destructible_Goblin_Totem", 1, -1138424.128, 885068.722, 12921.207}},
+    {kJoeva, "Goblin Camp West", {"Destructible_Sotari_Tent01", 1, -1107867.647, 549239.178, 13015.928}},
+    {kJoeva, "Goblin Camp West", {"Destructible_Sotari_Tent01", 1, -1110532.143, 549148.286, 12945.844}},
+    {kJoeva, "Goblin Camp West", {"Destructible_Sotari_Tent01", 1, -1108829.483, 543179.536, 12673.269}},
+    {kJoeva, "Goblin Camp West", {"Destructible_Sotari_Tent01", 1, -1103538.824, 552879.203, 13402.555}},
+    {kJoeva, "Goblin Camp West", {"Destructible_Sotari_Tent01", 1, -1102763.551, 552131.036, 13358.171}},
+    {kJoeva, "Goblin Camp West", {"Destructible_Sotari_Tent01", 1, -1103909.925, 550928.573, 13399.291}},
+    {kJoeva, "Goblin Camp West", {"Destructible_Structure_Tower_Top", 1, -1107698.997, 545779.136, 12837.976}},
+    {kJoeva, "Goblin Camp West", {"Destructible_Goblin_Totem", 1, -1102913.884, 552426.389, 13339.429}},
+    {kJoeva, "Goblin Camp West", {"Destructible_Goblin_Totem", 1, -1109651.169, 543328.500, 12621.744}},
+    {kJoeva, "Goblin Camp West", {"Destructible_Goblin_Totem", 1, -1110601.797, 548887.566, 12995.829}},
+    {kHalcyon, "Wooded Plateau West", {"Destructible_Sotari_Tent01", 1, -904852.366, 273434.798, 14917.938}},
+    {kHalcyon, "Wooded Plateau West", {"Destructible_Sotari_Tent01", 1, -908107.453, 273222.359, 14815.985}},
+    {kHalcyon, "Wooded Plateau West", {"Destructible_Sotari_Tent01", 1, -907218.352, 273676.150, 14855.209}},
+    {kHalcyon, "Wooded Plateau West", {"Destructible_Sotari_Tent01", 1, -904446.582, 270477.132, 14658.895}},
+    {kHalcyon, "Wooded Plateau West", {"Destructible_Goblin_Totem", 1, -907527.926, 273662.059, 14827.247}},
+    {kHalcyon, "Wooded Plateau West", {"Destructible_Goblin_Totem", 1, -904567.517, 273636.184, 14865.742}},
+    {kHalcyon, "Goblin Woods West", {"Destructible_Sotari_Tent01", 1, -862881.863, 283706.849, 12808.382}},
+    {kHalcyon, "Goblin Woods West", {"Destructible_Sotari_Tent01", 1, -863853.661, 281469.027, 12691.653}},
+    {kHalcyon, "Goblin Woods West", {"Destructible_Sotari_Tent01", 1, -863825.487, 288404.579, 12940.081}},
+    {kHalcyon, "Goblin Woods West", {"Destructible_Sotari_Tent01", 1, -862223.939, 287800.637, 12917.753}},
+    {kHalcyon, "Goblin Woods West", {"Destructible_Sotari_Tent01", 1, -863420.729, 280751.118, 12707.759}},
+    {kHalcyon, "Goblin Woods West", {"Destructible_Sotari_Tent01", 1, -864537.107, 284063.268, 12737.031}},
+    {kHalcyon, "Goblin Woods West", {"Destructible_Sotari_Tent01", 1, -862303.771, 284553.797, 12849.440}},
+    {kHalcyon, "Goblin Woods West", {"Destructible_Sotari_Tent01", 1, -859965.003, 285971.197, 12514.270}},
+    {kHalcyon, "Goblin Woods West", {"Destructible_Sotari_Tent01", 1, -862278.630, 289099.875, 12864.256}},
+    {kHalcyon, "Goblin Woods West", {"Destructible_Goblin_Totem", 1, -864405.794, 281287.353, 12656.783}},
+    {kHalcyon, "Goblin Woods West", {"Destructible_Goblin_Totem", 1, -864078.674, 288458.189, 12878.967}},
+    {kHalcyon, "Goblin Woods West", {"Destructible_Goblin_Totem", 1, -862464.445, 287642.982, 12850.926}},
+    {kMiraleth, "Wooded Plateau East", {"Destructible_Sotari_Tent01", 1, -438863.396, 616656.236, 14261.856}},
+    {kMiraleth, "Wooded Plateau East", {"Destructible_Sotari_Tent01", 1, -435731.956, 615742.559, 14159.903}},
+    {kMiraleth, "Wooded Plateau East", {"Destructible_Sotari_Tent01", 1, -436722.643, 615620.225, 14199.128}},
+    {kMiraleth, "Wooded Plateau East", {"Destructible_Sotari_Tent01", 1, -438233.126, 619574.319, 14002.814}},
+    {kMiraleth, "Wooded Plateau East", {"Destructible_Goblin_Totem", 1, -436426.919, 615527.585, 14171.166}},
+    {kMiraleth, "Wooded Plateau East", {"Destructible_Goblin_Totem", 1, -439199.944, 616564.420, 14209.661}},
+    {kMiraleth, "Goblin Woods East", {"Destructible_Sotari_Tent01", 1, -481816.016, 621358.423, 12152.301}},
+    {kMiraleth, "Goblin Woods East", {"Destructible_Sotari_Tent01", 1, -480137.444, 623128.914, 12035.572}},
+    {kMiraleth, "Goblin Woods East", {"Destructible_Sotari_Tent01", 1, -482536.018, 616621.263, 12283.999}},
+    {kMiraleth, "Goblin Woods East", {"Destructible_Sotari_Tent01", 1, -483834.421, 617736.544, 12261.672}},
+    {kMiraleth, "Goblin Woods East", {"Destructible_Sotari_Tent01", 1, -480298.728, 623951.598, 12051.677}},
+    {kMiraleth, "Goblin Woods East", {"Destructible_Sotari_Tent01", 1, -480382.498, 620457.372, 12080.949}},
+    {kMiraleth, "Goblin Woods East", {"Destructible_Sotari_Tent01", 1, -482648.918, 620760.271, 12193.358}},
+    {kMiraleth, "Goblin Woods East", {"Destructible_Sotari_Tent01", 1, -485331.421, 620228.257, 11858.188}},
+    {kMiraleth, "Goblin Woods East", {"Destructible_Sotari_Tent01", 1, -484227.393, 616496.955, 12208.174}},
+    {kMiraleth, "Goblin Woods East", {"Destructible_Goblin_Totem", 1, -479556.473, 623110.791, 12000.701}},
+    {kMiraleth, "Goblin Woods East", {"Destructible_Goblin_Totem", 1, -482316.435, 616484.291, 12222.886}},
+    {kMiraleth, "Goblin Woods East", {"Destructible_Goblin_Totem", 1, -483554.498, 617802.433, 12194.844}},
+};
+
 static const content::NpcAssetRow* asset_named(const char* name) {
     for (const auto& [guid, a] : g_env.pop->assets) {
         if (a.name == name) return &a;
@@ -1120,70 +1189,109 @@ static std::set<uint64_t> idents_of(const std::vector<spawns::NodeSpawn>& list) 
     return out;
 }
 
-/// What the selection keeps of the goblin camps: the ten props of Winstead at every node level at the data's places, none of them an NPC or a loss, and the other four towns' still dropped.
-static void test_camp_props_selection() {
-    std::printf("the goblin camps' props: Winstead keeps its ten at every node level, the other towns still drop theirs\n");
-    const world::CityNodeInfo* winstead = g_env.nodes->by_guid(kWinstead);
-    CHECK(winstead && winstead->name == "Verra_RVR_Winstead", "Winstead is in the registry");
-    if (!winstead) return;
-    CHECK(spawns::camp_props_at("Verra_RVR_Winstead") && !spawns::camp_props_at("Verra_RVR_Joeva") && !spawns::camp_props_at("Verra_RVR_NewAela") && !spawns::camp_props_at("Verra_RVR_Halcyon") &&
-              !spawns::camp_props_at("Verra_RVR_Miraleth") && !spawns::camp_props_at(""),
-          "the nodes that show their camps' props are Winstead alone in this slice");
-    std::set<uint64_t> level0;
-    for (int level = 0; level <= 6; ++level) {
-        spawns::NodePopStats st;
-        std::vector<spawns::NodeSpawn> people;
-        const auto props = select_props(*winstead, level, st, &people);
-        char msg[320];
-        std::snprintf(msg, sizeof(msg), "Winstead at level %d keeps its 10 camp props, all the layout's (%zu)", level, props.size());
-        CHECK(props.size() == 10 && st.props[0] == 10 && st.props[1] == 0 && st.pop.camp_props == 10, msg);
-        std::snprintf(msg, sizeof(msg), "...and its %zu people are the golden's: the props are no NPCs, no loss by the prop filter and no point without a template", golden_npcs("Verra_RVR_Winstead", level));
-        bool props_lost = st.pop.filtered.count(Why::Prop) != 0;
-        for (const char* leaf : {"Sotari_Tent01", "Sotari_Tent02", "Sotari_Prop_Banner", "Sotari_Prop_Totem", "Sotari_Structure_Tower_Top", "Goblin_Tent01_Leanto"}) {
-            props_lost = props_lost || st.pop.lost_props.count(leaf) != 0 || st.pop.missing.count(leaf) != 0 || st.pop.by_archetype.count(leaf) != 0;
-        }
-        CHECK(people.size() == golden_npcs("Verra_RVR_Winstead", level) && st.spawned_total() == golden_npcs("Verra_RVR_Winstead", level) && !props_lost, msg);
-        const std::set<uint64_t> idents = idents_of(props);
-        if (level == 0) level0 = idents;
-        std::snprintf(msg, sizeof(msg), "Winstead at level %d has the same ten identities as at level 0 (a prop stays across a level change)", level);
-        CHECK(idents.size() == 10 && idents == level0, msg);
-        if (level != 0 && level != 4) continue;
-        // where each one stands, with what scale, at the data's place
-        std::vector<bool> used(props.size(), false);
-        size_t matched = 0, scaled = 0, bare = 0;
-        for (const CampPropWant& want : kWinsteadProps) {
-            for (size_t i = 0; i < props.size(); ++i) {
-                const spawns::DataSpawn& s = props[i].spawn;
-                if (used[i] || !s.asset || s.asset->name != want.asset || std::fabs(s.x - want.x) > 1.0 || std::fabs(s.y - want.y) > 1.0 || std::fabs(s.z - want.z) > 1.0) continue;
-                used[i] = true;
-                ++matched;
-                scaled += (s.asset->scale_min == want.scale && s.asset->scale_max == want.scale) ? 1 : 0;
-                bare += (s.camp_prop && s.open == nullptr && !s.generic && s.instance != nullptr && s.level == 1) ? 1 : 0;
-                break;
-            }
-        }
-        std::snprintf(msg, sizeof(msg), "Winstead at level %d: each of the 10 stands at the data's place (within 1 cm), with its asset's scale (%zu matched, %zu scaled)", level, matched, scaled);
-        CHECK(matched == 10 && scaled == 10, msg);
-        CHECK(bare == 10, "each is a camp prop with no template, no generic open and its instance (level 1, as the data's instance has it)");
-        std::map<std::string, size_t> by_asset;
-        for (const spawns::NodeSpawn& n : props) ++by_asset[n.spawn.asset->name];
-        CHECK(by_asset["Destructible_Sotari_Tent01"] == 3 && by_asset["Destructible_Sotari_Tent01_scale_x2"] == 3 && by_asset["Destructible_Sotari_Prop_Banner"] == 1 &&
-                  by_asset["Destructible_Goblin_Totem"] == 2 && by_asset["Destructible_Structure_Tower_Top"] == 1 && by_asset.size() == 5,
-              "6 tents (3 of them the double-size asset), 1 banner, 2 totems and 1 tower top");
+/// The five towns that show their goblin camps' props and what the data gives each: its node, how many props, and of what kind (a tent is any Sotari tent, the double-size ones too).
+struct CampTown {
+    const char* name;
+    int64_t     node;
+    size_t      props, tents, banners, totems, towers;
+};
+static const CampTown kCampTowns[] = {
+    {"Verra_RVR_Winstead", kWinstead, 10, 6, 1, 2, 1},   // Roadside East (3 double tents, a banner) and Goblin Scouts East (3 tents, 2 totems, a tower top)
+    {"Verra_RVR_NewAela", kNewAela, 10, 6, 0, 3, 1},     // Goblin Camp West
+    {"Verra_RVR_Joeva", kJoeva, 10, 6, 0, 3, 1},         // Goblin Camp West
+    {"Verra_RVR_Halcyon", kHalcyon, 18, 13, 0, 5, 0},    // Wooded Plateau West (4 tents, 2 totems) and Goblin Woods West (9 tents, 3 totems)
+    {"Verra_RVR_Miraleth", kMiraleth, 18, 13, 0, 5, 0},  // Wooded Plateau East and Goblin Woods East
+};
+static constexpr size_t kCampPropsAll = 66;   // 10 + 10 + 10 + 18 + 18
+
+/// Where the data puts a town's camp props (Winstead's ten: the first four are Roadside East's, the other six Goblin Scouts East's; or the town's rows of kTownProps).
+static std::vector<TownPropWant> wants_of(int64_t node) {
+    std::vector<TownPropWant> out;
+    if (node == kWinstead) {
+        size_t n = 0;
+        for (const CampPropWant& w : kWinsteadProps) out.push_back({kWinstead, n++ < 4 ? "Roadside East" : "Goblin Scouts East", w});
     }
-    // the other four towns: their camps' props are still dropped (the prop filter, or no template), as the golden has them
-    for (const char* name : {"Verra_RVR_NewAela", "Verra_RVR_Joeva", "Verra_RVR_Halcyon", "Verra_RVR_Miraleth"}) {
-        const world::CityNodeInfo* info = g_env.nodes->by_name(name);
-        CHECK(info != nullptr, name);
+    for (const TownPropWant& t : kTownProps) {
+        if (t.node == node) out.push_back(t);
+    }
+    return out;
+}
+
+/// What the selection keeps of the goblin camps: each of the five towns keeps its props (10, 10, 10, 18 and 18) at every node level at the data's places, none of them an NPC or a loss, and no other
+/// node keeps one.
+static void test_camp_props_selection() {
+    std::printf("the goblin camps' props: the five towns keep theirs (10 / 10 / 10 / 18 / 18) at every node level, no other node does\n");
+    size_t all = 0;
+    for (const CampTown& t : kCampTowns) all += t.props;
+    CHECK(all == kCampPropsAll, "the five towns' props are 66 in all");
+    bool five = true, others_none = !spawns::camp_props_at("");
+    for (const CampTown& t : kCampTowns) five = five && spawns::camp_props_at(t.name);
+    for (const world::CityNodeInfo& n : g_env.nodes->nodes()) {
+        bool is_town = false;
+        for (const CampTown& t : kCampTowns) is_town = is_town || n.guid == t.node;
+        others_none = others_none && (is_town || !spawns::camp_props_at(n.name));
+    }
+    CHECK(five && others_none, "the nodes that show their camps' props are the five towns, and no other node of the registry");
+    for (const CampTown& t : kCampTowns) {
+        const world::CityNodeInfo* info = g_env.nodes->by_guid(t.node);
+        CHECK(info && info->name == t.name, t.name);
         if (!info) continue;
-        for (const int level : {0, 4}) {
+        const std::vector<TownPropWant> wants = wants_of(t.node);
+        CHECK(wants.size() == t.props, "(the table of the data's places has the town's props)");
+        std::set<uint64_t> level0;
+        for (int level = 0; level <= 6; ++level) {
             spawns::NodePopStats st;
             std::vector<spawns::NodeSpawn> people;
             const auto props = select_props(*info, level, st, &people);
-            const size_t refused = st.pop.filtered.count(Why::Prop) ? st.pop.filtered.at(Why::Prop) : size_t{0};
-            char msg[240];
-            std::snprintf(msg, sizeof(msg), "%s at level %d keeps no camp prop: its tents and totems are still dropped (the prop filter dropped %zu)", name, level, refused);
-            CHECK(props.empty() && st.props[0] == 0 && st.props[1] == 0 && st.pop.camp_props == 0 && refused != 0 && people.size() == golden_npcs(name, level), msg);
+            char msg[320];
+            std::snprintf(msg, sizeof(msg), "%s at level %d keeps its %zu camp props, all the layout's (%zu)", t.name, level, t.props, props.size());
+            CHECK(props.size() == t.props && st.props[0] == t.props && st.props[1] == 0 && st.pop.camp_props == t.props, msg);
+            std::snprintf(msg, sizeof(msg), "...and its %zu people are the golden's: the props are no NPCs, no loss by the prop filter and no point without a template", golden_npcs(t.name, level));
+            bool props_lost = st.pop.filtered.count(Why::Prop) != 0;
+            for (const char* leaf : {"Sotari_Tent01", "Sotari_Tent02", "Sotari_Prop_Banner", "Sotari_Prop_Totem", "Sotari_Structure_Tower_Top", "Goblin_Tent01_Leanto"}) {
+                props_lost = props_lost || st.pop.lost_props.count(leaf) != 0 || st.pop.missing.count(leaf) != 0 || st.pop.by_archetype.count(leaf) != 0;
+            }
+            CHECK(people.size() == golden_npcs(t.name, level) && st.spawned_total() == golden_npcs(t.name, level) && !props_lost, msg);
+            const std::set<uint64_t> idents = idents_of(props);
+            if (level == 0) level0 = idents;
+            std::snprintf(msg, sizeof(msg), "%s at level %d has the same %zu identities as at level 0 (a prop stays across a level change)", t.name, level, t.props);
+            CHECK(idents.size() == t.props && idents == level0, msg);
+            if (level != 0 && level != 4) continue;
+            // where each one stands, with what scale, at the data's place
+            std::vector<bool> used(props.size(), false);
+            size_t matched = 0, scaled = 0, bare = 0;
+            for (const TownPropWant& tw : wants) {
+                const CampPropWant& want = tw.want;
+                for (size_t i = 0; i < props.size(); ++i) {
+                    const spawns::DataSpawn& s = props[i].spawn;
+                    if (used[i] || !s.asset || s.asset->name != want.asset || std::fabs(s.x - want.x) > 1.0 || std::fabs(s.y - want.y) > 1.0 || std::fabs(s.z - want.z) > 1.0) continue;
+                    used[i] = true;
+                    ++matched;
+                    scaled += (s.asset->scale_min == want.scale && s.asset->scale_max == want.scale) ? 1 : 0;
+                    bare += (s.camp_prop && s.open == nullptr && !s.generic && s.instance != nullptr && s.level == 1) ? 1 : 0;
+                    break;
+                }
+            }
+            std::snprintf(msg, sizeof(msg), "%s at level %d: each of the %zu stands at the data's place (within 1 cm), with its asset's scale (%zu matched, %zu scaled)", t.name, level, t.props, matched, scaled);
+            CHECK(matched == t.props && scaled == t.props, msg);
+            CHECK(bare == t.props, "each is a camp prop with no template, no generic open and its instance (level 1, as the data's instance has it)");
+            size_t tents = 0, banners = 0, totems = 0, towers = 0, in_folder = 0;
+            std::map<std::string, size_t> by_asset;
+            for (const spawns::NodeSpawn& n : props) {
+                const std::string& name = n.spawn.asset->name;
+                ++by_asset[name];
+                tents += name.rfind("Destructible_Sotari_Tent", 0) == 0 ? 1 : 0;
+                banners += name == "Destructible_Sotari_Prop_Banner" ? 1 : 0;
+                totems += name == "Destructible_Goblin_Totem" ? 1 : 0;
+                towers += name == "Destructible_Structure_Tower_Top" ? 1 : 0;
+                in_folder += spawns::is_camp_prop_asset(*n.spawn.asset) ? 1 : 0;
+            }
+            std::snprintf(msg, sizeof(msg), "%s at level %d: %zu tents, %zu banners, %zu totems and %zu tower tops, every mesh in the Sotari structures' folder (%zu of %zu)", t.name, level, tents, banners, totems, towers,
+                          in_folder, props.size());
+            CHECK(tents == t.tents && banners == t.banners && totems == t.totems && towers == t.towers && in_folder == t.props, msg);
+            if (t.node == kWinstead) {
+                CHECK(by_asset["Destructible_Sotari_Tent01"] == 3 && by_asset["Destructible_Sotari_Tent01_scale_x2"] == 3 && by_asset.size() == 5, "Winstead's tents: 3 of the asset and 3 of the double-size asset");
+            }
         }
     }
 }
@@ -1353,54 +1461,71 @@ static void test_camp_props_wire() {
           "a point that is no camp prop, an asset outside the mesh folder, one naming no mesh object, a place that is not a number and no minter are each refused");
 }
 
-/// The manager on the real data: Winstead's ten props are made at the start, stay the same actors through the levels 1, 4, 0, 6, 2 and 3, are no NPCs and cost the people nothing; the other towns have none.
+/// The manager on the real data: the five towns' 66 props are made at the start, stay the same actors through the levels 1, 4, 0, 6, 2 and 3 (0 -> 1 -> 4 -> 0 and on), are no NPCs and cost the people
+/// nothing; no other node has one.
 static void test_camp_props_manager() {
     std::printf("the live manager makes the goblin camps' props and keeps them by identity\n");
     auto nodes = fresh_nodes();
     Rig rig(*nodes, *g_env.wire, spawns::AreaConfig::riverlands());
     const size_t people = rig.pops->start(0.0);
     const std::vector<uint64_t> ids = rig.pops->props_of(kWinstead);
-    CHECK(ids.size() == 10 && rig.registry.count(world::ActorKind::MeshProp) == 10 && rig.pops->props_made() == 10 && rig.pops->props_removed() == 0,
-          "at the start Winstead has its 10 camp props in the registry, and no other node has one");
-    const spawns::NodePopulations::Entry* entry = rig.pops->entry_of(kWinstead);
-    CHECK(entry && entry->props == 10 && entry->props_desired == 10 && entry->npcs == golden_npcs("Verra_RVR_Winstead", 0) && entry->desired == golden_npcs("Verra_RVR_Winstead", 0),
-          "the node's entry counts them apart: 10 props, and the people are the golden's");
+    CHECK(ids.size() == 10 && rig.registry.count(world::ActorKind::MeshProp) == kCampPropsAll && rig.pops->props_made() == kCampPropsAll && rig.pops->props_removed() == 0,
+          "at the start Winstead has its 10 camp props in the registry, and the five towns have 66 in all");
+    std::map<int64_t, std::vector<uint64_t>> made_at;
+    size_t on_nodes = 0;
+    for (const CampTown& t : kCampTowns) {
+        made_at[t.node] = rig.pops->props_of(t.node);
+        on_nodes += made_at[t.node].size();
+        const spawns::NodePopulations::Entry* e = rig.pops->entry_of(t.node);
+        char msg[240];
+        std::snprintf(msg, sizeof(msg), "%s: its entry counts %zu props apart from its people, which are the golden's (%zu)", t.name, t.props, golden_npcs(t.name, nodes->level_of(t.node)));
+        CHECK(made_at[t.node].size() == t.props && e && e->props == t.props && e->props_desired == t.props && e->npcs + e->stations == golden_npcs(t.name, nodes->level_of(t.node)) &&
+                  e->desired == golden_npcs(t.name, nodes->level_of(t.node)),
+              msg);
+    }
+    CHECK(on_nodes == kCampPropsAll, "(no prop is held by another node)");
     CHECK(rig.pops->actors_of(kWinstead).size() == golden_npcs("Verra_RVR_Winstead", 0) && rig.pops->made() == people && rig.spawned.size() == people && rig.despawned.empty(),
           "the people are unchanged by them (198 creatures at Wilderness), and the manager's hooks saw no prop");
     bool kinds = true, shape = true, places = true, reads = true;
     std::set<uint64_t> guids;
     size_t double_size = 0;
-    for (const uint64_t id : ids) {
-        const world::WorldActor* a = rig.registry.find(id);
-        if (!a) {
-            kinds = false;
-            continue;
+    for (const CampTown& t : kCampTowns) {
+        const std::vector<TownPropWant> wants = wants_of(t.node);
+        for (const uint64_t id : made_at[t.node]) {
+            const world::WorldActor* a = rig.registry.find(id);
+            if (!a) {
+                kinds = false;
+                continue;
+            }
+            kinds = kinds && a->kind == world::ActorKind::MeshProp && a->npc.source == world::Source::Data && a->npc.spawn_ref == 0;
+            shape = shape && a->actor.obj.schema && std::string(a->actor.obj.schema->name) == "AAoCStaticMeshActor" && a->actor.subobjects.size() == 1 && a->actor.subobjects[0].guid.ObjectId == id + 2;
+            guids.insert(id);
+            guids.insert(id + 2);
+            double_size += a->actor.open.spawn.scale ? 1 : 0;
+            bool known = false;
+            for (const TownPropWant& tw : wants) known = known || (a->npc.name == tw.want.asset && std::fabs(a->x - tw.want.x) <= 1.0 && std::fabs(a->y - tw.want.y) <= 1.0 && std::fabs(a->z - tw.want.z) <= 1.0);
+            places = places && known;
+            reads = reads && open_reads_to_the_last_bit(a->actor);
         }
-        kinds = kinds && a->kind == world::ActorKind::MeshProp && a->npc.source == world::Source::Data && a->npc.spawn_ref == 0;
-        shape = shape && a->actor.obj.schema && std::string(a->actor.obj.schema->name) == "AAoCStaticMeshActor" && a->actor.subobjects.size() == 1 && a->actor.subobjects[0].guid.ObjectId == id + 2;
-        guids.insert(id);
-        guids.insert(id + 2);
-        double_size += a->actor.open.spawn.scale ? 1 : 0;
-        bool known = false;
-        for (const CampPropWant& want : kWinsteadProps) known = known || (a->npc.name == want.asset && std::fabs(a->x - want.x) <= 1.0 && std::fabs(a->y - want.y) <= 1.0 && std::fabs(a->z - want.z) <= 1.0);
-        places = places && known;
-        reads = reads && open_reads_to_the_last_bit(a->actor);
     }
-    CHECK(kinds && shape && guids.size() == 20, "each is an AAoCStaticMeshActor of the kind MeshProp with its one component at +2, no spawn reference, from the data (20 GUIDs of its own)");
-    CHECK(places && double_size == 3, "each stands at one of the data's ten places with its asset's name, and three have the double scale");
+    CHECK(kinds && shape && guids.size() == 2 * kCampPropsAll, "each is an AAoCStaticMeshActor of the kind MeshProp with its one component at +2, no spawn reference, from the data (132 GUIDs of its own)");
+    CHECK(places && double_size == 3, "each stands at one of its town's data places with its asset's name, and only Winstead's three double tents have a scale");
     CHECK(reads, "each one's open reads to its last bit");
-    CHECK(rig.pops->props_of(kJoeva).empty() && rig.pops->entry_of(kJoeva)->props == 0 && rig.pops->props_of(kHalcyon).empty() && rig.pops->entry_of(kHalcyon)->props == 0, "Joeva and Halcyon have no camp prop");
 
     double now = 1.0;
     for (const int level : {1, 4, 0, 6, 2, 3}) {
-        set_level(*nodes, kWinstead, level);
+        for (const CampTown& t : kCampTowns) set_level(*nodes, t.node, level);
         rig.pops->tick(now);
         now += 1.0;
         char msg[240];
-        std::snprintf(msg, sizeof(msg), "Winstead -> level %d: the same 10 prop actors stand (identity), none made again and none removed; the people are the level's (%zu)", level, golden_npcs("Verra_RVR_Winstead", level));
-        CHECK(rig.pops->props_of(kWinstead) == ids && rig.registry.count(world::ActorKind::MeshProp) == 10 && rig.pops->props_made() == 10 && rig.pops->props_removed() == 0 &&
-                  rig.pops->actors_of(kWinstead).size() == golden_npcs("Verra_RVR_Winstead", level) && rig.pops->entry_of(kWinstead)->level == level && rig.pops->entry_of(kWinstead)->props == 10,
-              msg);
+        bool same = true, levels = true, people_ok = true;
+        for (const CampTown& t : kCampTowns) {
+            same = same && rig.pops->props_of(t.node) == made_at[t.node] && rig.pops->entry_of(t.node)->props == t.props;
+            levels = levels && rig.pops->entry_of(t.node)->level == level;
+            people_ok = people_ok && rig.pops->actors_of(t.node).size() == golden_npcs(t.name, level);
+        }
+        std::snprintf(msg, sizeof(msg), "the five towns -> level %d: the same 66 prop actors stand (identity), none made again and none removed; the people are the level's", level);
+        CHECK(same && levels && people_ok && rig.registry.count(world::ActorKind::MeshProp) == kCampPropsAll && rig.pops->props_made() == kCampPropsAll && rig.pops->props_removed() == 0, msg);
     }
     size_t want_people = 0;
     for (const world::CityNodeInfo& info : nodes->nodes()) {
@@ -1430,7 +1555,7 @@ static void test_camp_props_manager() {
     const std::vector<uint64_t> grounded = ground.pops->props_of(kWinstead);
     set_level(*nodes, kWinstead, 0);
     ground.pops->tick(1.0);
-    CHECK(ground.pops->entry_of(kWinstead)->level == 0 && ground.pops->props_of(kWinstead) == grounded && ground.pops->props_of(kWinstead).size() == 10 && ground.pops->props_made() == 10 && ground.pops->props_removed() == 0, "...and a level change does not make them again (their points keep the data's height: the identity compares it)");
+    CHECK(ground.pops->entry_of(kWinstead)->level == 0 && ground.pops->props_of(kWinstead) == grounded && ground.pops->props_of(kWinstead).size() == 10 && ground.pops->props_made() == kCampPropsAll && ground.pops->props_removed() == 0, "...and a level change does not make them again (their points keep the data's height: the identity compares it)");
     // the switch: the same world with the props off makes none
     Rig off(*nodes, *g_env.wire, spawns::AreaConfig::riverlands(), {}, nullptr, nullptr, false);
     off.pops->start(0.0);
@@ -3485,81 +3610,211 @@ static bool prepare_camp_world(PlayerWorld& world, world::CityNodes& nodes, worl
     return true;
 }
 
-/// City Nodes, the Wilderness camp: Winstead's ten props on the REAL ground (dist/content/area_nav.bin, town_platforms.bin and content.db; no opt-in, and a file that is not there is a failure, not a
-/// skip), the world as worldd starts it (the platforms are placed before the people start).  Inside a town's footprint the baked landscape is the pit about 50 m under the platform the client shows as the
-/// floor, and the data puts the props on that platform (within 81 cm of it at all ten): each prop's actor, and the place in its open, must be within 1 m of the data's height and on the town's floor, never
-/// on the pit.
-static void test_camp_props_real_ground() {
-    std::printf("the goblin camps' props on the real ground: Winstead's ten stand on the town's platform, not on the baked pit under it (%s, %s)\n", content_file("area_nav.bin").c_str(),
-                content_file("town_platforms.bin").c_str());
-    std::string error;
-    const world::CityNodeInfo* real = g_env.nodes->by_guid(kWinstead);
-    CHECK(real != nullptr, "Winstead is in the registry");
-    if (!real) return;
-    const world::CityNodeInfo info = *real;
-    std::vector<world::CityZoneInfo> zones{*g_env.nodes->zone_by_guid(info.zoi_guid)};
-    world::CityNodes synth({info}, zones);
-    set_level(synth, kWinstead, 0);
-    auto wire = world::NodeWire::load(db_path(), synth, error);
-    CHECK(wire != nullptr, "the node wire loads for a registry of one node");
-    auto nav = nav::AreaNav::load(content_file("area_nav.bin"), &error);
-    CHECK(nav != nullptr, "the real walking map (area_nav.bin) opens");
-    if (!wire || !nav) {
-        std::printf("    %s\n", error.c_str());
-        return;
-    }
-    aoc::protocol::ServerGuidAllocator guids{60, 0x6ee87ee4u};
-    PlayerWorld world(&*g_env.db, "", bs::GameStateMode::Tier3, 60, guids);
-    if (!prepare_camp_world(world, synth, *wire, error)) {
-        CHECK(false, "the world is ready and the Blueprint table loads");
-        std::printf("    %s\n", error.c_str());
-        return;
-    }
-    const bool platforms = world.load_town_platforms(content_file("town_platforms.bin"), error);
-    CHECK(platforms && world.town_platforms() && world.town_platforms()->nodes() == 1, "the town platforms (town_platforms.bin) load and place Winstead's");
-    spawns::AreaConfig circle;
-    circle.center_x = info.x;
-    circle.center_y = info.y;
-    circle.radius_cm = 50000.0;
-    const bool grounded = platforms && world.load_area(circle, error) && world.adopt_ground(std::move(nav), error);
-    CHECK(grounded, "the area loads and the real ground is adopted");
-    if (!grounded) {
-        std::printf("    %s\n", error.c_str());
-        return;
-    }
-    world.start_node_people({});
-    const std::vector<uint64_t> ids = world.node_people() ? world.node_people()->props_of(kWinstead) : std::vector<uint64_t>{};
-    CHECK(ids.size() == 10 && world.registry().count(world::ActorKind::MeshProp) == 10, "Winstead's ten camp props are made on the real ground");
+/// One town on the real ground, the world as worldd starts it: a registry of the one town, its wire, the real walking map (area_nav.bin) and, when `platforms`, the town platforms (town_platforms.bin) placed
+/// before the people start.  Declared so that the world goes first (it holds the registry, the wire and the GUID allocator).
+struct RealCampWorld {
+    world::CityNodeInfo                  info;
+    std::unique_ptr<world::CityNodes>    nodes;
+    std::unique_ptr<world::NodeWire>     wire;
+    aoc::protocol::ServerGuidAllocator   guids{60, 0x6ee87ee4u};
+    std::unique_ptr<PlayerWorld>         world;
+    std::string                          error;
+};
 
-    std::set<uint64_t> used;
-    size_t matched = 0, over_pit = 0;
-    for (const CampPropWant& want : kWinsteadProps) {
-        const world::WorldActor* a = nullptr;
-        for (const uint64_t id : ids) {
-            const world::WorldActor* c = world.registry().find(id);
-            if (!c || used.count(id) || c->npc.name != want.asset || std::fabs(c->x - want.x) > 1.0 || std::fabs(c->y - want.y) > 1.0) continue;
-            a = c;
-            used.insert(id);
-            break;
-        }
-        if (!a) continue;
-        ++matched;
-        double pit = 0;
-        const bool have_pit = world.nav()->terrain_height(a->x, a->y, &pit);
-        const auto floor = world.bowl_floor_at(a->x, a->y);
-        const double open_z = a->actor.open.spawn.location ? repl::dequantize_vector(*a->actor.open.spawn.location, 10).z : -1.0e18;
-        over_pit += (have_pit && want.z - pit > 4000.0) ? 1 : 0;
-        // the actor and the place in its open (the one the client is sent) within 1 m of the data's height, and on the town's floor (the platform: the pit is 50 m under it)
-        const bool near_data = std::fabs(a->z - want.z) <= 100.0;
-        const bool open_near = std::fabs(open_z - want.z) <= 100.0 && std::fabs(open_z - a->z) <= 0.1;
-        const bool on_floor = floor && a->z >= floor->z - 1.0;
-        char msg[420];
-        std::snprintf(msg, sizeof(msg), "%s at (%.0f, %.0f): data z %.1f, the platform %.1f, the baked pit %.1f; stands at %.1f, its open at %.1f (within 1 m of the data's z, on the platform)", want.asset, want.x, want.y,
-                      want.z, floor ? floor->z : 0.0, have_pit ? pit : 0.0, a->z, open_z);
-        CHECK(near_data && open_near && on_floor, msg);
+/// Builds it; false with `error` set (a file that is not there is a failure, never a skip).
+static bool build_real_camp_world(RealCampWorld& w, int64_t node, bool platforms) {
+    const world::CityNodeInfo* real = g_env.nodes->by_guid(node);
+    if (!real) {
+        w.error = "the node is not in the registry";
+        return false;
     }
-    CHECK(matched == 10, "each of the data's ten places has its prop (the asset's name, the data's x and y within 1 cm)");
-    CHECK(over_pit == 10, "(the baked landscape under each of the ten is the pit: more than 40 m under the data's height, so this test tells the platform from the pit)");
+    w.info = *real;
+    std::vector<world::CityZoneInfo> zones{*g_env.nodes->zone_by_guid(w.info.zoi_guid)};
+    w.nodes = std::make_unique<world::CityNodes>(std::vector<world::CityNodeInfo>{w.info}, zones);
+    set_level(*w.nodes, node, 0);
+    w.wire = world::NodeWire::load(db_path(), *w.nodes, w.error);
+    auto nav = nav::AreaNav::load(content_file("area_nav.bin"), &w.error);
+    if (!w.wire || !nav) return false;
+    w.world = std::make_unique<PlayerWorld>(&*g_env.db, "", bs::GameStateMode::Tier3, 60, w.guids);
+    if (!prepare_camp_world(*w.world, *w.nodes, *w.wire, w.error)) return false;
+    if (platforms && (!w.world->load_town_platforms(content_file("town_platforms.bin"), w.error) || !w.world->town_platforms() || w.world->town_platforms()->nodes() != 1)) {
+        if (w.error.empty()) w.error = "the town platforms do not place the town";
+        return false;
+    }
+    spawns::AreaConfig circle;
+    circle.center_x = w.info.x;
+    circle.center_y = w.info.y;
+    circle.radius_cm = 50000.0;
+    return w.world->load_area(circle, w.error) && w.world->adopt_ground(std::move(nav), w.error);
+}
+
+/// The lines of a log that hold `text`.
+static size_t count_log_lines(const std::string& log, const std::string& text) {
+    size_t n = 0, at = 0;
+    while ((at = log.find(text, at)) != std::string::npos) {
+        ++n;
+        at += text.size();
+    }
+    return n;
+}
+
+/// The two props of the 66 that the data puts more than 1 m from the town's floor, and why.  Both are the second tent of the Wooded Plateau camp (the same place in the node's frame at Halcyon and at
+/// Miraleth, which share Layout_River_C): it stands on the edge of a ledge, where the platform climbs 36 to 44 cm in every metre toward +x and toward +x +y and reaches the data's height about 3 m
+/// away (175 cm higher at 5 m).  Its place is a point of the ground, and the ground at that point is the platform, 131.0 cm under the data's height (worked out apart from worldd from
+/// town_platforms.bin).  `gap` is the platform at the point minus the data's height (cm).  Every other prop is within 100 cm of the data's height; the tolerance is not widened for these two:
+/// each is pinned to the measured gap and to the platform at its point, and has to have ground that reaches the data's height within 5 m.
+struct LedgeProp {
+    int64_t node;
+    double  x, y, gap;
+};
+static const LedgeProp kLedgeProps[] = {
+    {kHalcyon, -908107.453, 273222.359, -131.0},
+    {kMiraleth, -435731.956, 615742.559, -131.0},
+};
+
+/// City Nodes, the Wilderness camp: the props of the five towns on the REAL ground (dist/content/area_nav.bin, town_platforms.bin and content.db; no opt-in, and a file that is not there is a failure, not a
+/// skip), the world as worldd starts it (the platforms are placed before the people start).  Inside a town's footprint the baked landscape is the pit about 50 m under the platform the client shows as the
+/// floor, and the data puts the props on that platform: each prop's actor, and the place in its open, must be within 1 m of the data's height and on the town's floor, never on the pit.  Every prop's
+/// heights are printed (the data's, the platform's, the baked landscape's, the actor's, the open's); the tolerance is the data's, 100 cm, and is not widened for a town.
+static void test_camp_props_real_ground() {
+    std::printf("the goblin camps' props on the real ground: the five towns' 66 stand on the town's platform, not on the baked pit under it (%s, %s)\n", content_file("area_nav.bin").c_str(),
+                content_file("town_platforms.bin").c_str());
+    for (const CampTown& t : kCampTowns) {
+        RealCampWorld w;
+        const bool built = build_real_camp_world(w, t.node, true);
+        CHECK(built, (std::string(t.name) + ": the world is ready, the real walking map and the town platforms (town_platforms.bin) load and place the town, the area loads and the real ground is adopted").c_str());
+        if (!built) {
+            std::printf("    %s\n", w.error.c_str());
+            continue;
+        }
+        PlayerWorld& world = *w.world;
+        world.start_node_people({});
+        const std::vector<uint64_t> ids = world.node_people() ? world.node_people()->props_of(t.node) : std::vector<uint64_t>{};
+        char head[200];
+        std::snprintf(head, sizeof(head), "%s: its %zu camp props are made on the real ground", t.name, t.props);
+        CHECK(ids.size() == t.props && world.registry().count(world::ActorKind::MeshProp) == t.props, head);
+        const std::vector<TownPropWant> wants = wants_of(t.node);
+        std::set<uint64_t> used;
+        size_t matched = 0, over_pit = 0, inside = 0, in_hole = 0, within = 0, ledged = 0;
+        double worst = 0;
+        for (const TownPropWant& tw : wants) {
+            const CampPropWant& want = tw.want;
+            const world::WorldActor* a = nullptr;
+            for (const uint64_t id : ids) {
+                const world::WorldActor* c = world.registry().find(id);
+                if (!c || used.count(id) || c->npc.name != want.asset || std::fabs(c->x - want.x) > 1.0 || std::fabs(c->y - want.y) > 1.0) continue;
+                a = c;
+                used.insert(id);
+                break;
+            }
+            if (!a) continue;
+            ++matched;
+            double pit = 0;
+            const bool have_pit = world.nav()->terrain_height(a->x, a->y, &pit);
+            const auto platform = world.town_platforms()->floor_at(a->x, a->y);   // (the platform alone)
+            const auto floor = world.bowl_floor_at(a->x, a->y);                    // (the platform, or the hill of the landscape that pokes through it)
+            const double open_z = a->actor.open.spawn.location ? repl::dequantize_vector(*a->actor.open.spawn.location, 10).z : -1.0e18;
+            over_pit += (have_pit && want.z - pit > 4000.0) ? 1 : 0;
+            inside += platform ? 1 : 0;
+            in_hole += floor ? 0 : 1;
+            // the actor and the place in its open (the one the client is sent) within 1 m of the data's height, and on the town's floor (the platform: the pit is 50 m under it)
+            const double off = a->z - want.z;
+            worst = std::max(worst, std::fabs(off));
+            const bool near_data = std::fabs(off) <= 100.0;
+            within += near_data ? 1 : 0;
+            // ...or one of the two ledge props (kLedgeProps): on the platform at its point, the measured gap under the data's height, and ground within 5 m that reaches the data's height
+            const LedgeProp* ledge = nullptr;
+            for (const LedgeProp& l : kLedgeProps) ledge = (l.node == t.node && std::fabs(l.x - want.x) <= 1.0 && std::fabs(l.y - want.y) <= 1.0) ? &l : ledge;
+            double climb = 0;
+            for (int k = 0; ledge && platform && k < 16; ++k) {
+                for (const double r : {100.0, 200.0, 300.0, 400.0, 500.0}) {
+                    const double ang = k * 3.14159265358979323846 / 8.0;
+                    if (const auto q = world.town_platforms()->floor_at(a->x + r * std::cos(ang), a->y + r * std::sin(ang))) climb = std::max(climb, q->z - platform->z);
+                }
+            }
+            const bool on_ledge = ledge && !near_data && platform && std::fabs(off - ledge->gap) <= 1.0 && std::fabs(a->z - platform->z) <= 0.5 && climb >= -ledge->gap;
+            ledged += on_ledge ? 1 : 0;
+            const bool open_is_actor = std::fabs(open_z - a->z) <= 0.1;   // (and so within 1 m of the data's height too, for the 64 that are)
+            const bool on_floor = !floor || a->z >= floor->z - 1.0;
+            char msg[600];
+            std::snprintf(msg, sizeof(msg), "%s, %s: %s x%g at (%.0f, %.0f): data z %.1f, platform %.1f (%s), baked %.1f; stands at %.1f (%+.1f), its open at %.1f%s", t.name, tw.camp, want.asset, want.scale, want.x,
+                          want.y, want.z, platform ? platform->z : 0.0, platform ? "in the footprint" : "outside it", have_pit ? pit : 0.0, a->z, off, open_z,
+                          on_ledge ? " (on a ledge: the platform climbs to the data's height within 5 m)" : "");
+            CHECK((near_data || on_ledge) && open_is_actor && on_floor, msg);
+        }
+        char msg[420];
+        std::snprintf(msg, sizeof(msg), "%s: each of the data's %zu places has its prop (the asset's name, the data's x and y within 1 cm): %zu; %zu inside the footprint, %zu in a hole of it; %zu within 1 m of the data's height, %zu on a ledge (the most %.1f cm off)", t.name,
+                      t.props, matched, inside, in_hole, within, ledged, worst);
+        size_t ledge_props = 0;
+        for (const LedgeProp& l : kLedgeProps) ledge_props += l.node == t.node ? 1 : 0;
+        CHECK(matched == t.props && within + ledged == t.props && ledged == ledge_props && inside == t.props && in_hole == 0, msg);
+        std::snprintf(msg, sizeof(msg), "%s: (the baked landscape under %zu of the %zu is the pit, more than 40 m under the data's height: this test tells the platform from the pit)", t.name, over_pit, t.props);
+        CHECK(t.node == kWinstead ? over_pit == t.props : over_pit > 0, msg);
+    }
+}
+
+/// ...with no town platforms file (worldd starts without one: `--town-platforms` is optional) the town has no floor to stand on, and the baked landscape under it is the pit: a prop keeps the height the data gives
+/// it, and the start log says so once.  The five towns on the real walking map, no platforms placed.
+static void test_camp_props_without_platforms() {
+    std::printf("the goblin camps' props with no town platforms: each keeps the data's height, never the baked pit under it, and the start log says so once\n");
+    for (const CampTown& t : kCampTowns) {
+        RealCampWorld w;
+        const bool built = build_real_camp_world(w, t.node, false);
+        CHECK(built && w.world->town_platforms() == nullptr, (std::string(t.name) + ": the world is ready on the real walking map with no town platforms").c_str());
+        if (!built) {
+            std::printf("    %s\n", w.error.c_str());
+            continue;
+        }
+        std::ostringstream captured;
+        auto logger = std::make_shared<spdlog::logger>("camp_props_no_platforms", std::make_shared<spdlog::sinks::ostream_sink_mt>(captured));
+        logger->set_level(spdlog::level::info);
+        const auto previous = spdlog::default_logger();
+        spdlog::set_default_logger(logger);
+        w.world->start_node_people({});
+        spdlog::set_default_logger(previous);
+        const std::string log = captured.str();
+        PlayerWorld& world = *w.world;
+        const std::vector<uint64_t> ids = world.node_people() ? world.node_people()->props_of(t.node) : std::vector<uint64_t>{};
+        CHECK(ids.size() == t.props && world.registry().count(world::ActorKind::MeshProp) == t.props, (std::string(t.name) + ": its camp props are made").c_str());
+        const std::vector<TownPropWant> wants = wants_of(t.node);
+        std::set<uint64_t> used;
+        size_t matched = 0, on_data = 0, open_on_data = 0, pit_differs = 0;
+        for (const TownPropWant& tw : wants) {
+            const CampPropWant& want = tw.want;
+            for (const uint64_t id : ids) {
+                const world::WorldActor* a = world.registry().find(id);
+                if (!a || used.count(id) || a->npc.name != want.asset || std::fabs(a->x - want.x) > 1.0 || std::fabs(a->y - want.y) > 1.0) continue;
+                used.insert(id);
+                ++matched;
+                double pit = 0;
+                pit_differs += (world.nav()->terrain_height(a->x, a->y, &pit) && want.z - pit > 4000.0) ? 1 : 0;
+                on_data += std::fabs(a->z - want.z) <= 0.001 ? 1 : 0;
+                open_on_data += (a->actor.open.spawn.location && std::fabs(repl::dequantize_vector(*a->actor.open.spawn.location, 10).z - want.z) <= 0.1) ? 1 : 0;
+                break;
+            }
+        }
+        char msg[360];
+        std::snprintf(msg, sizeof(msg), "%s: %zu of its %zu props stand at the data's height (the actor and the place of its open), none on the baked ground (%zu of them have a pit 40 m or more under the data's height)", t.name,
+                      on_data, t.props, pit_differs);
+        CHECK(matched == t.props && on_data == t.props && open_on_data == t.props && pit_differs > 0, msg);
+        const size_t said = count_log_lines(log, "[people] no town platforms");
+        std::snprintf(msg, sizeof(msg), "%s: the start log says once that the camp props keep the data's height (%zu line%s)", t.name, said, said == 1 ? "" : "s");
+        CHECK(said == 1 && log.find("[people] no town platforms: the " + std::to_string(t.props) + " camp props keep the height the data gives them") != std::string::npos, msg);
+    }
+    // and with the platforms the same start log has no such line
+    RealCampWorld w;
+    if (build_real_camp_world(w, kWinstead, true)) {
+        std::ostringstream captured;
+        auto logger = std::make_shared<spdlog::logger>("camp_props_platforms", std::make_shared<spdlog::sinks::ostream_sink_mt>(captured));
+        logger->set_level(spdlog::level::info);
+        const auto previous = spdlog::default_logger();
+        spdlog::set_default_logger(logger);
+        w.world->start_node_people({});
+        spdlog::set_default_logger(previous);
+        CHECK(count_log_lines(captured.str(), "no town platforms") == 0, "with the town platforms loaded the start log has no such line");
+    } else {
+        CHECK(false, "the world with the platforms is ready");
+    }
 }
 
 /// ...and outside every footprint the baked ground is still what a prop stands on: Winstead's ten in a world whose Winstead stands at (500, 500) on the fixture's plain (z 1,000) and whose
@@ -3711,6 +3966,7 @@ int main() {
     test_real_bowls();
     test_real_town_buildings();
     test_camp_props_real_ground();
+    test_camp_props_without_platforms();
     test_camp_props_outside_a_footprint();
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;

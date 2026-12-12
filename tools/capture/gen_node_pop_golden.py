@@ -59,7 +59,7 @@ def render(results):
 //  to players, with a look that has a shared appearance info and an outfit with items): the sets and points of the layout (L) and of the buildings (B), the NPCs spawned from each, the
 //  points dropped for want of a template or an asset or for being outside the area, the points dropped by the spawn filter by reason, the NPCs by Blueprint, and a digest of the whole
 //  list (the multiset of x and y in cm, level and Blueprint, FNV-1a each, summed).  City Nodes, the Wilderness camp: the goblin camps' props (tents, banner, totems, tower top: static meshes
-//  that are no NPCs) of the nodes that show them (Winstead's) are counted apart, in props_layout and props_building: they are not dropped by the filter (Prop) or for want of a template.
+//  that are no NPCs) of the nodes that show them (the five towns') are counted apart, in props_layout and props_building: they are not dropped by the filter (Prop) or for want of a template.
 // ============================================================================
 #pragma once
 

@@ -1886,8 +1886,10 @@ size_t PlayerWorld::start_node_people(const spawns::NodePopulations::Config& con
     };
     // City Nodes, the Wilderness camp: a camp prop stands on the ground under its place (its instance says SnapToGround).  Inside a town's footprint that ground is the town's floor, the platform the
     // client shows (or the hill of the landscape that pokes through it: bowl_floor_at); the baked landscape there is the pit, 50 m under the platform, and a prop stood on it is never seen.  Only
-    // outside every footprint is the landscape's own height the answer, and where neither has one the prop keeps the data's height.
+    // outside every footprint is the landscape's own height the answer, and where neither has one the prop keeps the data's height.  With no town platforms file there is no floor to know a footprint by,
+    // and the baked landscape under every town is the pit: the prop keeps the data's height (which is the platform's), and the start says so once, below.
     hooks.terrain = [this](double x, double y, double* z) {
+        if (!platforms_) return false;
         if (const auto bowl = bowl_floor_at(x, y)) {
             *z = bowl->z;
             return true;
@@ -1898,6 +1900,9 @@ size_t PlayerWorld::start_node_people(const spawns::NodePopulations::Config& con
     node_pops_ = std::make_unique<spawns::NodePopulations>(registry_, *city_nodes_, *node_wire_, *node_pop_data_, area_report_->data, templates, spawn_context_,
                                                            motion_loaded_ ? &motion_ : nullptr, area_, [this] { return guids_.next(); }, server_id_, std::move(hooks), config);
     const size_t made = node_pops_->start(world_clock_);
+    if (!platforms_ && node_pops_->props_made() > 0) {
+        spdlog::warn("[people] no town platforms: the {} camp props keep the height the data gives them (the platforms hold the towns' floor, and the baked ground under a town is the pit 50 m below it)", node_pops_->props_made());
+    }
     if (looks_) {
         const auto& lc = looks_->counts();
         spdlog::info("[looks] with the towns' people: {} dressed in all, {} named by the data, {} by their Blueprint, {} with no name, {} left as recorded", lc.dressed, lc.named, lc.blueprint_named, lc.unnamed, lc.no_record);
