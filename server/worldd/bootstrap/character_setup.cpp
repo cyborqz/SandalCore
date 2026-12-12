@@ -686,9 +686,10 @@ std::vector<int64_t> carried_item_abilities(const content::MountData* mounts, co
             const content::MountRow* row = mounts->find(record);
             if (row) ability = row->cast_ability;
         }
-        if (ability == 0 && content) {   // a consumable, or a sport chum: its use casts its ability, which the client loads only when it is listed
+        if (ability == 0 && content) {   // a consumable, a sport chum or a random coffer: its use casts its ability, which the client loads only when it is listed
             std::string error;
             ability = content->listed_item_ability(record, error);
+            if (ability == 0 && error.empty()) ability = content->item_box_ability(record, error);
         }
         if (ability != 0 && std::find(out.begin(), out.end(), ability) == out.end()) out.push_back(ability);
     }
@@ -1067,7 +1068,7 @@ CharacterSetupResult build_player_setup(const svc::Character& ch, const content:
         out.book = std::move(book);
     } else {
         // no talents catalog (a test's context): the captured Bard's records, and the abilities of the items carried before their static tail
-        add_item_records(s.records_to_load, carried_item_abilities(stat_context.mounts, *inventory));
+        add_item_records(s.records_to_load, carried_item_abilities(stat_context.mounts, *inventory, &content));
     }
 
     // the stats (plan B3): the class at its level wearing what it wears, by the stat program; the captured Bard's ids, keys and order lay them out

@@ -243,9 +243,18 @@ struct Fixture {
 };
 
 struct Mirror {
+    struct CurrencyCallout {
+        int64_t tier = 0;
+        int64_t delta = 0;
+    };
     bs::SessionGuids guids;
     const schema::ClassSchema* info_class = nullptr;
+    const schema::ClassSchema* owner_class = nullptr;
     const schema::ClassSchema* appearance_class = nullptr;
+    std::vector<CurrencyCallout> currency_callouts;
+    std::map<int32_t, std::pair<int64_t, int64_t>> owner_currency_items;
+    std::map<int64_t, int64_t> currencies;
+    size_t currencies_updates = 0;
     std::map<std::pair<int, int>, repl::ItemInstance> storage;
     std::vector<std::pair<int64_t, int>> held_updates;
     std::map<int32_t, std::pair<int, int64_t>> held;
@@ -311,6 +320,7 @@ struct Mirror {
     void stats_block(const fake::Delivered& d, const repl::BlockView& v, size_t chain);
     void ability_block(const fake::Delivered& d, const repl::BlockView& v);
     void held_block(const fake::Delivered& d, const repl::BlockView& v, const schema::ClassSchema* cls);
+    void owner_block(const fake::Delivered& d, const repl::BlockView& v);
     void appearance_block(const fake::Delivered& d, const repl::BlockView& v);
     std::map<int, int64_t> held_by_key() const;
 };
@@ -384,6 +394,7 @@ struct FakeCharacters : svc::CharacterApi {
     struct Inv {
         std::string id;
         std::vector<svc::InventoryItem> items;
+        std::vector<svc::WalletEntry>   wallet = {};
     };
     std::mutex mu;
     std::condition_variable cv;
@@ -412,6 +423,7 @@ struct FakeCharacters : svc::CharacterApi {
     size_t progress_count();
     svc::CallStatus save_position(const std::string& id, const svc::Position& p) override;
     svc::CallStatus save_inventory(const std::string& id, const std::vector<svc::InventoryItem>& items) override;
+    svc::CallStatus save_inventory(const std::string& id, const std::vector<svc::InventoryItem>& items, const std::vector<svc::WalletEntry>& wallet) override;
     void hold();
     void release();
     bool in_flight();

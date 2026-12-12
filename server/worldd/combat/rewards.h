@@ -19,7 +19,7 @@
 //    PerElementWeightedExpressionRandom          the same, by the weights the expressions give
 //    RollEachByPercent                           each element on its own: the percentage the expression gives (a fraction; none: never)
 //    container  its GrantPredicate must hold; its rewards are chosen by the container's algorithm; each reward gives its experience (an amount),
-//               its items (a quantity: a fraction is rounded down, none for 0) and its currency (counted, not given: no currency in E1)
+//               its items (a quantity: a fraction is rounded down, none for 0) and its currency (evaluated per currency_def and merged into Rolled::currencies)
 //  An expression that does not run (a quest state, a story phase: the compiler left it out) is "no": a predicate that is false, a weight
 //  or percentage of 0, a quantity of 0.  Depth is bounded.  The node reads (Nodes 1: the biome of the node the kill is in, so the "_RVR" gear tables
 //  roll in the Riverlands and the "_TUR" ones in the Tropics) run on the host over world/city_nodes.h.
@@ -64,11 +64,20 @@ inline int64_t rolled_quantity(double v) {
 /// The most one rolled experience line gives: more than the largest level curve of the data (624,000,000).
 inline constexpr int64_t kMaxRolledXp = 1'000'000'000;
 
+/// The most one rolled currency line (or summed currency tier line) gives: well above any table line in content.db while below integer overflow.
+inline constexpr int64_t kMaxRolledCurrency = 1'000'000'000;
+
 /// A rolled experience amount as a count: rounded, never past kMaxRolledXp, and nothing for a number that is none, infinite or negative.  (The same guard as rolled_quantity:
 /// converting an enormous double is undefined.)
 inline int64_t rolled_xp(double v) {
     if (!std::isfinite(v) || v <= 0.0) return 0;
     return v >= static_cast<double>(kMaxRolledXp) ? kMaxRolledXp : static_cast<int64_t>(std::llround(v));
+}
+
+/// A rolled currency line is a whole integer >= 0, capped at kMaxRolledCurrency.
+inline int64_t rolled_currency(double v) {
+    if (!std::isfinite(v) || v <= 0.0) return 0;
+    return v >= static_cast<double>(kMaxRolledCurrency) ? kMaxRolledCurrency : static_cast<int64_t>(std::llround(v));
 }
 
 struct RolledItem {
@@ -87,13 +96,19 @@ struct RolledXp {
     int64_t     amount = 0; // as the table gives it, before the decay of the player's level
 };
 
+struct RolledCurrency {
+    int64_t currency = 0;   // currency_def.guid
+    int64_t amount = 0;     // in that currency def's own unit
+};
+
 struct Rolled {
-    std::vector<RolledItem> loot;     // grant "Always": into the corpse's loot (the same item and variation in one stack)
-    std::vector<RolledItem> direct;   // grant "Auto" items: straight to the players (none in the data)
-    std::vector<RolledXp>   xp;
-    size_t tables = 0;                // tables rolled (the roots and the sub tables they chose)
-    size_t gated = 0;                 // expressions that did not run, read as "no"
-    size_t currency = 0;              // currency rewards left out
+    std::vector<RolledItem>     loot;     // grant "Always": into the corpse's loot (the same item and variation in one stack)
+    std::vector<RolledItem>     direct;   // grant "Auto" items: straight to the players (none in the data)
+    std::vector<RolledXp>       xp;
+    std::vector<RolledCurrency> currencies;
+    size_t tables = 0;                    // tables rolled (the roots and the sub tables they chose)
+    size_t gated = 0;                     // expressions that did not run, read as "no"
+    size_t currency = 0;                  // currency lines rolled across selected containers
     /// A kill (item rarities, step 1): how many items had their quality rolled by their line's variation, how many formulas did not run (the item keeps the record's quality), and how many
     /// Common outcomes the test boost threw back (RollContext::rarity_boost; 0 at 1).
     size_t quality_rolls = 0;
@@ -144,9 +159,9 @@ struct RollContext {
     /// odds among themselves stay the data's.  Never a quantity, a percentage or which Glint tier drops.  1: the data's own odds, the formula runs once and nothing else is drawn
     /// (worldd --loot-rarity-boost / AOC_LOOT_RARITY_BOOST).
     double  rarity_boost = 1.0;
-    /// A mob's kill (never a harvest, a quest, a chest or a buy order): every table and container that selects its elements by PureRandom, PerElementWeightedRandom or
-    /// PerElementWeightedExpressionRandom picks ONE element, whatever NumberOfSubtablesToSelect the data stores (8,171 of 8,197 tables store 2, which gave a gear drop 2 to 4 items).  The weights, chances,
-    /// predicates, quantities and qualities stay the data's, and All, None and RollEachByPercent are not touched.  False: the data's own count (gathering, fishing, quests, chests, loot boxes).
+    /// A mob's kill or a random coffer (never a harvest, a quest or a buy order): every table and container that selects its elements by PureRandom, PerElementWeightedRandom or
+    /// PerElementWeightedExpressionRandom picks ONE element, whatever NumberOfSubtablesToSelect the data stores (8,171 of 8,197 tables store 2, which gave a kill's or coffer's drop 2 to 4 items).  The weights, chances,
+    /// predicates, quantities and qualities stay the data's, and All, None and RollEachByPercent are not touched.  False: the data's own count (gathering, fishing, quests).
     bool    single_pick = false;
     /// A kill's gear rule (null: none, every item rolls as the data says).  Set only by the point of interest set gear rule (combat/poi_gear.h) for the kills it governs.
     const GearRule* gear_rule = nullptr;

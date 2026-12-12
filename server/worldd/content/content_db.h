@@ -276,6 +276,7 @@ inline constexpr int64_t kGuidAdventuring = 108651085518458ll;              // t
 inline constexpr int64_t kGuidUniversalTree = 6064631673604472832ll;        // the SkillTree whose nodes a level grants by itself
 inline constexpr int64_t kGuidAdventuringXPAddMult = 6064630809541214212ll; // the stat the level scrolls' formula adds to 1
 inline constexpr int64_t kGuidDropCrate = 6064633774740275540ll;            // General_DropCrate: the ability that takes the crate off the back
+inline constexpr int64_t kGuidOpenLootbox = 6064633940105363457ll;          // Open_Lootbox: the ability a random coffer's CastAbility trigger names
 /// Gathering stage 3, "Hunting": the Hunting profession (CharacterProfession; its leveling type is LevelingTypeDef_Hunter 109460722964090).  A gathering interaction of this profession is
 /// the hunt of a creature's corpse with a Bow (the 53 Hunting_<kind> interactions); every other gathering interaction is a node's or a tree's.
 inline constexpr int64_t kProfessionHunting = 108752770061965ll;
@@ -1740,6 +1741,8 @@ public:
     /// `consumable_ability`'s, and for a sport fishing chum (the item's use casts Economy_SportFishingChum; it carries no item tag, so `consumable_ability` answers 0 for it and the
     /// server's generic item casts do not run it: sport fishing throws it) that ability.  0 for any other item.  It lists what the client loads; it does not decide which uses the server runs.
     int64_t listed_item_ability(int64_t item_guid, std::string& error) const;
+    /// The CastAbility ability an item_box random coffer casts when used (Open_Lootbox, kGuidOpenLootbox); 0 for any other item (selectors and consumables).
+    int64_t item_box_ability(int64_t item_guid, std::string& error) const;
     /// Plan D1: an ActionResponse; nullopt with `error` empty when there is none.
     std::optional<ActionResponse> action_response(int64_t guid, std::string& error) const;
     /// Plan D1: a RewardTable; nullopt with `error` empty when there is none. A row of another storage class than its column's is an error.

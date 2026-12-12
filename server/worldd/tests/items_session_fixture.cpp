@@ -206,8 +206,10 @@ Harness::Harness(svc::Character record, bool with_sink, bool real_db, const char
     pc_ch = s->channel_of(bs::Role::PlayerController);
     mirror.guids = s->bootstrap().setup().guids;
     const repl::Subobject* info = s->bootstrap().pawn().find(mirror.guids.base_character_info);
+    const repl::Subobject* owner = s->bootstrap().pawn().find(mirror.guids.owner_info);
     const repl::Subobject* app = s->bootstrap().pawn().find(mirror.guids.appearance);
     mirror.info_class = info ? info->obj.schema : nullptr;
+    mirror.owner_class = owner ? owner->obj.schema : nullptr;
     const repl::Subobject* stats = s->bootstrap().pawn().find(mirror.guids.stats);
     mirror.stats_class = stats ? stats->obj.schema : nullptr;
     const repl::Subobject* ability = s->bootstrap().pawn().find(mirror.guids.ability);
@@ -400,6 +402,10 @@ svc::CallStatus FakeCharacters::save_position(const std::string& id, const svc::
 }
 
 svc::CallStatus FakeCharacters::save_inventory(const std::string& id, const std::vector<svc::InventoryItem>& items) {
+    return save_inventory(id, items, {});
+}
+
+svc::CallStatus FakeCharacters::save_inventory(const std::string& id, const std::vector<svc::InventoryItem>& items, const std::vector<svc::WalletEntry>& wallet) {
     std::unique_lock<std::mutex> lock(mu);
     ++inventory_calls;
     ++running;
@@ -411,7 +417,7 @@ svc::CallStatus FakeCharacters::save_inventory(const std::string& id, const std:
         status = inventory_script.front();
         inventory_script.pop_front();
     }
-    if (status == svc::CallStatus::Ok) inventories.push_back({id, items});
+    if (status == svc::CallStatus::Ok) inventories.push_back({id, items, wallet});
     cv.notify_all();
     return status;
 }

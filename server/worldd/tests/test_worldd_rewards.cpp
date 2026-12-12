@@ -592,6 +592,149 @@ void test_roll_cuts_a_huge_experience(Fixture& f) {
     CHECKF(huge == combat::kMaxRolledXp, "an amount of 1.5 x 10^11 is cut at the most one line gives (%lld)", static_cast<long long>(huge));
 }
 
+void test_rolled_currency(Fixture& f) {
+    std::printf("rolled currency: evaluated lines, merging per def, zero/gated/bad skips, kMaxRolledCurrency clamp, and real coffer tables\n");
+    CHECK(combat::rolled_currency(3.0) == 3 && combat::rolled_currency(2.9999999999) == 3 && combat::rolled_currency(0.4) == 0,
+          "rolled_currency rounds non-negative values cleanly");
+    CHECK(combat::rolled_currency(2.0e9) == combat::kMaxRolledCurrency && combat::rolled_currency(1.0e30) == combat::kMaxRolledCurrency,
+          "rolled_currency clamps past kMaxRolledCurrency");
+    CHECK(combat::rolled_currency(std::nan("")) == 0 && combat::rolled_currency(HUGE_VAL) == 0 && combat::rolled_currency(-5.0) == 0,
+          "rolled_currency returns 0 for NaN, +Inf, and negatives");
+
+    constexpr int64_t kGoldDef = 6064628901272551424ll;
+    constexpr int64_t kCopperDef = 6064629132706054144ll;
+    constexpr int64_t kNodeDef = 6064629879350493185ll;
+    constexpr int64_t kGoldChestTable = 6064634529068875786ll;  // PTR_ONLY_Gold_Chest
+    constexpr int64_t kRvrCofferTable = 6064634008916789788ll;  // Lootbox_Commission_RVR_Cull_lvl1
+    constexpr int64_t kTable = 7000000003ll;
+    constexpr int64_t kMissingExpr = 7999999999999ll;
+
+    int64_t kExprFive = 0, kExprTen = 0, kExprLuck = 0, kExprFalse = 0;
+    for (int64_t id = 1; id < 40000; ++id) {
+        const content::ExprRow* row = f.catalog->expr(id);
+        if (!row) continue;
+        if (kExprFive == 0 && row->text == "5") kExprFive = id;
+        if (kExprTen == 0 && row->text == "10") kExprTen = id;
+        if (kExprLuck == 0 && row->text.find("0.15 * (1 + GetPlayerLootAvgLuck())") != std::string::npos) kExprLuck = id;
+        if (kExprFalse == 0 && row->text == "0") kExprFalse = id;
+    }
+    CHECK(kExprFive != 0 && kExprTen != 0 && kExprLuck != 0 && kExprFalse != 0, "(constants 5, 10, 0, and luck expr exist in content.db)");
+    if (kExprFive == 0 || kExprTen == 0 || kExprLuck == 0 || kExprFalse == 0) return;
+
+    content::LootTable table;
+    table.guid = kTable;
+    {
+        content::LootContainer c;
+        c.grant = "Always";
+        c.algo = "All";
+        content::LootReward r;
+        r.currency.push_back({kCopperDef, kExprFive});
+        r.currency.push_back({kCopperDef, kExprTen});       // merges with Copper -> 15
+        r.currency.push_back({kGoldDef, kExprTen});         // distinct def stays separate -> 10
+        r.currency.push_back({kNodeDef, kExprLuck});        // clamped when avg_luck is huge
+        r.currency.push_back({kNodeDef, kExprLuck});        // merged sum stays <= kMaxRolledCurrency
+        r.currency.push_back({kCopperDef, kExprFalse});     // 0 skipped
+        r.currency.push_back({kCopperDef, kMissingExpr});   // missing expr skipped
+        r.currency.push_back({kCopperDef, 0});              // amount_expr == 0 skipped
+        r.currency.push_back({0, kExprTen});                // currency == 0 skipped
+        c.rewards.push_back(std::move(r));
+        table.containers.push_back(std::move(c));
+    }
+    {
+        content::LootContainer gated;
+        gated.grant = "Always";
+        gated.algo = "All";
+        gated.pred = kMissingExpr;  // gated out
+        content::LootReward r;
+        r.currency.push_back({kGoldDef, kExprFive});
+        gated.rewards.push_back(std::move(r));
+        table.containers.push_back(std::move(gated));
+    }
+
+    std::map<int64_t, content::LootTable> tables;
+    tables[kTable] = std::move(table);
+    combat::RewardBook book(*f.catalog, std::move(tables), 0);
+    Kill k;
+    if (!k.make(f, "Rabid_C", 8, 1)) {
+        CHECK(false, "a Rabid");
+        return;
+    }
+    k.ctx.avg_luck = 1.0e12;
+    const combat::Rolled out = book.roll({kTable}, k.ctx);
+    auto amount_of = [&](int64_t def) {
+        for (const combat::RolledCurrency& rc : out.currencies) {
+            if (rc.currency == def) return rc.amount;
+        }
+        return int64_t{-1};
+    };
+    CHECK(out.currencies.size() == 3, "three distinct positive currency defs are recorded cleanly");
+    CHECK(amount_of(kCopperDef) == 15, "matching Copper lines merge cleanly (5 + 10 = 15)");
+    CHECK(amount_of(kGoldDef) == 10, "Gold stays separate from Copper and gated container adds nothing");
+    CHECK(amount_of(kNodeDef) == combat::kMaxRolledCurrency, "merged Node Currency lines clamp cleanly at kMaxRolledCurrency");
+    CHECK(out.currency == 9, "out.currency preserves line count (9 lines in selected container)");
+
+    // Real content.db coffer tables
+    constexpr int64_t kNodeRepG1Table = 6064633950716755976ll;  // Lootbox_Commission_Base_NodeReputation_G1 (weight 10/100 under Combat_Low)
+    std::string err;
+    auto real_tables = f.db->loot_tables({kGoldChestTable, kRvrCofferTable}, err);
+    CHECK(real_tables.has_value(), "(PTR_ONLY_Gold_Chest and Lootbox_Commission_RVR_Cull_lvl1 load from content.db)");
+    if (real_tables) {
+        CHECK(real_tables->count(kNodeRepG1Table) == 1,
+              "Lootbox_Commission_RVR_Cull_lvl1 subtable closure contains Lootbox_Commission_Base_NodeReputation_G1");
+        combat::RewardBook real_book(*f.catalog, std::move(*real_tables), 0);
+        const combat::Rolled gold_roll = real_book.roll({kGoldChestTable}, k.ctx);
+        CHECK(gold_roll.currencies.size() == 1 && gold_roll.currencies[0].currency == kGoldDef && gold_roll.currencies[0].amount == 250000,
+              "real PTR_ONLY_Gold_Chest rolls 250,000 Gold currency def");
+
+        // Direct roll of NodeReputation_G1 subtable always yields +2 Node Currency
+        const combat::Rolled g1_roll = real_book.roll({kNodeRepG1Table}, k.ctx);
+        CHECK(g1_roll.currencies.size() == 1 && g1_roll.currencies[0].currency == kNodeDef && g1_roll.currencies[0].amount == 2,
+              "Lootbox_Commission_Base_NodeReputation_G1 always grants +2 Node Currency");
+
+        // Seed 12 with single_pick=true selects NodeReputation_G1 -> exact 1 reward (+2 Node Currency, 0 items)
+        constexpr int64_t kGlintT1Item = 6064628753953390592ll;  // Certificate_T1_Glint
+        stats::SplitMix pos_rng;
+        pos_rng.state = 12;
+        combat::RollContext pos_ctx = k.ctx;
+        pos_ctx.rng = &pos_rng;
+        pos_ctx.single_pick = true;
+        const combat::Rolled rvr_pos = real_book.roll({kRvrCofferTable}, pos_ctx);
+        CHECK(rvr_pos.currencies.size() == 1 && rvr_pos.currencies[0].currency == kNodeDef &&
+                  rvr_pos.currencies[0].amount == 2 && rvr_pos.loot.empty() && rvr_pos.direct.empty(),
+              "real Lootbox_Commission_RVR_Cull_lvl1 single_pick seed 12 rolls +2 Node Currency with 0 items");
+
+        // Seed 1 with single_pick=true selects Glint_G1 -> exact 1 item reward (10x Certificate_T1_Glint, 0 currency)
+        stats::SplitMix glint_rng;
+        glint_rng.state = 1;
+        combat::RollContext glint_ctx = k.ctx;
+        glint_ctx.rng = &glint_rng;
+        glint_ctx.single_pick = true;
+        const combat::Rolled rvr_glint = real_book.roll({kRvrCofferTable}, glint_ctx);
+        CHECK(rvr_glint.currencies.empty() && rvr_glint.loot.size() == 1 && rvr_glint.direct.empty() &&
+                  rvr_glint.loot[0].item == kGlintT1Item && rvr_glint.loot[0].quantity == 10,
+              "real Lootbox_Commission_RVR_Cull_lvl1 single_pick seed 1 rolls 10x Certificate_T1_Glint with 0 currency");
+
+        // 50-seed sweep: every single-pick open grants at most 1 item stack and never mixes items with wallet currency
+        bool all_single_pick = true;
+        for (uint64_t seed = 1; seed <= 50; ++seed) {
+            stats::SplitMix rng;
+            rng.state = seed;
+            combat::RollContext sweep_ctx = k.ctx;
+            sweep_ctx.rng = &rng;
+            sweep_ctx.single_pick = true;
+            const combat::Rolled out = real_book.roll({kRvrCofferTable}, sweep_ctx);
+            const size_t item_count = out.loot.size() + out.direct.size();
+            const size_t total_rewards = item_count + out.currencies.size();
+            if (item_count > 1 || total_rewards != 1 || (item_count > 0 && !out.currencies.empty())) {
+                all_single_pick = false;
+                break;
+            }
+        }
+        CHECK(all_single_pick,
+              "real Lootbox_Commission_RVR_Cull_lvl1 single_pick across 50 seeds yields exact 1-drop behavior without mixing items and currency");
+    }
+}
+
 /// A rolled quantity is a count that cannot grow without bound (a formula of bad data).
 void test_rolled_quantity() {
     std::printf("a rolled quantity and a rolled experience amount are bounded\n");
@@ -653,6 +796,7 @@ int main() {
     test_line_quantity(f);
     test_roll_cuts_a_huge_quantity(f);
     test_roll_cuts_a_huge_experience(f);
+    test_rolled_currency(f);
     test_single_pick_reader(f);
     test_single_pick_cleric(f);
     test_single_pick_named(f);

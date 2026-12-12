@@ -1456,6 +1456,7 @@ private:
         std::function<void()>        after_experience;   // queued after the XPTracker, the level-up frames and the skill updates
         std::string                  log_tail;        // appended to the log line ("; the node returns in 30 s")
         std::string                  tag = "gather";  // the log line's prefix: [gather] for a node, [foliage] for a tree or plant
+        bool                         save = true;     // false when caller writes wallet/inventory atomically itself (e.g. open_coffer)
     };
     /// The common part of a harvest's result: the tool's wear, the rolled stacks into the resource containers (what does not fit goes to a pile 100 ms after the experience frame, with a
     /// callout), the experience and its level-ups, the frames in the retail order, the log line and the hand-overs.  The caller has checked room in the reply queue (`room_for`).

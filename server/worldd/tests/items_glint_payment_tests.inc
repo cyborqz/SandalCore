@@ -18,6 +18,7 @@
 // ============================================================================
 #include "items/currency.h"
 #include "items/glint_payment.h"
+#include "items/wallet.h"
 
 namespace gp {
 
@@ -381,6 +382,108 @@ void test_glint_payment_invariants() {
     CHECK(paid > 5'000 && refused > 100 && with_change > 2'000, ("(the rounds cover the cases: " + std::to_string(paid) + " paid, " + std::to_string(with_change) + " of them with change, " + std::to_string(refused) + " refused)").c_str());
 }
 
+void test_currency_def_index_and_wallet() {
+    std::printf("currency index & wallet: def_kind_of/def_tier_of, overflow-safe to_base_units, and currency_room/give_currency\n");
+
+    // 1. Wallet room/grant/unsupported rejection
+    items::Wallet w;
+    CHECK(items::Wallet::supports_currency(items::kCopperCurrency) &&
+              items::Wallet::supports_currency(items::kNodeCurrency) &&
+              !items::Wallet::supports_currency(6064629087537987586ll) &&
+              !items::Wallet::supports_currency(0),
+          "Wallet supports only Copper and Node Currency base defs");
+    CHECK(w.currency_room(items::kCopperCurrency) == items::kMoneyCap &&
+              w.currency_room(items::kNodeCurrency) == items::kNodeCurrencyCap &&
+              w.currency_room(6064629087537987586ll) == 0 &&
+              w.currency_room(6064629801116499968ll) == 0,
+          "Wallet::currency_room returns tier headroom for supported defs and 0 for Favor/NodeRep");
+    CHECK(w.give_currency(items::kCopperCurrency, 12'000'000) == items::kMoneyCap && w.copper() == items::kMoneyCap,
+          "Wallet::give_currency clamps Copper cleanly at kMoneyCap");
+    CHECK(w.give_currency(items::kCopperCurrency, 50) == 0 && w.currency_room(items::kCopperCurrency) == 0,
+          "... and subsequent Copper grants at cap add 0");
+    CHECK(w.give_currency(items::kNodeCurrency, 50) == 50 && w.balance(items::kNodeCurrency) == 50,
+          "Wallet::give_currency adds Node Currency");
+    CHECK(w.give_currency(items::kNodeCurrency, items::kNodeCurrencyCap) == items::kNodeCurrencyCap - 50 &&
+              w.balance(items::kNodeCurrency) == items::kNodeCurrencyCap,
+          "... and clamps Node Currency cleanly at kNodeCurrencyCap");
+    CHECK(w.give_currency(6064629087537987586ll, 500) == 0 &&
+              w.give_currency(6064629801116499968ll, 500) == 0 &&
+              w.give_currency(items::kCopperCurrency, -10) == 0,
+          "unsupported currency defs and negative amounts return 0");
+    CHECK(w.entries().size() == 2 &&
+              w.entries()[0].currency_guid == items::kCopperCurrency &&
+              w.entries()[1].currency_guid == items::kNodeCurrency,
+          "rejected unsupported currencies never pollute Wallet::entries()");
+
+    // 2. CurrencyTable::def_kind_of / def_tier_of / to_base_units on synthetic data
+    {
+        content::CurrencyData syn;
+        content::CurrencyTierRow money;
+        money.guid = items::kMoneyTier;
+        money.name = "Money";
+        syn.tiers.push_back(money);
+        syn.defs.push_back({items::kCopperCurrency, "Copper", items::kMoneyTier, 0, 0, 100});
+        syn.defs.push_back({6064629127877558273ll, "Silver", items::kMoneyTier, 1, 0, 100});
+        syn.defs.push_back({6064628901272551424ll, "Gold", items::kMoneyTier, 2, 0, 99999});
+        std::string syn_err;
+        auto tbl = items::CurrencyTable::from(syn, syn_err);
+        CHECK(tbl.has_value(), "(synthetic Money CurrencyTable builds)");
+        if (tbl) {
+            const items::CurrencyKind* gold = tbl->def_kind_of(6064628901272551424ll);
+            const items::CurrencyTier* mt = tbl->def_tier_of(6064628901272551424ll);
+            CHECK(gold && gold->value == 10000 && mt && mt->guid == items::kMoneyTier && !mt->carried,
+                  "def_kind_of and def_tier_of resolve Gold (value 10,000, non-carried)");
+            CHECK(tbl->def_kind_of(999999ll) == nullptr && tbl->def_tier_of(999999ll) == nullptr,
+                  "absent currency def returns nullptr");
+            CHECK(items::CurrencyTable::to_base_units(*gold, 250'000) == 2'500'000'000ll,
+                  "to_base_units converts 250,000 Gold -> 2,500,000,000 copper without truncation");
+            CHECK(items::CurrencyTable::to_base_units(*gold, std::numeric_limits<int64_t>::max()) ==
+                      std::numeric_limits<int64_t>::max() &&
+                      items::CurrencyTable::to_base_units(*gold, -1) == 0,
+                  "to_base_units clamps signed overflow at INT64_MAX and returns 0 for non-positive");
+        }
+    }
+
+    // 3. Real content.db currency_def & currency_tier check
+    const char* real = std::getenv("AOC_CONTENT_DB");
+    if (!real || !*real) {
+        std::printf("  [skip] no real content.db (AOC_CONTENT_DB is not set): real def index check skipped\n");
+        return;
+    }
+    std::string err;
+    auto db = content::ContentDb::open(real, err);
+    CHECK(db.has_value(), "(real content.db opens for currency_def check)");
+    if (!db) return;
+    const auto data = db->currency_data(err);
+    CHECK(data.has_value(), "(currency_data loads)");
+    if (!data) return;
+    auto tbl = items::CurrencyTable::from(*data, err);
+    CHECK(tbl.has_value(), "(real CurrencyTable builds)");
+    if (!tbl) return;
+
+    constexpr int64_t kGoldDef = 6064628901272551424ll;
+    constexpr int64_t kSilverDef = 6064629127877558273ll;
+    constexpr int64_t kGlintT2Def = 6064629147838840835ll;
+    const items::CurrencyKind* k_copper = tbl->def_kind_of(items::kCopperCurrency);
+    const items::CurrencyKind* k_silver = tbl->def_kind_of(kSilverDef);
+    const items::CurrencyKind* k_gold = tbl->def_kind_of(kGoldDef);
+    const items::CurrencyTier* t_money = tbl->def_tier_of(kGoldDef);
+    const items::CurrencyKind* k_node = tbl->def_kind_of(items::kNodeCurrency);
+    const items::CurrencyTier* t_node = tbl->def_tier_of(items::kNodeCurrency);
+    const items::CurrencyKind* k_glint2 = tbl->def_kind_of(kGlintT2Def);
+    const items::CurrencyTier* t_glint = tbl->def_tier_of(kGlintT2Def);
+
+    CHECK(k_copper && k_copper->value == 1 && k_silver && k_silver->value == 100 && k_gold && k_gold->value == 10000 &&
+              t_money && t_money->guid == items::kMoneyTier && !t_money->carried &&
+              t_money->kinds.front().def == items::kCopperCurrency,
+          "real Money tier resolves Copper=1, Silver=100, Gold=10000 with Copper as base def");
+    CHECK(k_node && k_node->value == 1 && t_node && t_node->guid == items::kNodeCurrencyTier && !t_node->carried,
+          "real Node Currency resolves Node_Currency_Def -> kNodeCurrencyTier (non-carried)");
+    CHECK(k_glint2 && k_glint2->value == 10 && k_glint2->item == 6064629147780775936ll &&
+              t_glint && t_glint->guid == items::kGlintTier && t_glint->carried,
+          "real Glint T2 def resolves to value 10, item Certificate_T2_Glint, and carried tier kGlintTier");
+}
+
 AOC_REGISTER_TEST(test_glint_payment_the_rule);
 AOC_REGISTER_TEST(test_glint_payment_change_is_the_fewest_items);
 AOC_REGISTER_TEST(test_glint_payment_one_kind_held);
@@ -388,3 +491,4 @@ AOC_REGISTER_TEST(test_glint_payment_afford_zero_and_bad_input);
 AOC_REGISTER_TEST(test_glint_payment_cap);
 AOC_REGISTER_TEST(test_glint_payment_real_tier);
 AOC_REGISTER_TEST(test_glint_payment_invariants);
+AOC_REGISTER_TEST(test_currency_def_index_and_wallet);

@@ -87,6 +87,22 @@ public:
         if (added > 0) amounts_[kNodeCurrency] = balance(kNodeCurrency) + added;
         return added;
     }
+    /// Whether `currency` (a base currency_def GUID) is held in the character's wallet.
+    static bool supports_currency(int64_t currency) {
+        return currency == kCopperCurrency || currency == kNodeCurrency;
+    }
+    /// How much `currency` (Copper or Node currency base def) fits below its cap; 0 for unsupported currencies.
+    int64_t currency_room(int64_t currency) const {
+        if (currency == kCopperCurrency) return room();
+        if (currency == kNodeCurrency) return node_currency_room();
+        return 0;
+    }
+    /// Adds up to `amount` of `currency` (never past its cap); returns what was added (0 for unsupported currencies without mutating balances).
+    int64_t give_currency(int64_t currency, int64_t amount) {
+        if (currency == kCopperCurrency) return give(amount);
+        if (currency == kNodeCurrency) return give_node_currency(amount);
+        return 0;
+    }
 
     /// Every balance in the order the client's list and the save use (see the top of the file).
     std::vector<svc::WalletEntry> entries() const {

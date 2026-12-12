@@ -275,8 +275,25 @@ private:
                 if (qty <= 0 || it.item == 0) continue;
                 add(c.grant == "Auto" ? out_.direct : out_.loot, {it.item, it.variation, qty, quality, id});
             }
+            for (const content::LootCurrency& cu : r.currency) {
+                if (cu.currency <= 0 || cu.amount == 0) continue;
+                const std::optional<double> v = value(cu.amount);
+                const int64_t amount = v ? rolled_currency(*v) : 0;
+                if (amount <= 0) continue;
+                add_currency(cu.currency, amount);
+            }
             out_.currency += r.currency.size();
         }
+    }
+
+    void add_currency(int64_t currency, int64_t amount) {
+        for (RolledCurrency& existing : out_.currencies) {
+            if (existing.currency != currency) continue;
+            const int64_t room = kMaxRolledCurrency - existing.amount;
+            existing.amount += std::min(amount, room);
+            return;
+        }
+        out_.currencies.push_back({currency, std::min(amount, kMaxRolledCurrency)});
     }
 
     void add(std::vector<RolledItem>& list, const RolledItem& item) {

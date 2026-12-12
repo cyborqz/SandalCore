@@ -686,6 +686,8 @@ public:
     /// Null until load_ground made the fights (and when combat is off).
     combat::Aftermath*        aftermath() { return aftermath_.get(); }
     const combat::RewardBook* rewards() const { return rewards_ ? &*rewards_ : nullptr; }
+    /// A test's reward tables (the world's aftermath may not have started or a test supplies custom currency tables).
+    void set_rewards_for_test(combat::RewardBook book) { rewards_.emplace(std::move(book)); }
     /// A reward book of the tables `roots` (and the sub tables they reach) read from content.db, for a world that has not made its own (a world run with no combat, a test): it rolls the tables as the
     /// world's own book does, the items' quality by their variations.  nullopt, with `why`, when this world has no content.db or no ability tables, or holds none of the tables.
     std::optional<combat::RewardBook> reward_book_of(const std::vector<int64_t>& roots, std::string& why) const;

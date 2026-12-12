@@ -1121,6 +1121,34 @@ int64_t ContentDb::listed_item_ability(int64_t item_guid, std::string& error) co
     return 0;
 }
 
+int64_t ContentDb::item_box_ability(int64_t item_guid, std::string& error) const {
+    error.clear();
+    if (!db_ || item_guid <= 0) return 0;
+    {
+        Stmt check(db_, "SELECT 1 FROM sqlite_master WHERE type='table' AND name='item_box'");
+        if (!check.ok()) {
+            error = "content.db item_box check failed: " + db_message(db_);
+            return 0;
+        }
+        if (sqlite3_step(check.get()) != SQLITE_ROW) return 0;
+    }
+    Stmt q(db_, "SELECT 1 FROM item_box WHERE item_guid = ?1");
+    if (!q.ok()) {
+        error = "content.db item_box query failed: " + db_message(db_);
+        return 0;
+    }
+    sqlite3_bind_int64(q.get(), 1, item_guid);
+    const int step = sqlite3_step(q.get());
+    if (step == SQLITE_DONE) return 0;
+    if (step != SQLITE_ROW) {
+        error = "content.db item_box query failed: " + db_message(db_);
+        return 0;
+    }
+    const auto use = item_use(item_guid, error);
+    if (!error.empty() || !use || use->activation != "CastAbility" || use->cast_ability == 0) return 0;
+    return use->cast_ability;
+}
+
 std::optional<ItemUse> ContentDb::item_use(int64_t item_guid, std::string& error) const {
     error.clear();
     ItemUse u;

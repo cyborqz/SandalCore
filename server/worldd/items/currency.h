@@ -119,6 +119,7 @@ public:
         for (size_t i = 0; i < t.tiers_.size(); ++i) {
             for (size_t k = 0; k < t.tiers_[i].kinds.size(); ++k) {
                 if (t.tiers_[i].kinds[k].item != 0) t.by_item_.emplace(t.tiers_[i].kinds[k].item, std::make_pair(i, k));
+                if (t.tiers_[i].kinds[k].def != 0) t.by_def_.emplace(t.tiers_[i].kinds[k].def, std::make_pair(i, k));
             }
         }
         return t;
@@ -131,6 +132,25 @@ public:
     const CurrencyKind* kind_of(int64_t item) const {
         const auto it = by_item_.find(item);
         return it == by_item_.end() ? nullptr : &tiers_[it->second.first].kinds[it->second.second];
+    }
+
+    /// The kind a currency_def GUID is, nullptr when the table has no such currency_def.
+    const CurrencyKind* def_kind_of(int64_t def) const {
+        const auto it = by_def_.find(def);
+        return it == by_def_.end() ? nullptr : &tiers_[it->second.first].kinds[it->second.second];
+    }
+
+    /// The tier a currency_def GUID belongs to, nullptr when absent.
+    const CurrencyTier* def_tier_of(int64_t def) const {
+        const auto it = by_def_.find(def);
+        return it == by_def_.end() ? nullptr : &tiers_[it->second.first];
+    }
+
+    /// Converts `amount` units of `kind` to base units of its tier, clamping at INT64_MAX on overflow (0 if `amount <= 0` or `kind.value <= 0`).
+    static int64_t to_base_units(const CurrencyKind& kind, int64_t amount) {
+        if (amount <= 0 || kind.value <= 0) return 0;
+        if (amount > std::numeric_limits<int64_t>::max() / kind.value) return std::numeric_limits<int64_t>::max();
+        return amount * kind.value;
     }
     /// The tier the item's kind belongs to, nullptr when it has none.
     const CurrencyTier* tier_of(int64_t item) const {
@@ -200,6 +220,7 @@ public:
 private:
     std::vector<CurrencyTier>                                   tiers_;
     std::unordered_map<int64_t, std::pair<size_t, size_t>>     by_item_;   // item record -> (tier, kind)
+    std::unordered_map<int64_t, std::pair<size_t, size_t>>     by_def_;    // currency_def guid -> (tier, kind)
 };
 
 }  // namespace aoc::worldd::items

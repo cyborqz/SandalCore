@@ -829,6 +829,8 @@ static void test_carried_item_abilities(const bs::PlayerSetup& cap, const conten
     bs::StatContext no_mounts = world_stats::of(db);
     const bs::CharacterSetupResult r2 = bs::build_player_setup(with, db, cap.login, session_of(cap), no_mounts);
     CHECK(r2.setup && count_of(r2.setup->records_to_load, kSummon) == 0, "a world with no mount tables adds nothing");
+    std::string box_err;
+    CHECK(db.item_box_ability(kNotAMount, box_err) == 0 && box_err.empty(), "small content.db returns 0 without error for item_box_ability");
 }
 
 /// The setup's stats: the captured Bard in its kit equals the capture, a bare character has the class's attributes, and the other classes
@@ -1274,6 +1276,36 @@ static void test_real_content(const bs::PlayerSetup& cap) {
     if (!r.setup) {
         std::printf("    %s\n", r.error.c_str());
         return;
+    }
+    // item_box random coffers: CastAbility = Open_Lootbox is loaded in ReplicatedRecordsToLoad (not KnownAbilities), selectors stay 0.
+    {
+        constexpr int64_t kGoldChest = 6064634529066844169ll;
+        constexpr int64_t kRvrCoffer = 6064634008145100806ll;
+        constexpr int64_t kSelector = 6064634654234247330ll;
+        std::string box_err;
+        CHECK(db->item_box_ability(kGoldChest, box_err) == content::kGuidOpenLootbox && box_err.empty() &&
+                  db->item_box_ability(kRvrCoffer, box_err) == content::kGuidOpenLootbox && box_err.empty() &&
+                  db->item_box_ability(kSelector, box_err) == 0 && box_err.empty(),
+              "real content.db: item_box coffers map to kGuidOpenLootbox while selectors return 0");
+        svc::Character with_box = captured_record_with_kit(cap);
+        svc::InventoryItem chest;
+        chest.container = svc::ItemContainer::Backpack;
+        chest.slot = 4;
+        chest.item_record_id = kGoldChest;
+        chest.instance_guid = "c0ffeec0ffeec0ffeec0ffeec0ffee01";
+        chest.quantity = 1;
+        chest.quality = 1;
+        chest.durability = 1;
+        chest.created_at_ms = 1'771'299'474'000ll;
+        with_box.items.push_back(chest);
+        const bs::CharacterSetupResult rbox = bs::build_player_setup(with_box, *db, cap.login, session_of(cap), world_stats::of(*db));
+        CHECK(rbox.setup.has_value(), "character with a random coffer builds");
+        if (rbox.setup) {
+            const auto rec_count = std::count_if(rbox.setup->records_to_load.begin(), rbox.setup->records_to_load.end(),
+                                                 [](const bs::AbilityRecord& a) { return a.guid == content::kGuidOpenLootbox; });
+            const auto known_count = std::count(rbox.setup->known_abilities.begin(), rbox.setup->known_abilities.end(), content::kGuidOpenLootbox);
+            CHECK(rec_count == 1 && known_count == 0, "carrying a random coffer adds kGuidOpenLootbox once to records_to_load and not to known_abilities");
+        }
     }
     std::map<int64_t, uint32_t> v;
     for (const auto& it : r.setup->stats.owner.items) v[it.record] = it.value;

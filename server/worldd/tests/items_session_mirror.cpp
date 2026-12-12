@@ -5,6 +5,39 @@
 //  items_session_mirror.cpp: Mirror replication parser and RPC wire builders for test_worldd_items_session
 // ============================================================================
 #include "items_session_fixture.h"
+#include "protocol/repl/replicator.h"
+#include "protocol/wire/packet_reader.h"
+
+namespace {
+
+/// Skips Unreal's Pawn SerializeNewActor prefix on an opening pawn bunch so initial subobjects (OwnerInfo.Currencies) decode cleanly.
+std::optional<size_t> pawn_open_header_bits(const uint8_t* data, size_t byte_size, size_t bit_pos) {
+    aoc::protocol::wire::PacketReader r(data, byte_size, bit_pos);
+    auto skip_guid = [&] {
+        r.read_uint32();
+        r.read_uint32();
+        r.read_uint32();
+        r.read_uint32();
+    };
+    skip_guid();  // actor
+    skip_guid();  // archetype
+    skip_guid();  // level
+    auto skip_vector = [&] {
+        if (!r.read_bit()) return true;
+        if (!r.read_bit()) return false;
+        return repl::read_quantized_vector(r).has_value();
+    };
+    if (!skip_vector()) return std::nullopt;
+    if (r.read_bit()) {
+        const auto rot = repl::read_struct("FRotator", r);
+        if (!rot) return std::nullopt;
+    }
+    if (!skip_vector() || !skip_vector()) return std::nullopt;
+    if (r.overflowed()) return std::nullopt;
+    return r.pos();
+}
+
+}  // namespace
 
 Mirror::Mirror() = default;
 Mirror::~Mirror() = default;
@@ -19,8 +52,20 @@ int Mirror::storage_of(const bs::SessionGuids& g, const emit::FIntrepidNetworkGU
 void Mirror::absorb(const fake::Delivered& d, uint32_t pc_ch, uint32_t pawn_ch, uint32_t channel) {
     const size_t chain = absorbed++;
     current_chain = chain;
-    if (d.open || d.close) return;
+    if (d.close) return;
     if (d.content.bit_pos() == 8) return;
+    if (d.open) {
+        if (channel != pawn_ch || d.content.bit_pos() == 0) return;
+        const size_t bytes = (d.content.bit_pos() + 7) / 8;
+        const auto header_bits = pawn_open_header_bits(d.content.data(), bytes, d.content.bit_pos());
+        if (!header_bits) return;
+        const auto open_views = repl::read_content_blocks(d.content.data(), d.content.bit_pos(), *header_bits);
+        if (!open_views) return;
+        for (const repl::BlockView& v : *open_views) {
+            if (!v.header.is_actor && v.header.object == guids.owner_info && owner_class) owner_block(d, v);
+        }
+        return;
+    }
     const auto views = repl::read_content_blocks(d.content.data(), d.content.bit_pos(), 0);
     if (!views) {
         if (d.content.bit_pos() > 0) ++unreadable;
@@ -103,6 +148,11 @@ void Mirror::absorb(const fake::Delivered& d, uint32_t pc_ch, uint32_t pawn_ch, 
                     }
                 } else if (std::string(c.rpc->name) == "ClientReceiveStoragePayload") {
                     absorb_payload(repl::parse_storage_payload(c));
+                } else if (std::string(c.rpc->name) == "ClientShowCurrencyCallout") {
+                    const auto tier = repl::rpcf::int_or(repl::rpcf::value_of(*c.rpc, c.params, "CurrencyTierDefGuid"), 0);
+                    const auto delta = repl::rpcf::int_or(repl::rpcf::value_of(*c.rpc, c.params, "Delta"), 0);
+                    if (tier && delta) currency_callouts.push_back({*tier, *delta});
+                    else ++unreadable;
                 }
             }
         } else if (channel == pawn_ch) {
@@ -137,6 +187,7 @@ void Mirror::absorb(const fake::Delivered& d, uint32_t pc_ch, uint32_t pawn_ch, 
                 held_block(d, v, info_class);
                 if (held_updates.size() > before) held_chains.push_back(chain);
             }
+            if (v.header.object == guids.owner_info && owner_class) owner_block(d, v);
             if (v.header.object == guids.appearance && appearance_class) appearance_block(d, v);
             for (int i = 0; i < 3; ++i) {
                 if (v.header.has_rep_layout && v.header.object == guids.resource_storage[static_cast<size_t>(i)]) resource_block(d, v, i, chain);
@@ -317,6 +368,43 @@ void Mirror::held_block(const fake::Delivered& d, const repl::BlockView& v, cons
         }
         held_key = f.delta.array_key;
         held_updates.emplace_back(f.delta.array_key, static_cast<int>(f.delta.changed.size()));
+    }
+}
+
+void Mirror::owner_block(const fake::Delivered& d, const repl::BlockView& v) {
+    if (v.payload_bits == 0) return;
+    size_t p = v.payload_pos;
+    const size_t end = v.payload_pos + v.payload_bits;
+    if (v.header.has_rep_layout) {
+        if (!repl::read_rep_block(*owner_class, d.content.data(), end, p)) {
+            ++unreadable;
+            return;
+        }
+    }
+    if (p >= end) return;
+    const auto fields = repl::read_fast_array_fields(*owner_class, d.content.data(), end, p);
+    if (!fields) {
+        ++unreadable;
+        return;
+    }
+    for (const repl::FastArrayField& f : *fields) {
+        const auto* fld = owner_class->field(f.field);
+        if (!fld || std::string(fld->name) != "Currencies") continue;
+        for (const int32_t id : f.delta.deleted) owner_currency_items.erase(id);
+        for (const auto& c : f.delta.changed) {
+            const auto amount_it = c.values.values.find(1);
+            const auto guid_it = c.values.values.find(2);
+            const uint64_t amount = amount_it != c.values.values.end() && amount_it->second.get_if<uint64_t>()
+                                        ? *amount_it->second.get_if<uint64_t>()
+                                        : 0;
+            const int64_t guid = guid_it != c.values.values.end() && guid_it->second.get_if<int64_t>()
+                                     ? *guid_it->second.get_if<int64_t>()
+                                     : 0;
+            if (guid != 0) owner_currency_items[c.id] = {guid, static_cast<int64_t>(amount)};
+        }
+        currencies.clear();
+        for (const auto& [id, kv] : owner_currency_items) currencies[kv.first] = kv.second;
+        ++currencies_updates;
     }
 }
 

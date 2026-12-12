@@ -585,6 +585,19 @@ void PlayerSession::on_ability_trigger(Connection& conn, const repl::ClientRpc& 
     if (pet_takes_trigger(conn, ability, instance, info, now)) return;
     // the mounts milestone: Summon_Mount is the mount controller's (the pipeline refuses an ability that names an item)
     if (mounts_ && ability != 0 && ability == mounts_->book().summon_ability()) return on_summon_trigger(conn, instance, item_slot, item_location, now);
+    // random coffers (item_box): retail activates CastAbility = Open_Lootbox so the client runs its montage and sends ServerTriggerAbility alongside
+    // ServerItemUsed.  open_chest handles the box via ServerItemUsed; ignore the companion item trigger cleanly so we neither double-open nor send ClientEndAbility.
+    if (item_slot != -1 && ability != 0) {
+        if (ability == content::kGuidOpenLootbox) return;
+        if (const content::ContentDb* db = world_ ? world_->content() : nullptr) {
+            if (const auto container = container_of_location(static_cast<uint8_t>(item_location))) {
+                if (const svc::InventoryItem* carried = inventory_.at(*container, item_slot)) {
+                    std::string err;
+                    if (db->item_box_ability(carried->item_record_id, err) == ability) return;
+                }
+            }
+        }
+    }
     bool accepted_cast = true;   // (the generic runtime has no refusal to give back: a pet's command goes on as before)
     bool started = false;        // the server started the ability (not a refused request): a quest's UseAbility objective counts it
     if (pipeline_ && pipeline_->handles(ability)) {

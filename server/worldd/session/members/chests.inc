@@ -6,6 +6,10 @@
 //  session/members/chests.inc: the members of PlayerSession's chests (session/player_chests.cpp)
 //  Included at the end of the class (session/members_registered.inc).
 // ============================================================================
+public:
+    /// A test's seed for the chest RNG.
+    void set_chest_rng_for_test(uint64_t seed) { chest_rng_.state = seed; }
+
 private:
     /// A selector whose window is open: the box, where it was used, its selection table and the options in window order.
     struct RewardSelectionOption {
