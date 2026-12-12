@@ -548,7 +548,7 @@ public static partial class Reader
     /// <summary>
     /// Abilities the world cannot play yet.  A creature's tree skips them, as it skips a task with a condition the table cannot say, instead of landing them as hits nothing shows; the text says what
     /// each one waits for.  (The fire mage's three moves, its Flame Burst, Flame Throw and Flame Ring, are played now and no longer wait; the mushrooms' Launch is a montage with no hit notify, which would land as a hit nothing shows once the tree's clock lets the creature use it; the raven's retreat, a flap back along the ground followed by an orbit, is played now and no longer waits.  An alert move, a cast that only shows, is played with nothing done: the ones whose whole point is a change the world cannot
-    /// make wait as well: a change of form, a spawn, a picked-up prop.  The Ocular's four blinks, a dash to a place at the target's side, are played now and no longer wait (a blink row the tree holds behind a condition the tables cannot say stays held with that condition's own reason).  The Skin Walker's Revitalization, a heal that the tick hit of its own effect carries, is played now and no longer waits; so do the Hoarder's opening and closing and the Animated Armor's return to normal mode, the changes of form that only set what the clients see and swap an effect: the Sklarisha's transform, a spawn, still waits.)
+    /// make wait as well: a change of form, a spawn, a picked-up prop.  The Ocular's four blinks, a dash to a place at the target's side, are played now and no longer wait (a blink row the tree holds behind a condition the tables cannot say stays held with that condition's own reason).  The Skin Walker's Revitalization, a heal that the tick hit of its own effect carries, is played now and no longer waits; so do the Hoarder's opening and closing and the Animated Armor's return to normal mode, the changes of form that only set what the clients see and swap an effect: the Sklarisha's transform, a spawn, still waits.  The Frost Spiders' Spawn Spiderlings, a hit on the spider itself whose effect brings two creatures into the world (its SpawnNPCsIds), is played now and no longer waits (the rare Ysshokk's tree has it on; the common Frost Spider's tree switches it off): the world brings the creatures (CombatWorld, combat/combat_summons.inc); the other summons wait as before.)
     /// </summary>
     static readonly Dictionary<long, string> Waiting = new()
     {
@@ -556,7 +556,6 @@ public static partial class Reader
         [6064630045035528536] = "waits for a hit notify in its montage (Mycellion Kid Launch)",
         [6064629664340312070] = "waits for a hit notify in its montage (Goblin Headbutt)",
         [6064629665039909073] = "waits for a hit notify in its montage (Goblin Stationary Headbutt)",
-        [6064630830577352705] = "waits for creatures that spawn others (Spider Spawn Frost Spiderlings)",
         [6064629143937482752] = "waits for creatures that pick up props (Cyclops Shaman Tree Pickup)",
         [6064631081206547392] = "waits for creatures that slip away (Skeleton Reaper Shadowslip)",
         [6064632699434172492] = "waits for a hit notify in its montage (Minotaur Berserker Rage Strike)",

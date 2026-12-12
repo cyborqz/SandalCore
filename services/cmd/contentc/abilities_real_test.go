@@ -46,13 +46,15 @@ func TestRealAbilityTables(t *testing.T) {
 		// expressions of the abilities' (ab.exprs 1,976 -> 2,116; ab_expr 2,573 -> 2,712), and one text the reward tables used to add is met among them first (loot.exprs 534 -> 533)
 		"ab_ability": 1410, "ab_hit": 2393, "ab_projectile": 309, "ab_zone": 109, "ab_effect": 1709, "ab_expr": 2712, "ab_effect_control": 1709,
 		"ab_hit_impulse": 30, "ab_crowd_push": 7, "ab_teleport": 5,
+		// the effect-spawn export: the 67 spawn records of the 43 written effects that bring creatures into the world (the Frost Spiders' two among them)
+		"ab_effect_spawn": 67,
 	} {
 		if n := scalarInt(t, db, `SELECT count(*) FROM `+table); n != want {
 			t.Errorf("%s has %d rows, want %d", table, n, want)
 		}
 	}
 	for key, want := range map[string]string{"ab.abilities": "1410", "ab.hits": "2393", "ab.effects": "1709", "ab.projectiles": "309", "ab.zones": "109", "ab.exprs": "2116", "loot.exprs": "533", "gather.exprs": "35",
-		"ab.hit_impulses": "30", "ab.crowd_pushes": "7", "ab.teleports": "5"} {
+		"ab.hit_impulses": "30", "ab.crowd_pushes": "7", "ab.teleports": "5", "ab.spawning_effects": "43", "ab.effect_spawns": "67"} {
 		if meta[key] != want {
 			t.Errorf("meta %s = %q, want %q", key, meta[key], want)
 		}
@@ -64,6 +66,12 @@ func TestRealAbilityTables(t *testing.T) {
 		`SELECT count(*) FROM ab_crowd_push p JOIN ab_crowd_control c ON c.guid = p.cc_guid WHERE c.name = 'Mage_ConeOfCold_Push' AND c.applied_status = 36 AND p.cache_origin = 1 AND p.magnitude_expr <> 0`,
 		`SELECT count(*) FROM ab_teleport WHERE name = 'InFrontOfInstigator' AND target = 'ECombatLabel::Instigator' AND swap_with_target = 0`,
 		`SELECT count(*) FROM ab_hit WHERE name = 'Ranger_AirStrike_AoE' AND extra LIKE '%"EffectRemovalTag":"Debuff.Snared"%'`,
+		// the effect-spawn export: the Frost Spiders' effect lists two Spider_MiniFrost, one behind it and to its right, one behind it and to its left, the first facing 180 and the second 0, 3 m of room
+		// to find ground in, the caster's level and threat list with its values, and they stay when the caster dies
+		`SELECT CASE WHEN count(*) = 2 THEN 1 ELSE 0 END FROM ab_effect_spawn s JOIN ab_effect e ON e.guid = s.effect_guid WHERE e.name = 'Spider_SpawnFrostSpiderlings_Effect' AND s.actor_path LIKE '%/Spider_MiniFrost.Spider_MiniFrost_C'
+			AND s.location_type = 'ESpawnLocationType::LOC_RelativeOffset' AND s.x = -100 AND s.z = 0 AND s.radius = 300 AND s.extent = 1000 AND s.level_offset = 0 AND s.absolute_level = 0
+			AND s.track_on_creator = 1 AND s.persist_after_death = 1 AND s.add_threats = 1 AND s.copy_threat_values = 1 AND s.face_creator = 0
+			AND ((s.ord = 0 AND s.y = 50 AND s.yaw = 180 AND s.record_guid = 6064630830598520836) OR (s.ord = 1 AND s.y = -50 AND s.yaw = 0 AND s.record_guid = 6064630831886630985))`,
 	} {
 		if n := scalarInt(t, db, q); n != 1 {
 			t.Errorf("%d rows (want 1) for %s", n, strings.Join(strings.Fields(q), " "))

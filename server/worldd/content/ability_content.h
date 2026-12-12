@@ -245,6 +245,18 @@ struct FragilityRow {
     std::string break_immediately, evaluate_accumulation, bindings;
 };
 
+/// ab_effect_spawn: one creature an effect brings into the world when it goes on (a SpawnNPCRecordBase of the effect's SpawnNPCsIds), in the order the effect lists them.  `x`, `y`, `z` are the offset
+/// from the creator in cm and `yaw` the creature's facing in degrees; `radius` is how far (cm) the spawn may be moved to find a place for the creature; the level is the creator's plus `level_offset`
+/// (the level itself when `absolute_level`); the flags say what the creature takes from its creator (its threat list) and whether it stays when the creator dies.
+struct EffectSpawnRow {
+    int         ord = 0;
+    int64_t     record_guid = 0;
+    std::string actor_path, location_type, context;
+    double      x = 0, y = 0, z = 0, pitch = 0, roll = 0, yaw = 0, radius = 0, extent = 0;
+    int64_t     level_offset = 0, trigger_type = 0;
+    bool        absolute_level = false, track_on_creator = false, persist_after_death = false, add_threats = false, copy_threat_values = false, face_creator = false, adjust_to_los = false;
+};
+
 /// ab_effect_hit: a hit an effect fires in a phase (PreApply, Apply, Tick, Consume, Remove, Expire, End).
 struct EffectHitRow {
     std::string phase;
@@ -448,6 +460,11 @@ public:
     /// ab_effect_fragility: the fragility records an effect lists, in order.
     bool effect_fragilities(int64_t effect, std::vector<int64_t>& out, std::string& error) const;
 
+    /// Whether the file has the effect-spawn table (ab_effect_spawn).  A file without it has no effect that brings a creature into the world.
+    bool has_effect_spawns() const { return spawns_; }
+    /// ab_effect_spawn: the creatures an effect brings into the world, in the order it lists them (empty for an effect that brings none, and in a file without the table).
+    bool effect_spawns(int64_t effect, std::vector<EffectSpawnRow>& out, std::string& error) const;
+
     /// Whether the file has the knock-back tables (contentc version 42 or later).  A file without them has no impulses, pushes or teleports.
     bool has_knockback() const { return knockback_; }
     /// The impulse a hit gives; nullopt (with `error` empty) for a hit that carries none and in a file without the tables.
@@ -470,6 +487,7 @@ private:
     int         contentc_version_ = 0;
     bool        reactions_ = false;
     bool        knockback_ = false;
+    bool        spawns_ = false;
 };
 
 }  // namespace aoc::worldd::content

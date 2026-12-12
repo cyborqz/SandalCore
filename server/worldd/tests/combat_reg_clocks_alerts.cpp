@@ -6,6 +6,9 @@
 // ============================================================================
 #include "combat_self_effects_helpers.h"
 #include "npc/area_npcs.h"
+#include "protocol/repl/block_reader.h"
+#include "session/summoner_pets.h"
+#include "spawns/minion_spawn.h"
 
 namespace combat_tests {
 
@@ -13,6 +16,8 @@ namespace combat_tests {
 #include "combat_ravens_raid_tests.inc"
 #include "combat_ravens_flap_back_tests.inc"
 #include "combat_blink_tests.inc"
+#include "combat_summon_tests.inc"
+#include "combat_summon_open_tests.inc"
 #include "combat_tree_clock_tests.inc"
 #include "combat_tree_clock_respawn_tests.inc"
 #include "combat_alert_moves_tests.inc"

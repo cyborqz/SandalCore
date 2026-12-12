@@ -147,6 +147,13 @@ std::optional<Catalog> Catalog::load(const std::string& path, const stats::StatB
             if (auto cc = db->crowd_control(d.row.crowd_control_guid, skipped)) d.cc = std::move(*cc);
             else spdlog::warn("[abilities] the effect {} names a crowd-control record the data does not have, so a creature will not take it: {}", d.row.name, skipped);
         }
+        if (db->has_effect_spawns()) {   // the creatures the effect brings into the world: a file that lacks the table brings none
+            std::string unread;
+            if (!db->effect_spawns(g, d.spawns, unread)) {
+                spdlog::warn("[abilities] the creatures the effect {} brings into the world could not be read, so it brings none: {}", d.row.name, unread);
+                d.spawns.clear();
+            }
+        }
         {   // an effect that breaks at the first damage (a sleep): its fragility record, when it is of that shape
             std::vector<int64_t> fragilities;
             std::string unread;

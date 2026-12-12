@@ -168,11 +168,14 @@ constexpr const char* kAbilityDisableSql = "SELECT guid, name, filter FROM ab_ab
 constexpr const char* kFragilitySql = "SELECT guid, name, fragility_type, break_threshold, accumulation_rate, tick_frequency, break_immediately, evaluate_accumulation, bindings "
                                       "FROM ab_fragility WHERE guid = ?1";
 constexpr const char* kEffectFragilitiesSql = "SELECT fragility_guid FROM ab_effect_fragility WHERE effect_guid = ?1 ORDER BY ord";
+// the creatures an effect brings into the world (ab_effect_spawn: a file without the table has none)
+constexpr const char* kEffectSpawnsSql = "SELECT ord, record_guid, actor_path, location_type, x, y, z, pitch, roll, yaw, radius, extent, level_offset, absolute_level, track_on_creator, persist_after_death, "
+                                         "add_threats, copy_threat_values, face_creator, adjust_to_los, trigger_type, context FROM ab_effect_spawn WHERE effect_guid = ?1 ORDER BY ord";
 
 }  // namespace
 
 AbilityContent::AbilityContent(AbilityContent&& other) noexcept
-    : db_(std::exchange(other.db_, nullptr)), path_(std::move(other.path_)), contentc_version_(other.contentc_version_), reactions_(other.reactions_), knockback_(other.knockback_) {}
+    : db_(std::exchange(other.db_, nullptr)), path_(std::move(other.path_)), contentc_version_(other.contentc_version_), reactions_(other.reactions_), knockback_(other.knockback_), spawns_(other.spawns_) {}
 
 AbilityContent& AbilityContent::operator=(AbilityContent&& other) noexcept {
     if (this != &other) {
@@ -182,6 +185,7 @@ AbilityContent& AbilityContent::operator=(AbilityContent&& other) noexcept {
         contentc_version_ = other.contentc_version_;
         reactions_ = other.reactions_;
         knockback_ = other.knockback_;
+        spawns_ = other.spawns_;
     }
     return *this;
 }
@@ -253,6 +257,11 @@ std::optional<AbilityContent> AbilityContent::open(const std::string& path, std:
     {
         Stmt a(c.db_, kCrowdPushSql), b(c.db_, kHitImpulseSql), t(c.db_, kTeleportSql);
         c.knockback_ = a.ok() && b.ok() && t.ok();
+    }
+    // the effect-spawn table: a file without it brings no creature into the world
+    {
+        Stmt s(c.db_, kEffectSpawnsSql);
+        c.spawns_ = s.ok();
     }
     return c;
 }
@@ -732,6 +741,38 @@ bool AbilityContent::effect_fragilities(int64_t effect, std::vector<int64_t>& ou
     out.clear();
     return run(db_, kEffectFragilitiesSql, [&](sqlite3_stmt* s) { sqlite3_bind_int64(s, 1, effect); }, [&](sqlite3_stmt* s) {
         out.push_back(col_i64(s, 0));
+        return true;
+    }, error);
+}
+
+bool AbilityContent::effect_spawns(int64_t effect, std::vector<EffectSpawnRow>& out, std::string& error) const {
+    out.clear();
+    if (!spawns_) return true;
+    return run(db_, kEffectSpawnsSql, [&](sqlite3_stmt* s) { sqlite3_bind_int64(s, 1, effect); }, [&](sqlite3_stmt* s) {
+        EffectSpawnRow r;
+        r.ord = col_int(s, 0);
+        r.record_guid = col_i64(s, 1);
+        r.actor_path = col_text(s, 2);
+        r.location_type = col_text(s, 3);
+        r.x = col_f64(s, 4);
+        r.y = col_f64(s, 5);
+        r.z = col_f64(s, 6);
+        r.pitch = col_f64(s, 7);
+        r.roll = col_f64(s, 8);
+        r.yaw = col_f64(s, 9);
+        r.radius = col_f64(s, 10);
+        r.extent = col_f64(s, 11);
+        r.level_offset = col_i64(s, 12);
+        r.absolute_level = col_bool(s, 13);
+        r.track_on_creator = col_bool(s, 14);
+        r.persist_after_death = col_bool(s, 15);
+        r.add_threats = col_bool(s, 16);
+        r.copy_threat_values = col_bool(s, 17);
+        r.face_creator = col_bool(s, 18);
+        r.adjust_to_los = col_bool(s, 19);
+        r.trigger_type = col_i64(s, 20);
+        r.context = col_text(s, 21);
+        out.push_back(std::move(r));
         return true;
     }, error);
 }

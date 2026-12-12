@@ -53,7 +53,8 @@ import (
 // 60 a new table, commission_mayoral (the 335 records the mayor can buy: price, region, run and cool-down times, node reputation, the base of the node currency); the commission tables are not changed
 // 61 Added war_constants, war_def, war_phase, victory_point_table, and item_use_war tables for guild war definitions and declaration scrolls.
 // 62 added item_offered_quest, the quest the use of each of the 32 OfferQuest items offers (the first entry of the item's OfferedQuests that names a quest)
-const Version = "62"
+// 63 the effect-spawn export (ab_effect_spawn: the creatures an effect brings into the world, from its SpawnNPCsIds) so the Frost Spiders' Spawn Spiderlings can be played
+const Version = "63"
 
 // Options say what Build reads and writes.
 type Options struct {

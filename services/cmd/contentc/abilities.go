@@ -837,6 +837,9 @@ func buildAbilities(w *writer, src *source, opt *Options, meta map[string]string
 	if err := b.writeKnockback(opt, meta, sortedBools(hitSet)); err != nil { // version 42: after the effect-control tables (the pushes it writes are theirs), for the same reason
 		return err
 	}
+	if err := b.writeEffectSpawns(opt, meta, sortedBools(effectSet)); err != nil { // the creatures an effect brings into the world: it adds no expression
+		return err
+	}
 	return b.writeMaxHits(sortedBools(hitSet)) // after every other table, so that no existing expression id moves
 }
 

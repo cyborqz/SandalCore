@@ -814,5 +814,8 @@ func Create(db *sql.DB) error {
 	if err := createEffectControl(db); err != nil { // extends ab_effect: after the ability tables
 		return err
 	}
-	return createKnockback(db) // the impulses of hits, the pushes of crowd-control records and the teleports: after the ability tables and the crowd-control ones
+	if err := createKnockback(db); err != nil { // the impulses of hits, the pushes of crowd-control records and the teleports: after the ability tables and the crowd-control ones
+		return err
+	}
+	return createEffectSpawn(db) // the creatures an effect brings into the world: after the ability tables
 }

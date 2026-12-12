@@ -54,6 +54,8 @@ struct EffectDef {
     std::optional<BreakOnDamageTaken>           breaks_on_damage_taken;
     /// The data gates this effect on the game's Boss effect (GetEffectCount(GetTarget(), Boss) == 0): a boss is immune to it.
     bool                                        boss_gated = false;
+    /// The creatures the effect brings into the world when it goes on (its SpawnNPCsIds, in the order it lists them); empty for an effect that brings none.
+    std::vector<content::EffectSpawnRow>        spawns;
 };
 // [C Y B x CoA]
 

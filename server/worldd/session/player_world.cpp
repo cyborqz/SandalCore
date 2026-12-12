@@ -13,6 +13,7 @@
 
 #include "combat/npc_replicator.h"
 #include "market/market.h"
+#include "spawns/minion_spawn.h"
 #include "vendor/crate_pricing.h"
 #include "world/interaction_state.h"
 
@@ -1572,6 +1573,21 @@ void PlayerWorld::start_combat() {
     combat_ = std::make_unique<combat::CombatWorld>(registry_, npcs_.get(), nav_.get(), *combat_data_, *ability_catalog(), *npc_book_, motion_, combat_config_,
                                                     [this] { return mint_guid(); });   // (the actors the fights make, the creatures' zones, take their guids from the world's own minter)
     combat_->set_ability_data(&npc_abilities_);
+    // the creatures a creature brings into the world (the Frost Spider's spiderlings) are made as the Summoner's pet is: from the plain template of their Blueprint's path (spawns/minion_spawn.h)
+    combat_->set_minion_maker([this](const combat::MinionRequest& r) -> uint64_t {
+        if (!generic_) return 0;
+        spawns::MinionWorld w;
+        w.generic = &*generic_;
+        w.registry = &registry_;
+        w.npcs = npcs_.get();
+        w.motion = motion_loaded_ ? &motion_ : nullptr;
+        w.mint = [this] { return guids_.next(); };
+        w.server_id = server_id_;
+        std::string error;
+        const uint64_t id = spawns::make_minion(w, r, error);
+        if (id == 0) spdlog::warn("[combat] a creature that another brings could not be made: {}", error);
+        return id;
+    });
     if (!npc_senses_.empty()) combat_->set_senses_data(&npc_senses_);
     if (!npc_abilities_.empty()) spdlog::info("[combat] {}", combat_->gate_census().text());
     start_aftermath();

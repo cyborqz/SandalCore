@@ -28,6 +28,7 @@
 #include "combat/npc_stats.h"
 #include "combat/origin_frame.h"
 #include "combat/stealth.h"
+#include "combat/summon.h"
 #include "combat/zone_area.h"
 #include "combat/pvp.h"   // #23 (MrJambix)
 #include "effects/effect_book.h"
@@ -645,6 +646,18 @@ public:
     /// Forgets a dead NPC's combatant (part 2: the corpse closed or the NPC respawned).
     void forget(uint64_t actor_id);
 
+    // ---- creatures that bring other creatures into the world (combat/summon.h, combat/combat_summons.inc): the Frost Spider's Spawn Spiderlings.
+    /// How the world makes the creature a caster brings (its open, its place in the registry and in the NPCs' world; PlayerWorld sets it).  Without it no caster plays such a move.
+    void set_minion_maker(MinionMaker maker) { minion_maker_ = std::move(maker); }
+    /// Whether the creature was brought by another, and by whom (0: it was not, or its caster died: it fights on its own).
+    bool     is_minion(uint64_t actor_id) const { return minions_.count(actor_id) != 0; }
+    uint64_t minion_caster(uint64_t minion) const;
+    /// The creatures of a caster that are listed (the dead ones, whose corpses have not closed, among them), and how many of them live.
+    std::vector<uint64_t> minions_of(uint64_t caster) const;
+    size_t                minions_alive(uint64_t caster) const;
+    /// Every creature the world brought that is still listed (a creature that leaves the world leaves the list).
+    size_t                minions() const { return minions_.size(); }
+
     // ---- a game master's hands on an NPC (the admin API's NPC actions; the network thread)
     /// Kills the NPC as a lethal hit would (its death, its flags and the death hook, which gets `gm` set: nobody fought it).  False, with `why`, for an NPC that has no stats to fight with
     /// or that is dead already.
@@ -1159,6 +1172,24 @@ private:
     /// Everything the player applied goes (he left the area or died).
     void  drop_effects_of(uint64_t instigator);
     void  begin_reset(Npc& n, double now);
+    // ---- creatures that bring other creatures into the world (combat/combat_summons.inc)
+    /// The effect of the ability's hit that brings creatures the world plays (summon.h kPlayedSummonEffects); null for an ability that has none.
+    const abilities::EffectDef* summon_effect_of(const abilities::AbilityDef& def) const;
+    /// Whether the creature does not play `def` now: it brings creatures and cannot (no way to make them), or already has the most standing (kMaxMinionsPerCaster).
+    bool  summon_blocked(const Npc& n, const abilities::AbilityDef& def) const;
+    /// The hit of a played ability falls due: the effects it puts on the caster that bring creatures are asked for (they come at the end of the step: summon_minions).
+    void  summon_from_hit(Npc& caster, const abilities::HitDef& hit, double now);
+    /// Brings the creatures an effect lists (up to the limit), each at the caster's place, level and threat list; returns how many came.
+    size_t summon_minions(Npc& caster, const abilities::EffectDef& effect, double now);
+    /// A creature the world brought leaves: asked here, done by settle_minions at the end of the step (the loops of the step never change the registry).
+    void  exit_minion(uint64_t id);
+    /// The caster reset: every one of its creatures that lives leaves.  The caster died: its creatures fight on their own (or leave with it, when their record says so).
+    void  release_minions(Npc& caster, const char* why);
+    void  detach_minions(Npc& caster, double now);
+    void  unlink_minion(uint64_t id);
+    void  remove_minion(uint64_t id, const char* why);
+    /// Takes away every listed creature that has no way of staying (see combat/combat_summons.inc); run at the end of every step.
+    void  settle_minions(double now);
     void  set_flags(Npc& n, bool in_combat, uint64_t target_actor);
     /// Gives an NPC that is no combatant the stat list its open carries in the game, at its level (the stat engine's NPC profile): true when it did (false: it was filled already, or its open has no
     /// stats component).  Never makes a combatant: the NPC has no AI, no threat and no fight state.
@@ -1230,6 +1261,22 @@ private:
     static constexpr size_t kLoggedEffects = 80;
     static constexpr int    kMaxEffectDepth = 4;                     // as deep as the player's own effects go
     static constexpr size_t kMaxEffectSteps = 4096;                  // the most ends and ticks one creature runs in one step (a long stall)
+    /// The creatures that creatures brought: by actor, who brought it (0: its caster died and it fights on its own), when it came, and whether it stays when its caster dies.
+    struct Minion {
+        uint64_t caster = 0;
+        double   born = 0;
+        bool     persists = true;
+    };
+    std::map<uint64_t, Minion>                minions_;
+    std::map<uint64_t, std::vector<uint64_t>> minions_of_;    // caster -> its creatures, in the order they came
+    std::vector<uint64_t>                     minion_exits_;  // the ones asked to leave: they go when the step's loops are over
+    /// A hit that brings creatures fell due inside the step's loops: the registry is changed only when they are over, so the creatures come at the end of the same step (settle_minions).
+    struct DueSummon {
+        uint64_t caster = 0;
+        int64_t  effect = 0;
+    };
+    std::vector<DueSummon>                    summons_due_;
+    MinionMaker                               minion_maker_;
     double                 next_stats_ = 0;
     double                 next_think_ = 0;
     double                 now_ = 0;

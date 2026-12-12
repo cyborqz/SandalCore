@@ -677,6 +677,7 @@ void CombatWorld::forget(uint64_t actor_id) {
     npcs_.erase(actor_id);
     stats_filled_.erase(actor_id);
     effect_holders_.erase(actor_id);
+    unlink_minion(actor_id);   // (a creature another brought is no longer listed once it is forgotten)
 }
 
 bool CombatWorld::fill_stats(const world::WorldActor& a) {
@@ -916,6 +917,7 @@ CombatWorld::Attack CombatWorld::choose_animated(Npc& n, const Fighter* target, 
         if (task_held(n, t)) continue;
         const abilities::AbilityDef* d = catalog_.ability(t.ability);
         if (!d || !animates(n, *d)) continue;
+        if (summon_blocked(n, *d)) continue;   // (a caster whose creatures all stand fights on with its other attacks; one that cannot make them does not play the move)
         // an attack, or an alert (a growl, a yawp, a rally: a move that hurts nobody, played as a show), or a state the creature enters (an empty hit and the ability's own effects on it: the
         // Skeletons' Block); a move that is neither is not the creature's to use
         const bool attack = is_attack(*d, catalog_, data_.ids().health);
@@ -970,6 +972,30 @@ CombatWorld::Attack CombatWorld::choose_animated(Npc& n, const Fighter* target, 
         for (const CondGroup& g : t.groups) {
             if (!eval_group(g, ctx)) {
                 holds = false;
+                // A row whose one wait is its tree's centre-in distance to the target (the small spiders' Bite: 260 cm between the two centres) is a row the creature walks up to, as it walks up to a row's
+                // distance limit: the walk the tree makes ends where the condition holds, and the approach of a creature with no such row ends nearer than a small body can bite from.
+                // Only a plain list of conditions counts (no brackets, no Or), and only when the centre-in distance is the one that fails: every other condition of it holds as the clocks and the health say it
+                // (a roll, a selector or a chance is never drawn for this).
+                if (why && target && std::all_of(g.begin(), g.end(), [](const CondToken& k) { return k.delta == 0 && k.operand != 'o'; })) {
+                    const CondToken* shut = nullptr;
+                    bool others_hold = true;
+                    for (const CondToken& token : g) {
+                        const CondAtom::Kind kind = token.atom.kind;
+                        if (kind == CondAtom::Kind::Random || kind == CondAtom::Kind::MissingHealthChance || kind == CondAtom::Kind::Pick) others_hold = false;
+                        else if (kind == CondAtom::Kind::CentreIn && !eval_atom(token.atom, ctx)) shut = shut ? shut : &token;
+                        else if (!eval_atom(token.atom, ctx)) others_hold = false;
+                    }
+                    if (shut && others_hold) {
+                        // the condition measures the two centres in all three directions: how far apart they may stand on the ground is what is left of its distance once the height between them is taken out (a small
+                        // spider's body sits high above its feet), and the AI's reach is surface to surface
+                        const double radii = n.radius_cm() + target->radius_cm();
+                        const double on_ground = ctx.surface_distance + radii;
+                        const double height_squared = std::max(0.0, ctx.centre_distance * ctx.centre_distance - on_ground * on_ground);
+                        const double reach = std::sqrt(std::max(0.0, shut->atom.value * shut->atom.value - height_squared)) - radii;
+                        why->too_far = true;
+                        if (reach > 0 && (why->reach_cm < 0 || reach < why->reach_cm)) why->reach_cm = reach;
+                    }
+                }
                 break;
             }
         }
@@ -1626,6 +1652,8 @@ void CombatWorld::resolve_pending(double now) {
                     if (const abilities::HitDef* hit = catalog_.hit(guid)) land_form_effects(n, *hit, now);
                 }
                 if (is_alert_move(*p.ability, catalog_, data_.ids().health) || plays_own_move(n, *p.ability)) land_alert_hit(n, *p.ability, area, guid, now, p.alert_logged, p.pick);
+                // a hit that puts an effect on the caster that brings creatures into the world brings them now (the Frost Spider's Spawn Spiderlings)
+                if (const abilities::HitDef* hit = catalog_.hit(guid)) summon_from_hit(n, *hit, now);
             }
             while (p.next_fire < p.timed_fires.size() && p.timed_fires[p.next_fire].first <= now && !stunned()) {
                 const PlannedFire fire = p.timed_fires[p.next_fire++].second;
@@ -1997,6 +2025,7 @@ void CombatWorld::kill(Npc& n, uint64_t killer, double now, bool gm) {
     if (n.dead) return;
     n.dead = true;
     n.joined_by_link = false;
+    detach_minions(n, now);   // (the creatures it brought fight on, or leave with it as their record says)
     clear_effects(n);   // a dead creature burns no more and shows no effect
     if (is_pet(n.actor_id)) drop_effects_of_pet(n.actor_id);   // ... and a dead pet holds nothing on the creatures any more
     n.killer = killer;
@@ -2564,6 +2593,7 @@ void CombatWorld::begin_reset(Npc& n, double now) {
     ++stats_.resets;
     n.returning = true;
     n.joined_by_link = false;   // (the fight it was pulled into is over)
+    release_minions(n, "its fight is over");   // (the creatures it brought leave with it)
     n.attackers.clear();
     // the buffs an ally gave it end with the fight it was in; a player's effects stay (a burn follows the creature home)
     effects::Book::Changes changes;
@@ -2749,6 +2779,10 @@ void CombatWorld::think(Npc& n, double now) {
             spdlog::info("[combat] {} ({}, level {}) leashed: {}; {:.1f} m from {}, {:.1f} m from home", log_name(n.actor_id, n.archetype, n.leaf), n.actor_id, a->npc.level, o.reset_reason,
                          distance_xy_cm(s.self, n.ai.leash_anchor(s.home)) / 100.0, n.ai.params().anchor_at_fight_start ? "where the fight began" : "home", distance_xy_cm(s.self, s.home) / 100.0);
         }
+        if (is_minion(n.actor_id)) {   // a creature another brought has no home to walk back to: its fight is over and it leaves (at the end of the step)
+            exit_minion(n.actor_id);
+            return;
+        }
         begin_reset(n, now);
         play_leash_form(n, "first", now);   // (the tree's move on the way home that comes before the walk: the Animated Armor drops out of blast mode)
     }
@@ -2848,6 +2882,11 @@ void CombatWorld::tick(double now) {
         ~ZoneActorsFlush() {
             world.loops_live_ = false;
             try {
+                world.settle_minions(now);   // (the creatures that creatures brought and have no way of staying leave: the loops are over, the registry may change)
+            } catch (const std::exception& e) {
+                spdlog::error("[combat] the creatures that creatures brought could not be settled: {}", e.what());
+            }
+            try {
                 world.flush_zone_actors(now);
             } catch (const std::exception& e) {
                 spdlog::error("[combat] the actors of the creatures' zones could not be settled: {}", e.what());
@@ -2944,5 +2983,6 @@ void CombatWorld::tick(double now) {
 #include "combat/combat_mob_hit_windows.inc"   // a montage's hit-window notify states and the montage a movement-event branch enters
 #include "combat/combat_mob_target_pick.inc"   // a tree's utility-score selector: the candidates it scores and the target it picks
 #include "combat/combat_orbit.inc"   // the orbit a tree enters when the move before it has succeeded (the raven family's flap back and orbit)
+#include "combat/combat_summons.inc"   // the creatures a creature brings into the world (the Frost Spider's Spawn Spiderlings): summon_minions, settle_minions
 
 }  // namespace aoc::worldd::combat
