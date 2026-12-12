@@ -5,7 +5,7 @@
 //  combat/npc_ability_data.h
 //
 //  What a creature does when it attacks, from the game's own files (tools/npcabilities writes the three tables):
-//    npc_abilities.tsv   archetype  ability  task  cooldown  stop_movement  order  min_distance  max_distance  max_angle  gates  unknown  fight  conds  why  starts  rotate  arrival  next  rotate_target  rotate_if  branches
+//    npc_abilities.tsv   archetype  ability  task  cooldown  stop_movement  order  min_distance  max_distance  max_angle  gates  unknown  fight  conds  why  starts  rotate  arrival  next  rotate_target  rotate_if  forms  leash  spawn_forms  branches
 //                        the ability records the creature Blueprint's state tree uses, the seconds it waits before it uses one again, whether it stands
 //                        still for it, and the conditions the tree puts on using it (the tree is tried in `order`; -1: no such condition); `fight` says the task is one of the
 //                        attacks of the creature's fight, `conds` the other conditions (a roll, its health, the seconds into the fight or the seconds its tree has run, line of sight ...) and `why` what the table
@@ -15,7 +15,10 @@
 //                        creature's approach brings it (cm; -1: none), `next` the abilities of the later tasks of the same tree that wait on a cooldown this one starts (the tree plays one of them
 //                        next; a table without the column has no sequences), `rotate_target` whom the turning is towards (empty: the creature's target of the fight; "cast": the creature the
 //                        ability is cast on, a healer's ally; a table without the column turns towards the target of the fight) and `rotate_if` ("not_self": the creature turns only while the
-//                        creature the ability is cast on is another creature; a table without the column has no such turn), and `branches` the montages an ability enters on one of its movement
+//                        creature the ability is cast on is another creature; a table without the column has no such turn), `forms` the changes of form the tree makes with the ability
+//                        ("start:WHAT=VALUE" when it begins, "end:WHAT=VALUE" when it is over: an animation value `anim.NAME`, `targetable` or `nameplate`; combat/npc_form.h), `leash` ("first" or "home": the
+//                        tree plays the ability on a broken leash, before or after the walk home), `spawn_forms` (what the tree sets before the creature first idles, the same on every row of the Blueprint;
+//                        a table without these columns changes no form), and `branches` the montages an ability enters on one of its movement
 //                        events ("event:montage"; the only event the world decides is `obstructed`, the moment a body in the ability's freeze box holds the creature that its montage carries; a
 //                        table without the column has no branches).  The columns after `arrival` are read by name, in whatever order the table has them.
 //    npc_montages.tsv    montage  guid  package  package_guid  length  rate_scale  sections  hits  root_motion  root_unreadable  anim_end  fires  hit_windows  snapshots  dashes
@@ -47,6 +50,7 @@
 #pragma once
 
 #include "combat/bite_area.h"
+#include "combat/npc_form.h"
 #include "combat/rich_curve.h"
 
 #include <algorithm>
@@ -307,6 +311,8 @@ struct CreatureAbility {
     bool        rotate_cast = false;   // ... towards the creature the ability is cast on (a healer's ally), not the creature's target of the fight
     bool        rotate_not_self = false;   // ... and only while that creature is another creature: when the ability is cast on the caster itself, the tree does not turn it
     std::vector<CondGroup> groups; // the other conditions, one group per state of the task's way down: every group has to hold
+    FormSteps   forms;             // the changes of form the tree makes with the ability: what it sets when the creature begins it and when it is over (combat/npc_form.h)
+    std::string leash;             // "first" or "home": the tree plays the ability on a broken leash, before or after the walk home (the Animated Armor's normal mode, the Hoarder's closing); empty: none
 };
 
 /// One movement task of a creature Blueprint's fight (a line of npc_moves.tsv): a walk its state tree takes, in the tree's own order and under the conditions of the states it sits in.
@@ -464,11 +470,12 @@ public:
         std::map<std::string, MontageData>                  montages;
         std::map<int64_t, std::map<int, BiteArea>>          areas;
         std::map<int64_t, std::vector<AbilityBranch>>       branches;
+        std::map<std::string, std::vector<FormSet>>         spawn_forms;
         std::vector<std::vector<std::string>>               rows;
         const std::string abilities_header = "archetype\tability\ttask\tcooldown\tstop_movement\torder\tmin_distance\tmax_distance\tmax_angle\tgates\tunknown\tfight\tconds\twhy\tstarts\trotate\tarrival";
         // The columns after `arrival` are the sequence (`next`), the turning's target and condition (`rotate_target`, `rotate_if`) and the branches: a table has any of them, in any order, each once; a table
         // made before one of them has none of it.
-        const std::vector<std::string> optional_columns = {"next", "branches", "rotate_target", "rotate_if"};
+        const std::vector<std::string> optional_columns = {"next", "branches", "rotate_target", "rotate_if", "forms", "leash", "spawn_forms"};
         std::map<std::string, size_t> extra_at;   // the place of each optional column in the table's lines
         std::string ability_header;
         {
@@ -559,6 +566,18 @@ public:
                     b.montage = entry.substr(colon + 1);
                     branches[a.ability].push_back(std::move(b));
                 }
+            }
+            if (const auto column = extra_at.find("forms"); column != extra_at.end()) {   // "start:WHAT=VALUE" and "end:WHAT=VALUE" entries, ';'-joined (combat/npc_form.h)
+                if (!parse_form_steps(r[column->second], a.forms)) return bad_at(column->second);
+            }
+            if (const auto column = extra_at.find("leash"); column != extra_at.end()) {   // an ability the tree plays on a broken leash: "first" or "home"
+                if (!r[column->second].empty() && r[column->second] != "first" && r[column->second] != "home") return bad_at(column->second);
+                a.leash = r[column->second];
+            }
+            if (const auto column = extra_at.find("spawn_forms"); column != extra_at.end() && !r[column->second].empty() && spawn_forms.find(r[0]) == spawn_forms.end()) {   // what the tree sets before the creature first idles
+                std::vector<FormSet> sets;
+                if (!parse_form_list(r[column->second], sets)) return bad_at(column->second);
+                spawn_forms[r[0]] = std::move(sets);
             }
             a.off = !a.unknown && a.why == "off";
             if (!parse_conditions(r[12], a.groups)) return bad_at(12);
@@ -795,6 +814,7 @@ public:
         areas_ = std::move(areas);
         freezes_ = std::move(freezes);
         branches_ = std::move(branches);
+        spawn_forms_ = std::move(spawn_forms);
         return true;
     }
 
@@ -811,6 +831,11 @@ public:
     size_t kinds() const { return abilities_.size(); }
     size_t montages() const { return montages_.size(); }
 
+    /// What the Blueprint's tree sets before the creature first idles (a Hoarder starts untargetable with its nameplate hidden); null when it sets nothing.
+    const std::vector<FormSet>* spawn_forms_of(const std::string& archetype) const {
+        const auto it = spawn_forms_.find(archetype);
+        return it == spawn_forms_.end() ? nullptr : &it->second;
+    }
     /// The use-ability tasks of the Blueprint with the archetype path ("/Game/.../Rabid.Default__Rabid_C"); null when the tables have none.
     const std::vector<CreatureAbility>* abilities_of(const std::string& archetype) const {
         const auto it = abilities_.find(archetype);
@@ -1313,6 +1338,7 @@ private:
     std::map<int64_t, std::map<int, BiteArea>>          areas_;
     std::map<int64_t, RootMotionFreezeRule>             freezes_;
     std::map<int64_t, std::vector<AbilityBranch>>       branches_;
+    std::map<std::string, std::vector<FormSet>>         spawn_forms_;
 };
 
 }  // namespace aoc::worldd::combat

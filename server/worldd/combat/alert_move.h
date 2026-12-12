@@ -135,6 +135,21 @@ inline bool is_state_move(const abilities::AbilityDef& d, const abilities::Catal
     return true;
 }
 
+/// Whether an ability is a swap of the creature's own effects: it hurts nobody, opens no zone, lists no effects of its own, and every hit it has is a plain hit on the creature itself (the Self bit alone)
+/// that changes no stat, opens no zone and fires no hit; at least one of them puts an effect on it or takes one off.  The Animated Armor's Go To Normal Mode takes its blast mode off and puts its ambient
+/// effect on.  The world plays it only where the creature's tree sets a form with it (CombatWorld::plays_form), as an alert is played: no target, its hit at its montage's notify.
+inline bool is_form_move(const abilities::AbilityDef& d, const abilities::Catalog& catalog, int64_t health_stat) {
+    if (hurts_enemies(d, catalog, health_stat) || !d.zones.empty() || !d.effects.empty() || d.hits.empty()) return false;
+    bool swaps = false;
+    for (const content::AbilityHitRow& r : d.hits) {
+        if (r.source != "hit") return false;
+        const abilities::HitDef* hit = catalog.hit(r.hit_guid);
+        if (!hit || hit->row.applicable_targets != 1 || !hit->mods.empty() || !hit->zones.empty() || !hit->recursive.empty()) return false;
+        if (!hit->effects.empty() || !hit->remove_effects.empty()) swaps = true;
+    }
+    return swaps;
+}
+
 /// Whether the effect an alert, a state or a heal puts on a creature heals its holder as its tick hits come: it has Tick hits, and each is a plain hit on the holder alone (the Self bit and no other)
 /// that the data tags as a heal (Element.Healing), puts nothing on anyone, takes nothing off and opens no zone, and whose only stat is Health by an expression that runs (the Skin Walker's
 /// Revitalization: every 0.25 s for 5 s).  The hits of an effect on the allies of its caster (the camp healer's Wound Relief names the Ally bit too), a tick that moves another stat (the Scorpion's

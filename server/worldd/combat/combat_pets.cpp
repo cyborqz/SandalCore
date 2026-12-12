@@ -699,6 +699,7 @@ bool CombatWorld::pet_can_use(uint64_t pet, uint64_t owner, int64_t ability, uin
     if (!t || t->kind != world::ActorKind::Npc) return refuse("the target is not there");
     const auto fighting = npcs_.find(target);
     if (fighting != npcs_.end() && fighting->second->dead) return refuse("the target is dead");
+    if (!npc_targetable(*t)) return refuse("the target cannot be targeted");
     const npc::MotionStats bp = motion_.get(t->npc.archetype);
     const bool hostile = data_.relation(port->fighter().alignments(), std::vector<int64_t>(bp.alignments.begin(), bp.alignments.end())) == Relation::Hostile;
     if (hostile ? (mask & 2) == 0 : mask != 0 && (mask & kFriendly) == 0) return refuse(hostile ? "it does not harm enemies" : "it does not help allies");
@@ -931,7 +932,7 @@ bool CombatWorld::pet_attack(uint64_t pet, uint64_t owner, int64_t ability, uint
     const npc::MotionStats bp = motion_.get(t->npc.archetype);
     if (data_.relation(side.alignments(), std::vector<int64_t>(bp.alignments.begin(), bp.alignments.end())) != Relation::Hostile) return false;
     Npc* other = combatant(target);
-    if (!other || other->dead || !pet_join(pet, owner)) return false;
+    if (!other || other->dead || !other->form.targetable || !pet_join(pet, owner)) return false;
     PetFight fight;
     fight.owner = owner;
     fight.target = target;

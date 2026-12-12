@@ -126,6 +126,12 @@ public:
     /// The effects its tree's carries-effect conditions ask about that no source in the world can ever put on it: the tasks that ask them are held (never played), as a condition the
     /// tables cannot say is.
     std::set<int64_t>                      held_effects;
+    /// The form its tree puts it in (combat/npc_form.h): whether players can target and hit it, whether its nameplate shows, the animation values it has set.  A Hoarder starts closed: it cannot be targeted
+    /// and has no nameplate until its tree opens it.  `form_open` says the tree has opened it in the fight it is in (a fight opens it once; a reset closes it again).
+    FormState                              form;
+    bool                                   form_open = false;
+    /// The effects some move of its tree takes off it again (the Animated Armor's blast mode): the world shows them to the clients when the creature puts them on itself.
+    std::set<int64_t>                      shown_effects;
 
     /// Whether the creature carries an effect record now: its own (see own_effects) or one the world's effects put on it (a player's burn, an ally's buff).
     bool holds_effect(int64_t effect_guid, double now) const {

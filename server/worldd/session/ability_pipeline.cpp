@@ -1945,6 +1945,7 @@ void AbilityPipeline::apply_hit_on_targets(AbilityChange& c, const HitDef& hit, 
     const auto reached = [&](const combat::TargetInfo& ti) {
         if (!ti.exists) return false;
         if (!ti.alive && !raises_the_dead) return false;
+        if (!ti.targetable) return false;   // (a creature its tree keeps closed takes no hit, whoever asks)
         if (!combat::mask_reaches(mask, ti)) return false;   // a side this hit does not reach (another player: Ally, or Party and Raid in one group; PvP: what the rules allow)   // #23 (MrJambix)
         return src.reach_free || !combat_ || ti.surface_distance_cm <= combat_->reach_cm(melee) + combat_->data().activation_leeway_cm();
     };
@@ -4375,6 +4376,7 @@ Refusal AbilityPipeline::trigger(int64_t ability, int32_t client_id, double now,
             const std::optional<combat::TargetInfo> ti = target_info(id);
             if (!ti || !ti->exists) return refused(Refusal::BadTarget, " (the target is not there)");
             if (!ti->alive && life_states == 0) return refused(Refusal::BadTarget, " (the target is dead)");
+            if (!ti->targetable) return refused(Refusal::BadTarget, " (the target cannot be targeted)");   // (a closed Hoarder: the client is told as for any target the cast cannot have)
             if (life_states != 0 && (life_states & (ti->alive ? 1 : 2)) == 0) {
                 return refused(Refusal::BadTarget, ti->alive ? " (it does not reach a living target)" : " (it does not reach a dead target)");
             }

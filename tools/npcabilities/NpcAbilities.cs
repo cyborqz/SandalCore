@@ -81,12 +81,12 @@ public static partial class Reader
 {
     public const string AbilitiesFile = "npc_abilities.tsv";
     public const string MontagesFile = "npc_montages.tsv";
-    public const string AbilitiesHeader = "archetype\tability\ttask\tcooldown\tstop_movement\torder\tmin_distance\tmax_distance\tmax_angle\tgates\tunknown\tfight\tconds\twhy\tstarts\trotate\tarrival\tnext\trotate_target\trotate_if";
+    public const string AbilitiesHeader = "archetype\tability\ttask\tcooldown\tstop_movement\torder\tmin_distance\tmax_distance\tmax_angle\tgates\tunknown\tfight\tconds\twhy\tstarts\trotate\tarrival\tnext\trotate_target\trotate_if\tforms\tleash\tspawn_forms";
     public const string MontagesHeader = "montage\tguid\tpackage\tpackage_guid\tlength\trate_scale\tsections\thits\troot_motion\troot_unreadable\tanim_end\tfires\thit_windows\tsnapshots\tdashes";
 
     public sealed class AbilityRow
     {
-        public string Archetype = "", Task = "", Gates = "", Conds = "", Why = "", Starts = "", Rotate = "", RotateTarget = "", RotateIf = "";
+        public string Archetype = "", Task = "", Gates = "", Conds = "", Why = "", Starts = "", Rotate = "", RotateTarget = "", RotateIf = "", Forms = "", Leash = "", SpawnForms = "";
         public long Ability;
         public float Cooldown;
         public bool StopMovement, Unknown, Fight;
@@ -538,7 +538,7 @@ public static partial class Reader
     /// <summary>
     /// Abilities the world cannot play yet.  A creature's tree skips them, as it skips a task with a condition the table cannot say, instead of landing them as hits nothing shows; the text says what
     /// each one waits for.  (The fire mage's three moves, its Flame Burst, Flame Throw and Flame Ring, are played now and no longer wait; the mushrooms' Launch is a montage with no hit notify, which would land as a hit nothing shows once the tree's clock lets the creature use it; the raven's retreat, a flap back along the ground followed by an orbit, is played now and no longer waits.  An alert move, a cast that only shows, is played with nothing done: the ones whose whole point is a change the world cannot
-    /// make wait as well: a blink (the creature does not move), a change of form, a spawn, a picked-up prop.  The Skin Walker's Revitalization, a heal that the tick hit of its own effect carries, is played now and no longer waits.)
+    /// make wait as well: a blink (the creature does not move), a change of form, a spawn, a picked-up prop.  The Skin Walker's Revitalization, a heal that the tick hit of its own effect carries, is played now and no longer waits; so do the Hoarder's opening and closing and the Animated Armor's return to normal mode, the changes of form that only set what the clients see and swap an effect: the Sklarisha's transform, a spawn, still waits.)
     /// </summary>
     static readonly Dictionary<long, string> Waiting = new()
     {
@@ -550,11 +550,6 @@ public static partial class Reader
         [6064631370196254920] = "waits for creatures that blink (Ocular Blink Far B)",
         [6064631370195992775] = "waits for creatures that blink (Ocular Blink Far C)",
         [6064631370196451529] = "waits for creatures that blink (Ocular Blink Close)",
-        [6064628782410760193] = "waits for creatures that change form (Hoarder Transit To Close)",
-        [6064628782444380162] = "waits for creatures that change form (Hoarder Transit To Close Recovery)",
-        [6064628782404599808] = "waits for creatures that change form (Hoarder Transit To Open)",
-        [6064628894441930752] = "waits for creatures that change form (Hoarder Transit To Open Remove Recovery)",
-        [6064630881844133892] = "waits for creatures that change form (Animated Armor Blaster Go To Normal Mode)",
         [6064630830577352705] = "waits for creatures that spawn others (Spider Spawn Frost Spiderlings)",
         [6064629143937482752] = "waits for creatures that pick up props (Cyclops Shaman Tree Pickup)",
         [6064631081206547392] = "waits for creatures that slip away (Skeleton Reaper Shadowslip)",
@@ -589,6 +584,9 @@ public static partial class Reader
         [6064633136201925582] = "waits for creatures that change form (Sklarisha Nymph Transform Bury)",
         [6064634177167294464] = "waits for a creature that shifts (Withered Combatant Shift Forward)",
     };
+
+    /// <summary>The Hoarder's abilities that open and close the chest: the ones its Recovery states play (the other states that play them, its opening and its closing on a broken leash, are played).</summary>
+    static readonly HashSet<long> RecoveryForms = new() { 6064628782404599808, 6064628782410760193, 6064628782444380162, 6064628894441930752 };
 
     /// <summary>How near its target a creature's approach brings it: the arrival distance of the move-to-target task of a state directly below the Combat state on `path`; -1 when there is none.</summary>
     static float ArrivalOf(TreeInfo info, List<int> path)
@@ -799,6 +797,9 @@ public static partial class Reader
         var states = info.States;
         var nodes = info.Nodes;
         var taskData = info.Defaults;
+        // the changes of form the world plays are the Hoarder's and the Animated Armor Blaster's (see FormTrees); every other tree keeps its form tasks to itself
+        bool formTree = FormTrees.Contains(tree.Name);
+        string spawnForms = formTree ? SpawnFormsOf(info) : "";
         for (int si = 0; si < states.Length; si++)
         {
             int tasksBegin = IntOf(states[si], "TasksBegin", 0), tasksNum = IntOf(states[si], "TasksNum", 0);
@@ -856,6 +857,17 @@ public static partial class Reader
                 {
                     row.Unknown = true;
                     why.Add(waits);
+                }
+                // the changes of form the tree makes with the ability, and the place of an ability the tree plays on a broken leash
+                row.Forms = formTree ? FormsOf(info, path, si) : "";
+                row.Leash = row.Forms.Length > 0 ? LeashOf(info, path) : "";
+                row.SpawnForms = spawnForms;
+                // The Hoarder's closing up in the middle of a fight (its Recovery states) is a run of states the tree chains by a wait and by its health: it closes, waits five seconds or until it has mended, opens and
+                // backs away.  The tables say no such run, so its closes and opens stay held: a close that nothing opens again would leave a chest shut while it fights.
+                if (RecoveryForms.Contains(row.Ability) && path.Any(ps => string.Equals(TextOf(states[ps], "Name"), "Recovery", StringComparison.OrdinalIgnoreCase)))
+                {
+                    row.Unknown = true;
+                    why.Add("waits for creatures that close up to recover and open again (Hoarder Recovery)");
                 }
                 // a utility-score selector's winner is the task's target when the task reads the selector's blackboard; the atom says which (the reader's own Get BBCharacter
                 // task of that name feeding the Use Ability's StoredTarget)
@@ -1143,7 +1155,7 @@ public static partial class Reader
                 abilities.Add(new AbilityRow
                 {
                     Archetype = archetype, Ability = r.Ability, Task = r.Task, Gates = r.Gates, Cooldown = r.Cooldown, StopMovement = r.StopMovement, Unknown = r.Unknown, Order = r.Order,
-                    MinDistance = r.MinDistance, MaxDistance = r.MaxDistance, MaxAngle = r.MaxAngle, Fight = r.Fight, Conds = r.Conds, Why = r.Why, Starts = r.Starts, Rotate = r.Rotate, RotateTarget = r.RotateTarget, RotateIf = r.RotateIf, Arrival = r.Arrival,
+                    MinDistance = r.MinDistance, MaxDistance = r.MaxDistance, MaxAngle = r.MaxAngle, Fight = r.Fight, Conds = r.Conds, Why = r.Why, Starts = r.Starts, Rotate = r.Rotate, RotateTarget = r.RotateTarget, RotateIf = r.RotateIf, Forms = r.Forms, Leash = r.Leash, SpawnForms = r.SpawnForms, Arrival = r.Arrival,
                     Next = new List<long>(r.Next)
                 });
             }
@@ -1163,7 +1175,7 @@ public static partial class Reader
             sb.Append(r.Archetype).Append('\t').Append(r.Ability.ToString(CultureInfo.InvariantCulture)).Append('\t').Append(r.Task).Append('\t').Append(F(r.Cooldown)).Append('\t').Append(r.StopMovement ? "1" : "0").Append('\t')
               .Append(r.Order.ToString(CultureInfo.InvariantCulture)).Append('\t').Append(F(r.MinDistance)).Append('\t').Append(F(r.MaxDistance)).Append('\t').Append(F(r.MaxAngle)).Append('\t')
               .Append(r.Gates).Append('\t').Append(r.Unknown ? "1" : "0").Append('\t').Append(r.Fight ? "1" : "0").Append('\t').Append(r.Conds).Append('\t').Append(r.Why).Append('\t').Append(r.Starts).Append('\t').Append(r.Rotate).Append('\t').Append(F(r.Arrival)).Append('\t')
-              .Append(string.Join(";", r.Next.Select(n => n.ToString(CultureInfo.InvariantCulture)))).Append('\t').Append(r.RotateTarget).Append('\t').Append(r.RotateIf).Append('\n');
+              .Append(string.Join(";", r.Next.Select(n => n.ToString(CultureInfo.InvariantCulture)))).Append('\t').Append(r.RotateTarget).Append('\t').Append(r.RotateIf).Append('\t').Append(r.Forms).Append('\t').Append(r.Leash).Append('\t').Append(r.SpawnForms).Append('\n');
         return sb.ToString();
     }
 

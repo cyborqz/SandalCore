@@ -139,6 +139,78 @@ bool mark_dead(world::WorldActor& a) {
     return changed;
 }
 
+namespace {
+
+/// Puts a bool into an object's replicated state, but leaves a value the client already has at its default alone: a flag that was never written and is false stays out of the update.
+bool put_flag(repl::ObjectState& o, const char* path, bool want) {
+    if (!o.schema->command(path)) return false;
+    const repl::Value* now = o.state.get(*o.schema, path);
+    const bool* held = now ? now->get_if<bool>() : nullptr;
+    if (held ? *held == want : !want) return false;
+    return o.state.set(*o.schema, path, repl::Value::boolean(want));
+}
+
+}  // namespace
+
+bool write_form(world::ActorRegistry& registry, uint64_t actor_id, const FormState& form) {
+    bool ok = false;
+    registry.modify(actor_id, world::Change::State, [&](world::WorldActor& a) {
+        repl::Subobject* ci = find_sub(a, "UNPCCombatInfo");
+        if (!ci || !ci->obj.schema) return;
+        ok = true;
+        repl::ObjectState& o = ci->obj;
+        put_flag(o, "bNotTargetable", !form.targetable);
+        if (o.schema->command("AnimBPValues")) {
+            const repl::Value* held = o.state.get(*o.schema, "AnimBPValues");
+            const repl::ArrayValue* had = held ? held->get_if<repl::ArrayValue>() : nullptr;
+            if (!form.anim.empty() || (had && !had->elements.empty())) {
+                repl::ArrayValue values;
+                for (const FormState::Value& v : form.anim) {
+                    repl::ElementState e;
+                    e.values[1] = repl::Value::str(v.key);
+                    e.values[2] = repl::Value::boolean(v.flag);
+                    e.values[3] = repl::Value::f32(v.number);
+                    values.elements.push_back(std::move(e));
+                }
+                o.state.set(*o.schema, "AnimBPValues", repl::Value(std::move(values)));
+            }
+        }
+        if (repl::Subobject* info = find_sub(a, "UNPCInfo"); info && info->obj.schema) put_flag(info->obj, "bHideNameplate", !form.nameplate);
+    });
+    return ok;
+}
+
+bool read_form(const world::WorldActor& actor, FormState& out) {
+    const repl::Subobject* ci = find_sub(actor, "UNPCCombatInfo");
+    if (!ci || !ci->obj.schema) return false;
+    out = {};
+    const auto flag = [](const repl::ObjectState& o, const char* path) {
+        const repl::Value* v = o.schema->command(path) ? o.state.get(*o.schema, path) : nullptr;
+        const bool* b = v ? v->get_if<bool>() : nullptr;
+        return b && *b;
+    };
+    out.targetable = !flag(ci->obj, "bNotTargetable");
+    if (const repl::Subobject* info = find_sub(actor, "UNPCInfo"); info && info->obj.schema) out.nameplate = !flag(info->obj, "bHideNameplate");
+    const repl::Value* held = ci->obj.schema->command("AnimBPValues") ? ci->obj.state.get(*ci->obj.schema, "AnimBPValues") : nullptr;
+    const repl::ArrayValue* values = held ? held->get_if<repl::ArrayValue>() : nullptr;
+    if (values) {
+        for (const repl::ElementState& e : values->elements) {
+            FormState::Value v;
+            if (const auto k = e.values.find(1); k != e.values.end()) {
+                if (const std::string* text = k->second.get_if<std::string>()) v.key = *text;
+            }
+            if (const auto b = e.values.find(2); b != e.values.end()) {
+                if (const bool* flagged = b->second.get_if<bool>()) v.flag = *flagged;
+            }
+            if (const auto f = e.values.find(3); f != e.values.end()) {
+                if (const float* number = f->second.get_if<float>()) v.number = *number;
+            }
+            out.anim.push_back(std::move(v));
+        }
+    }
+    return true;
+}
+
 bool write_elite_rank(world::ActorRegistry& registry, uint64_t actor_id, int rank) {
     bool ok = false;
     registry.modify(actor_id, world::Change::State, [&](world::WorldActor& a) {

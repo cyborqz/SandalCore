@@ -254,6 +254,7 @@ public:
 struct TargetInfo {
     bool     exists = false;
     bool     alive = false;
+    bool     targetable = true;   // a creature whose tree has made it no target (a closed Hoarder) is refused by every cast, auto-attack and hit of a player
     Relation relation = Relation::Neutral;
     bool     in_line_of_sight = true;
     double   surface_distance_cm = 0;   // from the surfaces of the two bodies
@@ -297,7 +298,7 @@ inline bool harms(int mask, const TargetInfo& ti) {
 
 /// Whether a target is one an area of the player's gathers to harm: a creature hostile to him, or another player he may harm.
 // PvP: contributed by MrJambix in #23.
-inline bool harmable(const TargetInfo& ti) { return ti.pvp ? (ti.pvp_permissions & pvp::kHarm) != 0 : ti.relation == Relation::Hostile; }
+inline bool harmable(const TargetInfo& ti) { return ti.targetable && (ti.pvp ? (ti.pvp_permissions & pvp::kHarm) != 0 : ti.relation == Relation::Hostile); }
 
 /// An enemy an area ahead of a player holds (a cone, a line), and how far its centre is from the player.
 struct GatheredTarget {
@@ -607,6 +608,10 @@ public:
     double health_of(uint64_t actor_id) const;
     double max_health_of(uint64_t actor_id) const;
     bool   dead(uint64_t actor_id) const;
+    /// Whether a player may target and hit the NPC: false while its tree keeps it closed (a Hoarder before its fight and after its leash), true for every other actor.
+    bool   targetable(uint64_t actor_id) const;
+    /// The form its tree has put the creature in (combat/npc_form.h); the defaults for an actor that is no combatant.
+    FormState form_of(uint64_t actor_id) const;
     /// What the world stream (world/map_stream.h) shows of an NPC that has been in a fight: its health as a percentage of its maximum, whether the clients are told it is in combat, and
     /// whether it is dead.  `summaries` appends one row per combatant, in no particular order; an NPC that has never been in a fight has no row (it is alive, at full health and out of combat).
     struct Summary {
@@ -850,6 +855,42 @@ private:
     /// Whether the creature plays `def` as a heal (is_heal_move): only the camp healers do, the humanoids whose fights are built (spawns::fighting_humanoid); every other kind's heal is still held back.
     /// A heal is played as an alert is (no target in the cast, its hit landed at the montage's notify by land_alert_hit), but it lands on the creature its tree's selector picked and on no other.
     bool  plays_heal(const Npc& n, const abilities::AbilityDef& def) const;
+    /// Whether the creature plays `def` as a swap of its own effects (is_form_move) that its tree sets a form with: the Animated Armor's Go To Normal Mode.  Played as an alert is: no target in the cast, its
+    /// hit takes the effects it names off the creature and puts its own on it (combat/combat_forms.inc).
+    bool  plays_form(const Npc& n, const abilities::AbilityDef& def) const;
+    /// A move the world plays with no target whose hits land on its own side: a heal, or a swap of its own effects.
+    bool  plays_own_move(const Npc& n, const abilities::AbilityDef& def) const { return plays_heal(n, def) || plays_form(n, def); }
+    /// ---- the changes of form a creature's tree makes (combat/combat_forms.inc, combat/npc_form.h)
+    /// Whether a player may target and hit the NPC: its form when it is a combatant, else the form its tree starts it in.
+    bool  npc_targetable(const world::WorldActor& a) const;
+    /// What a creature's tree sets before it first idles, as the world applies it: a creature whose tree has no move that opens it keeps only the animation values (it is never left untargetable).
+    std::vector<FormSet> initial_form(const std::string& archetype) const;
+    /// Puts the settings in the creature's form and tells its clients (nothing is written when they change nothing).
+    void  apply_form(Npc& n, const std::vector<FormSet>& sets);
+    /// The creature's form as its tree starts it in: a Hoarder closed, every other creature as its open has it.  Cancels what was still to be set.
+    void  start_form(Npc& n);
+    /// The settings an ability's `end` makes, when its montage is over (`at`).
+    void  schedule_form(Npc& n, double at, const std::vector<FormSet>* sets);
+    void  advance_forms(double now);
+    /// The move of the creature's tree that carries changes of form: "open" (played when its fight begins), "first" or "home" (on a broken leash, before or after the walk home).  Null when it has none.
+    const CreatureAbility* form_row(const Npc& n, const char* when) const;
+    /// Plays `row` as the creature's own move, standing for its montage; false when the montage cannot play.
+    bool  cast_form_row(Npc& n, const CreatureAbility& row, uint64_t target, double now);
+    /// A fight begins: a closed creature is opened by its tree's move, and cannot be hit before that is over.
+    void  begin_form_open(Npc& n, uint64_t target, double now);
+    /// The tree's move of a broken leash, `when` ("first": as the creature turns for home, "home": when it is there).
+    void  play_leash_form(Npc& n, const char* when, double now);
+    /// The creature is home after a broken leash: it closes as its tree says and is in the form it started in.
+    void  close_form(Npc& n, double now);
+    /// A hit of a swap of the creature's own effects: what it takes off lands before what it puts on.
+    void  land_form_effects(Npc& n, const abilities::HitDef& hit, double now);
+    struct FormLater {
+        uint64_t                   npc = 0;
+        double                     at = 0;
+        const std::vector<FormSet>* sets = nullptr;
+        bool                       home = false;   // the creature's order home is given again then (a move stopped it on the way)
+    };
+    std::vector<FormLater> form_later_;
     /// What the hit's own Health term gives `target` from `caster` (a heal), worked out by the resolver every hit goes through: Health up to what the target is missing, in its stats and in what its clients
     /// are shown.  No threat comes of it, no fight starts and nobody is told of a hit (a heal on a creature is its Health item rising).  `meta` is the landing's own (the ability, the target's effects).
     /// Returns the Health the target gained.

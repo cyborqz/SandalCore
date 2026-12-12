@@ -19,6 +19,7 @@
 #pragma once
 
 #include "bootstrap/ability_replication.h"
+#include "combat/npc_form.h"
 #include "protocol/repl/replicator.h"
 #include "stats/character_stats.h"
 #include "world/actor_registry.h"
@@ -48,6 +49,14 @@ inline bool write_combat(world::ActorRegistry& registry, uint64_t actor_id, bool
 /// Gathering stage 3, "Hunting" (the done update of a corpse's hunt, the retail capture and four more): the actor is dead for its clients: CombatInfo.bIsDead set, Health 0 and a bNotTargetable it was
 /// given cleared (never added).  Works on the actor itself, for a caller that is inside the registry's `modify`; what already holds the value changes nothing.  True when something changed.
 bool mark_dead(world::WorldActor& actor);
+
+/// A creature's form (combat/npc_form.h) as its clients are told it: CombatInfo.bNotTargetable (true when it cannot be targeted), UNPCInfo.bHideNameplate (true when its nameplate is hidden) and the
+/// animation values in CombatInfo.AnimBPValues, one element (the value's name, its bool, its float) for each value the tree has set, in the order it set them.  A field that was never written and is
+/// at the default the client holds (not hidden, targetable, no values) stays out of the update.  False when the actor has no CombatInfo.
+bool write_form(world::ActorRegistry& registry, uint64_t actor_id, const FormState& form);
+
+/// What the actor's replicated state says of its form (targetable, nameplate shown, the animation values); the defaults for what it does not hold.  False when the actor has no CombatInfo.
+bool read_form(const world::WorldActor& actor, FormState& out);
 
 /// CombatInfo.EliteRank.
 bool write_elite_rank(world::ActorRegistry& registry, uint64_t actor_id, int rank);

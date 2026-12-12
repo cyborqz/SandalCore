@@ -303,6 +303,17 @@ CombatWorld::Npc* CombatWorld::make_combatant(const world::WorldActor& a) {
     // the client sees the creature's own numbers from now on
     write_stats(registry_, a.id, *n->cs);
     write_elite_rank(registry_, a.id, static_cast<int>(n->cs->npc().elite_rank));
+    start_form(*n);   // (a Hoarder is a closed chest until its tree opens it)
+    if (n->anim) {   // the effects some move of its tree takes off it again are shown to the clients when it puts them on itself
+        for (const CreatureAbility& t : *n->anim) {
+            if (t.unknown || t.off || t.forms.empty()) continue;
+            const abilities::AbilityDef* d = catalog_.ability(t.ability);
+            if (!d || !is_form_move(*d, catalog_, data_.ids().health)) continue;
+            for (const content::AbilityHitRow& r : d->hits) {
+                if (const abilities::HitDef* hit = catalog_.hit(r.hit_guid)) n->shown_effects.insert(hit->remove_effects.begin(), hit->remove_effects.end());
+            }
+        }
+    }
     Npc* raw = n.get();
     npcs_[a.id] = std::move(n);
     return raw;
@@ -482,6 +493,7 @@ TargetInfo CombatWorld::inspect(uint64_t target_actor, const Fighter& from) {
     t.half_height_cm = bp.half_height;
     const auto it = npcs_.find(target_actor);
     t.alive = it == npcs_.end() ? true : !it->second->dead;
+    t.targetable = npc_targetable(*a);
     std::vector<int64_t> aligns(bp.alignments.begin(), bp.alignments.end());
     t.relation = data_.relation(from.alignments(), aligns);
     const Vec3 me = from.position();
@@ -661,6 +673,7 @@ void CombatWorld::forget(uint64_t actor_id) {
     creature_zones_.erase(std::remove_if(creature_zones_.begin(), creature_zones_.end(), [&](const CreatureZone& z) { return z.npc == actor_id; }), creature_zones_.end());
     drop_zone_actors_of(actor_id);   // (a zone's actor never outlives its zone: it leaves the registry with the next flush)
     creature_effects_.erase(std::remove_if(creature_effects_.begin(), creature_effects_.end(), [&](const CreatureEffect& e) { return e.npc == actor_id; }), creature_effects_.end());
+    form_later_.erase(std::remove_if(form_later_.begin(), form_later_.end(), [&](const FormLater& f) { return f.npc == actor_id; }), form_later_.end());
     npcs_.erase(actor_id);
     stats_filled_.erase(actor_id);
     effect_holders_.erase(actor_id);
@@ -677,6 +690,14 @@ bool CombatWorld::fill_stats(const world::WorldActor& a) {
         return true;
     }
     write_stats(registry_, a.id, *cs);
+    if (anim_ && npcs_.count(a.id) == 0) {   // (a creature that is no combatant yet is already in the form its tree starts it in: a Hoarder is closed before anyone comes near it)
+        const std::vector<FormSet> start = initial_form(a.npc.archetype);
+        if (!start.empty()) {
+            FormState form;
+            form.apply(start);
+            write_form(registry_, a.id, form);
+        }
+    }
     return true;
 }
 
@@ -891,6 +912,7 @@ CombatWorld::Attack CombatWorld::choose_animated(Npc& n, const Fighter* target, 
     // the tree is tried in order and the first task whose conditions hold is used
     for (const CreatureAbility& t : *n.anim) {
         if (t.unknown || t.off || !t.fight) continue;
+        if (!t.leash.empty() && !t.forms.empty()) continue;   // (a move the tree plays on a broken leash, with a change of form: the reset plays it, the fight never does)
         if (task_held(n, t)) continue;
         const abilities::AbilityDef* d = catalog_.ability(t.ability);
         if (!d || !animates(n, *d)) continue;
@@ -899,7 +921,7 @@ CombatWorld::Attack CombatWorld::choose_animated(Npc& n, const Fighter* target, 
         const bool attack = is_attack(*d, catalog_, data_.ids().health);
         const bool alert = is_alert_move(*d, catalog_, data_.ids().health);
         const bool state = is_state_move(*d, catalog_, data_.ids().health);
-        const bool heal = plays_heal(n, *d);
+        const bool heal = plays_own_move(n, *d);
         if (!attack && (!target || (!alert && !state && !heal))) continue;   // (a creature that only stands ready is not made to stand ready with a show: its approach is the attack's reach)
         // (a heal is played for its own sake: the global timer it starts is the one the tree's shots wait on too, and no sequence of shots is what it readies)
         if (!attack && !heal && readies_an_attack(t, *n.anim, catalog_, data_.ids().health)) continue;
@@ -1210,7 +1232,7 @@ bool CombatWorld::plan_cast(Npc& n, const abilities::AbilityDef& def, CastPlan& 
     // the montage's hit-window notify states (the game lands their hit on every tick of the state) and the montage the ability enters when a body obstructs the cast's root motion, whose hits land then
     plan_windows(def, *montage, out);
     plan_branch_hits(def, *montage, out);
-    if (out.hits.empty() && out.fires.empty() && out.windows.empty() && out.branch_hits.empty() && !is_alert_move(def, catalog_, data_.ids().health) && !is_state_move(def, catalog_, data_.ids().health) && !plays_heal(n, def)) return false;   // (an alert has no hit to land: the montage is the whole cast; a state carries the ability's own effects)
+    if (out.hits.empty() && out.fires.empty() && out.windows.empty() && out.branch_hits.empty() && !is_alert_move(def, catalog_, data_.ids().health) && !is_state_move(def, catalog_, data_.ids().health) && !plays_own_move(n, def)) return false;   // (an alert has no hit to land: the montage is the whole cast; a state carries the ability's own effects)
     out.montage = montage;
     out.seconds = montage->seconds(1.0);
     return true;
@@ -1248,7 +1270,7 @@ void CombatWorld::start_attack(Npc& n, uint64_t target, double now, const Attack
             cast.ability = a.ability->row.guid;
             at = port->fighter().position();
             // an alert (a growl, a yawp, a rally) names no target: the recorded casts of such moves carry an empty list of targets and a transform at the origin; so does a state (the Block), and so does a heal
-            if (!is_alert_move(*a.ability, catalog_, data_.ids().health) && !is_state_move(*a.ability, catalog_, data_.ids().health) && !plays_heal(n, *a.ability)) {
+            if (!is_alert_move(*a.ability, catalog_, data_.ids().health) && !is_state_move(*a.ability, catalog_, data_.ids().health) && !plays_own_move(n, *a.ability)) {
                 cast.target = aim;
                 cast.target_guid = port->cylinder_guid();   // (the client's targeting finds the player by his collision cylinder's NetGUID, in full)
                 cast.tx = at.x;
@@ -1326,6 +1348,11 @@ void CombatWorld::start_attack(Npc& n, uint64_t target, double now, const Attack
     if (animated) {
         // the state the ability itself puts on the creature begins with the cast (the Skeletons' Block and its shield)
         if (is_state_move(*a.ability, catalog_, data_.ids().health)) land_ability_effects(n, *a.ability, now);
+        // the changes of form the tree makes with the move: its start now, its end when the montage is over
+        if (a.task && !a.task->forms.empty()) {
+            apply_form(n, a.task->forms.start);
+            schedule_form(n, now + plan.seconds, &a.task->forms.end);
+        }
         // where the tables have the montage's animation-end notify (a bandit's), the creature's task is done there and the cooldowns it starts run from there; else they run from the cast's start
         const double done = plan.montage ? plan.montage->task_done_after(1.0) : 0.0;
         if (a.task && !a.task->task.empty() && a.task->cooldown > 0) n.cooldown_until[a.task->task] = now + done + a.task->cooldown;
@@ -1468,6 +1495,11 @@ void CombatWorld::land_self_effects(Npc& n, const abilities::HitDef& hit, double
         for (const effects::Applied& a : gate.effects) {
             if (n.dead || !a.def) return;
             n.own_effects.insert_or_assign(a.def->row.guid, std::isinf(a.duration) ? 0.0 : now + a.duration);
+            if (n.shown_effects.count(a.def->row.guid) != 0) {   // (the Animated Armor's blast mode: its clients see the effect that its normal mode takes off)
+                effects::Applied shown = a;
+                shown.by_creature = true;
+                land_effect(n, shown, n.actor_id, now);
+            }
         }
     }
 }
@@ -1570,7 +1602,10 @@ void CombatWorld::resolve_pending(double now) {
                 // an alert's hit reaches only its own side: the caster and its allies, by the same targeting record, and puts its effects on them; a selector's
                 // picked ally (a heal's target) is the one the hit lands on
                 // (a heal is the same kind of move: it reaches only its own side, and only the creature the selector picked)
-                if (is_alert_move(*p.ability, catalog_, data_.ids().health) || plays_heal(n, *p.ability)) land_alert_hit(n, *p.ability, area, guid, now, p.alert_logged, p.pick);
+                if (plays_form(n, *p.ability)) {
+                    if (const abilities::HitDef* hit = catalog_.hit(guid)) land_form_effects(n, *hit, now);
+                }
+                if (is_alert_move(*p.ability, catalog_, data_.ids().health) || plays_own_move(n, *p.ability)) land_alert_hit(n, *p.ability, area, guid, now, p.alert_logged, p.pick);
             }
             while (p.next_fire < p.timed_fires.size() && p.timed_fires[p.next_fire].first <= now && !stunned()) {
                 const PlannedFire fire = p.timed_fires[p.next_fire++].second;
@@ -1818,7 +1853,7 @@ Delivery CombatWorld::apply_hit_to_npc(uint64_t npc_actor, uint64_t attacker, co
         return d;
     }
     Npc* n = combatant(npc_actor);
-    if (!n || n->dead) {
+    if (!n || n->dead || !n->form.targetable) {   // (a closed Hoarder is no target: no hit of a player lands on it, whatever asks)
         Delivery d;
         d.target_object = hit_component_of(npc_actor);
         return d;
@@ -2480,11 +2515,14 @@ CombatWorld::GmReset CombatWorld::gm_reset(uint64_t actor_id, double now) {
     n.ai.reset_now();
     begin_reset(n, now);   // healed, its flags down, an attack under way stopped, and sent home
     const npc::Mover* m = npcs_world_ ? npcs_world_->mover(actor_id) : nullptr;
-    if (m && m->moving()) return GmReset::Walking;
+    const bool walking = m && m->moving();
+    play_leash_form(n, "first", now);   // (the tree's move of a broken leash that comes before the walk home: it stops the creature for its montage, and the order home is given again after it)
+    if (walking) return GmReset::Walking;
     // no way home on foot (or none to walk): it is home as far as the fight goes; the caller stands it at its spawn point
     n.ai.revive();
     n.returning = false;
     if (npcs_world_) npcs_world_->release(actor_id);
+    close_form(n, now);
     return GmReset::Standing;
 }
 
@@ -2677,6 +2715,7 @@ void CombatWorld::think(Npc& n, double now) {
         n.fight_began = now;
         n.fight_rolls.clear();
         n.bb_targets.clear();
+        begin_form_open(n, o.target, now);   // (a closed creature opens as its tree says before it does anything else)
         if (n.ai.params().senses.enabled) {
             const npc::ai::Params& pr = n.ai.params();
             PlayerPort* who = player(o.target);
@@ -2691,10 +2730,12 @@ void CombatWorld::think(Npc& n, double now) {
                          distance_xy_cm(s.self, n.ai.leash_anchor(s.home)) / 100.0, n.ai.params().anchor_at_fight_start ? "where the fight began" : "home", distance_xy_cm(s.self, s.home) / 100.0);
         }
         begin_reset(n, now);
+        play_leash_form(n, "first", now);   // (the tree's move on the way home that comes before the walk: the Animated Armor drops out of blast mode)
     }
     if (o.reset_done) {
         n.returning = false;
         if (npcs_world_) npcs_world_->release(n.actor_id);
+        close_form(n, now);   // (a creature that started closed closes again at home: the Hoarder plays its closing)
     }
     if (o.in_combat) set_flags(n, true, o.target);
     else if (n.ai.state() == npc::ai::State::Idle || n.ai.state() == npc::ai::State::Reset) set_flags(n, false, 0);
@@ -2797,6 +2838,7 @@ void CombatWorld::tick(double now) {
     log_crowd_control();
     log_rests();
     resolve_pending(now);
+    advance_forms(now);
     advance_orbits(now);
     advance_flights(now);
     advance_effects(now);
@@ -2876,6 +2918,7 @@ void CombatWorld::tick(double now) {
 #include "combat/combat_knockback.inc"   // what throws, pushes and pulls a creature (move_by_hit, track_push, push_wire, origin_actors)
 #include "combat/combat_resist.inc"      // a crowd control the data's UniversalResistChance throws off (takes_resist_roll, effect_resisted)
 #include "combat/alert_effects.inc"      // where an alert's hits land and the effects they put on the caster and its allies
+#include "combat/combat_forms.inc"       // the changes of form a creature's tree makes: a Hoarder closed and opened, the Animated Armor's normal mode (combat/npc_form.h)
 #include "combat/combat_zone_area.inc"   // who stands in a lingering zone (actors_in_area)
 #include "combat/combat_mob_child_hits.inc"   // the hits a creature's hit fires when it lands, their effects on a player and their lingering zones
 #include "combat/combat_mob_hit_windows.inc"   // a montage's hit-window notify states and the montage a movement-event branch enters

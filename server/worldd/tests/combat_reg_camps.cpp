@@ -12,5 +12,6 @@ namespace combat_tests {
 #include "combat_camp_pack_aggro_tests.inc"
 #include "combat_camp_first_contact_tests.inc"
 #include "combat_creature_heals_tests.inc"
+#include "combat_forms_tests.inc"
 
 }  // namespace combat_tests
