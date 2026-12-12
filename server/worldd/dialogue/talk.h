@@ -33,6 +33,8 @@
 //    buy orders  a step (or a greeting) that arrives at a BuyOrderFulfillment node (the Buy Order Manager's, behind Node_IsBuyOrderActive) queues the buy order panel
 //                (ESubDialogueType BuyOrderFulfillment) and says so (Result::open_buy_orders): the session opens the window over the conversation and the player closes it with
 //                the panel's Close, which ends the talk
+//    item offer  (quests from items) the use of an item that offers a quest opens a conversation that no NPC holds (kItemSource): no node and no line, only the quest panel on top.  The player's
+//                answer to the panel (Accept, Decline or Close) ends it; the session starts the quest on an Accept (it needs the item, which the talk does not know)
 //
 //  What this milestone does not do (it opens no windows but a shop's, the warehouse and the buy orders): an action that is not a quest action or a certification action (a window
 //  that is not a shop's ...) is skipped and reported; a line that ends the conversation but has such an action changes nothing (the window stays).  ExhaustBehavior is
@@ -145,6 +147,32 @@ public:
 
     bool         open() const { return state_.source != 0; }
     const State& state() const { return state_; }
+
+    /// Quests from items: the source of a conversation that no NPC holds (an item's quest offer).  No actor has this id, so a lookup of the source in the registry finds nobody.
+    static constexpr uint64_t kItemSource = ~uint64_t{0};
+
+    /// Whether the open conversation is an item's quest offer (begin_item_offer) and not an NPC's talk.
+    bool item_offer() const { return state_.source == kItemSource; }
+
+    /// The use of an item that offers a quest (quests from items): a conversation with no NPC and no node, whose one content is the quest panel on top (QuestAccept, the quest on offer).
+    /// The player answers it with the panel's Accept, Decline or Close, as for a quest an NPC offers; finish_sub() and close() end it.  Refused (nothing changes) when a conversation
+    /// is open already or `quest` is 0.
+    Result begin_item_offer(int64_t quest) {
+        Result r;
+        r.outcome = Outcome::Refused;
+        if (open()) { r.why = "a conversation is open already"; return r; }
+        if (quest == 0) { r.why = "no quest to offer"; return r; }
+        pending_.clear();
+        State s;
+        s.source = kItemSource;
+        Sub sub;   // type 2 (QuestAccept); no offering node, no node to go on at: an answer ends the conversation
+        sub.quest = quest;
+        s.sub = std::move(sub);
+        state_ = std::move(s);
+        r.offer = true;
+        r.outcome = Outcome::Changed;
+        return r;
+    }
 
     /// The click on an NPC whose root is `root`: opens the conversation with its greeting, at `offered_node` (the node an offered quest names) when that is not 0, else at the root's
     /// top node.  Refused (nothing changes) when one is open, there is no conversation, it leads nowhere (an automatic node with no line that holds) or starts at a node this

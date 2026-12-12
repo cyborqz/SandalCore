@@ -1310,6 +1310,7 @@ struct QuestData {
     std::map<int64_t, std::vector<int64_t>>       zoi_quests;        // zone of influence guid -> the quests it starts
     std::map<int64_t, std::vector<QuestItemLink>> item_quests;       // item record guid -> its quest links
     std::map<int64_t, int64_t>                    item_crate;        // slice 2 (contentc version 27): crate item record -> its crate type (CrateRecordBase)
+    std::map<int64_t, int64_t>                    item_offers;       // quests from items (`item_offered_quest`): an item whose activation is OfferQuest -> the quest its use offers (empty for a content.db built before it)
     std::map<int64_t, std::vector<int64_t>>       kill_sets;         // ... population instance -> the sets (of the Kill objectives) it stands in
     std::map<int64_t, std::vector<int64_t>>       shrine_icds;       // ... attune point -> the interactable definitions of the Emberspring of that place
 };

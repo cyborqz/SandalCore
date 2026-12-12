@@ -103,6 +103,11 @@ public:
         const auto it = d_.item_quests.find(item);
         return it == d_.item_quests.end() ? nullptr : &it->second;
     }
+    /// Quests from items: the quest the use of an item offers (0: the item offers none).  Only the items whose activation is OfferQuest are listed.
+    int64_t item_offer(int64_t item) const {
+        const auto it = d_.item_offers.find(item);
+        return it == d_.item_offers.end() ? 0 : it->second;
+    }
     /// Quests, slice 2: the population sets (of the Kill objectives) a creature stands in; empty for none.
     const std::vector<int64_t>& kill_sets(int64_t instance) const {
         static const std::vector<int64_t> none;

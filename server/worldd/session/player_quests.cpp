@@ -174,6 +174,7 @@ void PlayerSession::on_quest_offer(Connection& conn, uint8_t response, Clock::ti
         spdlog::log(level_for(dialogue_logged_), "[session] {}: an answer to a quest offer is refused: {}", name(), dead_ ? "the player is dead" : !talk_.open() ? "no conversation is open" : !talk_.sub() ? "no offer is open" : "the world has no quests");
         return;
     }
+    if (talk_.item_offer()) return on_item_offer_answer(conn, response, now);   // an item's offer has no NPC to be near: its own answer follows (below)
     const world::WorldActor* npc = registry_ ? registry_->find(talk_.state().source) : nullptr;
     if (!npc) return end_dialogue(conn, "the NPC is gone");
     const GoodPosition at = checker_.good();
@@ -209,6 +210,86 @@ void PlayerSession::on_quest_offer(Connection& conn, uint8_t response, Clock::ti
         ++dialogue_steps_;
         if (!talk_.open()) ++dialogue_closes_;
         send_dialogue(conn, "a quest offer was answered", /*exhaust=*/true);
+    }
+}
+
+// -- quests from items: an item that offers a quest -------------------------------------------------------------------------------------------
+
+bool PlayerSession::item_offer_held() const {
+    const svc::InventoryItem* it = inventory_.find_guid(item_offer_.guid);
+    return it && it->item_record_id == item_offer_.record && (it->container == svc::ItemContainer::Backpack || it->container == svc::ItemContainer::Quest);
+}
+
+bool PlayerSession::open_item_offer(Connection& conn, const svc::InventoryItem& item, Clock::time_point now) {
+    const quest::QuestBook* qb = world_ ? world_->quests() : nullptr;
+    const int64_t quest = qb ? qb->item_offer(item.item_record_id) : 0;
+    if (quest == 0) return false;   // an item that offers no quest: the caller goes on
+    const auto refuse = [&](const std::string& why) {
+        ++uses_refused_;
+        refuse_item_request(conn, "ServerItemUsed (a quest offer)", why, now);
+        return true;
+    };
+    const dialogue::Book* book = world_->dialogue();
+    if (dead_) return refuse("the player is dead");
+    if (!book) return refuse("the world has no conversations");
+    if (!quests_on_) return refuse("quests are off for this character");
+    if (talk_.open()) return refuse("a conversation is open already");
+    const content::QuestRow* def = qb->quest(quest);
+    if (!def) return refuse("the quest " + std::to_string(quest) + " the item offers is not in the data");
+    const auto facts = dialogue_facts(nullptr);
+    dialogue::Evaluator ev(*book, *facts, [this](const std::string& what) {
+        if (dialogue_told_.insert(what).second) spdlog::info("[session] {}: a condition of a conversation could not be answered and does not hold: {} (told once)", name(), what);
+    });
+    if (const quest::Create c = quest_log_.can_start(def, ev, /*bypass_rules=*/false); c != quest::Create::Ok) {
+        return refuse("the quest " + def->name + " cannot be taken: " + quest::create_name(c));
+    }
+    if (!room_for(2)) return true;   // (the replies are full: the use is dropped, the client uses the item again)
+    const dialogue::Result r = talk_.begin_item_offer(quest);
+    if (r.outcome != dialogue::Outcome::Changed) return refuse(r.why);
+    item_offer_.record = item.item_record_id;
+    item_offer_.guid = item.instance_guid;
+    ++dialogue_opens_;
+    ++uses_applied_;
+    ++items_applied_;
+    spdlog::log(level_for(quests_logged_, 100), "[session] {}: the use of item {} offers quest {} ({}): the window opens, the item stays", name(), item.item_record_id, def->name, quest);
+    send_dialogue(conn, "an item offers a quest");
+    return true;
+}
+
+void PlayerSession::on_item_offer_answer(Connection& conn, uint8_t response, Clock::time_point now) {
+    const dialogue::Book* book = world_ ? world_->dialogue() : nullptr;
+    const quest::QuestBook* qb = world_ ? world_->quests() : nullptr;
+    if (!book || !qb || !talk_.item_offer() || !talk_.sub()) return;   // (on_quest_offer checked these)
+    const auto facts = dialogue_facts(nullptr);
+    dialogue::Evaluator ev(*book, *facts, [this](const std::string& what) {
+        if (dialogue_told_.insert(what).second) spdlog::info("[session] {}: a condition of a conversation could not be answered and does not hold: {} (told once)", name(), what);
+    });
+    const int64_t quest = talk_.sub()->quest;
+    const content::QuestRow* def = qb->quest(quest);
+    bool taken = false;
+    if (response == static_cast<uint8_t>(repl::SubDialogueResponse::Accept)) {
+        // the Accept names no quest: the server's own offer is the quest, and what held when the window opened is looked at again (the item may have left the bags, the quest been taken another way)
+        std::string why;
+        if (!def) why = "the quest is not in the data";
+        else if (!quests_on_) why = "quests are off for this character";
+        else if (!item_offer_held()) why = "the item is no longer in the bags";
+        else if (const quest::Create c = quest_log_.can_start(def, ev, /*bypass_rules=*/false); c != quest::Create::Ok) why = quest::create_name(c);
+        if (!why.empty()) {
+            ++quests_refused_;
+            spdlog::log(level_for(quests_logged_, 100), "[session] {}: the offer of quest {} by item {} is refused: {}", name(), quest, item_offer_.record, why);
+        } else {
+            start_quest(conn, *def, /*source=*/0, "the player took the offer of an item", now);
+            taken = true;
+        }
+    } else {
+        spdlog::log(level_for(quests_logged_, 100), "[session] {}: the player declined the offer of quest {} by item {}", name(), quest, item_offer_.record);
+    }
+    const dialogue::Result r = talk_.finish_sub(*book, ev, taken, /*back=*/false);
+    item_offer_ = ItemOffer{};
+    if (r.outcome == dialogue::Outcome::Changed) {
+        ++dialogue_steps_;
+        if (!talk_.open()) ++dialogue_closes_;
+        send_dialogue(conn, "an item's offer was answered", /*exhaust=*/true);
     }
 }
 

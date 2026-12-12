@@ -346,7 +346,386 @@ static void test_quest_hand_in_engine() {
     }
 }
 
+// ---- quests from items ------------------------------------------------------------------------------------------------------------------------
+
+constexpr int64_t kNote = 6064631504639492099ll;          // Item_CSQ_0050_PoorlyWrittenNote: its use offers kBurntEnds (the Bandit Messenger drops it)
+constexpr int64_t kBurntEnds = 6064634349883298259ll;     // zLegacy_CSQ_RVR_0050_BurntEnds
+constexpr int64_t kSamiaInit = 6064632706491547653ll;     // Item_Quest_RVR_Samia_OFF_Init: its use offers kSamiaQuest
+constexpr int64_t kSamiaQuest = 6064634349883364889ll;    // zLegacy_SQ_RVR_Samias_OFF_GoTo_Sabah
+constexpr int64_t kKennelCollar = 6064631516804153344ll;  // CSQ_ITM_0067_TWW_KennelCollar: an OfferQuest item whose quest is disabled
+constexpr int64_t kNcsNote = 6064633781038612480ll;       // NCS_Item_Quest_RVR_0050_BurntEnds_PoorlyWrittenNote
+constexpr int64_t kNcsBurntEnds = 6064633781050998785ll;  // RVR_CRIT_QST_BurntEnds_0050_V2
+constexpr int64_t kTestTreasureMap = 6064632580934336514ll;   // Test_TreasureMap: its record lists two quests, the first is the offer
+constexpr int64_t kTestTreasureHunter = 6064633768110653444ll;
+
+std::vector<repl::RpcCall> test_mailbox_pawn_calls_since(const Harness& h, size_t from);   // (area_session_market_sales_helpers.cpp: the pawn channel's calls)
+
+/// ServerItemUsed as the retail client sends it: the storage (18 the quest bag, 3 the item bag), the slot and the instance the player used.
+static BunchWriter item_use_rpc(int storage, int slot, uint32_t n) {
+    const schema::ClassSchema& pawn = class_named("PlayerPawn_C");
+    const schema::RpcSchema* rpc = pawn.rpc("ServerItemUsed");
+    if (!rpc) return BunchWriter();
+    const auto g = items::guid_of(guid_n(n));
+    const repl::GuidValue gv = g ? *g : repl::GuidValue{};
+    repl::RpcParams p;
+    repl::set_rpc_param(*rpc, p, "Storage", repl::Value::u64(static_cast<uint64_t>(storage)));
+    repl::set_rpc_param(*rpc, p, "Slot", repl::Value::i64(slot));
+    repl::set_rpc_param(*rpc, p, "ExpectedItem.A", repl::Value::i64(static_cast<int32_t>(gv.a)));
+    repl::set_rpc_param(*rpc, p, "ExpectedItem.B", repl::Value::i64(static_cast<int32_t>(gv.b)));
+    repl::set_rpc_param(*rpc, p, "ExpectedItem.C", repl::Value::i64(static_cast<int32_t>(gv.c)));
+    repl::set_rpc_param(*rpc, p, "ExpectedItem.D", repl::Value::i64(static_cast<int32_t>(gv.d)));
+    repl::set_rpc_param(*rpc, p, "RequestedEquipSlot", repl::Value::i64(static_cast<int32_t>(0xFFFFFFFFu)));
+    return actor_rpc(pawn, "ServerItemUsed", p);
+}
+
+/// The client's destroy of a stack of the item bag: the Remove event naming the bag, the slot and the instance.
+static BunchWriter destroy_rpc(Harness& h, int slot, int count, uint32_t n, int64_t record) {
+    const schema::ClassSchema& pc = class_named("AoCPlayerControllerBP_C");
+    const schema::RpcSchema* rpc = pc.rpc("ServerRequestStorageEvent");
+    if (!rpc) return BunchWriter();
+    const auto g = items::guid_of(guid_n(n));
+    const repl::GuidValue gv = g ? *g : repl::GuidValue{};
+    repl::ItemStorageEvent ev;
+    ev.type = static_cast<uint8_t>(repl::StorageEventType::Remove);
+    ev.item.has_item = true;
+    ev.item.record_id = static_cast<uint64_t>(record);
+    ev.item.quantity = static_cast<uint32_t>(count);
+    ev.item.quality = 1;
+    ev.item.guid = gv;
+    ev.item.creation_time = items::ticks_of_ms(1'771'299'474'000ll);
+    repl::StorageEventContainer target;
+    target.object = h.s->bootstrap().setup().guids.backpack;
+    target.slots.push_back({slot, count, gv});
+    ev.targets.push_back(target);
+    ev.instigator = repl::GuidValue{0xbbec5c86u, 0xeb101fe5u, 0xf38c87f0u, 0xfa22e7d0u};
+    const auto params = repl::storage_event_params(*rpc, ev);
+    return params ? actor_rpc(pc, "ServerRequestStorageEvent", *params) : BunchWriter();
+}
+
+/// The window's close as the retail client sends it after an offer: ResponseType 3 (ActionWindow), WindowType 4.
+static BunchWriter action_window_close() {
+    repl::DialogueResponse r;
+    r.response_type = static_cast<uint8_t>(repl::DialogueResponseType::ActionWindow);
+    r.window_type = 4;
+    r.node_type_id = repl::kDialogueNodeTypeId;
+    return dialogue_choice(r);
+}
+
+/// How many storage events since `from` name an item record, and how many storage payloads (the resync after a refused request) went to the client.
+static size_t storage_events_of(const Harness& h, size_t from, int64_t record) {
+    size_t n = 0;
+    for (const repl::RpcCall& c : pc_calls_since(h, from)) {
+        if (!c.rpc || std::string(c.rpc->name) != "ClientReceiveStorageEvent") continue;
+        const auto ev = repl::parse_storage_event(c);
+        n += (ev && static_cast<int64_t>(ev->item.record_id) == record) ? 1 : 0;
+    }
+    return n;
+}
+static size_t storage_payloads_since(const Harness& h, size_t from) {
+    size_t n = 0;
+    for (const repl::RpcCall& c : test_mailbox_pawn_calls_since(h, from)) n += (c.rpc && std::string(c.rpc->name) == "ClientReceiveStoragePayload") ? 1 : 0;
+    return n;
+}
+
+/// The objectives a quest starts with: the ones that are awake or that a start action activates.
+static std::vector<int64_t> starting_objectives_of(const content::QuestRow& def) {
+    std::vector<int64_t> out;
+    for (const content::QuestObjectiveRow& o : def.objectives) {
+        bool starts = o.awake;
+        for (const content::QuestStartAction& a : def.start_actions) starts = starts || (a.action == "ActivateObjective" && a.objective == o.guid);
+        if (starts) out.push_back(o.guid);
+    }
+    return out;
+}
+
+/// What a block says of the dialogue's source (CurrentDialogueInstance.SourceHandle): whether it carries the type, the item and the object, and their values.
+struct SeenSource {
+    bool                type_sent = false, item_sent = false, object_sent = false;
+    int64_t             type = -1;
+    repl::ItemInstance  item;
+};
+
+static SeenSource source_of(const PcBlock& b) {
+    const schema::ClassSchema& pc = class_named("AoCPlayerControllerBP_C");
+    SeenSource out;
+    if (const schema::RepCommand* c = pc.command("CurrentDialogueInstance.SourceHandle.SourceType")) {
+        if (const repl::Value* v = b.state.get(c->handle)) {
+            out.type_sent = true;
+            if (const auto* u = v->get_if<uint64_t>()) out.type = static_cast<int64_t>(*u);
+            else if (const auto* i = v->get_if<int64_t>()) out.type = *i;
+        }
+    }
+    if (const schema::RepCommand* c = pc.command("CurrentDialogueInstance.SourceHandle.ItemSource")) {
+        if (const repl::Value* v = b.state.get(c->handle)) {
+            out.item_sent = true;
+            if (const auto* it = v->get_if<repl::ItemInstance>()) out.item = *it;
+        }
+    }
+    if (const schema::RepCommand* c = pc.command("CurrentDialogueInstance.SourceHandle.ObjectSource")) out.object_sent = b.state.get(c->handle) != nullptr;
+    return out;
+}
+
+/// Whether the queued panel's element in a block carries the ObjectiveIds list (retail's item offer does not write it).
+static bool panel_has_objective_ids(const PcBlock& b) {
+    const schema::ClassSchema& pc = class_named("AoCPlayerControllerBP_C");
+    const schema::RepCommand* array = pc.command("CurrentDialogueInstance.QueuedSubDialogues");
+    const repl::Value* v = array ? b.state.get(array->handle) : nullptr;
+    const auto* list = v ? v->get_if<repl::ArrayValue>() : nullptr;
+    if (!list || list->elements.size() != 1) return false;
+    return value_at(pc.elements(*array), list->elements[0], "QueuedSubDialogues.ObjectiveIds") != nullptr;
+}
+
+/// The last block of `blocks` that carries the queued panel (null: none does).
+static const PcBlock* panel_block(const std::vector<PcBlock>& blocks, uint16_t queue_handle) {
+    for (size_t i = blocks.size(); i-- > 0;) {
+        for (const uint16_t x : blocks[i].handles) {
+            if (x == queue_handle) return &blocks[i];
+        }
+    }
+    return nullptr;
+}
+
+static void test_item_offer_content() {
+    std::printf("quests from items: the content.db's link from an item to the quest its use offers\n");
+    std::string why;
+    const auto data = quest_test_data(why);
+    if (!data) { std::printf("  [skip] SKIP: %s\n", why.c_str()); return; }
+    const qs::QuestBook qb(data->quests);
+    CHECK(data->quests.item_offers.size() == 32, "the content.db links 32 items (the OfferQuest items) to a quest each");
+    CHECK(qb.item_offer(kNote) == kBurntEnds, "the Poorly Written Note names zLegacy_CSQ_RVR_0050_BurntEnds");
+    CHECK(qb.item_offer(kNcsNote) == kNcsBurntEnds && qb.item_offer(kSamiaInit) == kSamiaQuest, "its NCS twin and the Samia item name theirs");
+    CHECK(qb.item_offer(kTestTreasureMap) == kTestTreasureHunter, "an item whose record lists two quests offers the first");
+    CHECK(qb.item_offer(kBread) == 0 && qb.item_offer(0) == 0, "an item that offers no quest has none (the Suspicious Bread, no item)");
+    size_t missing = 0, disabled = 0;
+    std::set<int64_t> distinct;
+    for (const auto& [item, quest] : data->quests.item_offers) {
+        const content::QuestRow* def = qb.quest(quest);
+        missing += def ? 0 : 1;
+        disabled += def && def->disabled ? 1 : 0;
+        distinct.insert(quest);
+    }
+    CHECK(missing == 0 && disabled == 3 && distinct.size() == 25, "every quest is in the data; 3 of the items name a disabled quest; the 32 items name 25 quests");
+    const content::QuestRow* collar = qb.quest(qb.item_offer(kKennelCollar));
+    CHECK(collar && collar->disabled, "the Kennel Collar's quest is a disabled one");
+}
+
+static void test_item_quest_offer() {
+    std::printf("quests from items: using the Poorly Written Note opens the offer window, the item stays\n");
+    std::string why;
+    const auto data = quest_test_data(why);
+    if (!data) { std::printf("  [skip] SKIP: %s\n", why.c_str()); return; }
+    const qs::QuestBook qb(data->quests);
+    const content::QuestRow* def = qb.quest(kBurntEnds);
+    const content::QuestRow* samia = qb.quest(kSamiaQuest);
+    CHECK(def && !def->disabled && !def->repeatable && def->activation.empty() && samia && !samia->disabled && !samia->repeatable,
+          "the data: the quests the Note and the Samia item offer are enabled, not repeatable and have no rule of their own");
+    const schema::ClassSchema& pc = class_named("AoCPlayerControllerBP_C");
+    const schema::RepCommand* queued_cmd = pc.command("CurrentDialogueInstance.QueuedSubDialogues");
+    CHECK(queued_cmd != nullptr, "the build has the panel queue");
+    if (!def || !samia || !queued_cmd) return;
+    const uint16_t kQueue = queued_cmd->handle;
+    const std::vector<int64_t> starting = starting_objectives_of(*def);
+    CHECK(!starting.empty(), "the quest starts with at least one objective");
+
+    // the character carries the Note in the quest bag (where the game keeps it: the use comes with storage 18), a Kennel Collar whose quest is disabled, and Samia items in the item bag
+    FakeQuestApi api;
+    std::vector<svc::InventoryItem> items = kit();
+    items.push_back(make_item(ItemContainer::Quest, 0, kNote, 310, 2));
+    items.push_back(make_item(ItemContainer::Quest, 1, kKennelCollar, 314));
+    items.push_back(make_item(Bag, 5, kSamiaInit, 312));
+    items.push_back(make_item(Bag, 6, kSamiaInit, 313));
+    QuestHarness h(api, *data, log_after_start(), cyb_record(items));
+    h.play();
+    h.run(milliseconds(1500));
+    const auto note_stays = [&]() {
+        const svc::InventoryItem* n = h.s->inventory().at(ItemContainer::Quest, 0);
+        return n && n->item_record_id == kNote && n->instance_guid == guid_n(310) && n->quantity == 2;
+    };
+    CHECK(note_stays() && !h.s->talk().open() && h.s->quest_log().find(kBurntEnds) == nullptr, "the Note is in the quest bag, no conversation is open and the quest is not in the log");
+
+    // the use: an NPC-less conversation with one QuestAccept panel for the quest, and nothing happens to the item
+    size_t from = h.got.size();
+    h.client_request(item_use_rpc(18, 0, 310), h.pawn_ch);
+    auto blocks = pc_blocks_since(h, from);
+    CHECK(h.s->talk().open() && h.s->talk().item_offer() && h.s->talk().sub() && h.s->talk().sub()->quest == kBurntEnds && h.s->talk().sub()->type == 2,
+          "the use opens a conversation with no NPC whose one panel is the offer of the Note's quest");
+    CHECK(!blocks.empty() && has_handle(blocks, kQueue), "the PlayerController's CurrentDialogueInstance carries the queued panel");
+    if (!blocks.empty()) {
+        const SeenPanel panel = panel_of(blocks.back());
+        CHECK(panel.count == 1 && panel.type == 2 && panel.quest == kBurntEnds && panel.preview_quest == kBurntEnds && panel.node == 0 && panel.pending_next == 0,
+              "one QuestAccept (2) entry names the quest in QuestId and QuestPreview.QuestId, with no node");
+        CHECK(panel.initial == starting, "the panel's InitialObjectives are the objectives the quest starts with (modelled: the retail rule for more than one is not recorded)");
+    }
+    const PcBlock* offer_block = panel_block(blocks, kQueue);
+    CHECK(offer_block != nullptr && !panel_has_objective_ids(*offer_block), "the item's panel carries no ObjectiveIds (retail's does not)");
+    if (offer_block) {
+        const SeenSource src = source_of(*offer_block);
+        const auto note_guid = items::guid_of(guid_n(310));
+        CHECK(src.type_sent && src.type == 1, "the offer carries SourceHandle.SourceType 1 (an item)");
+        CHECK(src.item_sent && src.item.has_item && static_cast<int64_t>(src.item.record_id) == kNote && note_guid && src.item.guid == *note_guid && src.item.quantity == 2,
+              "... and SourceHandle.ItemSource: the used Note, by its record, its instance guid and its quantity");
+        CHECK(!src.object_sent, "... and no ObjectSource: an item offer has no world actor");
+    }
+    CHECK(h.s->quest_log().find(kBurntEnds) == nullptr && h.s->uses_applied() == 1 && h.s->uses_refused() == 0, "the use is counted as applied, and starts nothing by itself");
+    CHECK(note_stays() && storage_events_of(h, from, kNote) == 0 && storage_payloads_since(h, from) == 0, "the Note stays: no storage event for it, no resync");
+
+    // a second use while the window is open is refused; the storage is told again, the window and the item stay
+    h.run(milliseconds(2100));
+    from = h.got.size();
+    size_t refused = h.s->uses_refused();
+    h.client_request(item_use_rpc(18, 0, 310), h.pawn_ch);
+    CHECK(h.s->uses_refused() == refused + 1 && h.s->talk().item_offer() && !has_handle(pc_blocks_since(h, from), kQueue) && storage_payloads_since(h, from) >= 1 && note_stays(),
+          "a use while the window is open is refused: no second panel, the storage told again, the window and the item as they were");
+
+    // a choice of the NPC kind is no answer to the panel: refused, the window stays
+    from = h.got.size();
+    refused = h.s->dialogue_refused();
+    h.client_request(dialogue_choice(choice_of(1, 0)), h.pc_ch);
+    CHECK(h.s->dialogue_refused() == refused + 1 && h.s->talk().item_offer() && pc_blocks_since(h, from).empty(), "a line of a node chosen in the item's window is refused and the window stays");
+
+    // Decline: nothing starts, the window clears, the item stays; the item can be used again
+    from = h.got.size();
+    h.client_request(sub_dialogue_response(repl::SubDialogueResponse::Decline), h.pc_ch);
+    CHECK(!h.s->talk().open() && h.s->quest_log().find(kBurntEnds) == nullptr && h.s->quests_taken() == 0 && has_handle(pc_blocks_since(h, from), kQueue) && quest_blocks_since(h, from).empty(),
+          "a Decline starts nothing and clears the window and its queue");
+    CHECK(note_stays() && storage_events_of(h, from, kNote) == 0, "the Note stays after a Decline");
+    {
+        const std::vector<PcBlock> cleared = pc_blocks_since(h, from);
+        const PcBlock* clear_block = panel_block(cleared, kQueue);
+        const SeenSource gone = clear_block ? source_of(*clear_block) : SeenSource{};
+        CHECK(gone.type_sent && gone.type == 0 && gone.item_sent && !gone.item.has_item, "the clear takes the item source away too: SourceType back to 0 and an empty ItemSource");
+    }
+    h.run(milliseconds(300));
+
+    // Close, and the window close the retail client sends (ActionWindow): nothing starts either
+    h.client_request(item_use_rpc(18, 0, 310), h.pawn_ch);
+    CHECK(h.s->talk().item_offer(), "the Note offers its quest again after a Decline");
+    from = h.got.size();
+    h.client_request(sub_dialogue_response(repl::SubDialogueResponse::Close), h.pc_ch);
+    CHECK(!h.s->talk().open() && h.s->quests_taken() == 0 && has_handle(pc_blocks_since(h, from), kQueue), "a Close ends the window and starts nothing");
+    h.run(milliseconds(300));
+    h.client_request(item_use_rpc(18, 0, 310), h.pawn_ch);
+    CHECK(h.s->talk().item_offer(), "the window is open once more");
+    from = h.got.size();
+    h.client_request(action_window_close(), h.pc_ch);
+    CHECK(!h.s->talk().open() && h.s->quests_taken() == 0 && has_handle(pc_blocks_since(h, from), kQueue) && note_stays(), "the window close of the retail client (ActionWindow) ends it and starts nothing");
+    h.run(milliseconds(300));
+
+    // an Accept with no conversation open is refused and changes nothing
+    from = h.got.size();
+    refused = h.s->dialogue_refused();
+    h.client_request(sub_dialogue_response(repl::SubDialogueResponse::Accept), h.pc_ch);
+    CHECK(h.s->dialogue_refused() == refused + 1 && h.s->quests_taken() == 0 && h.s->quest_log().find(kBurntEnds) == nullptr && quest_blocks_since(h, from).empty() && pc_blocks_since(h, from).empty(),
+          "an Accept with no conversation open starts nothing and sends nothing");
+
+    // Accept: the quest starts, the Journal is told, the window clears, and the Note stays
+    h.client_request(item_use_rpc(18, 0, 310), h.pawn_ch);
+    CHECK(h.s->talk().item_offer(), "the window is open for the Accept");
+    from = h.got.size();
+    h.client_request(sub_dialogue_response(repl::SubDialogueResponse::Accept), h.pc_ch);
+    const qs::QuestInstance* taken = h.s->quest_log().find(kBurntEnds);
+    CHECK(taken && h.s->quests_taken() == 1 && !h.s->talk().open(), "an Accept starts the quest and ends the conversation");
+    CHECK(!quest_blocks_since(h, from).empty(), "the client was told of the new quest (the Journal)");
+    CHECK(has_handle(pc_blocks_since(h, from), kQueue), "the queued panel is cleared");
+    CHECK(note_stays() && storage_events_of(h, from, kNote) == 0, "the Note stays in the quest bag, no storage event names it");
+    // the retail client closes its window after the Accept: nothing is open, nothing changes
+    from = h.got.size();
+    h.client_request(action_window_close(), h.pc_ch);
+    CHECK(h.s->quests_taken() == 1 && pc_blocks_since(h, from).empty() && !h.s->talk().open(), "the window close that follows the Accept changes nothing");
+    // a second Accept (a double click) is refused: the quest is not taken twice
+    from = h.got.size();
+    refused = h.s->dialogue_refused();
+    const size_t log_size = h.s->quest_log().instances().size();
+    h.client_request(sub_dialogue_response(repl::SubDialogueResponse::Accept), h.pc_ch);
+    CHECK(h.s->dialogue_refused() == refused + 1 && h.s->quests_taken() == 1 && h.s->quest_log().instances().size() == log_size && quest_blocks_since(h, from).empty(),
+          "a second Accept is refused (the log has the quest once)");
+    h.saved();
+    {
+        const svc::SavedQuestLog saved = api.log(kCyb);
+        bool has = false;
+        for (const auto& q : saved.instances) has = has || q.record_id == kBurntEnds;
+        CHECK(has, "the saved log holds the quest the item offered");
+    }
+
+    // a use while the quest is in the log is refused: no window, the storage told again
+    h.run(milliseconds(2100));
+    from = h.got.size();
+    refused = h.s->uses_refused();
+    h.client_request(item_use_rpc(18, 0, 310), h.pawn_ch);
+    CHECK(h.s->uses_refused() == refused + 1 && !h.s->talk().open() && !has_handle(pc_blocks_since(h, from), kQueue) && storage_payloads_since(h, from) >= 1 && note_stays(),
+          "a use while the quest is active is refused: no window, the storage told again, the Note stays");
+    // ... and so is a use after the quest is done (it is not repeatable)
+    api.queue(kCyb, "finish", "zLegacy_CSQ_RVR_0050_BurntEnds");
+    h.commands();
+    CHECK(h.s->quest_log().find(kBurntEnds) == nullptr && h.s->quest_log().completions(kBurntEnds) >= 1, "a GM finished the quest: it is done");
+    h.run(milliseconds(2100));
+    from = h.got.size();
+    refused = h.s->uses_refused();
+    h.client_request(item_use_rpc(18, 0, 310), h.pawn_ch);
+    CHECK(h.s->uses_refused() == refused + 1 && !h.s->talk().open() && !has_handle(pc_blocks_since(h, from), kQueue) && note_stays(), "a use after the quest is done is refused: it is not repeatable");
+
+    // an item whose quest is disabled is refused
+    h.run(milliseconds(2100));
+    from = h.got.size();
+    refused = h.s->uses_refused();
+    h.client_request(item_use_rpc(18, 1, 314), h.pawn_ch);
+    CHECK(h.s->uses_refused() == refused + 1 && !h.s->talk().open() && !has_handle(pc_blocks_since(h, from), kQueue) && storage_payloads_since(h, from) >= 1 &&
+              h.s->inventory().at(ItemContainer::Quest, 1) && h.s->inventory().at(ItemContainer::Quest, 1)->item_record_id == kKennelCollar,
+          "a use of an item whose quest is disabled is refused: no window, the storage told again, the item stays");
+
+    // the item bag: the Samia item offers its quest from slot 5; the item leaves the bag before the Accept: refused, the window closes, nothing starts
+    h.run(milliseconds(2100));
+    from = h.got.size();
+    h.client_request(item_use_rpc(3, 5, 312), h.pawn_ch);
+    CHECK(h.s->talk().item_offer() && h.s->talk().sub() && h.s->talk().sub()->quest == kSamiaQuest && has_handle(pc_blocks_since(h, from), kQueue) && h.s->inventory().at(Bag, 5),
+          "the use of an item of the item bag opens its offer too, and the item stays");
+    // the destroy and the Accept arrive in one datagram, so that no tick closes the window between them
+    from = h.got.size();
+    refused = h.s->quests_refused();
+    h.client_sends({h.client.actor(h.pc_ch, destroy_rpc(h, 5, 1, 312, kSamiaInit), true), h.client.actor(h.pc_ch, sub_dialogue_response(repl::SubDialogueResponse::Accept), true)});
+    h.settle();
+    CHECK(h.s->inventory().at(Bag, 5) == nullptr, "the item was destroyed");
+    CHECK(h.s->quest_log().find(kSamiaQuest) == nullptr && h.s->quests_refused() == refused + 1 && !h.s->talk().open() && has_handle(pc_blocks_since(h, from), kQueue),
+          "an Accept after the item left the bag is refused: the quest is not taken and the window closes");
+    // ... and the window of an item that leaves is closed by the server at its next tick
+    h.run(milliseconds(300));
+    h.client_request(item_use_rpc(3, 6, 313), h.pawn_ch);
+    CHECK(h.s->talk().item_offer(), "the second Samia item opens the window");
+    from = h.got.size();
+    h.client_request(destroy_rpc(h, 6, 1, 313, kSamiaInit), h.pc_ch);   // (the request settles the ticks that follow it)
+    CHECK(h.s->inventory().at(Bag, 6) == nullptr && !h.s->talk().open() && has_handle(pc_blocks_since(h, from), kQueue), "the server closes the window of an item that left the bag");
+    from = h.got.size();
+    refused = h.s->dialogue_refused();
+    h.client_request(sub_dialogue_response(repl::SubDialogueResponse::Accept), h.pc_ch);
+    CHECK(h.s->dialogue_refused() == refused + 1 && h.s->quest_log().find(kSamiaQuest) == nullptr && quest_blocks_since(h, from).empty(), "the Accept that comes after is refused");
+
+    // the NPC's offer is unchanged: Sosha offers Corrupted Memories at her click, and an Accept takes it
+    ClientDialogue client;
+    std::vector<PcBlock> last;
+    from = h.got.size();
+    h.click();
+    for (const PcBlock& b : pc_blocks_since(h, from)) client.apply(b.state);
+    CHECK(h.s->talk().open() && !h.s->talk().item_offer(), "the click on Sosha opens her talk, not an item's window");
+    bool npc_source_quiet = true;   // an NPC's talk writes no SourceType and no ItemSource (the item offers before it left both at their defaults)
+    for (const PcBlock& b : pc_blocks_since(h, from)) {
+        const SeenSource s = source_of(b);
+        npc_source_quiet = npc_source_quiet && !s.type_sent && !s.item_sent;
+    }
+    CHECK(walk_to_offer(h, client, last) && h.s->talk().sub() && h.s->talk().sub()->quest == kCorruptedMemories, "her lines lead to the offer of Corrupted Memories");
+    for (const PcBlock& b : last) {
+        const SeenSource s = source_of(b);
+        npc_source_quiet = npc_source_quiet && !s.type_sent && !s.item_sent;
+    }
+    const PcBlock* npc_offer = panel_block(last, kQueue);
+    CHECK(npc_source_quiet && npc_offer != nullptr && panel_has_objective_ids(*npc_offer), "the NPC's offer is written as before: no SourceType and no ItemSource, and the panel keeps its ObjectiveIds list");
+    const size_t taken_before = h.s->quests_taken();
+    h.client_request(sub_dialogue_response(repl::SubDialogueResponse::Accept), h.pc_ch);
+    CHECK(h.s->quest_log().find(kCorruptedMemories) != nullptr && h.s->quests_taken() == taken_before + 1 && !h.s->talk().open(), "an Accept of the NPC's offer takes the quest and ends the talk, as before");
+}
+
 void run_area_session_quest_handin_tests() {
     test_quest_hand_in();
     test_quest_hand_in_engine();
+    test_item_offer_content();
+    test_item_quest_offer();
 }

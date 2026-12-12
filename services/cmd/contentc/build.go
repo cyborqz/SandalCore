@@ -52,7 +52,8 @@ import (
 // 59 added foliage_type_asset, node_asset_foliage and node_asset_foliage_instance (the FoliageType assets the node definitions list, from mapc's node_foliage_types.tsv, and their instances)
 // 60 a new table, commission_mayoral (the 335 records the mayor can buy: price, region, run and cool-down times, node reputation, the base of the node currency); the commission tables are not changed
 // 61 Added war_constants, war_def, war_phase, victory_point_table, and item_use_war tables for guild war definitions and declaration scrolls.
-const Version = "61"
+// 62 added item_offered_quest, the quest the use of each of the 32 OfferQuest items offers (the first entry of the item's OfferedQuests that names a quest)
+const Version = "62"
 
 // Options say what Build reads and writes.
 type Options struct {

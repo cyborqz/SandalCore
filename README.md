@@ -12,14 +12,14 @@ An independent, open-source server emulator compatible with the Ashes of Creatio
 
 ## 🗺️ Roadmap
 
-**5 of 16 phases done** · 8 in progress · 3 planned
+**6 of 16 phases done** · 7 in progress · 3 planned
 
-🟩🟩🟩🟩🟩🟨🟨🟨🟨🟨🟨🟨🟨⬜⬜⬜
+🟩🟩🟩🟩🟩🟩🟨🟨🟨🟨🟨🟨🟨⬜⬜⬜
 
 ```mermaid
 flowchart LR
     A["🔌 Getting in<br/>3 of 3 done"]:::done
-    B["🧙 Your character<br/>2 of 4 done · 2 in progress"]:::wip
+    B["🧙 Your character<br/>3 of 4 done · 1 in progress"]:::wip
     C["🌍 The world<br/>4 in progress"]:::wip
     D["🤝 Playing together<br/>2 in progress"]:::wip
     E["⚔️ Wars and world events<br/>3 planned"]:::todo
@@ -36,12 +36,12 @@ flowchart LR
 | | ✅ | **3 · Into the world** | Fully implemented |
 | 🧙 **Your character** | ✅ | **4 · Stats** | Fully implemented |
 | | ✅ | **5 · Mounts** | Fully implemented |
-| | 🛠️ | **6 · Progression and items** | Weapon experience from quests and gathering |
+| | ✅ | **6 · Progression and items** | Fully implemented |
 | | 🛠️ | **7 · Combat and abilities** | Fall damage, the Caltrops' effect, the Frostbolt's second bolt, the Hex's shorter time and the Rogue's bomb ending after it explodes, mobs attacking slower when Weakened or Dazed, the Summoner pets' knockbacks, and the Embersprings' map markers and siege, war and corruption respawns |
 | 🌍 **The world** | 🛠️ | **8 · Gathering and professions** | The sport fishing vendor, the fish tank, the sea grounds and the "Critical Catch!" bonus, freeholds, the node's artisan buildings and the Journeyman and higher stations inside them, and the materials that have no source in the world yet (all 22 professions already work at their first tier, and sport fishing works in the Riverlands) |
 | | 🛠️ | **9 · Living world** | Mob damage checked against the game, flying mobs and the mob moves still held back (summons, blinks, changes of form, heals), mobs that come and go at dawn and dusk and with the seasons, wild mobs that change with the node's level, lava, weather, treasure hunts and camp props |
 | | 🛠️ | **10 · City nodes** | The mayor's commissions, the Wilderness camp, acquiring and releasing vassals, and the towns' doors and stairs |
-| | 🛠️ | **11 · Quests** | The quest givers that quests and events bring, quests that start from an item, hand-ins by tag or rarity, the Harbinger quests, the few Destiny tasks still open, group quests and events, the boards' rerolls, the mayor's node buffs and war commissions, and NPC voices |
+| | 🛠️ | **11 · Quests** | The quest givers that quests and events bring, the Harbinger quests, the few Destiny tasks still open, group quests and events, the boards' rerolls, the mayor's node buffs and war commissions, and NPC voices |
 | | 🛠️ | **12 · Economy** | The Marketplace's buy orders and more ways to earn node currency |
 | | 🛠️ | **13 · Social** | Guild levels and perks, guild storage, the guild board and calendar, the patron guild hall, loot rules for parties and raids, raid summons, raid and squad chat, ignoring a guild, node wars, suppression areas, guards and pets in PvP, and friends' last-online time and guild |
 | ⚔️ **Wars and world events** | ⬜ | **14 · Node sieges** | All of it: the siege teams and their invites, the siege weapons, and the war's phases |

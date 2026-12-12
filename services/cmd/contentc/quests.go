@@ -897,14 +897,44 @@ func buildQuests(w *writer, src *source, opt *Options, meta map[string]string) e
 		}
 	}
 
-	// the items bound to quests, and the crate type of each crate item
-	var itemLinks, crateItems int
+	// quests from items: the items whose use offers a quest (item_use, written by buildProgression, names them)
+	offerItems := map[int64]bool{}
+	{
+		rows, err := w.tx.Query(`SELECT item_guid FROM item_use WHERE activation = 'OfferQuest'`)
+		if err != nil {
+			return fmt.Errorf("item_offered_quest: read item_use (buildProgression must run before buildQuests): %w", err)
+		}
+		for rows.Next() {
+			var g int64
+			if err := rows.Scan(&g); err != nil {
+				rows.Close()
+				return err
+			}
+			offerItems[g] = true
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		rows.Close()
+	}
+
+	// the items bound to quests, the crate type of each crate item and the quest each OfferQuest item offers
+	var itemLinks, crateItems, itemOffers int
 	for _, r := range src.rows["ItemRecordBase"] {
 		if crate := idGuid(r.Fields["CrateId"]); crate != 0 {
 			if err := w.exec(`INSERT INTO item_crate (item_guid, crate_guid) VALUES (?, ?)`, r.Guid, crate); err != nil {
 				return err
 			}
 			crateItems++
+		}
+		if offerItems[r.Guid] {
+			if q := itemOfferedQuest(r.Fields); q != 0 {
+				if err := w.exec(`INSERT INTO item_offered_quest (item_guid, quest_guid) VALUES (?, ?)`, r.Guid, q); err != nil {
+					return err
+				}
+				itemOffers++
+			}
 		}
 		link := func(kind string, quests []int64) error {
 			seen := map[int64]bool{}
@@ -942,8 +972,22 @@ func buildQuests(w *writer, src *source, opt *Options, meta map[string]string) e
 	meta["quests.zoi_quests"] = fmt.Sprint(zoiQuests)
 	meta["quests.item_links"] = fmt.Sprint(itemLinks)
 	meta["quests.crate_items"] = fmt.Sprint(crateItems)
+	meta["quests.item_offers"] = fmt.Sprint(itemOffers)
 	meta["quests.shrine_icds"] = fmt.Sprint(shrineICDs)
 	meta["quests.kill_set_members"] = fmt.Sprint(killMembers)
-	opt.logf("quests: %d quests (%d with an activation rule), %d objectives (%d missing), %d offers by NPCs, %d accept nodes, %d turn-in nodes, %d zone quests, %d item links, %d crate items, %d creatures of the kill objectives' sets, %d shrine interactables", quests, gated, objs, missing, offers, accepts, turnIns, zoiQuests, itemLinks, crateItems, killMembers, shrineICDs)
+	opt.logf("quests: %d quests (%d with an activation rule), %d objectives (%d missing), %d offers by NPCs, %d accept nodes, %d turn-in nodes, %d zone quests, %d item links, %d crate items, %d items that offer a quest, %d creatures of the kill objectives' sets, %d shrine interactables", quests, gated, objs, missing, offers, accepts, turnIns, zoiQuests, itemLinks, crateItems, itemOffers, killMembers, shrineICDs)
 	return buildObjects(w, src, meta)
+}
+
+// itemOfferedQuest is the quest the use of an OfferQuest item offers: the Quest of the first entry of the record's OfferedQuests that names one (0: none).  A record can list more than one
+// entry (the test record Test_TreasureMap lists two), and the offer window holds one quest: the first is the offer.
+func itemOfferedQuest(fields designdb.Struct) int64 {
+	for _, e := range listOf(fields["OfferedQuests"]) {
+		if s, ok := e.(designdb.Struct); ok {
+			if q := idGuid(s["Quest"]); q != 0 {
+				return q
+			}
+		}
+	}
+	return 0
 }

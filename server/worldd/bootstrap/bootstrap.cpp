@@ -1724,7 +1724,7 @@ std::optional<Send> PlayerBootstrap::dialogue_update(const DialogueView& view) {
             e.values[find("QueuedSubDialogues." + tail)] = Value(std::move(list));
         };
         id_list("QuestPreview.InitialObjectives", sd.initial_objectives);
-        id_list("ObjectiveIds", sd.objectives);
+        if (!view.item_source) id_list("ObjectiveIds", sd.objectives);   // (an item's offer carries none: the game's own does not write the list, and the panel builds its rows from InitialObjectives)
         if (!ok) return std::nullopt;
         queued.elements.push_back(std::move(e));
     }
@@ -1735,6 +1735,9 @@ std::optional<Send> PlayerBootstrap::dialogue_update(const DialogueView& view) {
     good = good && put("CurrentNode.Guid", Value::i64(view.current_node), view.current_node == 0);
     good = good && put("CurrentChoices", Value(std::move(lines)), no_lines);
     good = good && put("SourceHandle.ObjectSource", Value(view.source), view.source == emit::FIntrepidNetworkGUID{});
+    // quests from items: the offer's source is the used item (EDialogueSourceRuntimeType 1), written as the game's own item offer writes it; both go back to their defaults when the conversation ends
+    good = good && put("SourceHandle.SourceType", Value::u64(view.item_source ? 1 : 0), !view.item_source);
+    good = good && put("SourceHandle.ItemSource", view.item_source ? Value(*view.item_source) : Value(repl::ItemInstance{}), !view.item_source);
     good = good && put("ResponseText.DialogueNodeId.Guid", Value::i64(view.shown_node), view.shown_node == 0);
     good = good && put("bIsInGreeting", Value::boolean(view.greeting), !view.greeting);
     good = good && put("QueuedSubDialogues", Value(std::move(queued)), !view.sub);

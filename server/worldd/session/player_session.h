@@ -999,6 +999,14 @@ private:
     void start_quest(Connection& conn, const content::QuestRow& def, int64_t source, const char* why, Clock::time_point now, std::optional<quest::CommissionOrigin> from = std::nullopt);
     /// The player answered the quest panel (SubDialogue / Accept, Decline).
     void on_quest_offer(Connection& conn, uint8_t response, Clock::time_point now);
+    /// Quests from items: the use of `item` from the item bag or the quest bag.  An item whose activation is OfferQuest opens the quest panel with no NPC (the conversation's source is the
+    /// item) and the item stays in the bag; the use is refused, with the storage told again, when the player is dead, a conversation is open or the quest cannot be taken.  False for any
+    /// other item (nothing was done: the caller goes on).
+    bool open_item_offer(Connection& conn, const svc::InventoryItem& item, Clock::time_point now);
+    /// ... the player answered that panel: an Accept starts the quest if the item is still in the bags and the quest can still be taken, a Decline starts nothing; either way the item stays and the conversation ends.
+    void on_item_offer_answer(Connection& conn, uint8_t response, Clock::time_point now);
+    /// ... whether the item whose use opened the offer is still in the item bag or the quest bag.
+    bool item_offer_held() const;
     /// Quests: ServerRequestItemDelivery(QuestRecordId, DeliveryItems): the items the player picked in the hand-in panel (quest/session_handin.cpp).
     void on_item_delivery(Connection& conn, const protocol::repl::ClientRpc& rpc, Clock::time_point now);
     /// ServerAbandonQuests(QuestGuids, QuestState): the quests the client names leave the log.
@@ -1792,6 +1800,13 @@ private:
     bool   vendor_unreadable_logged_ = false, vendor_sale_logged_ = false;
     // quests: the talking window
     dialogue::Talk talk_;
+    /// Quests from items: the item whose use opened the open conversation, while talk_.item_offer().  The client's Accept names no quest, so the server keeps the offer: the item's record and
+    /// instance (the Accept looks for it again in the bags).  Meaningless when no item offer is open.
+    struct ItemOffer {
+        int64_t     record = 0;
+        std::string guid;
+    };
+    ItemOffer      item_offer_;
     RequestBudget  dialogue_budget_{kVendorBurst, kVendorInterval};
     size_t         dialogue_opens_ = 0, dialogue_steps_ = 0, dialogue_closes_ = 0, dialogue_refused_ = 0, dialogue_logged_ = 0;
     std::set<std::string> dialogue_told_;   // what the conversation skipped or could not answer, told once for each text

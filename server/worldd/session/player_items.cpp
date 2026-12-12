@@ -383,6 +383,14 @@ void PlayerSession::on_item_used(Connection& conn, const repl::ClientRpc& rpc, C
     const auto storage = container_of_location(use->storage);
     if (!storage) {
         if (const auto bag = material_bag_of_location(use->storage)) return on_tier_up(conn, *use, *bag, now);   // Glint tiers: a stack used in a material bag
+        // quests from items: a quest item used in the quest bag (the retail client's use of the Poorly Written Note comes with storage 18) may offer its quest
+        if (use->storage == static_cast<uint8_t>(repl::ItemLocation::Quest)) {
+            const svc::InventoryItem* item = inventory_.at(svc::ItemContainer::Quest, use->slot);
+            if (item && item->instance_guid == items::guid_hex(use->expected_item)) {
+                const svc::InventoryItem copy = *item;
+                if (open_item_offer(conn, copy, now)) return;
+            }
+        }
         return refuse_item_request(conn, "ServerItemUsed", "items of storage " + std::to_string(use->storage) + " are not used", now);
     }
     // the mounts milestone: a mount item is neither worn nor consumed; the summon or the desummon is the packet's next call
@@ -404,6 +412,8 @@ void PlayerSession::on_item_used(Connection& conn, const repl::ClientRpc& rpc, C
                 const svc::InventoryItem copy = *item;   // the inventory changes under the use
                 // chests: a random coffer rolls its table, a selector opens its reward window; neither is a generic item action
                 if (open_chest(conn, *use, copy, now)) return;
+                // quests from items: an item that offers a quest opens the quest panel and stays in the bag
+                if (open_item_offer(conn, copy, now)) return;
                 return on_item_activated(conn, *use, copy, now);
             }
         }

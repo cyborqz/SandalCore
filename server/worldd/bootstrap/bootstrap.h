@@ -662,6 +662,9 @@ public:
         int64_t                   current_node = 0;              // CurrentNode.Guid
         std::vector<DialogueLine> lines;                         // CurrentChoices
         emit::FIntrepidNetworkGUID source;                       // SourceHandle.ObjectSource: the NPC (the zero reference: nobody)
+        /// Quests from items: the item whose use opened the offer (an item offer has no NPC).  Set, the update writes SourceHandle.SourceType 1 and SourceHandle.ItemSource (this item, as the storage
+        /// events write an item) and leaves the offer's panel without ObjectiveIds, as the game's own item offer is written; unset, both go back to their defaults (nothing when they were never sent).
+        std::optional<repl::ItemInstance> item_source;
         int64_t                   shown_node = 0;                // ResponseText.DialogueNodeId.Guid
         bool                      greeting = false;              // bIsInGreeting
         /// Quests, slice 1: the quest offer the window shows on top of the conversation (QueuedSubDialogues holds this one entry, or none): a QuestAccept panel with a QuestPreview.

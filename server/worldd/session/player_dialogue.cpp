@@ -286,6 +286,11 @@ bootstrap::PlayerBootstrap::DialogueView PlayerSession::dialogue_view(bool exhau
     if (s.source != 0 && registry_) {
         if (const world::WorldActor* a = registry_->find(s.source)) v.source = a->actor.guid;
     }
+    // quests from items: the offer's source is the item that was used (it is in the bags while the window is open: run_dialogue ends the window when it is not)
+    if (talk_.item_offer()) {
+        const svc::InventoryItem* used = inventory_.find_guid(item_offer_.guid);
+        if (used && used->item_record_id == item_offer_.record) v.item_source = items::to_instance(*used);
+    }
     return v;
 }
 
@@ -330,7 +335,17 @@ void PlayerSession::on_dialogue_choice(Connection& conn, const repl::ClientRpc& 
         (response->quest_response == static_cast<uint8_t>(SubDialogueResponse::Accept) || response->quest_response == static_cast<uint8_t>(SubDialogueResponse::Decline))) {
         return on_quest_offer(conn, response->quest_response, now);
     }
-    if (response->response_type == static_cast<uint8_t>(DialogueResponseType::ActionWindow)) return;   // a window a line opened was closed: no window opens yet
+    if (response->response_type == static_cast<uint8_t>(DialogueResponseType::ActionWindow)) {
+        // a window a line opened was closed: no window opens yet.  The window of an item's offer is closed this way too (the retail client's close after its Accept or its own close): it ends, starting nothing
+        if (talk_.item_offer()) end_dialogue(conn, "the client closed the window");
+        return;
+    }
+    if (talk_.item_offer() && response->response_type == static_cast<uint8_t>(DialogueResponseType::Choice)) {
+        // the window of an item's offer holds only its panel: a line of a node is no answer to it, and the window stays for the answer that is
+        ++dialogue_refused_;
+        spdlog::log(level_for(dialogue_logged_), "[session] {}: a talking-window choice is refused: only an item's quest offer is open", name());
+        return;
+    }
     if (response->response_type != static_cast<uint8_t>(DialogueResponseType::Choice)) {
         if (dialogue_told_.insert("response " + std::to_string(response->response_type) + "/" + std::to_string(response->quest_response)).second) {
             spdlog::info("[session] {}: a talking-window response of type {} (quest response {}) is not answered yet (told once)", name(), response->response_type, response->quest_response);
@@ -409,6 +424,10 @@ void PlayerSession::on_dialogue_choice(Connection& conn, const repl::ClientRpc& 
 
 void PlayerSession::run_dialogue(Connection& conn, Clock::time_point /*now*/) {
     if (!talk_.open()) return;
+    if (talk_.item_offer()) {   // an item's offer has no NPC to walk away from: it ends when the item leaves the bags
+        if (!item_offer_held()) end_dialogue(conn, "the item left the bags");
+        return;
+    }
     const world::WorldActor* npc = registry_ ? registry_->find(talk_.state().source) : nullptr;
     if (!npc) return end_dialogue(conn, "the NPC is gone");
     const GoodPosition at = checker_.good();

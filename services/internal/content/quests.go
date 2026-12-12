@@ -22,6 +22,8 @@ import (
 //	item_quest        the quests an item is bound to: it is deleted when the quest is taken out of the log ('delete_all', 'delete_one'), or the quest is taken out of the log when the
 //	                  item is deleted ('abandon')
 //	item_crate        (version 27) the crate type of each crate item (ItemRecordBase.CrateId): what a construction deposit counts for a crate objective
+//	item_offered_quest  (quests from items) the quest the use of an item offers: one row for each item whose activation is OfferQuest (the first entry of its OfferedQuests that names a
+//	                  quest; the test record Test_TreasureMap lists two, and the offer window holds one)
 //	destiny_track     the six tracks of the Destiny window in the DestinySystem record's order: the quest the client names for a track (its _02_Root), the track's own quest (the SubQuest
 //	                  its first objective starts: the quest the window shows and keys its instance guid on), the skill tree and the milestone objectives (a JSON list)
 //	shrine_icd        (version 27) the Emberspring interactable definitions of the places, found by name (an Interact objective names the definition of the Emberspring to attune to)
@@ -104,6 +106,10 @@ CREATE TABLE item_crate (
     item_guid  INTEGER PRIMARY KEY,
     crate_guid INTEGER NOT NULL            -- the CrateRecordBase the item is a crate of (ItemRecordBase.CrateId)
 );
+CREATE TABLE item_offered_quest (
+    item_guid  INTEGER PRIMARY KEY,        -- quests from items: an item whose ItemActivationArchetype is OfferQuest (item_use.activation)
+    quest_guid INTEGER NOT NULL            -- ... the quest its use offers: the first entry of ItemRecordBase.OfferedQuests that names one
+) WITHOUT ROWID;
 CREATE TABLE destiny_track (
     ord         INTEGER PRIMARY KEY,       -- the track's place in the DestinySystem record
     track_quest INTEGER NOT NULL,          -- DestinyTrackQuest: the quest the client's request names (First Steps: Destiny_Novice_FirstStep_02_Root)
@@ -171,7 +177,7 @@ CREATE TABLE dialogue_turnin (
 `
 
 // QuestTables are the tables QuestDDL creates, in the DDL's order.
-var QuestTables = []string{"quest", "quest_objective", "npc_offered_quest", "dialogue_accept", "zoi_quest", "item_quest", "item_crate", "destiny_track", "shrine_icd", "quest_kill_set", "interactable", "interactable_actor_def", "instance_iad", "quest_item", "item_box", "item_reward_selection", "dialogue_turnin"}
+var QuestTables = []string{"quest", "quest_objective", "npc_offered_quest", "dialogue_accept", "zoi_quest", "item_quest", "item_crate", "item_offered_quest", "destiny_track", "shrine_icd", "quest_kill_set", "interactable", "interactable_actor_def", "instance_iad", "quest_item", "item_box", "item_reward_selection", "dialogue_turnin"}
 
 func createQuests(db *sql.DB) error {
 	if _, err := db.Exec(QuestDDL); err != nil {

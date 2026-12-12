@@ -3740,6 +3740,18 @@ std::optional<QuestData> ContentDb::quest_data(std::string& error) const {
         }
         if (step != SQLITE_DONE) return failed("item_crate");
     }
+    {   // quests from items: the quest the use of each OfferQuest item offers; a content.db built before the table has none, and the use of such an item is refused as it was
+        Stmt q(db_, "SELECT item_guid, quest_guid FROM item_offered_quest");
+        if (q.ok()) {
+            int step;
+            while ((step = sqlite3_step(q.get())) == SQLITE_ROW) {
+                sqlite3_stmt* s = q.get();
+                if (!column_is_int(s, 0) || !column_is_int(s, 1)) return unread("item_offered_quest", 0);
+                out.item_offers[sqlite3_column_int64(s, 0)] = sqlite3_column_int64(s, 1);
+            }
+            if (step != SQLITE_DONE) return failed("item_offered_quest");
+        }
+    }
     {
         Stmt q(db_, "SELECT set_guid, instance_guid FROM quest_kill_set ORDER BY instance_guid, set_guid");
         if (!q.ok()) return failed("quest_kill_set");
