@@ -64,7 +64,9 @@ namespace NpcAbilities;
 /// stays in reach (HitIntervalInSeconds; 0.001 when the state names none: every tick).  `snapshots` is the time of every notify that stores the place of the cast's target (AoCAnimNotify_TargetSnapshot: the
 /// game keeps the target's position at that moment with the cast, and a hit volume whose origin is that place is swept there), in seconds at a play rate of 1, ';' between them, in time order.  `dashes` is "start:end:speed:arrive:type:constant_time:look_at" separated by ';' for every velocity-to-location notify state of a montage the world plays the dash of (`DashMontages`; empty for all others), in time order: from `start` to `end` (seconds at a play rate of 1) the game
 /// drives the creature to a place instead of letting the montage's root motion move it, at `speed` cm/s, or (`constant_time` is 1) covering whatever way is left in the state's remaining time; it stops within
-/// `arrive` cm of the place and faces it when `look_at` is 1.  `type` is how the place is found: absolute, relative, relative_target (the cast's target) or relative_clicked; empty for a montage with none.
+/// `arrive` cm of the place and faces it when `look_at` is 1.  `type` is how the place is found: absolute, relative, relative_target (the cast's target) or relative_clicked; empty for a montage with none.  A dash the world plays the way the game's own movement does (the Ocular's blinks) carries
+/// four more fields, "...:look_at:x:y:z:contact": the state's offset from the cast's target (cm ahead of it, to its right and up, in the target's own frame: the place is the target's place plus the offset turned by the
+/// target's facing) and a 1 that says the creature stops where its body meets that place's body (its own radius and the target's) and goes through the bodies in its way, `arrive` only saying when it counts as there.
 /// `montage` is the asset's object path as an ability record names it ("/Game/.../Name.Name"), `length` the montage's length in seconds at a play rate of 1
 /// (the time a montage runs is length / rate_scale / the play rate), `sections` "name:start:next" separated by ';' and `hits` "time:key" separated by
 /// ';' for every hit notify of the montage, in time order.  `key` picks the hit record of the ability the notify fires (the ability's hits are keyed the
@@ -110,8 +112,9 @@ public static partial class Reader
         public List<(float Start, float End, int Key, float Interval)> Windows = new();   // the hit-window notify states: when they open and close, the key of the ability's hit they land, and the seconds between two hits on one target (0: one hit)
         public List<(float Time, float X, float Y, float Z)> RootMotion = new();
         public List<float> Snapshots = new();   // the notifies that store the place of the cast's target (AoCAnimNotify_TargetSnapshot): when, in seconds at a play rate of 1
-        /// <summary>The velocity-to-location notify states: the creature is driven to a place from `Start` to `End` (seconds at a play rate of 1) at `Speed` cm/s (when not `Constant`), stopping within `Arrive` cm.</summary>
-        public List<(float Start, float End, float Speed, float Arrive, string Type, bool Constant, bool LookAt)> Dashes = new();
+        /// <summary>The velocity-to-location notify states: the creature is driven to a place from `Start` to `End` (seconds at a play rate of 1) at `Speed` cm/s (when not `Constant`), stopping within `Arrive` cm.
+        /// `X`, `Y` and `Z` are the state's `Location` (the offset from the cast's target, in the target's own frame) and `Contact` says the creature moves the way the game's own movement does (see `DashMontages`).</summary>
+        public List<(float Start, float End, float Speed, float Arrive, string Type, bool Constant, bool LookAt, float X, float Y, float Z, bool Contact)> Dashes = new();
     }
 
     /// <summary>The id the network layer gives a static object: CityHash64 of "Class ObjectPath" (UTF-8), lowest bit set.</summary>
@@ -527,18 +530,25 @@ public static partial class Reader
 
     /// <summary>
     /// The montages whose dash the world plays: the ones the four raids use (Raven Raid 6064628816510976000, Hawk Raid 6064633651089309761, Stone Hawk Raid 6064633651095208002, Greenbill Tukana Raid
-    /// 6064633485974241339).  The game's other dashes are played in later slices, one creature family at a time; every other montage keeps an empty `dashes` cell.
+    /// 6064633485974241339) and the four blinks of the Ocular (Close 6064631370196451529, Far A 6064631363908143595, Far B 6064631370196254920, Far C 6064631370195992775).  The game's other dashes are played
+    /// in later slices, one creature family at a time; every other montage keeps an empty `dashes` cell.  The value says how the world plays the dash: `true` is the way the game's own movement does (the
+    /// Ocular's: the creature goes to the target's place plus the state's offset in the target's frame, stops where its body meets that place's body, and the bodies in its way do not stop it; the cell
+    /// carries the offset and a 1 for it), `false` is the raids' older rule (it goes to within `arrive` of the target, and the bodies in its way stop it; the cell has no more than seven fields).
     /// </summary>
-    static readonly HashSet<string> DashMontages = new(StringComparer.Ordinal)
+    static readonly Dictionary<string, bool> DashMontages = new(StringComparer.Ordinal)
     {
-        "/Game/DesignAssets/Population/NPC/Beast/Bird/Raven/AbilityMontages/Raven_Atck_Corvid_Raid_Montage.Raven_Atck_Corvid_Raid_Montage",
-        "/Game/DesignAssets/Population/NPC/Beast/Bird/Raven/GreenbillTukana/AbilityMontages/GreenbillTukana_TukanosRaid.GreenbillTukana_TukanosRaid",
+        ["/Game/DesignAssets/Population/NPC/Beast/Bird/Raven/AbilityMontages/Raven_Atck_Corvid_Raid_Montage.Raven_Atck_Corvid_Raid_Montage"] = false,
+        ["/Game/DesignAssets/Population/NPC/Beast/Bird/Raven/GreenbillTukana/AbilityMontages/GreenbillTukana_TukanosRaid.GreenbillTukana_TukanosRaid"] = false,
+        ["/Game/DesignAssets/Population/NPC/Monster/Aberration/Beholder/Ocular/AbilityMontages/Ocular_Blink_Close.Ocular_Blink_Close"] = true,
+        ["/Game/DesignAssets/Population/NPC/Monster/Aberration/Beholder/Ocular/AbilityMontages/Ocular_Blink_FarA.Ocular_Blink_FarA"] = true,
+        ["/Game/DesignAssets/Population/NPC/Monster/Aberration/Beholder/Ocular/AbilityMontages/Ocular_Blink_FarB.Ocular_Blink_FarB"] = true,
+        ["/Game/DesignAssets/Population/NPC/Monster/Aberration/Beholder/Ocular/AbilityMontages/Ocular_Blink_FarC.Ocular_Blink_FarC"] = true,
     };
 
     /// <summary>
     /// Abilities the world cannot play yet.  A creature's tree skips them, as it skips a task with a condition the table cannot say, instead of landing them as hits nothing shows; the text says what
     /// each one waits for.  (The fire mage's three moves, its Flame Burst, Flame Throw and Flame Ring, are played now and no longer wait; the mushrooms' Launch is a montage with no hit notify, which would land as a hit nothing shows once the tree's clock lets the creature use it; the raven's retreat, a flap back along the ground followed by an orbit, is played now and no longer waits.  An alert move, a cast that only shows, is played with nothing done: the ones whose whole point is a change the world cannot
-    /// make wait as well: a blink (the creature does not move), a change of form, a spawn, a picked-up prop.  The Skin Walker's Revitalization, a heal that the tick hit of its own effect carries, is played now and no longer waits; so do the Hoarder's opening and closing and the Animated Armor's return to normal mode, the changes of form that only set what the clients see and swap an effect: the Sklarisha's transform, a spawn, still waits.)
+    /// make wait as well: a change of form, a spawn, a picked-up prop.  The Ocular's four blinks, a dash to a place at the target's side, are played now and no longer wait (a blink row the tree holds behind a condition the tables cannot say stays held with that condition's own reason).  The Skin Walker's Revitalization, a heal that the tick hit of its own effect carries, is played now and no longer waits; so do the Hoarder's opening and closing and the Animated Armor's return to normal mode, the changes of form that only set what the clients see and swap an effect: the Sklarisha's transform, a spawn, still waits.)
     /// </summary>
     static readonly Dictionary<long, string> Waiting = new()
     {
@@ -546,10 +556,6 @@ public static partial class Reader
         [6064630045035528536] = "waits for a hit notify in its montage (Mycellion Kid Launch)",
         [6064629664340312070] = "waits for a hit notify in its montage (Goblin Headbutt)",
         [6064629665039909073] = "waits for a hit notify in its montage (Goblin Stationary Headbutt)",
-        [6064631363908143595] = "waits for creatures that blink (Ocular Blink Far A)",
-        [6064631370196254920] = "waits for creatures that blink (Ocular Blink Far B)",
-        [6064631370195992775] = "waits for creatures that blink (Ocular Blink Far C)",
-        [6064631370196451529] = "waits for creatures that blink (Ocular Blink Close)",
         [6064630830577352705] = "waits for creatures that spawn others (Spider Spawn Frost Spiderlings)",
         [6064629143937482752] = "waits for creatures that pick up props (Cyclops Shaman Tree Pickup)",
         [6064631081206547392] = "waits for creatures that slip away (Skeleton Reaper Shadowslip)",
@@ -977,12 +983,13 @@ public static partial class Reader
 
     /// <summary>
     /// A velocity-to-location notify state's settings: how it finds its place ("absolute", "relative", "relative_target" or "relative_clicked": the enum's name without its prefix; a property the asset does not
-    /// save is at its default, which for the type is "absolute"), whether it covers the way in the state's own time (`constant`) instead of at `speed`, how near the place it stops, and whether it faces it.
+    /// save is at its default, which for the type is "absolute"), whether it covers the way in the state's own time (`constant`) instead of at `speed`, how near the place it counts as there (`ArrivedDist`: the game's
+    /// movement only flags the arrival with it, and with the state's `MinArrivedDist`, which no movement code reads, so that one is not carried), whether it faces it, and the offset of its `Location`.
     /// </summary>
-    static (float Start, float End, float Speed, float Arrive, string Type, bool Constant, bool LookAt) DashOf(UObject state, float start, float end)
+    static (float Start, float End, float Speed, float Arrive, string Type, bool Constant, bool LookAt, float X, float Y, float Z, bool Contact) DashOf(UObject state, float start, float end)
     {
         string type = "absolute";
-        float speed = 0f, arrive = 0f;
+        float speed = 0f, arrive = 0f, x = 0f, y = 0f, z = 0f;
         bool constant = false, look = false;
         if (state.TryGetValue(out FStructFallback info, "OverrideVelocityInfo") && info != null)
         {
@@ -995,8 +1002,10 @@ public static partial class Reader
             if (info.TryGetValue(out float ar, "ArrivedDist")) arrive = ar;
             if (info.TryGetValue(out bool c, "bConstantTimeToLocation")) constant = c;
             if (info.TryGetValue(out bool l, "bForceLookAt")) look = l;
+            // the state's Location: for a dash to the cast's target the offset from the target's place, turned by the target's own facing (x ahead of the target, y to its right, z up); a state that saves none is at the target's place
+            if (info.TryGetValue(out FVector place, "Location")) { x = (float)place.X; y = (float)place.Y; z = (float)place.Z; }
         }
-        return (start, end, speed, arrive, type, constant, look);
+        return (start, end, speed, arrive, type, constant, look, x, y, z, false);
     }
 
     static string ToSnake(string name)
@@ -1091,7 +1100,16 @@ public static partial class Reader
         r.Windows.Sort((a, b) => a.Start != b.Start ? a.Start.CompareTo(b.Start) : a.Key.CompareTo(b.Key));
         r.Snapshots.Sort();
         r.Dashes.Sort((a, b) => a.Start.CompareTo(b.Start));
-        if (!DashMontages.Contains(r.Montage)) r.Dashes.Clear();
+        if (!DashMontages.TryGetValue(r.Montage, out bool contact)) r.Dashes.Clear();
+        else if (contact)
+        {
+            for (int i = 0; i < r.Dashes.Count; i++)
+            {
+                var d = r.Dashes[i];
+                d.Contact = true;
+                r.Dashes[i] = d;
+            }
+        }
         r.RootMotion =ReadRootMotion(e, r.Montage, out bool unreadable);
         r.RootUnreadable = unreadable;
         rows.Add(r);
@@ -1195,7 +1213,7 @@ public static partial class Reader
               .Append(string.Join(";", r.Fires.Select(f => F(f.Time) + ":" + f.Key.ToString(CultureInfo.InvariantCulture)))).Append('\t')
               .Append(string.Join(";", r.Windows.Select(w => F(w.Start) + ":" + F(w.End) + ":" + w.Key.ToString(CultureInfo.InvariantCulture) + (w.Interval > 0f ? ":" + F(w.Interval) : "")))).Append('\t')
               .Append(string.Join(";", r.Snapshots.Select(F))).Append('\t')
-              .Append(string.Join(";", r.Dashes.Select(d => F(d.Start) + ":" + F(d.End) + ":" + F(d.Speed) + ":" + F(d.Arrive) + ":" + d.Type + ":" + (d.Constant ? "1" : "0") + ":" + (d.LookAt ? "1" : "0")))).Append('\n');
+              .Append(string.Join(";", r.Dashes.Select(d => F(d.Start) + ":" + F(d.End) + ":" + F(d.Speed) + ":" + F(d.Arrive) + ":" + d.Type + ":" + (d.Constant ? "1" : "0") + ":" + (d.LookAt ? "1" : "0") + (d.Contact ? ":" + F(d.X) + ":" + F(d.Y) + ":" + F(d.Z) + ":1" : "")))).Append('\n');
         }
         return sb.ToString();
     }

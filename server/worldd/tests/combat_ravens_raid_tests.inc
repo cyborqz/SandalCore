@@ -90,7 +90,7 @@ inline size_t raid_hits(const Fight& fight) {
 
 // The table: only the raids' montages carry a dash.  The wolf's pounce has one in the game too, which the world does not play yet: its montage's dashes cell is empty.
 void test_only_the_raids_carry_a_dash_in_the_montage_table(Fixture& f) {
-    std::printf("the montage table carries a dash for the raids' montages and for no other: the wolf's pounce, whose game montage has one, has an empty cell\n");
+    std::printf("the montage table carries a dash for the raids' montages and the Ocular's four blinks and for no other: the wolf's pounce, whose game montage has one, has an empty cell\n");
     (void)f;
     std::string dir = NPC_MOTION_PATH;
     dir.erase(dir.find_last_of("/\\") + 1);
@@ -101,6 +101,7 @@ void test_only_the_raids_carry_a_dash_in_the_montage_table(Fixture& f) {
     CHECK(line.size() > 6 && line.compare(line.size() - 6, 6, "dashes") == 0, "the table's last column is the dashes");
     size_t rows = 0, with = 0;
     std::string raid_cell, wolf_cell;
+    std::set<std::string> carrying;   // the montages that carry a dash (their names, without the folder)
     bool wolf_row = false;
     while (std::getline(in, line)) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
@@ -109,14 +110,19 @@ void test_only_the_raids_carry_a_dash_in_the_montage_table(Fixture& f) {
         const size_t tab = line.find_last_of('\t');
         const std::string cell = tab == std::string::npos ? std::string() : line.substr(tab + 1);
         const std::string name = line.substr(0, line.find('\t'));
-        if (!cell.empty()) ++with;
+        if (!cell.empty()) {
+            ++with;
+            const std::string leaf = name.substr(name.find_last_of('/') + 1);   // ("Name.Name": the asset's own name is before the dot)
+            carrying.insert(leaf.substr(0, leaf.find('.')));
+        }
         if (name.find("/Raven_Atck_Corvid_Raid_Montage.") != std::string::npos) raid_cell = cell;
         if (name.find("/Wolf_Pounce.") != std::string::npos) wolf_row = true, wolf_cell = cell;
     }
     CHECKF(rows > 1000, "the table has its montages (%zu)", rows);
     CHECKF(raid_cell == "1.9666667:2.3666663:4000:50:relative_target:1:1", "the raid's montage carries the asset's dash: from 1.9667 s to 2.3667 s, 4000 cm/s, arrive 50, onto the target, in the state's own time, facing it (%s)", raid_cell.c_str());
     CHECK(wolf_row && wolf_cell.empty(), "the wolf's pounce montage is in the table with an empty dashes cell");
-    CHECKF(with == 2, "only the raven's and the tukana's raid montages carry a dash (%zu do)", with);
+    const std::set<std::string> expected = {"Raven_Atck_Corvid_Raid_Montage", "GreenbillTukana_TukanosRaid", "Ocular_Blink_Close", "Ocular_Blink_FarA", "Ocular_Blink_FarB", "Ocular_Blink_FarC"};
+    CHECKF(with == 6 && carrying == expected, "only the raven's and the tukana's raid montages and the Ocular's four blinks carry a dash (%zu do)", with);
 }
 
 AOC_REGISTER_TEST(test_only_the_raids_carry_a_dash_in_the_montage_table);

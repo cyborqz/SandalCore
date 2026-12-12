@@ -100,9 +100,9 @@ $NpcFolders = @('AOC/Content/DesignAssets/Population/NPC/Beast', 'AOC/Content/De
                'AOC/Content/DesignAssets/Population/NPC/PCRaces/Bandits', 'AOC/Content/Characters/NPC/Human/BanditRaider', 'AOC/Content/DesignAssets/Population/NPC/PCRaces/Cultists',
                # the Summoner's pets (not under the families above)
                'AOC/Content/DesignAssets/Population/NPC/TestNPCs/Pets')
-# The folders whose montages also export the time of their animation end notify (the montage table's anim_end): where an ability's task is done and its cooldowns start (the bandits').
+# The folders whose montages also export the time of their animation end notify (the montage table's anim_end): where an ability's task is done and its cooldowns start (the bandits' and the Ocular's).
 # The other creatures' abilities are done when their montage is over.
-$NpcAnimEndFolders = @('AOC/Content/DesignAssets/Population/NPC/PCRaces/Bandits', 'AOC/Content/Characters/NPC/Human/BanditRaider')
+$NpcAnimEndFolders = @('AOC/Content/DesignAssets/Population/NPC/PCRaces/Bandits', 'AOC/Content/Characters/NPC/Human/BanditRaider', 'AOC/Content/DesignAssets/Population/NPC/Monster/Aberration/Beholder')
 # The folders whose creature Blueprints are read for what they notice and how far they follow (their intelligence component): every creature of the population, animated or not.
 $NpcSensesFolders = @('AOC/Content/DesignAssets/Population')
 # The string tables that an item's name points at in the design data (an ItemName that is a table entry, not a text of its own): read into item_names.tsv, which contentc puts into the item records.

@@ -4,13 +4,15 @@
 // ============================================================================
 //  combat_reg_clocks_alerts.cpp: registered creature clock, alert, and sequence combat suites
 // ============================================================================
-#include "combat_fixture.h"
+#include "combat_self_effects_helpers.h"
+#include "npc/area_npcs.h"
 
 namespace combat_tests {
 
 #include "combat_mob_clock_tests.inc"
 #include "combat_ravens_raid_tests.inc"
 #include "combat_ravens_flap_back_tests.inc"
+#include "combat_blink_tests.inc"
 #include "combat_tree_clock_tests.inc"
 #include "combat_tree_clock_respawn_tests.inc"
 #include "combat_alert_moves_tests.inc"

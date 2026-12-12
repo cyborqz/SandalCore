@@ -125,6 +125,7 @@ Phases 1-5 (the network protocol, login, entering the world, stats and mounts) a
 - Stealth: the full-bag pile on the ground, the client's own Camouflage look pinned on the wire, and creatures that detect a stealthed player by the game's rule.
 - Mob moves: the Skin Walkers heal themselves with Revitalization (under 35 % of their Health, 12 s into a fight, 20 ticks over 5 s). Still to come: the changes of form, the blinks and the summons.
 - Mob moves: the Hoarders open when their fight begins and close again after a lost fight, the Animated Armor Blasters drop out of blast mode on a broken leash. Still to come: the Hoarders' closing up in the middle of a fight, the blinks and the summons.
+- Mob moves: the Ocular's Far A blink carries it to the place 16 m ahead of its target, on the ground and facing him; its Close, Far B and Far C blinks are built and wait for the tree conditions the tables cannot say. Still to come: those conditions, the Plant Monster's blink and the summons.
 
 ### Left
 - Quests: objects that stand in the map itself (the Harbinger quests), the few Destiny tasks still open, quests that start from an item, hand-ins by tag or rarity, group quests and events.

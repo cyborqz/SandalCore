@@ -268,9 +268,15 @@ public:
     /// A stretch of the montage in which the creature is driven to a place instead of carried by the montage's root motion (the game's velocity-to-location state), in montage seconds at a play rate of 1.
     /// `constant_time`: it covers whatever way is left to the place in the time the stretch has left, at whatever speed that takes (`speed` is not used); otherwise it goes at `speed` cm/s.  It goes
     /// to within `arrive` cm of the place, and no nearer a body than the play's blockers allow; `look_at` has it face the place.
+    /// `contact` is the game's own movement rule (the Ocular's blink): the place is the target's (`dash_aim`) plus (`offset_x` ahead, `offset_y` to the right) turned by the target's facing (`dash_body`);
+    /// the creature goes at the pace of the way it has left in the time it has left, stops where its body meets the body of that place's (its own radius and the target's, from the place: `arrive` is not
+    /// used), is not stopped by the blockers or the freeze box on the way, ends facing the target, and stands on the ground the walking map says (a place it cannot reach is replaced by the nearest it can
+    /// on the way there, and with none it stays).
     struct RootMotionDash {
         double start = 0, end = 0, speed = 0, arrive = 0;
         bool   constant_time = false, look_at = false;
+        double offset_x = 0, offset_y = 0;
+        bool   contact = false;
     };
     struct RootMotionPlay {
         uint64_t                    montage = 0;     // the montage object's id (what RepRootMotion names)
@@ -284,6 +290,9 @@ public:
         /// montage's own root motion to carry the creature through that stretch.
         std::vector<RootMotionDash> dashes;
         std::function<bool(double& x, double& y)> dash_aim;
+        /// The body a contact dash is aimed at, asked at every step of one: the way it faces (degrees, as the world counts a yaw) and its radius (cm).  False when it is gone, which leaves the montage's own
+        /// root motion to carry the creature through that stretch.
+        std::function<bool(double& facing_degrees, double& radius)> dash_body;
         /// The ability record's RootMotionFreeze (StopOnContact): the lunge ends for good, for the rest of the montage, once a body is in the box ahead of the creature, which reaches
         /// `freeze_distance` past the creature's own radius times `freeze_scale` and is as wide as that, each plus the body's own radius; a lunge that begins with a body in it does not begin.
         /// Only the ability's target counts when `ignore_non_target`.

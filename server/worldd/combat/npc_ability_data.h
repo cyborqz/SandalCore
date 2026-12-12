@@ -32,7 +32,9 @@
 //                        record reaches, or again on a target every `interval` seconds it stays in reach when the state allows several hits (empty: the montage has no such state, and a table
 //                        without the column has none); `snapshots` the notifies that store the cast's target's place (seconds at a play rate of 1, ';' between them: the hit volumes of the AoE origin
 //                        are swept at the place stored at the first of them, and at the creature's own when the montage has none; a table without the column has none); `dashes` the notify states that
-//                        drive the creature to a place ("start:end:speed:arrive:type:constant_time:look_at", ';' between them; seconds at a play rate of 1; empty: none, and a table without the column has none)
+//                        drive the creature to a place ("start:end:speed:arrive:type:constant_time:look_at", ';' between them; seconds at a play rate of 1; empty: none, and a table without the column has none);
+//                        a dash played the way the game's own movement does (the Ocular's blinks) has four more fields, "...:look_at:x:y:z:contact": the offset of the place from the cast's target (cm ahead of it,
+//                        to its right and up, in the target's own frame) and a 1 for `contact` (the creature stops where its body meets the place's, and the bodies in its way do not stop it)
 //    npc_targeting.tsv   ability  key  distance  min_distance  angle  angle_center  cone_check  freeze  freeze_distance  freeze_scale  ignore_non_target  discovery  check_validity  los_check  distance_center  volumes  shapes
 //                        where an ability's hit lands (see combat/bite_area.h): how the record finds its target (`discovery`), whether it measures anything at all (`check_validity`, with the
 //                        cone's distance and angle behind `cone_check` and the line of sight behind `los_check`), and the volumes it sweeps (`volumes` of them, `shapes` places the ones that can be
@@ -416,6 +418,12 @@ struct MontageData {
         bool   relative_target = false;  // the place is the cast's target's (the only kind the world plays)
         bool   constant_time = false;    // cover whatever way is left in the time that is left, at whatever speed that takes
         bool   look_at = false;          // the creature faces the place
+        /// The offset of the place from the cast's target (cm ahead of the target, to its right and up, in the target's own frame: the game turns it by the target's facing and adds the target's place); 0 for a dash
+        /// that goes to the target itself.
+        double offset_x = 0, offset_y = 0, offset_z = 0;
+        /// The game's own movement rule (the Ocular's blinks): the creature stops where its body meets the body of the place's (its own radius and the target's, from the place), `arrive` only says when it
+        /// counts as there, and the bodies in its way do not stop it.  False: the raids' older rule, within `arrive` of the target and stopped by the bodies in the way.
+        bool   contact = false;
     };
     std::vector<Dash> dashes;      // in time order
     /// How far the montage carries the creature: where its root bone is (cm ahead and to the right of where the creature faces, from where it stood when the montage began) at each
@@ -715,13 +723,17 @@ public:
                     const std::vector<std::string> f = split(d, ':');
                     MontageData::Dash dash;
                     int constant = 0, look = 0;
-                    if (f.size() != 7 || !number(f[0], dash.start) || !number(f[1], dash.end) || !number(f[2], dash.speed) || !number(f[3], dash.arrive) || !number(f[5], constant) || !number(f[6], look)) return bad_at(14);
+                    int contact = 0;
+                    if ((f.size() != 7 && f.size() != 11) || !number(f[0], dash.start) || !number(f[1], dash.end) || !number(f[2], dash.speed) || !number(f[3], dash.arrive) || !number(f[5], constant) || !number(f[6], look)) return bad_at(14);
+                    if (f.size() == 11 && (!number(f[7], dash.offset_x) || !number(f[8], dash.offset_y) || !number(f[9], dash.offset_z) || !number(f[10], contact) || contact != 1)) return bad_at(14);
                     if (!(dash.start >= 0) || !(dash.end >= dash.start) || !(dash.speed >= 0) || !(dash.arrive >= 0) || (constant != 0 && constant != 1) || (look != 0 && look != 1)) return bad_at(14);
                     if (f[4] != "absolute" && f[4] != "relative" && f[4] != "relative_target" && f[4] != "relative_clicked") return bad_at(14);
                     if (!m.dashes.empty() && dash.start < m.dashes.back().start) return bad_at(14);
                     dash.relative_target = f[4] == "relative_target";
                     dash.constant_time = constant == 1;
                     dash.look_at = look == 1;
+                    dash.contact = contact == 1;
+                    if (!std::isfinite(dash.offset_x) || !std::isfinite(dash.offset_y) || !std::isfinite(dash.offset_z)) return bad_at(14);
                     m.dashes.push_back(dash);
                 }
             }

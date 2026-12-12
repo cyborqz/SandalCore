@@ -1263,14 +1263,18 @@ void CombatWorld::start_attack(Npc& n, uint64_t target, double now, const Attack
     bool animated = false;
     Vec3 at;
     std::shared_ptr<DashPlace> dash_place;   // where the montage's dash goes, when it has one
+    bool blinks = false;                     // the montage's dash goes to the cast's target, and the move hurts nobody (the Ocular's blink)
     if (a.ability && n.anim && port && a.task && plan_cast(n, *a.ability, plan)) {   // (the single swing a creature with a timed tree falls back to has no task: it plays no montage)
         const auto montage = bootstrap::montage_for(plan.montage->path, plan.montage->guid, plan.montage->package_guid);
         if (montage) {
             NpcCast cast;
             cast.ability = a.ability->row.guid;
             at = port->fighter().position();
+            // A dash to the cast's target (the montage's velocity-to-location state, aimed at the target) finds its place by the target the cast names: the client's movement has none to go to when the cast's list
+            // of targets is empty, and a move that only shows (the Ocular's blink hurts nobody) must name it as an attack does.
+            blinks = std::any_of(plan.montage->dashes.begin(), plan.montage->dashes.end(), [](const MontageData::Dash& d) { return d.relative_target && d.contact; });
             // an alert (a growl, a yawp, a rally) names no target: the recorded casts of such moves carry an empty list of targets and a transform at the origin; so does a state (the Block), and so does a heal
-            if (!is_alert_move(*a.ability, catalog_, data_.ids().health) && !is_state_move(*a.ability, catalog_, data_.ids().health) && !plays_own_move(n, *a.ability)) {
+            if (blinks || (!is_alert_move(*a.ability, catalog_, data_.ids().health) && !is_state_move(*a.ability, catalog_, data_.ids().health) && !plays_own_move(n, *a.ability))) {
                 cast.target = aim;
                 cast.target_guid = port->cylinder_guid();   // (the client's targeting finds the player by his collision cylinder's NetGUID, in full)
                 cast.tx = at.x;
@@ -1282,9 +1286,10 @@ void CombatWorld::start_attack(Npc& n, uint64_t target, double now, const Attack
             // the creature during it began facing its target within a few degrees (think waits for that), and a task that does turn it does so from here, at the creature's rate, below.
             if (a.task && npcs_world_) npcs_world_->halt(n.actor_id);
             animated = start_npc_cast(registry_, n.actor_id, n.cast, cast, montage->chain);
-            if (animated && !plan.montage->root_motion.empty()) {
+            if (animated && (!plan.montage->root_motion.empty() || blinks)) {
                 // The montage carries the creature (a lunge) and the client moves its copy along it by itself, so the world moves the creature the same way at its own rate and says where it
-                // is.  A body in the way (a player's capsule) stops it; the AI brings it back into range afterwards when the lunge left it out of range.
+                // is.  A body in the way (a player's capsule) stops it; the AI brings it back into range afterwards when the lunge left it out of range.  A blink's montage carries it nowhere by itself
+                // (its dash does all the moving): the one step it has is where it stands.
                 bool carried = false;
                 if (npcs_world_) {
                     npc::NpcWorld::RootMotionPlay play;
@@ -1297,6 +1302,7 @@ void CombatWorld::start_attack(Npc& n, uint64_t target, double now, const Attack
                     const world::WorldActor* me = registry_.find(n.actor_id);
                     const double scale = me ? npc::actor_scale_z(*me) : 1.0;
                     for (const MontageData::Step& s : plan.montage->root_motion) play.steps.push_back({s.time, s.x * scale, s.y * scale});
+                    if (play.steps.empty()) play.steps.push_back({0.0, 0.0, 0.0});
                     const double own_radius = n.radius_cm() * scale;
                     play.own_radius = own_radius;
                     if (const RootMotionFreezeRule* rule = anim_ ? anim_->freeze_of(a.ability->row.guid) : nullptr) {
@@ -1315,9 +1321,12 @@ void CombatWorld::start_attack(Npc& n, uint64_t target, double now, const Attack
                     };
                     // The montage's dash (the game's velocity-to-location state) drives the creature to its target's place: the one the montage's snapshot notify stores, or the target's own place when the montage
                     // stores none.  A cast with no target (an alert) has no place to go to, and a target that is gone or dead at the dash leaves the montage's own root motion to carry the creature.
+                    // A dash with an offset goes to the target's place plus the offset in the target's own frame, unless the montage stores the target's place with a snapshot notify: the game then goes to the stored
+                    // place alone.
                     if (cast.target != 0) {
+                        const bool stored = !plan.montage->snapshots.empty();
                         for (const MontageData::Dash& d : plan.montage->dashes) {
-                            if (d.relative_target) play.dashes.push_back({d.start, d.end, d.speed, d.arrive, d.constant_time, d.look_at});
+                            if (d.relative_target) play.dashes.push_back({d.start, d.end, d.speed, d.arrive, d.constant_time, d.look_at, stored ? 0.0 : d.offset_x, stored ? 0.0 : d.offset_y, d.contact});
                         }
                     }
                     if (!play.dashes.empty()) {
@@ -1333,6 +1342,13 @@ void CombatWorld::start_attack(Npc& n, uint64_t target, double now, const Attack
                                 x = live.x;
                                 y = live.y;
                             }
+                            return true;
+                        };
+                        play.dash_body = [this, aim](double& facing, double& radius) {
+                            PlayerPort* who = player(aim);
+                            if (!who || !who->fighter().alive()) return false;
+                            facing = who->fighter().facing_degrees();
+                            radius = who->fighter().radius_cm();
                             return true;
                         };
                     }
@@ -1419,7 +1435,11 @@ void CombatWorld::start_attack(Npc& n, uint64_t target, double now, const Attack
                          a.task && a.task->stop_movement ? ", standing still" : "");
         }
         // an alert's cast is named on its own, past the run's first cast lines, at most once a second for each creature: the lines of the effects it lands say where they went
-        if (is_alert_move(*a.ability, catalog_, data_.ids().health) && now - n.alert_cast_logged_at >= kAlertCastLogSeconds) {
+        if (blinks && now - n.alert_cast_logged_at >= kAlertCastLogSeconds) {
+            n.alert_cast_logged_at = now;
+            spdlog::info("[combat] {} ({}) plays the blink {}: to the place at {} cm ahead and {} cm to the right of its target, in the target's frame", n.actor_id, log_name(n.actor_id, n.archetype, n.leaf), a.ability->row.name,
+                         plan.montage->dashes.front().offset_x, plan.montage->dashes.front().offset_y);
+        } else if (is_alert_move(*a.ability, catalog_, data_.ids().health) && now - n.alert_cast_logged_at >= kAlertCastLogSeconds) {
             n.alert_cast_logged_at = now;
             spdlog::info("[combat] {} ({}) plays the alert {}: no target, any effects it has land at its montage's hits", n.actor_id, log_name(n.actor_id, n.archetype, n.leaf), a.ability->row.name);
         }
