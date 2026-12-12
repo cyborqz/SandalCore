@@ -58,6 +58,10 @@ const (
 	CharacterService_FlushGuildWarStats_FullMethodName          = "/aoc.character.v1.CharacterService/FlushGuildWarStats"
 	CharacterService_FinishGuildWar_FullMethodName              = "/aoc.character.v1.CharacterService/FinishGuildWar"
 	CharacterService_ListGuildWars_FullMethodName               = "/aoc.character.v1.CharacterService/ListGuildWars"
+	CharacterService_ListGuildWarHistory_FullMethodName         = "/aoc.character.v1.CharacterService/ListGuildWarHistory"
+	CharacterService_GetGuildWarPlayerStats_FullMethodName      = "/aoc.character.v1.CharacterService/GetGuildWarPlayerStats"
+	CharacterService_ListGuildOrgWarStats_FullMethodName        = "/aoc.character.v1.CharacterService/ListGuildOrgWarStats"
+	CharacterService_RemoveGuildWarCharges_FullMethodName       = "/aoc.character.v1.CharacterService/RemoveGuildWarCharges"
 )
 
 // CharacterServiceClient is the client API for CharacterService service.
@@ -171,12 +175,16 @@ type CharacterServiceClient interface {
 	GetCommodityTurnIns(ctx context.Context, in *GetCommodityTurnInsRequest, opts ...grpc.CallOption) (*GetCommodityTurnInsResponse, error)
 	// Crates (migration 0044): increments today's commodity crate turn-in count at a destination node and returns the updated rolling total.
 	RecordCommodityTurnIn(ctx context.Context, in *RecordCommodityTurnInRequest, opts ...grpc.CallOption) (*RecordCommodityTurnInResponse, error)
-	// Guild Wars (migration 0047): atomic declaration + scroll consume + charge tracking, phase/score/stat flushes, once-only end resolution, and boot reload
+	// Guild Wars (migration 0047): atomic declaration + scroll consume + charge tracking, phase/score/stat flushes, once-only end resolution, boot reload, history/stats queries, and charge resets
 	DeclareGuildWar(ctx context.Context, in *DeclareGuildWarRequest, opts ...grpc.CallOption) (*DeclareGuildWarResponse, error)
 	UpdateGuildWarState(ctx context.Context, in *UpdateGuildWarStateRequest, opts ...grpc.CallOption) (*UpdateGuildWarStateResponse, error)
 	FlushGuildWarStats(ctx context.Context, in *FlushGuildWarStatsRequest, opts ...grpc.CallOption) (*FlushGuildWarStatsResponse, error)
 	FinishGuildWar(ctx context.Context, in *FinishGuildWarRequest, opts ...grpc.CallOption) (*FinishGuildWarResponse, error)
 	ListGuildWars(ctx context.Context, in *ListGuildWarsRequest, opts ...grpc.CallOption) (*ListGuildWarsResponse, error)
+	ListGuildWarHistory(ctx context.Context, in *ListGuildWarHistoryRequest, opts ...grpc.CallOption) (*ListGuildWarHistoryResponse, error)
+	GetGuildWarPlayerStats(ctx context.Context, in *GetGuildWarPlayerStatsRequest, opts ...grpc.CallOption) (*GetGuildWarPlayerStatsResponse, error)
+	ListGuildOrgWarStats(ctx context.Context, in *ListGuildOrgWarStatsRequest, opts ...grpc.CallOption) (*ListGuildOrgWarStatsResponse, error)
+	RemoveGuildWarCharges(ctx context.Context, in *RemoveGuildWarChargesRequest, opts ...grpc.CallOption) (*RemoveGuildWarChargesResponse, error)
 }
 
 type characterServiceClient struct {
@@ -537,6 +545,46 @@ func (c *characterServiceClient) ListGuildWars(ctx context.Context, in *ListGuil
 	return out, nil
 }
 
+func (c *characterServiceClient) ListGuildWarHistory(ctx context.Context, in *ListGuildWarHistoryRequest, opts ...grpc.CallOption) (*ListGuildWarHistoryResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListGuildWarHistoryResponse)
+	err := c.cc.Invoke(ctx, CharacterService_ListGuildWarHistory_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *characterServiceClient) GetGuildWarPlayerStats(ctx context.Context, in *GetGuildWarPlayerStatsRequest, opts ...grpc.CallOption) (*GetGuildWarPlayerStatsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetGuildWarPlayerStatsResponse)
+	err := c.cc.Invoke(ctx, CharacterService_GetGuildWarPlayerStats_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *characterServiceClient) ListGuildOrgWarStats(ctx context.Context, in *ListGuildOrgWarStatsRequest, opts ...grpc.CallOption) (*ListGuildOrgWarStatsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListGuildOrgWarStatsResponse)
+	err := c.cc.Invoke(ctx, CharacterService_ListGuildOrgWarStats_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *characterServiceClient) RemoveGuildWarCharges(ctx context.Context, in *RemoveGuildWarChargesRequest, opts ...grpc.CallOption) (*RemoveGuildWarChargesResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RemoveGuildWarChargesResponse)
+	err := c.cc.Invoke(ctx, CharacterService_RemoveGuildWarCharges_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // CharacterServiceServer is the server API for CharacterService service.
 // All implementations must embed UnimplementedCharacterServiceServer
 // for forward compatibility.
@@ -648,12 +696,16 @@ type CharacterServiceServer interface {
 	GetCommodityTurnIns(context.Context, *GetCommodityTurnInsRequest) (*GetCommodityTurnInsResponse, error)
 	// Crates (migration 0044): increments today's commodity crate turn-in count at a destination node and returns the updated rolling total.
 	RecordCommodityTurnIn(context.Context, *RecordCommodityTurnInRequest) (*RecordCommodityTurnInResponse, error)
-	// Guild Wars (migration 0047): atomic declaration + scroll consume + charge tracking, phase/score/stat flushes, once-only end resolution, and boot reload
+	// Guild Wars (migration 0047): atomic declaration + scroll consume + charge tracking, phase/score/stat flushes, once-only end resolution, boot reload, history/stats queries, and charge resets
 	DeclareGuildWar(context.Context, *DeclareGuildWarRequest) (*DeclareGuildWarResponse, error)
 	UpdateGuildWarState(context.Context, *UpdateGuildWarStateRequest) (*UpdateGuildWarStateResponse, error)
 	FlushGuildWarStats(context.Context, *FlushGuildWarStatsRequest) (*FlushGuildWarStatsResponse, error)
 	FinishGuildWar(context.Context, *FinishGuildWarRequest) (*FinishGuildWarResponse, error)
 	ListGuildWars(context.Context, *ListGuildWarsRequest) (*ListGuildWarsResponse, error)
+	ListGuildWarHistory(context.Context, *ListGuildWarHistoryRequest) (*ListGuildWarHistoryResponse, error)
+	GetGuildWarPlayerStats(context.Context, *GetGuildWarPlayerStatsRequest) (*GetGuildWarPlayerStatsResponse, error)
+	ListGuildOrgWarStats(context.Context, *ListGuildOrgWarStatsRequest) (*ListGuildOrgWarStatsResponse, error)
+	RemoveGuildWarCharges(context.Context, *RemoveGuildWarChargesRequest) (*RemoveGuildWarChargesResponse, error)
 	mustEmbedUnimplementedCharacterServiceServer()
 }
 
@@ -768,6 +820,18 @@ func (UnimplementedCharacterServiceServer) FinishGuildWar(context.Context, *Fini
 }
 func (UnimplementedCharacterServiceServer) ListGuildWars(context.Context, *ListGuildWarsRequest) (*ListGuildWarsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListGuildWars not implemented")
+}
+func (UnimplementedCharacterServiceServer) ListGuildWarHistory(context.Context, *ListGuildWarHistoryRequest) (*ListGuildWarHistoryResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListGuildWarHistory not implemented")
+}
+func (UnimplementedCharacterServiceServer) GetGuildWarPlayerStats(context.Context, *GetGuildWarPlayerStatsRequest) (*GetGuildWarPlayerStatsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetGuildWarPlayerStats not implemented")
+}
+func (UnimplementedCharacterServiceServer) ListGuildOrgWarStats(context.Context, *ListGuildOrgWarStatsRequest) (*ListGuildOrgWarStatsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListGuildOrgWarStats not implemented")
+}
+func (UnimplementedCharacterServiceServer) RemoveGuildWarCharges(context.Context, *RemoveGuildWarChargesRequest) (*RemoveGuildWarChargesResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method RemoveGuildWarCharges not implemented")
 }
 func (UnimplementedCharacterServiceServer) mustEmbedUnimplementedCharacterServiceServer() {}
 func (UnimplementedCharacterServiceServer) testEmbeddedByValue()                          {}
@@ -1420,6 +1484,78 @@ func _CharacterService_ListGuildWars_Handler(srv interface{}, ctx context.Contex
 	return interceptor(ctx, in, info, handler)
 }
 
+func _CharacterService_ListGuildWarHistory_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListGuildWarHistoryRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CharacterServiceServer).ListGuildWarHistory(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: CharacterService_ListGuildWarHistory_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CharacterServiceServer).ListGuildWarHistory(ctx, req.(*ListGuildWarHistoryRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _CharacterService_GetGuildWarPlayerStats_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetGuildWarPlayerStatsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CharacterServiceServer).GetGuildWarPlayerStats(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: CharacterService_GetGuildWarPlayerStats_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CharacterServiceServer).GetGuildWarPlayerStats(ctx, req.(*GetGuildWarPlayerStatsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _CharacterService_ListGuildOrgWarStats_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListGuildOrgWarStatsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CharacterServiceServer).ListGuildOrgWarStats(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: CharacterService_ListGuildOrgWarStats_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CharacterServiceServer).ListGuildOrgWarStats(ctx, req.(*ListGuildOrgWarStatsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _CharacterService_RemoveGuildWarCharges_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RemoveGuildWarChargesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CharacterServiceServer).RemoveGuildWarCharges(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: CharacterService_RemoveGuildWarCharges_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CharacterServiceServer).RemoveGuildWarCharges(ctx, req.(*RemoveGuildWarChargesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // CharacterService_ServiceDesc is the grpc.ServiceDesc for CharacterService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -1566,6 +1702,22 @@ var CharacterService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ListGuildWars",
 			Handler:    _CharacterService_ListGuildWars_Handler,
+		},
+		{
+			MethodName: "ListGuildWarHistory",
+			Handler:    _CharacterService_ListGuildWarHistory_Handler,
+		},
+		{
+			MethodName: "GetGuildWarPlayerStats",
+			Handler:    _CharacterService_GetGuildWarPlayerStats_Handler,
+		},
+		{
+			MethodName: "ListGuildOrgWarStats",
+			Handler:    _CharacterService_ListGuildOrgWarStats_Handler,
+		},
+		{
+			MethodName: "RemoveGuildWarCharges",
+			Handler:    _CharacterService_RemoveGuildWarCharges_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

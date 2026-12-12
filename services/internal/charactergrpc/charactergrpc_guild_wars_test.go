@@ -23,6 +23,18 @@ func TestGuildWarRPCsPostgresRoundTripAndStatusMapping(t *testing.T) {
 	if _, err := plain.ListGuildWars(context.Background(), &characterv1.ListGuildWarsRequest{NowMs: 1_780_000_000_000, ChargeRecoveryMs: 86_400_000}); status.Code(err) != codes.Unimplemented {
 		t.Fatalf("plain ListGuildWars err = %v, want Unimplemented", err)
 	}
+	if _, err := plain.ListGuildWarHistory(context.Background(), &characterv1.ListGuildWarHistoryRequest{WarType: 1, Limit: 10}); status.Code(err) != codes.Unimplemented {
+		t.Fatalf("plain ListGuildWarHistory err = %v, want Unimplemented", err)
+	}
+	if _, err := plain.GetGuildWarPlayerStats(context.Background(), &characterv1.GetGuildWarPlayerStatsRequest{WarGuid: fmtGUID(1), CharacterId: fmtGUID(2)}); status.Code(err) != codes.Unimplemented {
+		t.Fatalf("plain GetGuildWarPlayerStats err = %v, want Unimplemented", err)
+	}
+	if _, err := plain.ListGuildOrgWarStats(context.Background(), &characterv1.ListGuildOrgWarStatsRequest{WarType: 1, Limit: 10}); status.Code(err) != codes.Unimplemented {
+		t.Fatalf("plain ListGuildOrgWarStats err = %v, want Unimplemented", err)
+	}
+	if _, err := plain.RemoveGuildWarCharges(context.Background(), &characterv1.RemoveGuildWarChargesRequest{NowMs: 1_780_000_000_000, ChargeRecoveryMs: 86_400_000}); status.Code(err) != codes.Unimplemented {
+		t.Fatalf("plain RemoveGuildWarCharges err = %v, want Unimplemented", err)
+	}
 
 	pool := dbtest.Pool(t)
 	ctx := context.Background()
@@ -150,5 +162,30 @@ func TestGuildWarRPCsPostgresRoundTripAndStatusMapping(t *testing.T) {
 	}
 	if len(listed.GetCharges()) != 1 || len(listed.GetWars()) != 1 || len(listed.GetPlayerStats()) != 1 || len(listed.GetOrgStats()) < 2 {
 		t.Fatalf("ListGuildWars unexpected counts: %v", listed)
+	}
+
+	// History, Individual Player Stats, Org Leaderboard, and Charge Removal RPCs over gRPC
+	hist, err := c.ListGuildWarHistory(ctx, &characterv1.ListGuildWarHistoryRequest{GuildId: g1, WarType: 1, Limit: 10, Offset: 0})
+	if err != nil || hist.GetTotalCount() != 1 || len(hist.GetWars()) != 1 || hist.GetWars()[0].GetWarGuid() != fmtGUID(0x5101) {
+		t.Fatalf("ListGuildWarHistory = (%v, %v)", hist, err)
+	}
+	pstat, err := c.GetGuildWarPlayerStats(ctx, &characterv1.GetGuildWarPlayerStatsRequest{WarGuid: fmtGUID(0x5101), CharacterId: alice})
+	if err != nil || !pstat.GetFound() || pstat.GetStats().GetKillingBlows() != 100 || pstat.GetStats().GetDamageDone() != 55000 || pstat.GetStats().GetHealingDone() != 900 {
+		t.Fatalf("GetGuildWarPlayerStats found = (%v, %v)", pstat, err)
+	}
+	pmiss, err := c.GetGuildWarPlayerStats(ctx, &characterv1.GetGuildWarPlayerStatsRequest{WarGuid: fmtGUID(0x5101), CharacterId: bob})
+	if err != nil || pmiss.GetFound() {
+		t.Fatalf("GetGuildWarPlayerStats miss = (%v, %v)", pmiss, err)
+	}
+	orgStats, err := c.ListGuildOrgWarStats(ctx, &characterv1.ListGuildOrgWarStatsRequest{WarType: 1, Limit: 50})
+	if err != nil || len(orgStats.GetStats()) < 2 || orgStats.GetStats()[0].GetGuildId() != g1 || orgStats.GetStats()[0].GetWins() != 1 {
+		t.Fatalf("ListGuildOrgWarStats = (%v, %v)", orgStats, err)
+	}
+	rmCharges, err := c.RemoveGuildWarCharges(ctx, &characterv1.RemoveGuildWarChargesRequest{GuildId: g1, Count: 1, NowMs: t0 + 906_000, ChargeRecoveryMs: 86_400_000})
+	if err != nil || rmCharges.GetRemovedCount() != 1 || len(rmCharges.GetRemainingCharges()) != 0 {
+		t.Fatalf("RemoveGuildWarCharges = (%v, %v)", rmCharges, err)
+	}
+	if _, err := c.ListGuildWarHistory(ctx, &characterv1.ListGuildWarHistoryRequest{WarType: 0}); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("invalid ListGuildWarHistory code = %v, want InvalidArgument", err)
 	}
 }

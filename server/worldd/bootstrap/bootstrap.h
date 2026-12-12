@@ -446,6 +446,10 @@ public:
     std::optional<Send> receive_active_wars(const std::vector<repl::WarDisplayEntry>& wars, uint8_t war_type);
     /// Social, Guild Wars (S2): ClientNotifyWarEnd(HistoricalWarInfo, DeclaringOrgName, TargetOrgName) on the pawn.
     std::optional<Send> notify_war_end(const repl::NotifyWarEndData& end);
+    /// Social, Guild Wars (S3): history, individual player stats, and org W/L/T leaderboard replies on the pawn.
+    std::optional<Send> receive_war_history(const std::vector<repl::WarDisplayEntry>& wars, int32_t num_pages);
+    std::optional<Send> receive_individual_war_stats(const repl::IndividualWarStats& stats);
+    std::optional<Send> receive_org_war_stats(const std::vector<repl::OrgWarStatsEntry>& stats);
 
     // ---- mail (the mailbox's window, its list and detail, the claims, and the social component's unread count) ---------
 

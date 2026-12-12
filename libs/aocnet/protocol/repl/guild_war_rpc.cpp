@@ -521,4 +521,304 @@ std::optional<NotifyWarEndData> parse_notify_war_end(const RpcCall& call) {
     return out;
 }
 
+namespace {
+
+bool read_str_param(const schema::RpcSchema& rpc, const RpcParams& params, std::string_view path, std::string& out) {
+    const Value* v = rpcf::value_of(rpc, params, path);
+    if (!v) {
+        out.clear();
+        return true;
+    }
+    if (const std::string* s = rpcf::as<std::string>(v)) {
+        out = *s;
+        return true;
+    }
+    return false;
+}
+
+std::optional<GuidValue> read_guid_param(const schema::RpcSchema& rpc, const RpcParams& params, const std::string& prefix) {
+    const auto a = rpcf::int_or(rpcf::value_of(rpc, params, prefix + ".A"), 0);
+    const auto b = rpcf::int_or(rpcf::value_of(rpc, params, prefix + ".B"), 0);
+    const auto c = rpcf::int_or(rpcf::value_of(rpc, params, prefix + ".C"), 0);
+    const auto d = rpcf::int_or(rpcf::value_of(rpc, params, prefix + ".D"), 0);
+    if (!a || !b || !c || !d) return std::nullopt;
+    return GuidValue{static_cast<uint32_t>(*a), static_cast<uint32_t>(*b), static_cast<uint32_t>(*c), static_cast<uint32_t>(*d)};
+}
+
+bool set_guid_param(const schema::RpcSchema& rpc, RpcParams& p, const std::string& prefix, const GuidValue& g) {
+    return set_rpc_param(rpc, p, prefix + ".A", word(g.a)) &&
+           set_rpc_param(rpc, p, prefix + ".B", word(g.b)) &&
+           set_rpc_param(rpc, p, prefix + ".C", word(g.c)) &&
+           set_rpc_param(rpc, p, prefix + ".D", word(g.d));
+}
+
+std::optional<GmWarPairCall> parse_gm_war_pair(const RpcCall& call, std::string_view rpc_name) {
+    if (!decoded_as(call, rpc_name)) return std::nullopt;
+    const schema::RpcSchema& rpc = *call.rpc;
+    GmWarPairCall out;
+    const auto wt = rpcf::uint_or(rpcf::value_of(rpc, call.params, "WarType"), 0);
+    if (!wt || !read_str_param(rpc, call.params, "DeclaringOrgName", out.declaring_org_name) ||
+        !read_str_param(rpc, call.params, "TargetOrgName", out.target_org_name)) {
+        return std::nullopt;
+    }
+    out.war_type = static_cast<uint8_t>(*wt);
+    return out;
+}
+
+std::optional<GmOrgWarCall> parse_gm_org_war(const RpcCall& call, std::string_view rpc_name) {
+    if (!decoded_as(call, rpc_name)) return std::nullopt;
+    const schema::RpcSchema& rpc = *call.rpc;
+    GmOrgWarCall out;
+    const auto wt = rpcf::uint_or(rpcf::value_of(rpc, call.params, "WarType"), 0);
+    if (!wt || !read_str_param(rpc, call.params, "OrgName", out.org_name)) return std::nullopt;
+    out.war_type = static_cast<uint8_t>(*wt);
+    return out;
+}
+
+}  // namespace
+
+std::optional<GetWarHistoryCall> parse_get_war_history(const RpcCall& call) {
+    if (!decoded_as(call, "ServerGetWarHistory")) return std::nullopt;
+    const schema::RpcSchema& rpc = *call.rpc;
+    const auto org = read_guid_param(rpc, call.params, "OrgGuid");
+    const auto wt = rpcf::uint_or(rpcf::value_of(rpc, call.params, "WarType"), 0);
+    const auto page = rpcf::int_or(rpcf::value_of(rpc, call.params, "PageNumber"), 0);
+    if (!org || !wt || !page) return std::nullopt;
+    return GetWarHistoryCall{*org, static_cast<uint8_t>(*wt), static_cast<int32_t>(*page)};
+}
+
+std::optional<RpcParams> receive_war_history_params(const schema::RpcSchema& rpc, const std::vector<WarDisplayEntry>& wars, int32_t num_pages) {
+    if (!is_rpc(rpc, "ClientReceiveWarHistory")) return std::nullopt;
+    const RepCommand* cmd = rpc_command(rpc, "HistoricalWarDisplayData");
+    if (!cmd) return std::nullopt;
+    auto arr = build_war_display_array(rpcf::elements_of(rpc, *cmd), wars);
+    if (!arr) return std::nullopt;
+    RpcParams p;
+    if (!set_rpc_param(rpc, p, "HistoricalWarDisplayData", Value(std::move(*arr))) ||
+        !set_rpc_param(rpc, p, "NumPages", Value::i64(num_pages)) ||
+        !rpc_params_match(rpc, p)) {
+        return std::nullopt;
+    }
+    return p;
+}
+
+std::optional<std::pair<std::vector<WarDisplayEntry>, int32_t>> parse_receive_war_history(const RpcCall& call) {
+    if (!decoded_as(call, "ClientReceiveWarHistory")) return std::nullopt;
+    const schema::RpcSchema& rpc = *call.rpc;
+    const RepCommand* cmd = rpc_command(rpc, "HistoricalWarDisplayData");
+    if (!cmd) return std::nullopt;
+    std::vector<WarDisplayEntry> entries;
+    if (const Value* v = rpcf::value_of(rpc, call.params, "HistoricalWarDisplayData")) {
+        const ArrayValue* arr = v->get_if<ArrayValue>();
+        if (!arr) return std::nullopt;
+        auto parsed = parse_war_display_array(rpcf::elements_of(rpc, *cmd), *arr);
+        if (!parsed) return std::nullopt;
+        entries = std::move(*parsed);
+    }
+    const auto pages = rpcf::int_or(rpcf::value_of(rpc, call.params, "NumPages"), 0);
+    if (!pages) return std::nullopt;
+    return std::make_pair(std::move(entries), static_cast<int32_t>(*pages));
+}
+
+std::optional<GetIndividualWarStatsCall> parse_get_individual_war_stats(const RpcCall& call) {
+    if (!decoded_as(call, "ServerGetIndividualWarStats")) return std::nullopt;
+    const schema::RpcSchema& rpc = *call.rpc;
+    const auto ch = read_guid_param(rpc, call.params, "InCharacterGuid");
+    const auto wg = read_guid_param(rpc, call.params, "WarGuid");
+    if (!ch || !wg) return std::nullopt;
+    return GetIndividualWarStatsCall{*ch, *wg};
+}
+
+std::optional<RpcParams> receive_individual_war_stats_params(const schema::RpcSchema& rpc, const IndividualWarStats& stats) {
+    if (!is_rpc(rpc, "ClientReceiveIndividualWarStats")) return std::nullopt;
+    RpcParams p;
+    if (!set_guid_param(rpc, p, "WarStats.CharacterGuid", stats.character_guid) ||
+        !set_guid_param(rpc, p, "WarStats.WarGuid", stats.war_guid) ||
+        !set_rpc_param(rpc, p, "WarStats.KillingBlows", Value::i64(stats.killing_blows)) ||
+        !set_rpc_param(rpc, p, "WarStats.Assists", Value::i64(stats.assists)) ||
+        !set_rpc_param(rpc, p, "WarStats.Deaths", Value::i64(stats.deaths)) ||
+        !set_rpc_param(rpc, p, "WarStats.VictoryPointsEarned", Value::i64(stats.victory_points_earned)) ||
+        !set_rpc_param(rpc, p, "WarStats.DamageDone", Value::u64(stats.damage_done)) ||
+        !set_rpc_param(rpc, p, "WarStats.DamageTaken", Value::u64(stats.damage_taken)) ||
+        !set_rpc_param(rpc, p, "WarStats.HealingDone", Value::u64(stats.healing_done)) ||
+        !rpc_params_match(rpc, p)) {
+        return std::nullopt;
+    }
+    return p;
+}
+
+std::optional<IndividualWarStats> parse_receive_individual_war_stats(const RpcCall& call) {
+    if (!decoded_as(call, "ClientReceiveIndividualWarStats")) return std::nullopt;
+    const schema::RpcSchema& rpc = *call.rpc;
+    const auto ch = read_guid_param(rpc, call.params, "WarStats.CharacterGuid");
+    const auto wg = read_guid_param(rpc, call.params, "WarStats.WarGuid");
+    const auto kb = rpcf::int_or(rpcf::value_of(rpc, call.params, "WarStats.KillingBlows"), 0);
+    const auto as = rpcf::int_or(rpcf::value_of(rpc, call.params, "WarStats.Assists"), 0);
+    const auto de = rpcf::int_or(rpcf::value_of(rpc, call.params, "WarStats.Deaths"), 0);
+    const auto vp = rpcf::int_or(rpcf::value_of(rpc, call.params, "WarStats.VictoryPointsEarned"), 0);
+    const auto dd = rpcf::uint_or(rpcf::value_of(rpc, call.params, "WarStats.DamageDone"), 0);
+    const auto dt = rpcf::uint_or(rpcf::value_of(rpc, call.params, "WarStats.DamageTaken"), 0);
+    const auto hd = rpcf::uint_or(rpcf::value_of(rpc, call.params, "WarStats.HealingDone"), 0);
+    if (!ch || !wg || !kb || !as || !de || !vp || !dd || !dt || !hd) return std::nullopt;
+    return IndividualWarStats{
+        *ch, *wg,
+        static_cast<int32_t>(*kb), static_cast<int32_t>(*as),
+        static_cast<int32_t>(*de), static_cast<int32_t>(*vp),
+        *dd, *dt, *hd,
+    };
+}
+
+std::optional<uint8_t> parse_get_all_org_war_stats(const RpcCall& call) {
+    if (!decoded_as(call, "ServerGetAllOrgWarStats")) return std::nullopt;
+    const auto wt = rpcf::uint_or(rpcf::value_of(*call.rpc, call.params, "WarType"), 0);
+    if (!wt) return std::nullopt;
+    return static_cast<uint8_t>(*wt);
+}
+
+std::optional<RpcParams> receive_org_war_stats_params(const schema::RpcSchema& rpc, const std::vector<OrgWarStatsEntry>& entries) {
+    if (!is_rpc(rpc, "ClientReceiveOrgWarStats")) return std::nullopt;
+    const RepCommand* cmd = rpc_command(rpc, "OrgWarStats");
+    if (!cmd) return std::nullopt;
+    const auto elems = rpcf::elements_of(rpc, *cmd);
+    const uint16_t h_name = rpcf::local(elems, "OrgWarStats.OrgName");
+    const uint16_t h_wins = rpcf::local(elems, "OrgWarStats.Wins");
+    const uint16_t h_losses = rpcf::local(elems, "OrgWarStats.Losses");
+    const uint16_t h_ties = rpcf::local(elems, "OrgWarStats.Ties");
+    if (!h_name || !h_wins || !h_losses || !h_ties) return std::nullopt;
+    ArrayValue arr;
+    arr.elements.reserve(entries.size());
+    for (const OrgWarStatsEntry& entry : entries) {
+        if (!fstring_fits(entry.org_name)) return std::nullopt;
+        ElementState e;
+        e.values[h_name] = Value::str(entry.org_name);
+        e.values[h_wins] = Value::i64(entry.wins);
+        e.values[h_losses] = Value::i64(entry.losses);
+        e.values[h_ties] = Value::i64(entry.ties);
+        arr.elements.push_back(std::move(e));
+    }
+    RpcParams p;
+    if (!set_rpc_param(rpc, p, "OrgWarStats", Value(std::move(arr))) || !rpc_params_match(rpc, p)) return std::nullopt;
+    return p;
+}
+
+std::optional<std::vector<OrgWarStatsEntry>> parse_receive_org_war_stats(const RpcCall& call) {
+    if (!decoded_as(call, "ClientReceiveOrgWarStats")) return std::nullopt;
+    const schema::RpcSchema& rpc = *call.rpc;
+    const RepCommand* cmd = rpc_command(rpc, "OrgWarStats");
+    if (!cmd) return std::nullopt;
+    const auto elems = rpcf::elements_of(rpc, *cmd);
+    const uint16_t h_name = rpcf::local(elems, "OrgWarStats.OrgName");
+    const uint16_t h_wins = rpcf::local(elems, "OrgWarStats.Wins");
+    const uint16_t h_losses = rpcf::local(elems, "OrgWarStats.Losses");
+    const uint16_t h_ties = rpcf::local(elems, "OrgWarStats.Ties");
+    if (!h_name || !h_wins || !h_losses || !h_ties) return std::nullopt;
+    std::vector<OrgWarStatsEntry> out;
+    const Value* v = rpcf::value_of(rpc, call.params, "OrgWarStats");
+    if (!v) return out;
+    const ArrayValue* arr = v->get_if<ArrayValue>();
+    if (!arr) return std::nullopt;
+    out.reserve(arr->elements.size());
+    for (const ElementState& e : arr->elements) {
+        OrgWarStatsEntry row;
+        if (const std::string* s = rpcf::as<std::string>(rpcf::element_value(e, h_name))) row.org_name = *s;
+        else if (rpcf::element_value(e, h_name) != nullptr) return std::nullopt;
+        const auto w = rpcf::int_or(rpcf::element_value(e, h_wins), 0);
+        const auto l = rpcf::int_or(rpcf::element_value(e, h_losses), 0);
+        const auto t = rpcf::int_or(rpcf::element_value(e, h_ties), 0);
+        if (!w || !l || !t) return std::nullopt;
+        row.wins = static_cast<int32_t>(*w);
+        row.losses = static_cast<int32_t>(*l);
+        row.ties = static_cast<int32_t>(*t);
+        out.push_back(std::move(row));
+    }
+    return out;
+}
+
+std::optional<RemoveOldestGuildWarChargesCall> parse_remove_oldest_guild_war_charges(const RpcCall& call) {
+    if (!decoded_as(call, "ServerRemoveOldestGuildWarCharges")) return std::nullopt;
+    const schema::RpcSchema& rpc = *call.rpc;
+    RemoveOldestGuildWarChargesCall out;
+    const auto cnt = rpcf::int_or(rpcf::value_of(rpc, call.params, "Count"), 0);
+    if (!cnt || !read_str_param(rpc, call.params, "GuildName", out.guild_name)) return std::nullopt;
+    out.count = static_cast<int32_t>(*cnt);
+    return out;
+}
+
+std::optional<uint8_t> parse_gm_reset_all_war_cooldowns(const RpcCall& call) {
+    if (!decoded_as(call, "ServerGMResetAllWarCooldowns")) return std::nullopt;
+    const auto wt = rpcf::uint_or(rpcf::value_of(*call.rpc, call.params, "WarType"), 0);
+    if (!wt) return std::nullopt;
+    return static_cast<uint8_t>(*wt);
+}
+
+std::optional<GmOrgWarCall> parse_gm_reset_war_cooldowns_for_org(const RpcCall& call) {
+    return parse_gm_org_war(call, "ServerGMResetWarCooldownsForOrg");
+}
+
+std::optional<GmWarPairCall> parse_gm_progress_war_between(const RpcCall& call) {
+    return parse_gm_war_pair(call, "ServerGMProgressWarBetween");
+}
+
+std::optional<GmWarPairCall> parse_gm_execute_next_war_event(const RpcCall& call) {
+    return parse_gm_war_pair(call, "ServerGMExecuteNextWarEvent");
+}
+
+std::optional<GmExecuteNextWarEventInSecondsCall> parse_gm_execute_next_war_event_in_seconds(const RpcCall& call) {
+    if (!decoded_as(call, "ServerGMExecuteNextWarEventInSeconds")) return std::nullopt;
+    const schema::RpcSchema& rpc = *call.rpc;
+    GmExecuteNextWarEventInSecondsCall out;
+    const auto sec = rpcf::int_or(rpcf::value_of(rpc, call.params, "SecondsTilNextEvent"), 0);
+    const auto wt = rpcf::uint_or(rpcf::value_of(rpc, call.params, "WarType"), 0);
+    if (!sec || !wt || !read_str_param(rpc, call.params, "DeclaringOrgName", out.declaring_org_name) ||
+        !read_str_param(rpc, call.params, "TargetOrgName", out.target_org_name)) {
+        return std::nullopt;
+    }
+    out.seconds_til_next_event = *sec;
+    out.war_type = static_cast<uint8_t>(*wt);
+    return out;
+}
+
+std::optional<GmWarPairCall> parse_gm_end_war_between(const RpcCall& call) {
+    return parse_gm_war_pair(call, "ServerGMEndWarBetween");
+}
+
+std::optional<uint8_t> parse_gm_end_all_wars(const RpcCall& call) {
+    if (!decoded_as(call, "ServerGMEndAllWars")) return std::nullopt;
+    const auto wt = rpcf::uint_or(rpcf::value_of(*call.rpc, call.params, "WarType"), 0);
+    if (!wt) return std::nullopt;
+    return static_cast<uint8_t>(*wt);
+}
+
+std::optional<GmOrgWarCall> parse_gm_surrender_war_against(const RpcCall& call) {
+    return parse_gm_org_war(call, "ServerGMSurrenderWarAgainst");
+}
+
+std::optional<GmGiveWarVictoryPointsCall> parse_gm_give_war_victory_points(const RpcCall& call) {
+    if (!decoded_as(call, "ServerGMGiveWarVictoryPointsToOrg")) return std::nullopt;
+    const schema::RpcSchema& rpc = *call.rpc;
+    GmGiveWarVictoryPointsCall out;
+    const auto wt = rpcf::uint_or(rpcf::value_of(rpc, call.params, "WarType"), 0);
+    const auto pts = rpcf::int_or(rpcf::value_of(rpc, call.params, "PointsToGive"), 0);
+    if (!wt || !pts || !read_str_param(rpc, call.params, "OrgToGivePointsTo", out.org_to_give_points_to) ||
+        !read_str_param(rpc, call.params, "TargetOrgName", out.target_org_name)) {
+        return std::nullopt;
+    }
+    out.war_type = static_cast<uint8_t>(*wt);
+    out.points_to_give = static_cast<int32_t>(*pts);
+    return out;
+}
+
+std::optional<GmViewIndividualWarStatsCall> parse_gm_view_individual_war_stats(const RpcCall& call) {
+    if (!decoded_as(call, "ServerGMViewIndividualWarStats")) return std::nullopt;
+    const schema::RpcSchema& rpc = *call.rpc;
+    GmViewIndividualWarStatsCall out;
+    const auto wt = rpcf::uint_or(rpcf::value_of(rpc, call.params, "WarType"), 0);
+    if (!wt || !read_str_param(rpc, call.params, "PlayerName", out.player_name) ||
+        !read_str_param(rpc, call.params, "OpponentOrgName", out.opponent_org_name)) {
+        return std::nullopt;
+    }
+    out.war_type = static_cast<uint8_t>(*wt);
+    return out;
+}
+
 }}}  // namespace aoc::protocol::repl

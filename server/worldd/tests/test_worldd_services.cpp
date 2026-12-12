@@ -478,6 +478,14 @@ struct Characters final : characterv1::CharacterService::Service {
     characterv1::FinishGuildWarRequest got_war_finish;
     characterv1::ListGuildWarsRequest got_war_list;
     characterv1::ListGuildWarsResponse reply_war_list;
+    characterv1::ListGuildWarHistoryRequest got_war_history;
+    characterv1::ListGuildWarHistoryResponse reply_war_history;
+    characterv1::GetGuildWarPlayerStatsRequest got_war_player_stats;
+    characterv1::GetGuildWarPlayerStatsResponse reply_war_player_stats;
+    characterv1::ListGuildOrgWarStatsRequest got_war_org_stats;
+    characterv1::ListGuildOrgWarStatsResponse reply_war_org_stats;
+    characterv1::RemoveGuildWarChargesRequest got_war_remove_charges;
+    characterv1::RemoveGuildWarChargesResponse reply_war_remove_charges;
 
     grpc::Status DeclareGuildWar(grpc::ServerContext* ctx, const characterv1::DeclareGuildWarRequest* req,
                                  characterv1::DeclareGuildWarResponse* resp) override {
@@ -526,6 +534,38 @@ struct Characters final : characterv1::CharacterService::Service {
         got_war_list = *req;
         if (war_code != grpc::StatusCode::OK) return grpc::Status(war_code, war_err);
         *resp = reply_war_list;
+        return grpc::Status::OK;
+    }
+    grpc::Status ListGuildWarHistory(grpc::ServerContext* ctx, const characterv1::ListGuildWarHistoryRequest* req,
+                                     characterv1::ListGuildWarHistoryResponse* resp) override {
+        auth = auth_of(ctx);
+        got_war_history = *req;
+        if (war_code != grpc::StatusCode::OK) return grpc::Status(war_code, war_err);
+        *resp = reply_war_history;
+        return grpc::Status::OK;
+    }
+    grpc::Status GetGuildWarPlayerStats(grpc::ServerContext* ctx, const characterv1::GetGuildWarPlayerStatsRequest* req,
+                                        characterv1::GetGuildWarPlayerStatsResponse* resp) override {
+        auth = auth_of(ctx);
+        got_war_player_stats = *req;
+        if (war_code != grpc::StatusCode::OK) return grpc::Status(war_code, war_err);
+        *resp = reply_war_player_stats;
+        return grpc::Status::OK;
+    }
+    grpc::Status ListGuildOrgWarStats(grpc::ServerContext* ctx, const characterv1::ListGuildOrgWarStatsRequest* req,
+                                      characterv1::ListGuildOrgWarStatsResponse* resp) override {
+        auth = auth_of(ctx);
+        got_war_org_stats = *req;
+        if (war_code != grpc::StatusCode::OK) return grpc::Status(war_code, war_err);
+        *resp = reply_war_org_stats;
+        return grpc::Status::OK;
+    }
+    grpc::Status RemoveGuildWarCharges(grpc::ServerContext* ctx, const characterv1::RemoveGuildWarChargesRequest* req,
+                                       characterv1::RemoveGuildWarChargesResponse* resp) override {
+        auth = auth_of(ctx);
+        got_war_remove_charges = *req;
+        if (war_code != grpc::StatusCode::OK) return grpc::Status(war_code, war_err);
+        *resp = reply_war_remove_charges;
         return grpc::Status::OK;
     }
 };
@@ -1854,6 +1894,111 @@ int main() {
         ch.war_code = grpc::StatusCode::UNIMPLEMENTED;
         CHECK(s.list_guild_wars(1771500700000ll).status == svc::CallStatus::Unsupported,
               "ListGuildWars Unimplemented -> Unsupported");
+        ch.war_code = grpc::StatusCode::OK;
+
+        // S3: history pagination, player stats, org leaderboard, charge removal
+        ch.reply_war_history = characterv1::ListGuildWarHistoryResponse{};
+        auto* hw = ch.reply_war_history.add_wars();
+        hw->set_war_guid(dreq.war.war_guid);
+        hw->set_war_record_id(dreq.war.war_record_id);
+        hw->set_war_type(1);
+        hw->set_declaring_guild_id(dreq.war.declaring_guild_id);
+        hw->set_target_guild_id(dreq.war.target_guild_id);
+        hw->set_declaring_guild_name("Alpha");
+        hw->set_target_guild_name("Beta");
+        hw->set_end_reason(3);
+        hw->set_date_ended_ms(1771500900000ll);
+        hw->set_winner_guild_id(dreq.war.declaring_guild_id);
+        ch.reply_war_history.set_total_count(14);
+        svc::ListGuildWarHistoryRequest hreq;
+        hreq.guild_id = dreq.war.declaring_guild_id;
+        hreq.war_type = 1;
+        hreq.limit = 10;
+        hreq.offset = 10;
+        const auto hres = s.list_guild_war_history(hreq);
+        CHECK(hres.status == svc::CallStatus::Ok && hres.total_count == 14 && hres.wars.size() == 1 &&
+                  hres.wars[0].war_guid == dreq.war.war_guid && hres.wars[0].end_reason == 3 &&
+                  ch.got_war_history.guild_id() == hreq.guild_id && ch.got_war_history.limit() == 10 &&
+                  ch.got_war_history.offset() == 10,
+              "ListGuildWarHistory maps pagination request, history rows, and total_count");
+
+        ch.reply_war_player_stats = characterv1::GetGuildWarPlayerStatsResponse{};
+        ch.reply_war_player_stats.set_found(true);
+        auto* ps = ch.reply_war_player_stats.mutable_stats();
+        ps->set_war_guid(dreq.war.war_guid);
+        ps->set_character_id(dreq.character_id);
+        ps->set_guild_id(dreq.war.declaring_guild_id);
+        ps->set_character_name("Hero");
+        ps->set_killing_blows(7);
+        ps->set_deaths(2);
+        ps->set_assists(4);
+        ps->set_damage_done(55000);
+        ps->set_damage_taken(12000);
+        ps->set_healing_done(8800);
+        ps->set_victory_points(7);
+        const auto psres = s.get_guild_war_player_stats(dreq.war.war_guid, dreq.character_id);
+        CHECK(psres.status == svc::CallStatus::Ok && psres.found &&
+                  psres.stats.killing_blows == 7 && psres.stats.assists == 4 && psres.stats.deaths == 2 &&
+                  psres.stats.damage_done == 55000 && psres.stats.damage_taken == 12000 &&
+                  psres.stats.healing_done == 8800 && psres.stats.victory_points == 7 &&
+                  ch.got_war_player_stats.war_guid() == dreq.war.war_guid &&
+                  ch.got_war_player_stats.character_id() == dreq.character_id,
+              "GetGuildWarPlayerStats maps all 7 combat counters");
+        ch.reply_war_player_stats = characterv1::GetGuildWarPlayerStatsResponse{};
+        ch.reply_war_player_stats.set_found(false);
+        const auto psmiss = s.get_guild_war_player_stats(dreq.war.war_guid, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+        CHECK(psmiss.status == svc::CallStatus::Ok && !psmiss.found,
+              "GetGuildWarPlayerStats maps clean miss");
+
+        ch.reply_war_org_stats = characterv1::ListGuildOrgWarStatsResponse{};
+        auto* os = ch.reply_war_org_stats.add_stats();
+        os->set_guild_id(dreq.war.declaring_guild_id);
+        os->set_guild_name("Alpha");
+        os->set_wins(3);
+        os->set_losses(1);
+        os->set_ties(2);
+        const auto osres = s.list_guild_org_war_stats(1, 200);
+        CHECK(osres.status == svc::CallStatus::Ok && osres.stats.size() == 1 &&
+                  osres.stats[0].guild_name == "Alpha" && osres.stats[0].wins == 3 &&
+                  osres.stats[0].losses == 1 && osres.stats[0].ties == 2 &&
+                  ch.got_war_org_stats.war_type() == 1 && ch.got_war_org_stats.limit() == 200,
+              "ListGuildOrgWarStats maps leaderboard entries and limit");
+
+        ch.reply_war_remove_charges = characterv1::RemoveGuildWarChargesResponse{};
+        ch.reply_war_remove_charges.set_removed_count(2);
+        auto* remc = ch.reply_war_remove_charges.add_remaining_charges();
+        remc->set_guild_id(dreq.war.declaring_guild_id);
+        remc->set_consumed_at_ms(1771500950000ll);
+        remc->set_war_guid(dreq.war.war_guid);
+        svc::RemoveGuildWarChargesRequest rreq;
+        rreq.guild_id = dreq.war.declaring_guild_id;
+        rreq.count = 2;
+        rreq.now_ms = 1771501000000ll;
+        rreq.charge_recovery_ms = 86400000ll;
+        const auto rres = s.remove_guild_war_charges(rreq);
+        CHECK(rres.status == svc::CallStatus::Ok && rres.removed_count == 2 &&
+                  rres.remaining_charges.size() == 1 &&
+                  rres.remaining_charges[0].consumed_at_ms == 1771500950000ll &&
+                  ch.got_war_remove_charges.guild_id() == rreq.guild_id &&
+                  ch.got_war_remove_charges.count() == 2,
+              "RemoveGuildWarCharges maps removed count and remaining active charges");
+
+        ch.war_code = grpc::StatusCode::INVALID_ARGUMENT;
+        CHECK(s.list_guild_war_history(hreq).status == svc::CallStatus::Refused &&
+                  s.get_guild_war_player_stats(dreq.war.war_guid, dreq.character_id).status == svc::CallStatus::Refused &&
+                  s.list_guild_org_war_stats(1, 50).status == svc::CallStatus::Refused &&
+                  s.remove_guild_war_charges(rreq).status == svc::CallStatus::Refused,
+              "S3 guild war RPCs map InvalidArgument -> Refused");
+        ch.war_code = grpc::StatusCode::UNAVAILABLE;
+        CHECK(s.list_guild_war_history(hreq).status == svc::CallStatus::Unavailable &&
+                  s.remove_guild_war_charges(rreq).status == svc::CallStatus::Unavailable,
+              "S3 guild war RPCs map Unavailable -> Unavailable");
+        ch.war_code = grpc::StatusCode::UNIMPLEMENTED;
+        CHECK(s.list_guild_war_history(hreq).status == svc::CallStatus::Unsupported &&
+                  s.get_guild_war_player_stats(dreq.war.war_guid, dreq.character_id).status == svc::CallStatus::Unsupported &&
+                  s.list_guild_org_war_stats(1, 50).status == svc::CallStatus::Unsupported &&
+                  s.remove_guild_war_charges(rreq).status == svc::CallStatus::Unsupported,
+              "S3 guild war RPCs map Unimplemented -> Unsupported");
         ch.war_code = grpc::StatusCode::OK;
     }
 

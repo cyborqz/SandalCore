@@ -711,6 +711,18 @@ struct FakeWarDbSink final : TestGuildSink {
     std::vector<svc::Mail>                      reply_mails;
     std::chrono::milliseconds                   delay_claim{0};
     size_t                                      mail_claims = 0;
+    // S3 query/charge fakes
+    std::chrono::milliseconds                   delay_query{0};
+    std::vector<svc::GuildWarRecord>            history_wars;
+    std::map<std::pair<std::string, std::string>, svc::GuildWarPlayerStatRecord> stored_player_stats;
+    std::vector<svc::GuildOrgWarStatsRecord>    stored_org_stats;
+    std::vector<svc::GuildWarChargeRecord>      stored_charges;
+    bool                                        track_declare_charges = false;
+    std::map<std::string, svc::Character>       stored_chars_by_name;
+    size_t                                      history_calls = 0;
+    size_t                                      player_stats_calls = 0;
+    size_t                                      org_stats_calls = 0;
+    size_t                                      remove_charges_calls = 0;
 
     FakeWarDbSink() {
         initial_list.status = svc::CallStatus::Ok;
@@ -761,7 +773,12 @@ struct FakeWarDbSink final : TestGuildSink {
             out.status = declare_status;
             out.refusal = declare_refusal;
             out.reason = declare_reason;
-            if (out.status == svc::CallStatus::Ok) out.war = request.war;
+            if (out.status == svc::CallStatus::Ok) {
+                out.war = request.war;
+                if (track_declare_charges && !request.war.declaring_guild_id.empty() && request.consumed_at_ms > 0) {
+                    stored_charges.push_back({request.war.declaring_guild_id, request.consumed_at_ms, request.war.war_guid});
+                }
+            }
         }
         if (delay.count() > 0) std::this_thread::sleep_for(delay);
         return out;
@@ -801,6 +818,123 @@ struct FakeWarDbSink final : TestGuildSink {
     svc::ListGuildWarsResult list_guild_wars(int64_t, int64_t, const std::string&, bool) override {
         std::lock_guard<std::mutex> lock(mu);
         return initial_list;
+    }
+
+    svc::CharacterResult character_by_name(const std::string& name) override {
+        std::lock_guard<std::mutex> lock(mu);
+        svc::CharacterResult r;
+        auto it = stored_chars_by_name.find(name);
+        if (it == stored_chars_by_name.end()) {
+            r.status = svc::CallStatus::NotFound;
+            return r;
+        }
+        r.status = svc::CallStatus::Ok;
+        r.character = it->second;
+        return r;
+    }
+
+    svc::ListGuildWarHistoryResult list_guild_war_history_now(const svc::ListGuildWarHistoryRequest& request) override {
+        std::chrono::milliseconds d{0};
+        svc::ListGuildWarHistoryResult out;
+        out.status = svc::CallStatus::Ok;
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            ++history_calls;
+            d = delay_query;
+            std::vector<svc::GuildWarRecord> filtered;
+            for (const svc::GuildWarRecord& w : history_wars) {
+                if (w.end_reason == 0) continue;
+                if (request.war_type != 0 && w.war_type != request.war_type) continue;
+                if (!request.guild_id.empty() && w.declaring_guild_id != request.guild_id && w.target_guild_id != request.guild_id) {
+                    continue;
+                }
+                filtered.push_back(w);
+            }
+            std::sort(filtered.begin(), filtered.end(), [](const svc::GuildWarRecord& a, const svc::GuildWarRecord& b) {
+                if (a.date_ended_ms != b.date_ended_ms) return a.date_ended_ms > b.date_ended_ms;
+                return a.war_guid < b.war_guid;
+            });
+            out.total_count = static_cast<int32_t>(filtered.size());
+            const int32_t limit = request.limit > 0 ? request.limit : 10;
+            const int32_t offset = std::max<int32_t>(0, request.offset);
+            if (static_cast<size_t>(offset) < filtered.size()) {
+                const size_t end = std::min<size_t>(filtered.size(), static_cast<size_t>(offset + limit));
+                out.wars.assign(filtered.begin() + offset, filtered.begin() + static_cast<ptrdiff_t>(end));
+            }
+        }
+        if (d.count() > 0) std::this_thread::sleep_for(d);
+        return out;
+    }
+
+    svc::GetGuildWarPlayerStatsResult get_guild_war_player_stats_now(const std::string& war_guid,
+                                                                     const std::string& character_id) override {
+        std::chrono::milliseconds d{0};
+        svc::GetGuildWarPlayerStatsResult out;
+        out.status = svc::CallStatus::Ok;
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            ++player_stats_calls;
+            d = delay_query;
+            auto it = stored_player_stats.find({war_guid, character_id});
+            if (it != stored_player_stats.end()) {
+                out.found = true;
+                out.stats = it->second;
+            }
+        }
+        if (d.count() > 0) std::this_thread::sleep_for(d);
+        return out;
+    }
+
+    svc::ListGuildOrgWarStatsResult list_guild_org_war_stats_now(int32_t, int32_t limit) override {
+        std::chrono::milliseconds d{0};
+        svc::ListGuildOrgWarStatsResult out;
+        out.status = svc::CallStatus::Ok;
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            ++org_stats_calls;
+            d = delay_query;
+            out.stats = stored_org_stats;
+            std::sort(out.stats.begin(), out.stats.end(), [](const svc::GuildOrgWarStatsRecord& a, const svc::GuildOrgWarStatsRecord& b) {
+                if (a.wins != b.wins) return a.wins > b.wins;
+                if (a.ties != b.ties) return a.ties > b.ties;
+                return a.guild_name < b.guild_name;
+            });
+            const size_t cap = limit > 0 ? static_cast<size_t>(limit) : 200;
+            if (out.stats.size() > cap) out.stats.resize(cap);
+        }
+        if (d.count() > 0) std::this_thread::sleep_for(d);
+        return out;
+    }
+
+    svc::RemoveGuildWarChargesResult remove_guild_war_charges_now(const svc::RemoveGuildWarChargesRequest& request) override {
+        std::lock_guard<std::mutex> lock(mu);
+        ++remove_charges_calls;
+        const int64_t cutoff = request.now_ms - request.charge_recovery_ms;
+        stored_charges.erase(std::remove_if(stored_charges.begin(), stored_charges.end(),
+                                            [cutoff](const svc::GuildWarChargeRecord& c) { return c.consumed_at_ms <= cutoff; }),
+                             stored_charges.end());
+        std::sort(stored_charges.begin(), stored_charges.end(), [](const svc::GuildWarChargeRecord& a, const svc::GuildWarChargeRecord& b) {
+            if (a.consumed_at_ms != b.consumed_at_ms) return a.consumed_at_ms < b.consumed_at_ms;
+            return a.war_guid < b.war_guid;
+        });
+        int32_t removed = 0;
+        std::vector<svc::GuildWarChargeRecord> kept;
+        for (const auto& c : stored_charges) {
+            const bool match = request.guild_id.empty() || c.guild_id == request.guild_id;
+            if (match && (request.count <= 0 || removed < request.count)) {
+                ++removed;
+                continue;
+            }
+            kept.push_back(c);
+        }
+        stored_charges = std::move(kept);
+        svc::RemoveGuildWarChargesResult out;
+        out.status = svc::CallStatus::Ok;
+        out.removed_count = removed;
+        for (const auto& c : stored_charges) {
+            if (request.guild_id.empty() || c.guild_id == request.guild_id) out.remaining_charges.push_back(c);
+        }
+        return out;
     }
 
     size_t finish_count() const {
@@ -1716,3 +1850,1011 @@ static void test_guild_war_exclusion_undecided_disband_mid_declare_and_surrender
     }
 }
 AOC_REGISTER_TEST(test_guild_war_exclusion_undecided_disband_mid_declare_and_surrender_wartype);
+
+namespace {
+
+static bool test_war_send_pawn_rpc(PartyWorld& w, size_t who, const char* name, const repl::RpcParams& params) {
+    if (!w[who].s) return false;
+    const schema::ClassSchema& pawn = class_named("PlayerPawn_C");
+    const BunchWriter bw = client_rpc(pawn, name, params);
+    if (bw.bit_pos() == 0) return false;
+    w.client_sends(w[who], {w[who].client.actor(w[who].s->channel_of(bs::Role::Pawn), bw, true)});
+    return true;
+}
+
+static bool test_war_send_pc_rpc(PartyWorld& w, size_t who, const char* name, const repl::RpcParams& params) {
+    if (!w[who].s) return false;
+    const schema::ClassSchema& pc = class_named("AoCPlayerControllerBP_C");
+    const BunchWriter bw = client_rpc(pc, name, params);
+    if (bw.bit_pos() == 0) return false;
+    w.client_sends(w[who], {w[who].client.actor(w[who].s->channel_of(bs::Role::PlayerController), bw, true)});
+    return true;
+}
+
+static bool test_war_get_history(PartyWorld& w, size_t who, const std::array<uint32_t, 4>& org_guid, uint8_t war_type, int32_t page) {
+    const schema::RpcSchema* rpc = class_named("PlayerPawn_C").rpc("ServerGetWarHistory");
+    repl::RpcParams p;
+    if (!rpc || !test_guild_put_words(*rpc, p, "OrgGuid", org_guid) ||
+        !repl::set_rpc_param(*rpc, p, "WarType", repl::Value::u64(war_type)) ||
+        !repl::set_rpc_param(*rpc, p, "PageNumber", repl::Value::i64(page))) {
+        return false;
+    }
+    return test_war_send_pawn_rpc(w, who, "ServerGetWarHistory", p);
+}
+
+static bool test_war_get_individual_stats(PartyWorld& w, size_t who, const std::array<uint32_t, 4>& char_guid, const std::array<uint32_t, 4>& war_guid) {
+    const schema::RpcSchema* rpc = class_named("PlayerPawn_C").rpc("ServerGetIndividualWarStats");
+    repl::RpcParams p;
+    if (!rpc || !test_guild_put_words(*rpc, p, "InCharacterGuid", char_guid) ||
+        !test_guild_put_words(*rpc, p, "WarGuid", war_guid)) {
+        return false;
+    }
+    return test_war_send_pawn_rpc(w, who, "ServerGetIndividualWarStats", p);
+}
+
+static bool test_war_get_org_stats(PartyWorld& w, size_t who, uint8_t war_type) {
+    const schema::RpcSchema* rpc = class_named("PlayerPawn_C").rpc("ServerGetAllOrgWarStats");
+    repl::RpcParams p;
+    if (!rpc || !repl::set_rpc_param(*rpc, p, "WarType", repl::Value::u64(war_type))) return false;
+    return test_war_send_pawn_rpc(w, who, "ServerGetAllOrgWarStats", p);
+}
+
+static std::vector<std::pair<std::vector<repl::WarDisplayEntry>, int32_t>> test_war_history_replies(const PartyWorld& w, size_t who, size_t from) {
+    std::vector<std::pair<std::vector<repl::WarDisplayEntry>, int32_t>> out;
+    for (const repl::RpcCall& c : test_war_pawn_calls(w, who, from)) {
+        if (auto parsed = repl::parse_receive_war_history(c)) out.push_back(std::move(*parsed));
+    }
+    return out;
+}
+
+static std::vector<repl::IndividualWarStats> test_war_individual_replies(const PartyWorld& w, size_t who, size_t from) {
+    std::vector<repl::IndividualWarStats> out;
+    for (const repl::RpcCall& c : test_war_pawn_calls(w, who, from)) {
+        if (auto parsed = repl::parse_receive_individual_war_stats(c)) out.push_back(std::move(*parsed));
+    }
+    return out;
+}
+
+static std::vector<std::vector<repl::OrgWarStatsEntry>> test_war_org_replies(const PartyWorld& w, size_t who, size_t from) {
+    std::vector<std::vector<repl::OrgWarStatsEntry>> out;
+    for (const repl::RpcCall& c : test_war_pawn_calls(w, who, from)) {
+        if (auto parsed = repl::parse_receive_org_war_stats(c)) out.push_back(std::move(*parsed));
+    }
+    return out;
+}
+
+static std::string test_war_hex_words(const std::array<uint32_t, 4>& g) {
+    char buf[33];
+    std::snprintf(buf, sizeof buf, "%08x%08x%08x%08x", g[0], g[1], g[2], g[3]);
+    return buf;
+}
+
+}  // namespace
+
+static void test_guild_war_s3_active_history_stats_rate_limit_and_pruning() {
+    std::printf("guild wars S3: active wars global view, off-tick history/stats/org leaderboard, disconnect safety, rate limits, and RAM pruning\n");
+    std::fflush(stdout);
+    FakeWarDbSink sink;
+    PartyWorld w(war_fixture_db().string());
+    int64_t wall_sec = 1'771'800'000ll;
+    w.fx.world->set_wall_clock_for_test([&] { return wall_sec * 1000ll; });
+    PlayerSession::wall_clock_for_test = [&] { return wall_sec * 1000ll; };
+    struct WallGuard {
+        PlayerWorld* world;
+        ~WallGuard() {
+            world->set_wall_clock_for_test({});
+            PlayerSession::wall_clock_for_test = nullptr;
+        }
+    } wall_guard{w.fx.world.get()};
+    w.fx.world->set_guild_war_job_config({1, std::chrono::milliseconds(0)});
+    w.fx.world->set_position_sink(&sink);
+
+    const std::string ga_id = test_war_guild_id(60);
+    const std::string gb_id = test_war_guild_id(61);
+    const std::string gc_id = test_war_guild_id(62);
+    const std::string gd_id = test_war_guild_id(63);
+    svc::Character ra = party_record("s3_alpha", {0x8601, 0, 0, 1});
+    svc::Character rb = party_record("s3_beta", {0x8602, 0, 0, 2});
+    svc::Character rc = party_record("s3_gamma", {0x8603, 0, 0, 3});
+    svc::Character rd = party_record("s3_delta", {0x8604, 0, 0, 4});
+    svc::Character obs = party_record("s3_observer", {0x8605, 0, 0, 5});
+    ra = test_war_guild_char("s3_alpha", {0x8601, 0, 0, 1}, ga_id, "S3 Hist Alpha", 0, {{&ra, 0}}, 2, 8100);
+    rb = test_war_guild_char("s3_beta", {0x8602, 0, 0, 2}, gb_id, "S3 Hist Beta", 0, {{&rb, 0}}, 0, 8200);
+    rc = test_war_guild_char("s3_gamma", {0x8603, 0, 0, 3}, gc_id, "S3 Hist Gamma", 0, {{&rc, 0}}, 2, 8300);
+    rd = test_war_guild_char("s3_delta", {0x8604, 0, 0, 4}, gd_id, "S3 Hist Delta", 0, {{&rd, 0}}, 0, 8400);
+    obs.level = 25;
+
+    CHECK(w.enter(0, ra, identity()) && w.enter(1, rb, identity()) && w.enter(2, rc, identity()) &&
+              w.enter(3, rd, identity()) && w.enter(4, obs, identity()),
+          "all 5 sessions (including unguilded observer) enter");
+    if (!w[0].s || !w[1].s || !w[2].s || !w[3].s || !w[4].s) return;
+
+    const auto ga_guid = w[0].s->guild_id();
+    const auto gb_guid = w[1].s->guild_id();
+    const auto gc_guid = w[2].s->guild_id();
+    const auto gd_guid = w[3].s->guild_id();
+
+    // Declare two active wars: Alpha vs Beta and Gamma vs Delta
+    CHECK(test_war_declare(w, 0, gb_guid), "Alpha declares on Beta");
+    wait_war_until(w, [&] { return w.fx.world->guild_wars().has_active_war_between(ga_guid, gb_guid); });
+    CHECK(test_war_declare(w, 2, gd_guid), "Gamma declares on Delta");
+    wait_war_until(w, [&] { return w.fx.world->guild_wars().has_active_war_between(gc_guid, gd_guid); });
+
+    // 1. Unguilded observer queries ServerGetActiveWars(1) -> receives BOTH active wars via ClientReceiveActiveWars
+    size_t g4 = w[4].got.size();
+    CHECK(test_war_get_active_wars(w, 4, 1), "unguilded observer calls ServerGetActiveWars(Guild)");
+    w.settle();
+    std::optional<std::pair<std::vector<repl::WarDisplayEntry>, uint8_t>> obs_wars;
+    for (const repl::RpcCall& c : test_war_pawn_calls(w, 4, g4)) {
+        if (auto p = repl::parse_receive_active_wars(c)) obs_wars = std::move(*p);
+    }
+    CHECK(obs_wars && obs_wars->second == 1 && obs_wars->first.size() == 2,
+          "ServerGetActiveWars(1) returns ALL active guild wars even to an unguilded observer");
+
+    // Non-guild WarType returns empty
+    g4 = w[4].got.size();
+    CHECK(test_war_get_active_wars(w, 4, 2), "observer calls ServerGetActiveWars(Node=2)");
+    w.settle();
+    obs_wars.reset();
+    for (const repl::RpcCall& c : test_war_pawn_calls(w, 4, g4)) {
+        if (auto p = repl::parse_receive_active_wars(c)) obs_wars = std::move(*p);
+    }
+    CHECK(obs_wars && obs_wars->second == 2 && obs_wars->first.empty(),
+          "ServerGetActiveWars(Node=2) returns empty array");
+
+    // 2. Populate 12 historical wars + player stats + org W/L/T in fake DB
+    const std::array<uint32_t, 4> ended_war_guid{0xaa000001u, 0x00000002u, 0x00000003u, 0x00000004u};
+    const std::string ended_war_hex = test_war_hex_words(ended_war_guid);
+    {
+        std::lock_guard<std::mutex> lock(sink.mu);
+        for (int i = 0; i < 12; ++i) {
+            svc::GuildWarRecord hw;
+            hw.war_guid = i == 0 ? ended_war_hex : test_war_guild_id(900 + i);
+            hw.war_record_id = kTestWarV2;
+            hw.war_type = 1;
+            hw.declaring_guild_id = i < 10 ? ga_id : gc_id;
+            hw.target_guild_id = i < 10 ? gb_id : gd_id;
+            hw.declaring_guild_name = i < 10 ? "S3 Hist Alpha" : "S3 Hist Gamma";
+            hw.target_guild_name = i < 10 ? "S3 Hist Beta" : "S3 Hist Delta";
+            hw.current_phase = 1;
+            hw.date_started_ms = (wall_sec - 10000 - i * 100) * 1000ll;
+            hw.date_ended_ms = (wall_sec - 5000 + i * 100) * 1000ll;
+            hw.declaring_score = 100;
+            hw.target_score = static_cast<int32_t>(i);
+            hw.end_reason = 3;
+            hw.winner_guild_id = hw.declaring_guild_id;
+            sink.history_wars.push_back(std::move(hw));
+        }
+        svc::GuildWarPlayerStatRecord db_st;
+        db_st.war_guid = ended_war_hex;
+        db_st.character_id = ra.id;
+        db_st.guild_id = ga_id;
+        db_st.character_name = "s3_alpha";
+        db_st.killing_blows = 9;
+        db_st.assists = 3;
+        db_st.deaths = 1;
+        db_st.damage_done = 42000;
+        db_st.damage_taken = 11000;
+        db_st.healing_done = 2500;
+        db_st.victory_points = 9;
+        sink.stored_player_stats[{ended_war_hex, ra.id}] = db_st;
+
+        sink.stored_org_stats = {
+            {gb_id, "S3 Hist Beta", 2, 4, 1, 0, 0, 0, 0},
+            {ga_id, "S3 Hist Alpha", 5, 1, 0, 0, 0, 0, 0},
+            {gc_id, "S3 Hist Gamma", 2, 2, 2, 0, 0, 0, 0},
+        };
+    }
+
+    // History: non-guild WarType=2 returns immediate empty with ZERO DB hits
+    size_t g0 = w[0].got.size();
+    CHECK(test_war_get_history(w, 0, {}, 2, 0), "Alpha queries ServerGetWarHistory(WarType=2)");
+    w.settle();
+    auto hist_non_guild = test_war_history_replies(w, 0, g0);
+    CHECK(hist_non_guild.size() == 1 && hist_non_guild[0].first.empty() && hist_non_guild[0].second == 0 && sink.history_calls == 0,
+          "ServerGetWarHistory(WarType!=Guild) replies empty immediately with zero DB calls");
+
+    // History: Alpha queries own guild (OrgGuid=0) -> 10 rows, NumPages=1
+    w.t += std::chrono::seconds(2);
+    g0 = w[0].got.size();
+    CHECK(test_war_get_history(w, 0, {}, 1, 0), "Alpha queries own guild war history page 0");
+    wait_war_until(w, [&] { return !test_war_history_replies(w, 0, g0).empty(); });
+    auto hist_a = test_war_history_replies(w, 0, g0);
+    CHECK(hist_a.size() == 1 && hist_a[0].first.size() == 10 && hist_a[0].second == 1,
+          "ServerGetWarHistory(OrgGuid=0) resolves caller's guild (10 wars, NumPages=1)");
+
+    // History: Unguilded observer queries global history page 0, page 1, and out-of-range page 5
+    w.t += std::chrono::seconds(2);
+    g4 = w[4].got.size();
+    CHECK(test_war_get_history(w, 4, {}, 1, 0), "observer queries global history page 0");
+    wait_war_until(w, [&] { return !test_war_history_replies(w, 4, g4).empty(); });
+    auto hist_p0 = test_war_history_replies(w, 4, g4);
+    CHECK(hist_p0.size() == 1 && hist_p0[0].first.size() == 10 && hist_p0[0].second == 2,
+          "global history page 0 returns 10 entries and NumPages=2 (12 total)");
+
+    w.t += std::chrono::seconds(2);
+    g4 = w[4].got.size();
+    CHECK(test_war_get_history(w, 4, {}, 1, 1), "observer queries global history page 1");
+    wait_war_until(w, [&] { return !test_war_history_replies(w, 4, g4).empty(); });
+    auto hist_p1 = test_war_history_replies(w, 4, g4);
+    CHECK(hist_p1.size() == 1 && hist_p1[0].first.size() == 2 && hist_p1[0].second == 2,
+          "global history page 1 returns remaining 2 entries and NumPages=2");
+
+    w.t += std::chrono::seconds(2);
+    g4 = w[4].got.size();
+    CHECK(test_war_get_history(w, 4, {}, 1, 5), "observer queries out-of-range page 5");
+    wait_war_until(w, [&] { return !test_war_history_replies(w, 4, g4).empty(); });
+    auto hist_p5 = test_war_history_replies(w, 4, g4);
+    CHECK(hist_p5.size() == 1 && hist_p5[0].first.empty() && hist_p5[0].second == 2,
+          "out-of-range page returns empty array with accurate NumPages=2");
+
+    // 3. Individual stats: live active RAM fast path vs ended DB path vs unknown zeroed echo
+    wall_sec += 300;
+    w.settle();   // Alpha vs Beta now Phase 1
+    const auto active_ab = w.fx.world->guild_wars().active_war_between(ga_guid, gb_guid);
+    CHECK(active_ab.has_value() && active_ab->current_phase == 1, "Alpha vs Beta reached Phase 1");
+    w.fx.world->guild_wars().record_damage(ga_guid, ra.id, "s3_alpha", gb_guid, rb.id, "s3_beta", 1500, wall_sec);
+    w.fx.world->guild_wars().record_healing(ga_guid, ra.id, "s3_alpha", ra.id, 600, wall_sec);
+    w.fx.world->guild_wars().record_kill(ga_guid, ra.id, "s3_alpha", gb_guid, rb.id, "s3_beta", wall_sec);
+
+    w.t += std::chrono::seconds(2);
+    g0 = w[0].got.size();
+    const std::array<uint32_t, 4> ra_words{0x8601, 0, 0, 1};
+    CHECK(active_ab && test_war_get_individual_stats(w, 0, ra_words, active_ab->war_guid),
+          "Alpha queries ServerGetIndividualWarStats for live active war");
+    w.settle();
+    auto live_st = test_war_individual_replies(w, 0, g0);
+    CHECK(live_st.size() == 1 && live_st[0].killing_blows == 1 && live_st[0].victory_points_earned == 1 &&
+              live_st[0].damage_done == 1500 && live_st[0].healing_done == 600 && sink.player_stats_calls == 0,
+          "active war individual stats hit live RAM fast path with zero DB calls");
+
+    w.t += std::chrono::seconds(2);
+    g0 = w[0].got.size();
+    CHECK(test_war_get_individual_stats(w, 0, ra_words, ended_war_guid),
+          "Alpha queries ServerGetIndividualWarStats for ended DB war");
+    wait_war_until(w, [&] { return !test_war_individual_replies(w, 0, g0).empty(); });
+    auto db_st_reply = test_war_individual_replies(w, 0, g0);
+    CHECK(db_st_reply.size() == 1 && db_st_reply[0].killing_blows == 9 && db_st_reply[0].assists == 3 &&
+              db_st_reply[0].deaths == 1 && db_st_reply[0].damage_done == 42000 &&
+              db_st_reply[0].damage_taken == 11000 && db_st_reply[0].healing_done == 2500 &&
+              db_st_reply[0].victory_points_earned == 9 && sink.player_stats_calls == 1,
+          "ended war individual stats query DB off-tick and return all 7 counters");
+
+    w.t += std::chrono::seconds(2);
+    g0 = w[0].got.size();
+    const std::array<uint32_t, 4> missing_war{0xdead0001u, 1, 2, 3};
+    CHECK(test_war_get_individual_stats(w, 0, ra_words, missing_war), "Alpha queries missing war stats");
+    wait_war_until(w, [&] { return !test_war_individual_replies(w, 0, g0).empty(); });
+    auto miss_st = test_war_individual_replies(w, 0, g0);
+    CHECK(miss_st.size() == 1 && test_war_guid_eq(miss_st[0].character_guid, ra_words) &&
+              test_war_guid_eq(miss_st[0].war_guid, missing_war) && miss_st[0].killing_blows == 0 && miss_st[0].damage_done == 0,
+          "missing individual stats return zeroed struct echoing CharacterGuid and WarGuid");
+
+    // 4. Org W/L/T leaderboard: WarType=1 sorted wins DESC, ties DESC, name ASC; WarType=2 empty with 0 DB calls
+    w.t += std::chrono::seconds(2);
+    g4 = w[4].got.size();
+    CHECK(test_war_get_org_stats(w, 4, 2), "observer queries ServerGetAllOrgWarStats(Node=2)");
+    w.settle();
+    auto org_non = test_war_org_replies(w, 4, g4);
+    CHECK(org_non.size() == 1 && org_non[0].empty() && sink.org_stats_calls == 0,
+          "ServerGetAllOrgWarStats(WarType!=Guild) returns empty with zero DB calls");
+
+    w.t += std::chrono::seconds(2);
+    g4 = w[4].got.size();
+    CHECK(test_war_get_org_stats(w, 4, 1), "observer queries ServerGetAllOrgWarStats(Guild=1)");
+    wait_war_until(w, [&] { return !test_war_org_replies(w, 4, g4).empty(); });
+    auto org_ok = test_war_org_replies(w, 4, g4);
+    CHECK(org_ok.size() == 1 && org_ok[0].size() == 3 &&
+              org_ok[0][0].org_name == "S3 Hist Alpha" && org_ok[0][0].wins == 5 &&
+              org_ok[0][1].org_name == "S3 Hist Gamma" && org_ok[0][1].ties == 2 &&
+              org_ok[0][2].org_name == "S3 Hist Beta" && org_ok[0][2].losses == 4,
+          "ServerGetAllOrgWarStats(1) returns sorted W/L/T leaderboard from DB off-tick");
+
+    // 5. Bounded per-session in-flight cap & rate limit + disconnect mid-query safety
+    {
+        std::lock_guard<std::mutex> lock(sink.mu);
+        sink.delay_query = std::chrono::milliseconds(40);
+    }
+    w.t += std::chrono::seconds(5);
+    const size_t dropped_before = w[4].s->guild_war_queries_dropped();
+    for (int i = 0; i < 6; ++i) {
+        test_war_get_history(w, 4, {}, 1, 0);
+    }
+    CHECK(w[4].s->guild_war_queries_in_flight() <= 2 && w[4].s->guild_war_queries_dropped() >= dropped_before + 4,
+          "per-session in-flight cap (2) and rate limit drop rapid query spam");
+    // Disconnect observer while those 2 delayed queries are still in flight -> must drop replies cleanly!
+    w[4].s->finish("disconnect mid-query");
+    w[4].s.reset();
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    w.fx.world->drain_guild_war_completions();
+    w.settle();
+    CHECK(true, "disconnecting mid-query drops completed DB replies safely without crash");
+    {
+        std::lock_guard<std::mutex> lock(sink.mu);
+        sink.delay_query = std::chrono::milliseconds(0);
+    }
+
+    // 6. S2 Known-Issue RAM pruning: 150 ended wars never grow GuildWarBook::wars_ unbounded
+    {
+        world::GuildWarBook book;
+        const world::SupportedWarRule* dm = book.supported_war(kTestWarV2);
+        CHECK(dm != nullptr, "standalone GuildWarBook has Deathmatch rule");
+        if (dm) {
+            const std::array<uint32_t, 4> a{1, 0, 0, 1}, b{2, 0, 0, 2};
+            int64_t t = 1'772'000'000ll;
+            for (int i = 0; i < 150; ++i) {
+                const world::GuildWar gw = book.declare_war(*dm, a, "PruneA", b, "PruneB", t);
+                book.gm_end_war(gw.war_guid, repl::WarEndReason::GMForce, {}, t + 10);
+                t += 20;
+            }
+            CHECK(book.stored_war_count() == 0 && book.active_war_count_all() == 0,
+                  "GuildWarBook::wars_ prunes finished wars (stored_war_count == 0 after 150 ended wars)");
+        }
+    }
+
+    CHECK(test_guild_disband(w, 0) && test_guild_disband(w, 1) && test_guild_disband(w, 2) && test_guild_disband(w, 3),
+          "S3 query test guilds disband cleanly");
+    w.settle();
+}
+AOC_REGISTER_TEST(test_guild_war_s3_active_history_stats_rate_limit_and_pruning);
+
+static void test_guild_war_s3_gm_security_gate_and_all_11_gm_rpcs() {
+    std::printf("guild wars S3: non-GM refusal gate and all 11 GM / charge controller RPCs\n");
+    std::fflush(stdout);
+    FakeWarDbSink sink;
+    PartyWorld w(war_fixture_db().string());
+    int64_t wall_sec = 1'771'900'000ll;
+    w.fx.world->set_wall_clock_for_test([&] { return wall_sec * 1000ll; });
+    PlayerSession::wall_clock_for_test = [&] { return wall_sec * 1000ll; };
+    struct WallGuard {
+        PlayerWorld* world;
+        ~WallGuard() {
+            world->set_wall_clock_for_test({});
+            PlayerSession::wall_clock_for_test = nullptr;
+        }
+    } wall_guard{w.fx.world.get()};
+    w.fx.world->set_guild_war_job_config({1, std::chrono::milliseconds(0)});
+    w.fx.world->set_position_sink(&sink);
+
+    const std::string ga_id = test_war_guild_id(70);
+    const std::string gb_id = test_war_guild_id(71);
+    const std::string gc_id = test_war_guild_id(72);
+    svc::Character ra = party_record("s3gm_alpha", {0x8701, 0, 0, 1});
+    svc::Character rb = party_record("s3gm_beta", {0x8702, 0, 0, 2});
+    svc::Character rc = party_record("s3gm_gamma", {0x8703, 0, 0, 3});
+    ra = test_war_guild_char("s3gm_alpha", {0x8701, 0, 0, 1}, ga_id, "S3 GM Alpha", 0, {{&ra, 0}}, 5, 9100);
+    rb = test_war_guild_char("s3gm_beta", {0x8702, 0, 0, 2}, gb_id, "S3 GM Beta", 0, {{&rb, 0}}, 2, 9200);
+    rc = test_war_guild_char("s3gm_gamma", {0x8703, 0, 0, 3}, gc_id, "S3 GM Gamma", 0, {{&rc, 0}}, 2, 9300);
+    CHECK(w.enter(0, ra, identity()) && w.enter(1, rb, identity()) && w.enter(2, rc, identity()),
+          "all 3 guild leaders enter for GM RPC tests");
+    if (!w[0].s || !w[1].s || !w[2].s) return;
+
+    const auto ga_guid = w[0].s->guild_id();
+    const auto gb_guid = w[1].s->guild_id();
+    const auto gc_guid = w[2].s->guild_id();
+
+    auto send_remove_charges = [&](size_t who, const std::string& gname, int32_t count) {
+        const schema::RpcSchema* rpc = class_named("AoCPlayerControllerBP_C").rpc("ServerRemoveOldestGuildWarCharges");
+        repl::RpcParams p;
+        return rpc && repl::set_rpc_param(*rpc, p, "GuildName", repl::Value::str(gname)) &&
+               repl::set_rpc_param(*rpc, p, "Count", repl::Value::i64(count)) &&
+               test_war_send_pc_rpc(w, who, "ServerRemoveOldestGuildWarCharges", p);
+    };
+    auto send_reset_all = [&](size_t who, uint8_t wt) {
+        const schema::RpcSchema* rpc = class_named("AoCPlayerControllerBP_C").rpc("ServerGMResetAllWarCooldowns");
+        repl::RpcParams p;
+        return rpc && repl::set_rpc_param(*rpc, p, "WarType", repl::Value::u64(wt)) &&
+               test_war_send_pc_rpc(w, who, "ServerGMResetAllWarCooldowns", p);
+    };
+    auto send_reset_org = [&](size_t who, const std::string& org, uint8_t wt) {
+        const schema::RpcSchema* rpc = class_named("AoCPlayerControllerBP_C").rpc("ServerGMResetWarCooldownsForOrg");
+        repl::RpcParams p;
+        return rpc && repl::set_rpc_param(*rpc, p, "OrgName", repl::Value::str(org)) &&
+               repl::set_rpc_param(*rpc, p, "WarType", repl::Value::u64(wt)) &&
+               test_war_send_pc_rpc(w, who, "ServerGMResetWarCooldownsForOrg", p);
+    };
+    auto send_progress = [&](size_t who, const std::string& d, const std::string& t, uint8_t wt) {
+        const schema::RpcSchema* rpc = class_named("AoCPlayerControllerBP_C").rpc("ServerGMProgressWarBetween");
+        repl::RpcParams p;
+        return rpc && repl::set_rpc_param(*rpc, p, "DeclaringOrgName", repl::Value::str(d)) &&
+               repl::set_rpc_param(*rpc, p, "TargetOrgName", repl::Value::str(t)) &&
+               repl::set_rpc_param(*rpc, p, "WarType", repl::Value::u64(wt)) &&
+               test_war_send_pc_rpc(w, who, "ServerGMProgressWarBetween", p);
+    };
+    auto send_exec_next = [&](size_t who, uint8_t wt, const std::string& d, const std::string& t) {
+        const schema::RpcSchema* rpc = class_named("AoCPlayerControllerBP_C").rpc("ServerGMExecuteNextWarEvent");
+        repl::RpcParams p;
+        return rpc && repl::set_rpc_param(*rpc, p, "WarType", repl::Value::u64(wt)) &&
+               repl::set_rpc_param(*rpc, p, "DeclaringOrgName", repl::Value::str(d)) &&
+               repl::set_rpc_param(*rpc, p, "TargetOrgName", repl::Value::str(t)) &&
+               test_war_send_pc_rpc(w, who, "ServerGMExecuteNextWarEvent", p);
+    };
+    auto send_exec_in_sec = [&](size_t who, int64_t secs, uint8_t wt, const std::string& d, const std::string& t) {
+        const schema::RpcSchema* rpc = class_named("AoCPlayerControllerBP_C").rpc("ServerGMExecuteNextWarEventInSeconds");
+        repl::RpcParams p;
+        return rpc && repl::set_rpc_param(*rpc, p, "SecondsTilNextEvent", repl::Value::i64(secs)) &&
+               repl::set_rpc_param(*rpc, p, "WarType", repl::Value::u64(wt)) &&
+               repl::set_rpc_param(*rpc, p, "DeclaringOrgName", repl::Value::str(d)) &&
+               repl::set_rpc_param(*rpc, p, "TargetOrgName", repl::Value::str(t)) &&
+               test_war_send_pc_rpc(w, who, "ServerGMExecuteNextWarEventInSeconds", p);
+    };
+    auto send_end_between = [&](size_t who, const std::string& d, const std::string& t, uint8_t wt) {
+        const schema::RpcSchema* rpc = class_named("AoCPlayerControllerBP_C").rpc("ServerGMEndWarBetween");
+        repl::RpcParams p;
+        return rpc && repl::set_rpc_param(*rpc, p, "DeclaringOrgName", repl::Value::str(d)) &&
+               repl::set_rpc_param(*rpc, p, "TargetOrgName", repl::Value::str(t)) &&
+               repl::set_rpc_param(*rpc, p, "WarType", repl::Value::u64(wt)) &&
+               test_war_send_pc_rpc(w, who, "ServerGMEndWarBetween", p);
+    };
+    auto send_end_all = [&](size_t who, uint8_t wt) {
+        const schema::RpcSchema* rpc = class_named("AoCPlayerControllerBP_C").rpc("ServerGMEndAllWars");
+        repl::RpcParams p;
+        return rpc && repl::set_rpc_param(*rpc, p, "WarType", repl::Value::u64(wt)) &&
+               test_war_send_pc_rpc(w, who, "ServerGMEndAllWars", p);
+    };
+    auto send_gm_surrender = [&](size_t who, const std::string& org, uint8_t wt) {
+        const schema::RpcSchema* rpc = class_named("AoCPlayerControllerBP_C").rpc("ServerGMSurrenderWarAgainst");
+        repl::RpcParams p;
+        return rpc && repl::set_rpc_param(*rpc, p, "OrgName", repl::Value::str(org)) &&
+               repl::set_rpc_param(*rpc, p, "WarType", repl::Value::u64(wt)) &&
+               test_war_send_pc_rpc(w, who, "ServerGMSurrenderWarAgainst", p);
+    };
+    auto send_give_vp = [&](size_t who, const std::string& org, uint8_t wt, const std::string& tgt, int32_t pts) {
+        const schema::RpcSchema* rpc = class_named("AoCPlayerControllerBP_C").rpc("ServerGMGiveWarVictoryPointsToOrg");
+        repl::RpcParams p;
+        return rpc && repl::set_rpc_param(*rpc, p, "OrgToGivePointsTo", repl::Value::str(org)) &&
+               repl::set_rpc_param(*rpc, p, "WarType", repl::Value::u64(wt)) &&
+               repl::set_rpc_param(*rpc, p, "TargetOrgName", repl::Value::str(tgt)) &&
+               repl::set_rpc_param(*rpc, p, "PointsToGive", repl::Value::i64(pts)) &&
+               test_war_send_pc_rpc(w, who, "ServerGMGiveWarVictoryPointsToOrg", p);
+    };
+    auto send_gm_view_stats = [&](size_t who, uint8_t wt, const std::string& pname, const std::string& opp) {
+        const schema::RpcSchema* rpc = class_named("AoCPlayerControllerBP_C").rpc("ServerGMViewIndividualWarStats");
+        repl::RpcParams p;
+        return rpc && repl::set_rpc_param(*rpc, p, "WarType", repl::Value::u64(wt)) &&
+               repl::set_rpc_param(*rpc, p, "PlayerName", repl::Value::str(pname)) &&
+               repl::set_rpc_param(*rpc, p, "OpponentOrgName", repl::Value::str(opp)) &&
+               test_war_send_pc_rpc(w, who, "ServerGMViewIndividualWarStats", p);
+    };
+
+    // Declare active war Alpha vs Beta (Phase 0)
+    CHECK(test_war_declare(w, 0, gb_guid), "Alpha declares on Beta");
+    wait_war_until(w, [&] { return w.fx.world->guild_wars().has_active_war_between(ga_guid, gb_guid); });
+
+    // 1. NON-GM REFUSAL (--gm-commands OFF): ALL 11 controller RPCs produce ZERO state mutation!
+    w.fx.world->set_gm_commands(false);
+    size_t g0_off = w[0].got.size();
+    CHECK(send_remove_charges(0, "S3 GM Alpha", 1), "non-GM sends ServerRemoveOldestGuildWarCharges");
+    w.t += std::chrono::seconds(1);
+    CHECK(send_reset_all(0, 1), "non-GM sends ServerGMResetAllWarCooldowns");
+    w.t += std::chrono::seconds(1);
+    CHECK(send_reset_org(0, "S3 GM Alpha", 1), "non-GM sends ServerGMResetWarCooldownsForOrg");
+    w.t += std::chrono::seconds(1);
+    CHECK(send_progress(0, "S3 GM Alpha", "S3 GM Beta", 1), "non-GM sends ServerGMProgressWarBetween");
+    w.t += std::chrono::seconds(1);
+    CHECK(send_exec_next(0, 1, "S3 GM Alpha", "S3 GM Beta"), "non-GM sends ServerGMExecuteNextWarEvent");
+    w.t += std::chrono::seconds(1);
+    CHECK(send_exec_in_sec(0, 10, 1, "S3 GM Alpha", "S3 GM Beta"), "non-GM sends ServerGMExecuteNextWarEventInSeconds");
+    w.t += std::chrono::seconds(1);
+    CHECK(send_end_between(0, "S3 GM Alpha", "S3 GM Beta", 1), "non-GM sends ServerGMEndWarBetween");
+    w.t += std::chrono::seconds(1);
+    CHECK(send_end_all(0, 1), "non-GM sends ServerGMEndAllWars");
+    w.t += std::chrono::seconds(1);
+    CHECK(send_gm_surrender(0, "S3 GM Beta", 1), "non-GM sends ServerGMSurrenderWarAgainst");
+    w.t += std::chrono::seconds(1);
+    CHECK(send_give_vp(0, "S3 GM Alpha", 1, "S3 GM Beta", 50), "non-GM sends ServerGMGiveWarVictoryPointsToOrg");
+    w.t += std::chrono::seconds(1);
+    CHECK(send_gm_view_stats(0, 1, "s3gm_alpha", "S3 GM Beta"), "non-GM sends ServerGMViewIndividualWarStats");
+    w.settle();
+
+    const auto ab_after_off = w.fx.world->guild_wars().active_war_between(ga_guid, gb_guid);
+    const repl::GuildData* gd_off = test_guild_data(*w[0].s);
+    CHECK(ab_after_off && ab_after_off->active && ab_after_off->current_phase == 0 &&
+              ab_after_off->declaring_score == 0 && ab_after_off->date_phase_started_sec == wall_sec &&
+              gd_off && gd_off->war_charges.size() == 1 && sink.remove_charges_calls == 0 &&
+              test_war_individual_replies(w, 0, g0_off).empty(),
+          "with --gm-commands OFF, ServerRemoveOldestGuildWarCharges and all 10 ServerGM*War* RPCs cause ZERO state mutation");
+
+    // 2. GM ENABLED (--gm-commands ON)
+    w.fx.world->set_gm_commands(true);
+
+    // 2a. Non-guild WarType=2 is ignored with zero mutation
+    w.t += std::chrono::seconds(1);
+    CHECK(send_progress(0, "S3 GM Alpha", "S3 GM Beta", 2) && send_end_all(0, 2),
+          "GM sends non-guild WarType=2 RPCs");
+    w.settle();
+    const auto ab_wt2 = w.fx.world->guild_wars().active_war_between(ga_guid, gb_guid);
+    CHECK(ab_wt2 && ab_wt2->current_phase == 0, "non-guild WarType=2 leaves active guild war untouched");
+
+    // 2b. ServerGMExecuteNextWarEventInSeconds reschedules Phase 0 to 60s remaining + persists UpdateGuildWarState + refreshes GuildWarData
+    w.t += std::chrono::seconds(1);
+    const size_t state_before = sink.state_updates.size();
+    CHECK(send_exec_in_sec(0, 60, 1, "S3 GM Alpha", "S3 GM Beta"), "GM reschedules prep phase to 60s");
+    wait_war_until(w, [&] {
+        std::lock_guard<std::mutex> lock(sink.mu);
+        return sink.state_updates.size() > state_before;
+    });
+    const auto ab_resched = w.fx.world->guild_wars().active_war_between(ga_guid, gb_guid);
+    const auto disp_resched = test_war_display(*w[0].s);
+    CHECK(ab_resched && ab_resched->current_phase == 0 &&
+              ab_resched->date_phase_started_sec == (wall_sec + 60) - 300 &&
+              disp_resched && disp_resched->size() == 1 &&
+              (*disp_resched)[0].date_phase_started == static_cast<uint64_t>((wall_sec + 60) - 300),
+          "ServerGMExecuteNextWarEventInSeconds shifts DatePhaseStarted in RAM, DB, and GuildWarData");
+
+    // 2c. ServerGMProgressWarBetween skips Phase 0 -> Phase 1 with alignments & toast
+    w.t += std::chrono::seconds(1);
+    CHECK(send_progress(0, "S3 GM Alpha", "S3 GM Beta", 1), "GM progresses war Phase 0 -> Phase 1");
+    w.settle();
+    const auto ab_p1 = w.fx.world->guild_wars().active_war_between(ga_guid, gb_guid);
+    CHECK(ab_p1 && ab_p1->current_phase == 1 && ab_p1->flagged &&
+              test_war_own_has_alignment(w, 0, kTestWarInstigator) && test_war_own_has_alignment(w, 1, kTestWarRecipient),
+          "ServerGMProgressWarBetween skips prep into Phase 1 with war alignments attached");
+
+    // 2d. ServerGMGiveWarVictoryPointsToOrg updates live score then finishes war at 100 cap
+    w.t += std::chrono::seconds(1);
+    CHECK(send_give_vp(0, "S3 GM Alpha", 1, "S3 GM Beta", 40), "GM awards 40 victory points to Alpha");
+    w.settle();
+    const auto disp_40 = test_war_display(*w[0].s);
+    CHECK(disp_40 && disp_40->size() == 1 && (*disp_40)[0].declaring_org_score == 40,
+          "ServerGMGiveWarVictoryPointsToOrg broadcasts live score tick (40)");
+
+    w.t += std::chrono::seconds(1);
+    size_t g1_end = w[1].got.size();
+    const size_t fin_vp = sink.finish_count();
+    CHECK(send_give_vp(0, "S3 GM Alpha", 1, "S3 GM Beta", 60), "GM awards 60 more victory points to hit 100 kill cap");
+    wait_war_until(w, [&] { return sink.finish_count() > fin_vp; });
+    const auto ends_vp = test_war_end_notifications(w, 1, g1_end);
+    CHECK(!w.fx.world->guild_wars().has_active_war_between(ga_guid, gb_guid) &&
+              !test_war_own_has_alignment(w, 0, kTestWarInstigator) &&
+              ends_vp.size() == 1 && ends_vp[0].historical.war_end_reason == repl::WarEndReason::Finished &&
+              ends_vp[0].historical.declaring_org_score == 100,
+          "ServerGMGiveWarVictoryPointsToOrg reaching 100 finishes war, strips alignments, and emits ClientNotifyWarEnd");
+
+    // 2e. ServerGMExecuteNextWarEvent advances Phase 0->1 then Phase 1->Finished
+    w.t += std::chrono::seconds(1);
+    CHECK(test_war_declare(w, 0, gb_guid), "Alpha declares war 2 on Beta");
+    wait_war_until(w, [&] { return w.fx.world->guild_wars().has_active_war_between(ga_guid, gb_guid); });
+    w.t += std::chrono::seconds(1);
+    CHECK(send_exec_next(0, 1, "S3 GM Alpha", "S3 GM Beta"), "GM ExecuteNextWarEvent 0->1");
+    w.settle();
+    CHECK(w.fx.world->guild_wars().active_war_between(ga_guid, gb_guid)->current_phase == 1,
+          "ServerGMExecuteNextWarEvent advances Phase 0 -> 1");
+    w.t += std::chrono::seconds(1);
+    const size_t fin_next = sink.finish_count();
+    CHECK(send_exec_next(0, 1, "S3 GM Alpha", "S3 GM Beta"), "GM ExecuteNextWarEvent 1->Finished");
+    wait_war_until(w, [&] { return sink.finish_count() > fin_next; });
+    CHECK(!w.fx.world->guild_wars().has_active_war_between(ga_guid, gb_guid),
+          "second ServerGMExecuteNextWarEvent finishes Phase 1 war");
+
+    // 2f. ServerGMSurrenderWarAgainst works even during Phase 0 prep
+    w.t += std::chrono::seconds(1);
+    CHECK(test_war_declare(w, 0, gb_guid), "Alpha declares war 3 on Beta (Phase 0)");
+    wait_war_until(w, [&] { return w.fx.world->guild_wars().has_active_war_between(ga_guid, gb_guid); });
+    w.t += std::chrono::seconds(1);
+    const size_t fin_surr = sink.finish_count();
+    size_t g0_surr = w[0].got.size();
+    CHECK(send_gm_surrender(0, "S3 GM Beta", 1), "GM surrenders war during Phase 0 prep");
+    wait_war_until(w, [&] { return sink.finish_count() > fin_surr; });
+    const auto ends_surr = test_war_end_notifications(w, 0, g0_surr);
+    CHECK(!w.fx.world->guild_wars().has_active_war_between(ga_guid, gb_guid) &&
+              ends_surr.size() == 1 && ends_surr[0].historical.war_end_reason == repl::WarEndReason::Surrender,
+          "ServerGMSurrenderWarAgainst surrenders active guild war even during Phase 0 prep");
+
+    // 2g. Charge removal RPCs (RemoveOldestGuildWarCharges, ResetWarCooldownsForOrg, ResetAllWarCooldowns) sync DB + RAM + online clients
+    {
+        std::lock_guard<std::mutex> lock(sink.mu);
+        sink.stored_charges = {
+            {ga_id, (wall_sec - 300) * 1000ll, test_war_guild_id(950)},
+            {ga_id, (wall_sec - 200) * 1000ll, test_war_guild_id(951)},
+            {ga_id, (wall_sec - 100) * 1000ll, test_war_guild_id(952)},
+            {gc_id, (wall_sec - 50) * 1000ll, test_war_guild_id(953)},
+        };
+    }
+    w.fx.world->guild_wars().apply_db_remaining_charges("", sink.stored_charges, wall_sec);
+    PlayerSession::guild_sync_war_charges(w.fx.world.get(), std::nullopt, wall_sec, "seed charges");
+    CHECK(test_guild_data(*w[0].s)->war_charges.size() == 3 && test_guild_data(*w[2].s)->war_charges.size() == 1,
+          "seeded 3 charges on Alpha and 1 charge on Gamma");
+
+    w.t += std::chrono::seconds(1);
+    const size_t rc_before1 = sink.remove_charges_calls;
+    CHECK(send_remove_charges(0, "S3 GM Alpha", 1), "GM sends ServerRemoveOldestGuildWarCharges(Alpha, 1)");
+    wait_war_until(w, [&] { return sink.remove_charges_calls > rc_before1 && test_guild_data(*w[0].s)->war_charges.size() == 2; });
+    const repl::GuildData* gd_rem1 = test_guild_data(*w[0].s);
+    CHECK(gd_rem1 && gd_rem1->war_charges.size() == 2 && gd_rem1->war_charges[0] == wall_sec - 200 &&
+              gd_rem1->war_charges[1] == wall_sec - 100 && test_guild_data(*w[2].s)->war_charges.size() == 1,
+          "ServerRemoveOldestGuildWarCharges deletes oldest 1 charge in DB+RAM and syncs online client");
+
+    w.t += std::chrono::seconds(1);
+    const size_t rc_before2 = sink.remove_charges_calls;
+    CHECK(send_reset_org(0, "S3 GM Alpha", 1), "GM sends ServerGMResetWarCooldownsForOrg(Alpha)");
+    wait_war_until(w, [&] { return sink.remove_charges_calls > rc_before2 && test_guild_data(*w[0].s)->war_charges.empty(); });
+    CHECK(test_guild_data(*w[0].s)->war_charges.empty() && test_guild_data(*w[2].s)->war_charges.size() == 1,
+          "ServerGMResetWarCooldownsForOrg clears only Alpha charges and leaves Gamma untouched");
+
+    w.t += std::chrono::seconds(1);
+    const size_t rc_before3 = sink.remove_charges_calls;
+    CHECK(send_reset_all(0, 1), "GM sends ServerGMResetAllWarCooldowns");
+    wait_war_until(w, [&] { return sink.remove_charges_calls > rc_before3 && test_guild_data(*w[2].s)->war_charges.empty(); });
+    CHECK(test_guild_data(*w[2].s)->war_charges.empty(),
+          "ServerGMResetAllWarCooldowns clears remaining charges across all guilds and syncs clients");
+
+    // 2h. ServerGMEndWarBetween and ServerGMEndAllWars
+    w.t += std::chrono::seconds(1);
+    CHECK(test_war_declare(w, 0, gb_guid), "Alpha declares war 4 on Beta");
+    wait_war_until(w, [&] { return w.fx.world->guild_wars().has_active_war_between(ga_guid, gb_guid); });
+    CHECK(test_war_declare(w, 2, gb_guid), "Gamma declares war 5 on Beta");
+    wait_war_until(w, [&] { return w.fx.world->guild_wars().has_active_war_between(gc_guid, gb_guid); });
+
+    w.t += std::chrono::seconds(1);
+    const size_t fin_between = sink.finish_count();
+    CHECK(send_end_between(0, "S3 GM Alpha", "S3 GM Beta", 1), "GM ends Alpha vs Beta");
+    wait_war_until(w, [&] { return sink.finish_count() > fin_between; });
+    CHECK(!w.fx.world->guild_wars().has_active_war_between(ga_guid, gb_guid) &&
+              w.fx.world->guild_wars().has_active_war_between(gc_guid, gb_guid),
+          "ServerGMEndWarBetween force-ends only matching war");
+
+    w.t += std::chrono::seconds(1);
+    const size_t fin_all = sink.finish_count();
+    CHECK(send_end_all(0, 1), "GM ends all remaining guild wars");
+    wait_war_until(w, [&] { return sink.finish_count() > fin_all; });
+    CHECK(w.fx.world->guild_wars().active_war_count_all() == 0,
+          "ServerGMEndAllWars force-ends all active guild wars");
+
+    // 2i. ServerGMViewIndividualWarStats resolves offline player from DB history + stats
+    const std::array<uint32_t, 4> vet_guid{0x8799u, 0, 0, 9};
+    const std::string vet_id = test_war_hex_words(vet_guid);
+    const std::string vet_war_hex = test_war_guild_id(980);
+    {
+        std::lock_guard<std::mutex> lock(sink.mu);
+        svc::Character vet;
+        vet.id = vet_id;
+        vet.name = "offline_vet";
+        svc::Guild vg;
+        vg.id = ga_id;
+        vg.name = "S3 GM Alpha";
+        vet.guild = vg;
+        sink.stored_chars_by_name["offline_vet"] = vet;
+
+        svc::GuildWarRecord hw;
+        hw.war_guid = vet_war_hex;
+        hw.war_record_id = kTestWarV2;
+        hw.war_type = 1;
+        hw.declaring_guild_id = ga_id;
+        hw.target_guild_id = gb_id;
+        hw.declaring_guild_name = "S3 GM Alpha";
+        hw.target_guild_name = "S3 GM Beta";
+        hw.end_reason = 3;
+        hw.date_ended_ms = wall_sec * 1000ll;
+        sink.history_wars.push_back(hw);
+
+        svc::GuildWarPlayerStatRecord st;
+        st.war_guid = vet_war_hex;
+        st.character_id = vet_id;
+        st.guild_id = ga_id;
+        st.character_name = "offline_vet";
+        st.killing_blows = 12;
+        st.assists = 5;
+        st.deaths = 2;
+        st.damage_done = 90000;
+        st.damage_taken = 15000;
+        st.healing_done = 4000;
+        st.victory_points = 12;
+        sink.stored_player_stats[{vet_war_hex, vet_id}] = st;
+    }
+    w.t += std::chrono::seconds(1);
+    size_t g0_view = w[0].got.size();
+    CHECK(send_gm_view_stats(0, 1, "offline_vet", "S3 GM Beta"), "GM views individual war stats for offline_vet");
+    wait_war_until(w, [&] { return !test_war_individual_replies(w, 0, g0_view).empty(); });
+    const auto gm_st = test_war_individual_replies(w, 0, g0_view);
+    CHECK(gm_st.size() == 1 && test_war_guid_eq(gm_st[0].character_guid, vet_guid) &&
+              gm_st[0].killing_blows == 12 && gm_st[0].assists == 5 && gm_st[0].deaths == 2 &&
+              gm_st[0].damage_done == 90000 && gm_st[0].damage_taken == 15000 && gm_st[0].healing_done == 4000 &&
+              gm_st[0].victory_points_earned == 12,
+          "ServerGMViewIndividualWarStats resolves offline player and sends ClientReceiveIndividualWarStats");
+
+    CHECK(test_guild_disband(w, 0) && test_guild_disband(w, 1) && test_guild_disband(w, 2),
+          "S3 GM test guilds disband cleanly");
+    w.settle();
+}
+AOC_REGISTER_TEST(test_guild_war_s3_gm_security_gate_and_all_11_gm_rpcs);
+
+static void test_guild_war_s3_fifo_drain_order_and_fallbacks() {
+    std::printf("guild wars S3 review fixes: FIFO Declare/RemoveCharges drain order, newest-first fallbacks, queued_queries symmetry, unguilded GM stats, and future DatePhaseStarted clamp\n");
+    std::fflush(stdout);
+
+    // Part 1: Same-batch FIFO ordering between RemoveGuildWarCharges and DeclareGuildWar
+    {
+        FakeWarDbSink sink;
+        sink.track_declare_charges = true;
+        PartyWorld w(war_fixture_db().string());
+        int64_t wall_sec = 1'772'200'000ll;
+        w.fx.world->set_wall_clock_for_test([&] { return wall_sec * 1000ll; });
+        PlayerSession::wall_clock_for_test = [&] { return wall_sec * 1000ll; };
+        struct WallGuard {
+            PlayerWorld* world;
+            ~WallGuard() {
+                world->set_wall_clock_for_test({});
+                PlayerSession::wall_clock_for_test = nullptr;
+            }
+        } wall_guard{w.fx.world.get()};
+        w.fx.world->set_guild_war_job_config({1, std::chrono::milliseconds(0)});
+        w.fx.world->set_position_sink(&sink);
+        w.fx.world->set_gm_commands(true);
+
+        const std::string ga_id = test_war_guild_id(80);
+        const std::string gb_id = test_war_guild_id(81);
+        const std::string gc_id = test_war_guild_id(82);
+        svc::Character ra = party_record("fifo_alpha", {0x8801, 0, 0, 1});
+        svc::Character rb = party_record("fifo_beta", {0x8802, 0, 0, 2});
+        svc::Character rc = party_record("fifo_gamma", {0x8803, 0, 0, 3});
+        ra = test_war_guild_char("fifo_alpha", {0x8801, 0, 0, 1}, ga_id, "S3 FIFO Alpha", 0, {{&ra, 0}}, 5, 9500);
+        rb = test_war_guild_char("fifo_beta", {0x8802, 0, 0, 2}, gb_id, "S3 FIFO Beta", 0, {{&rb, 0}}, 0, 9600);
+        rc = test_war_guild_char("fifo_gamma", {0x8803, 0, 0, 3}, gc_id, "S3 FIFO Gamma", 0, {{&rc, 0}}, 0, 9700);
+        CHECK(w.enter(0, ra, identity()) && w.enter(1, rb, identity()) && w.enter(2, rc, identity()),
+              "FIFO test guild leaders enter");
+        if (!w[0].s || !w[1].s || !w[2].s) return;
+
+        const auto ga_guid = w[0].s->guild_id();
+        const auto gb_guid = w[1].s->guild_id();
+        const auto gc_guid = w[2].s->guild_id();
+
+        auto send_remove_charges = [&](size_t who, const std::string& gname, int32_t count) {
+            const schema::RpcSchema* rpc = class_named("AoCPlayerControllerBP_C").rpc("ServerRemoveOldestGuildWarCharges");
+            repl::RpcParams p;
+            return rpc && repl::set_rpc_param(*rpc, p, "GuildName", repl::Value::str(gname)) &&
+                   repl::set_rpc_param(*rpc, p, "Count", repl::Value::i64(count)) &&
+                   test_war_send_pc_rpc(w, who, "ServerRemoveOldestGuildWarCharges", p);
+        };
+        auto send_reset_all = [&](size_t who, uint8_t wt) {
+            const schema::RpcSchema* rpc = class_named("AoCPlayerControllerBP_C").rpc("ServerGMResetAllWarCooldowns");
+            repl::RpcParams p;
+            return rpc && repl::set_rpc_param(*rpc, p, "WarType", repl::Value::u64(wt)) &&
+                   test_war_send_pc_rpc(w, who, "ServerGMResetAllWarCooldowns", p);
+        };
+        auto send_reset_org = [&](size_t who, const std::string& org, uint8_t wt) {
+            const schema::RpcSchema* rpc = class_named("AoCPlayerControllerBP_C").rpc("ServerGMResetWarCooldownsForOrg");
+            repl::RpcParams p;
+            return rpc && repl::set_rpc_param(*rpc, p, "OrgName", repl::Value::str(org)) &&
+                   repl::set_rpc_param(*rpc, p, "WarType", repl::Value::u64(wt)) &&
+                   test_war_send_pc_rpc(w, who, "ServerGMResetWarCooldownsForOrg", p);
+        };
+        auto send_gm_view_stats = [&](size_t who, uint8_t wt, const std::string& pname, const std::string& opp) {
+            const schema::RpcSchema* rpc = class_named("AoCPlayerControllerBP_C").rpc("ServerGMViewIndividualWarStats");
+            repl::RpcParams p;
+            return rpc && repl::set_rpc_param(*rpc, p, "WarType", repl::Value::u64(wt)) &&
+                   repl::set_rpc_param(*rpc, p, "PlayerName", repl::Value::str(pname)) &&
+                   repl::set_rpc_param(*rpc, p, "OpponentOrgName", repl::Value::str(opp)) &&
+                   test_war_send_pc_rpc(w, who, "ServerGMViewIndividualWarStats", p);
+        };
+
+        // 1a. Same-batch RemoveCharges(Alpha, 1) BEFORE DeclareGuildWar(Alpha): DB=[t2,t3], RAM & GuildData must stay [t2,t3]!
+        const int64_t t1 = wall_sec - 200;
+        const int64_t t2 = wall_sec - 100;
+        const int64_t t3 = wall_sec;
+        {
+            std::lock_guard<std::mutex> lock(sink.mu);
+            sink.stored_charges = {
+                {ga_id, t1 * 1000ll, test_war_guild_id(981)},
+                {ga_id, t2 * 1000ll, test_war_guild_id(982)},
+            };
+        }
+        w.fx.world->guild_wars().apply_db_remaining_charges("", sink.stored_charges, wall_sec);
+        PlayerSession::guild_sync_war_charges(w.fx.world.get(), std::nullopt, wall_sec, "seed 2 charges");
+        CHECK(test_guild_data(*w[0].s)->war_charges == std::vector<int64_t>({t1, t2}), "seeded Alpha with [t1, t2]");
+
+        // Queue BOTH RemoveCharges(Alpha, 1) and DeclareGuildWar(Alpha) without draining in between!
+        w.t += std::chrono::seconds(1);
+        CHECK(send_remove_charges(0, "S3 FIFO Alpha", 1), "queue RemoveCharges(Alpha, 1) first");
+        CHECK(test_war_declare(w, 0, gb_guid), "queue DeclareGuildWar(Alpha->Beta) second in same tick batch");
+        CHECK(w.fx.world->guild_war_jobs()->flush(std::chrono::seconds(5)), "both worker jobs complete before single drain");
+        w.settle();
+        const std::vector<int64_t> ram_1a = w.fx.world->guild_wars().charges_for_guild(ga_guid, wall_sec);
+        const repl::GuildData* gd_1a = test_guild_data(*w[0].s);
+        CHECK(ram_1a == std::vector<int64_t>({t2, t3}) && gd_1a && gd_1a->war_charges == std::vector<int64_t>({t2, t3}),
+              "same-batch RemoveCharges(Alpha,1) then DeclareGuildWar preserves newly committed charge t3 in RAM and GuildData");
+
+        // Also verify gm_reschedule_war_phase clamps seconds > phase_duration (300s) so DatePhaseStarted <= now
+        const auto active_1a = w.fx.world->guild_wars().active_war_between(ga_guid, gb_guid);
+        CHECK(active_1a.has_value(), "war from 1a is active");
+        if (active_1a) {
+            const auto clamped_res = w.fx.world->guild_wars().gm_reschedule_war_phase(active_1a->war_guid, 900, wall_sec);
+            CHECK(clamped_res.ok && clamped_res.war.date_phase_started_sec == wall_sec &&
+                      clamped_res.war.date_phase_started_sec <= wall_sec,
+                  "gm_reschedule_war_phase clamps seconds > phase_duration so DatePhaseStarted never lands in the future");
+            w.fx.world->guild_wars().gm_end_war(active_1a->war_guid, repl::WarEndReason::GMForce, {}, wall_sec);
+            w.fx.world->guild_war_jobs()->flush(std::chrono::seconds(5));
+            w.settle();
+        }
+
+        // 1b. Same-batch ResetAllWarCooldowns (guild=*) BEFORE DeclareGuildWar(Alpha): preserves t4 on Alpha, clears Gamma!
+        wall_sec += 10;
+        const int64_t t4 = wall_sec;
+        {
+            std::lock_guard<std::mutex> lock(sink.mu);
+            sink.stored_charges = {
+                {ga_id, t2 * 1000ll, test_war_guild_id(983)},
+                {gc_id, (wall_sec - 50) * 1000ll, test_war_guild_id(984)},
+            };
+        }
+        w.fx.world->guild_wars().apply_db_remaining_charges("", sink.stored_charges, wall_sec);
+        PlayerSession::guild_sync_war_charges(w.fx.world.get(), std::nullopt, wall_sec, "seed Alpha+Gamma charges");
+        w.t += std::chrono::seconds(1);
+        CHECK(send_reset_all(0, 1), "queue ResetAllWarCooldowns(guild=*) first");
+        CHECK(test_war_declare(w, 0, gb_guid), "queue DeclareGuildWar(Alpha->Beta) second in same tick batch");
+        CHECK(w.fx.world->guild_war_jobs()->flush(std::chrono::seconds(5)), "both worker jobs complete before single drain");
+        w.settle();
+        const std::vector<int64_t> ram_1b_a = w.fx.world->guild_wars().charges_for_guild(ga_guid, wall_sec);
+        const std::vector<int64_t> ram_1b_c = w.fx.world->guild_wars().charges_for_guild(gc_guid, wall_sec);
+        const repl::GuildData* gd_1b_a = test_guild_data(*w[0].s);
+        const repl::GuildData* gd_1b_c = test_guild_data(*w[2].s);
+        CHECK(ram_1b_a == std::vector<int64_t>({t4}) && gd_1b_a && gd_1b_a->war_charges == std::vector<int64_t>({t4}) &&
+                  ram_1b_c.empty() && gd_1b_c && gd_1b_c->war_charges.empty(),
+              "same-batch ResetAllWarCooldowns then DeclareGuildWar retains t4 on Alpha while clearing Gamma");
+
+        if (const auto active_1b = w.fx.world->guild_wars().active_war_between(ga_guid, gb_guid)) {
+            w.fx.world->guild_wars().gm_end_war(active_1b->war_guid, repl::WarEndReason::GMForce, {}, wall_sec);
+            w.fx.world->guild_war_jobs()->flush(std::chrono::seconds(5));
+            w.settle();
+        }
+
+        // 1c. Reverse order: DeclareGuildWar(Alpha) BEFORE ResetWarCooldownsForOrg(Alpha) in same batch clears t5 cleanly!
+        wall_sec += 10;
+        w.t += std::chrono::seconds(1);
+        CHECK(test_war_declare(w, 0, gb_guid), "queue DeclareGuildWar(Alpha->Beta) first");
+        CHECK(send_reset_org(0, "S3 FIFO Alpha", 1), "queue ResetWarCooldownsForOrg(Alpha) second in same tick batch");
+        CHECK(w.fx.world->guild_war_jobs()->flush(std::chrono::seconds(5)), "both worker jobs complete before single drain");
+        w.settle();
+        const repl::GuildData* gd_1c = test_guild_data(*w[0].s);
+        CHECK(w.fx.world->guild_wars().charges_for_guild(ga_guid, wall_sec).empty() && gd_1c && gd_1c->war_charges.empty(),
+              "reverse same-batch DeclareGuildWar then ResetWarCooldownsForOrg clears newly added charge t5 cleanly");
+
+        // 1d. Offline unguilded player in ServerGMViewIndividualWarStats probes past unrelated newer war to find player's stats
+        const std::array<uint32_t, 4> nomad_guid{0x8899u, 0, 0, 9};
+        const std::string nomad_id = test_war_hex_words(nomad_guid);
+        const std::string war_newer = test_war_guild_id(991);
+        const std::string war_older = test_war_guild_id(992);
+        {
+            std::lock_guard<std::mutex> lock(sink.mu);
+            svc::Character nomad;
+            nomad.id = nomad_id;
+            nomad.name = "offline_nomad";
+            sink.stored_chars_by_name["offline_nomad"] = nomad;   // unguilded!
+
+            svc::GuildWarRecord w1;
+            w1.war_guid = war_newer;
+            w1.war_record_id = kTestWarV2;
+            w1.war_type = 1;
+            w1.declaring_guild_id = gc_id;
+            w1.target_guild_id = gb_id;
+            w1.declaring_guild_name = "S3 FIFO Gamma";
+            w1.target_guild_name = "S3 FIFO Beta";
+            w1.end_reason = 3;
+            w1.date_ended_ms = (wall_sec - 10) * 1000ll;
+
+            svc::GuildWarRecord w2;
+            w2.war_guid = war_older;
+            w2.war_record_id = kTestWarV2;
+            w2.war_type = 1;
+            w2.declaring_guild_id = ga_id;
+            w2.target_guild_id = gb_id;
+            w2.declaring_guild_name = "S3 FIFO Alpha";
+            w2.target_guild_name = "S3 FIFO Beta";
+            w2.end_reason = 3;
+            w2.date_ended_ms = (wall_sec - 100) * 1000ll;
+            sink.history_wars = {w1, w2};
+
+            svc::GuildWarPlayerStatRecord st;
+            st.war_guid = war_older;
+            st.character_id = nomad_id;
+            st.guild_id = ga_id;
+            st.character_name = "offline_nomad";
+            st.killing_blows = 6;
+            st.assists = 2;
+            st.deaths = 1;
+            st.victory_points = 6;
+            sink.stored_player_stats[{war_older, nomad_id}] = st;
+        }
+        w.t += std::chrono::seconds(1);
+        size_t g0_nomad = w[0].got.size();
+        CHECK(send_gm_view_stats(0, 1, "offline_nomad", "S3 FIFO Beta"), "GM views stats for offline unguilded nomad");
+        wait_war_until(w, [&] { return !test_war_individual_replies(w, 0, g0_nomad).empty(); });
+        const auto nomad_reply = test_war_individual_replies(w, 0, g0_nomad);
+        CHECK(nomad_reply.size() == 1 && nomad_reply[0].killing_blows == 6 && nomad_reply[0].assists == 2,
+              "ServerGMViewIndividualWarStats probes past unrelated newer war for offline unguilded player");
+
+        // 1e. GuildWarJobs symmetric queued_queries_ even if player_id == 0 is passed directly
+        bool all_org_submitted = true;
+        for (int i = 0; i < 140; ++i) {
+            const uint64_t t = w.fx.world->guild_war_jobs()->submit_org_stats(0, 1, 10);
+            if (t == 0) {
+                all_org_submitted = false;
+                break;
+            }
+            if ((i % 32) == 31) w.fx.world->guild_war_jobs()->flush(std::chrono::seconds(2));
+        }
+        w.fx.world->guild_war_jobs()->flush(std::chrono::seconds(2));
+        w.fx.world->drain_guild_war_completions();
+        CHECK(all_org_submitted, "GuildWarJobs queued_queries_ increments/decrements symmetrically even when player_id == 0");
+
+        CHECK(test_guild_disband(w, 0) && test_guild_disband(w, 1) && test_guild_disband(w, 2),
+              "FIFO test guilds disband cleanly");
+        w.settle();
+    }
+
+    // Part 2: No-DB in-memory fallback returns ended wars newest-first (no double reverse!)
+    {
+        TestGuildSink no_db_sink;
+        PartyWorld w(war_fixture_db().string());
+        int64_t wall_sec = 1'772'300'000ll;
+        w.fx.world->set_wall_clock_for_test([&] { return wall_sec * 1000ll; });
+        PlayerSession::wall_clock_for_test = [&] { return wall_sec * 1000ll; };
+        struct WallGuard {
+            PlayerWorld* world;
+            ~WallGuard() {
+                world->set_wall_clock_for_test({});
+                PlayerSession::wall_clock_for_test = nullptr;
+            }
+        } wall_guard{w.fx.world.get()};
+        w.fx.world->set_position_sink(&no_db_sink);
+        w.fx.world->set_gm_commands(true);
+
+        const std::string ga_id = test_war_guild_id(85);
+        const std::string gb_id = test_war_guild_id(86);
+        const std::string gc_id = test_war_guild_id(87);
+        svc::Character ra = party_record("nodb_alpha", {0x8901, 0, 0, 1});
+        svc::Character rb = party_record("nodb_beta", {0x8902, 0, 0, 2});
+        svc::Character rc = party_record("nodb_gamma", {0x8903, 0, 0, 3});
+        ra = test_war_guild_char("nodb_alpha", {0x8901, 0, 0, 1}, ga_id, "NoDb Alpha", 0, {{&ra, 0}}, 3, 9900);
+        rb = test_war_guild_char("nodb_beta", {0x8902, 0, 0, 2}, gb_id, "NoDb Beta", 0, {{&rb, 0}}, 0, 9910);
+        rc = test_war_guild_char("nodb_gamma", {0x8903, 0, 0, 3}, gc_id, "NoDb Gamma", 0, {{&rc, 0}}, 0, 9920);
+        CHECK(w.enter(0, ra, identity()) && w.enter(1, rb, identity()) && w.enter(2, rc, identity()),
+              "no-DB fallback guild leaders enter");
+        if (!w[0].s || !w[1].s || !w[2].s) return;
+
+        const auto ga_guid = w[0].s->guild_id();
+        const auto gb_guid = w[1].s->guild_id();
+        const auto gc_guid = w[2].s->guild_id();
+        const world::SupportedWarRule* dm = w.fx.world->guild_wars().supported_war(kTestWarV2);
+        CHECK(dm != nullptr, "no-DB world has Deathmatch rule");
+        if (dm) {
+            const world::GuildWar w1 = w.fx.world->guild_wars().declare_war(*dm, ga_guid, "NoDb Alpha", gb_guid, "NoDb Beta", wall_sec);
+            w.fx.world->guild_wars().gm_advance_war(w1.war_guid, wall_sec + 1);
+            w.fx.world->guild_wars().record_kill(ga_guid, ra.id, "nodb_alpha", gb_guid, rb.id, "nodb_beta", wall_sec + 2);
+            w.fx.world->guild_wars().gm_end_war(w1.war_guid, repl::WarEndReason::GMForce, {}, wall_sec + 10);
+
+            const world::GuildWar w2 = w.fx.world->guild_wars().declare_war(*dm, ga_guid, "NoDb Alpha", gc_guid, "NoDb Gamma", wall_sec + 20);
+            w.fx.world->guild_wars().gm_advance_war(w2.war_guid, wall_sec + 21);
+            w.fx.world->guild_wars().record_kill(ga_guid, ra.id, "nodb_alpha", gc_guid, rc.id, "nodb_gamma", wall_sec + 22);
+            w.fx.world->guild_wars().record_kill(ga_guid, ra.id, "nodb_alpha", gc_guid, rc.id, "nodb_gamma", wall_sec + 23);
+            w.fx.world->guild_wars().gm_end_war(w2.war_guid, repl::WarEndReason::GMForce, {}, wall_sec + 30);
+
+            size_t g0 = w[0].got.size();
+            CHECK(test_war_get_history(w, 0, {}, 1, 0), "no-DB Alpha queries ServerGetWarHistory");
+            w.settle();
+            const auto hist = test_war_history_replies(w, 0, g0);
+            CHECK(hist.size() == 1 && hist[0].first.size() == 2 &&
+                      hist[0].first[0].target_org_name == "NoDb Gamma" &&
+                      hist[0].first[1].target_org_name == "NoDb Beta",
+                  "no-DB ServerGetWarHistory returns ended wars newest-first (NoDb Gamma before NoDb Beta)");
+
+            w.t += std::chrono::seconds(1);
+            g0 = w[0].got.size();
+            const schema::RpcSchema* rpc = class_named("AoCPlayerControllerBP_C").rpc("ServerGMViewIndividualWarStats");
+            repl::RpcParams p;
+            CHECK(rpc && repl::set_rpc_param(*rpc, p, "WarType", repl::Value::u64(1)) &&
+                      repl::set_rpc_param(*rpc, p, "PlayerName", repl::Value::str("nodb_alpha")) &&
+                      repl::set_rpc_param(*rpc, p, "OpponentOrgName", repl::Value::str("")) &&
+                      test_war_send_pc_rpc(w, 0, "ServerGMViewIndividualWarStats", p),
+                  "no-DB GM views individual war stats without opponent filter");
+            w.settle();
+            const auto st = test_war_individual_replies(w, 0, g0);
+            CHECK(st.size() == 1 && st[0].killing_blows == 2 && test_war_guid_eq(st[0].war_guid, w2.war_guid),
+                  "no-DB ServerGMViewIndividualWarStats returns the newest ended war (2 KB), not oldest");
+        }
+        CHECK(test_guild_disband(w, 0) && test_guild_disband(w, 1) && test_guild_disband(w, 2),
+              "no-DB fallback test guilds disband cleanly");
+        w.settle();
+    }
+}
+AOC_REGISTER_TEST(test_guild_war_s3_fifo_drain_order_and_fallbacks);

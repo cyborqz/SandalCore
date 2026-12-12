@@ -135,6 +135,15 @@ struct WarEndEvent {
     GuildWar war;
 };
 
+struct GmWarMutationResult {
+    bool        ok = false;
+    bool        war_ended = false;
+    GuildWar    war;
+    std::string message;
+};
+
+protocol::repl::WarDisplayEntry war_record_to_display(const svc::GuildWarRecord& rec);
+
 class GuildWarBook {
 public:
     using NextGuid = std::function<uint64_t()>;
@@ -154,21 +163,30 @@ public:
     std::vector<int64_t> charges_for_guild(const std::array<uint32_t, 4>& guild_guid, int64_t now_unix_sec,
                                            const std::vector<int64_t>* local_charges = nullptr) const;
     void record_charge(const std::array<uint32_t, 4>& guild_guid, int64_t consumed_at_sec);
+    int32_t remove_oldest_charges(const std::array<uint32_t, 4>& guild_guid, int32_t count, int64_t now_unix_sec);
+    int32_t reset_all_charges(int64_t now_unix_sec, int32_t count = 0);
+    void apply_db_remaining_charges(const std::string& guild_id_hex, const std::vector<svc::GuildWarChargeRecord>& remaining, int64_t now_unix_sec);
 
     bool   has_active_war_between(const std::array<uint32_t, 4>& a, const std::array<uint32_t, 4>& b) const;
     size_t active_war_count(const std::array<uint32_t, 4>& guild_guid) const;
     size_t active_war_count_all() const;
+    size_t stored_war_count() const { return wars_.size(); }
     void   flush_all_dirty_stats();
 
+    std::vector<GuildWar>                         all_active_wars() const;
+    std::vector<GuildWar>                         recent_ended_wars() const;
     std::vector<GuildWar>                         active_wars_for_guild(const std::array<uint32_t, 4>& guild_guid) const;
     std::optional<GuildWar>                       active_war_between(const std::array<uint32_t, 4>& a,
                                                                        const std::array<uint32_t, 4>& b) const;
+    std::optional<GuildWar>                       find_active_by_names(const std::string& org_a, const std::string& org_b) const;
     bool                                          are_guilds_at_war_flagged(const std::array<uint32_t, 4>& a,
                                                                             const std::array<uint32_t, 4>& b) const;
     std::vector<combat::pvp::WarSide>             flagged_wars_for_guild(const std::array<uint32_t, 4>& guild_guid) const;
     std::vector<bootstrap::GuildWarAlignment>     alignments_for_guild(const std::array<uint32_t, 4>& guild_guid) const;
     std::vector<protocol::repl::GuildWarEntry>    guild_data_wars_for(const std::array<uint32_t, 4>& guild_guid) const;
     std::vector<protocol::repl::WarDisplayEntry>  war_display_for(const std::array<uint32_t, 4>& guild_guid) const;
+    std::vector<protocol::repl::WarDisplayEntry>  all_war_display(uint8_t war_type = static_cast<uint8_t>(protocol::repl::WarType::Guild)) const;
+    const GuildWar*                               find_active_war(const std::array<uint32_t, 4>& war_guid) const;
     const GuildWar*                               find_war(const std::array<uint32_t, 4>& war_guid) const;
 
     GuildWar declare_war(const SupportedWarRule& rule,
@@ -190,6 +208,14 @@ public:
                        std::string* out_error = nullptr);
 
     bool end_wars_for_guild(const std::array<uint32_t, 4>& guild_guid, int64_t now_unix_sec);
+
+    GmWarMutationResult   gm_advance_war(const std::array<uint32_t, 4>& war_guid, int64_t now_unix_sec);
+    GmWarMutationResult   gm_reschedule_war_phase(const std::array<uint32_t, 4>& war_guid, int64_t seconds_til_next, int64_t now_unix_sec);
+    GmWarMutationResult   gm_end_war(const std::array<uint32_t, 4>& war_guid, protocol::repl::WarEndReason reason,
+                                     const std::array<uint32_t, 4>& surrendering_guild_guid, int64_t now_unix_sec);
+    std::vector<GuildWar> gm_end_all_wars(uint8_t war_type, int64_t now_unix_sec);
+    GmWarMutationResult   gm_give_victory_points(const std::array<uint32_t, 4>& war_guid, const std::array<uint32_t, 4>& scoring_guild_guid,
+                                                 int32_t points, int64_t now_unix_sec);
 
     void record_damage(const std::array<uint32_t, 4>& attacker_guild, const std::string& attacker_char_id, const std::string& attacker_name,
                        const std::array<uint32_t, 4>& victim_guild, const std::string& victim_char_id, const std::string& victim_name,
@@ -215,6 +241,7 @@ private:
     void finish_war_internal(GuildWar& w, protocol::repl::WarEndReason reason,
                              const std::array<uint32_t, 4>& surrendering_guid,
                              int64_t ended_sec, bool submit_db);
+    void prune_inactive_wars();
     GuildWar* find_active_mut(const std::array<uint32_t, 4>& a, const std::array<uint32_t, 4>& b);
     GuildWar* find_active_by_guid_mut(const std::array<uint32_t, 4>& war_guid);
 

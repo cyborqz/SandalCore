@@ -912,6 +912,222 @@ static void test_guild_war_wire_and_rpcs() {
         CHECK(tie_parsed && *tie_parsed == end_tie,
               "ClientNotifyWarEnd round-trips zero SurrenderingOrgGuid (Finished tie)");
     }
+
+    // History, Individual Stats, Org Stats, and GM War RPC round-trips (S3)
+    {
+        // ServerGetWarHistory
+        const auto* sgh_rpc = pawn_cls.rpc("ServerGetWarHistory");
+        CHECK(sgh_rpc != nullptr, "PlayerPawn_C has ServerGetWarHistory schema");
+        if (sgh_rpc) {
+            RpcParams p;
+            set_rpc_param(*sgh_rpc, p, "OrgGuid.A", Value::i64(static_cast<int32_t>(g.info.guid.a)));
+            set_rpc_param(*sgh_rpc, p, "OrgGuid.B", Value::i64(static_cast<int32_t>(g.info.guid.b)));
+            set_rpc_param(*sgh_rpc, p, "OrgGuid.C", Value::i64(static_cast<int32_t>(g.info.guid.c)));
+            set_rpc_param(*sgh_rpc, p, "OrgGuid.D", Value::i64(static_cast<int32_t>(g.info.guid.d)));
+            set_rpc_param(*sgh_rpc, p, "WarType", Value::u64(1));
+            set_rpc_param(*sgh_rpc, p, "PageNumber", Value::i64(2));
+            const auto c = trip_rpc(pawn_cls, "ServerGetWarHistory", p);
+            const auto parsed = c ? parse_get_war_history(*c) : std::nullopt;
+            CHECK(parsed && parsed->org_guid == g.info.guid && parsed->war_type == 1 && parsed->page_number == 2,
+                  "ServerGetWarHistory round-trips OrgGuid, WarType, and PageNumber");
+        }
+
+        // ClientReceiveWarHistory
+        const auto* crh_rpc = pawn_cls.rpc("ClientReceiveWarHistory");
+        CHECK(crh_rpc != nullptr, "PlayerPawn_C has ClientReceiveWarHistory schema");
+        if (crh_rpc) {
+            WarDisplayEntry hist_entry;
+            hist_entry.war_record_id = 6064634127369637112ll;
+            hist_entry.current_phase_index = 1;
+            hist_entry.date_started = 1771500000ull;
+            hist_entry.date_ended = 1771505000ull;
+            hist_entry.date_phase_started = 1771500300ull;
+            hist_entry.declaring_org_name = "Ashen Vanguard";
+            hist_entry.target_org_name = "Iron Pact";
+            hist_entry.declaring_org_score = 100;
+            hist_entry.target_org_score = 42;
+            hist_entry.war_guid = we.war.war_guid;
+            const auto p = receive_war_history_params(*crh_rpc, {hist_entry}, 4);
+            const auto c = p ? trip_rpc(pawn_cls, "ClientReceiveWarHistory", *p) : std::nullopt;
+            const auto parsed = c ? parse_receive_war_history(*c) : std::nullopt;
+            CHECK(parsed && parsed->first.size() == 1 && parsed->first[0] == hist_entry && parsed->second == 4,
+                  "ClientReceiveWarHistory round-trips HistoricalWarDisplayData and NumPages");
+        }
+
+        // ServerGetIndividualWarStats
+        const auto* sgi_rpc = pawn_cls.rpc("ServerGetIndividualWarStats");
+        CHECK(sgi_rpc != nullptr, "PlayerPawn_C has ServerGetIndividualWarStats schema");
+        if (sgi_rpc) {
+            RpcParams p;
+            set_rpc_param(*sgi_rpc, p, "InCharacterGuid.A", Value::i64(0x11111111));
+            set_rpc_param(*sgi_rpc, p, "InCharacterGuid.B", Value::i64(0x22222222));
+            set_rpc_param(*sgi_rpc, p, "InCharacterGuid.C", Value::i64(0x33333333));
+            set_rpc_param(*sgi_rpc, p, "InCharacterGuid.D", Value::i64(0x44444444));
+            set_rpc_param(*sgi_rpc, p, "WarGuid.A", Value::i64(static_cast<int32_t>(we.war.war_guid.a)));
+            set_rpc_param(*sgi_rpc, p, "WarGuid.B", Value::i64(static_cast<int32_t>(we.war.war_guid.b)));
+            set_rpc_param(*sgi_rpc, p, "WarGuid.C", Value::i64(static_cast<int32_t>(we.war.war_guid.c)));
+            set_rpc_param(*sgi_rpc, p, "WarGuid.D", Value::i64(static_cast<int32_t>(we.war.war_guid.d)));
+            const auto c = trip_rpc(pawn_cls, "ServerGetIndividualWarStats", p);
+            const auto parsed = c ? parse_get_individual_war_stats(*c) : std::nullopt;
+            CHECK(parsed && parsed->character_guid == (GuidValue{0x11111111u, 0x22222222u, 0x33333333u, 0x44444444u}) &&
+                      parsed->war_guid == we.war.war_guid,
+                  "ServerGetIndividualWarStats round-trips InCharacterGuid and WarGuid");
+        }
+
+        // ClientReceiveIndividualWarStats
+        const auto* cri_rpc = pawn_cls.rpc("ClientReceiveIndividualWarStats");
+        CHECK(cri_rpc != nullptr, "PlayerPawn_C has ClientReceiveIndividualWarStats schema");
+        if (cri_rpc) {
+            IndividualWarStats st;
+            st.character_guid = {0x11111111u, 0x22222222u, 0x33333333u, 0x44444444u};
+            st.war_guid = we.war.war_guid;
+            st.killing_blows = 15;
+            st.assists = 8;
+            st.deaths = 4;
+            st.victory_points_earned = 15;
+            st.damage_done = 543210987ull;
+            st.damage_taken = 123456789ull;
+            st.healing_done = 98765432ull;
+            const auto p = receive_individual_war_stats_params(*cri_rpc, st);
+            const auto c = p ? trip_rpc(pawn_cls, "ClientReceiveIndividualWarStats", *p) : std::nullopt;
+            const auto parsed = c ? parse_receive_individual_war_stats(*c) : std::nullopt;
+            CHECK(parsed && *parsed == st, "ClientReceiveIndividualWarStats round-trips all 15 FIndividualWarStats fields");
+        }
+
+        // ServerGetAllOrgWarStats + ClientReceiveOrgWarStats
+        const auto* sgo_rpc = pawn_cls.rpc("ServerGetAllOrgWarStats");
+        const auto* cro_rpc = pawn_cls.rpc("ClientReceiveOrgWarStats");
+        CHECK(sgo_rpc != nullptr && cro_rpc != nullptr, "PlayerPawn_C has ServerGetAllOrgWarStats & ClientReceiveOrgWarStats schemas");
+        if (sgo_rpc && cro_rpc) {
+            RpcParams p;
+            set_rpc_param(*sgo_rpc, p, "WarType", Value::u64(1));
+            const auto c = trip_rpc(pawn_cls, "ServerGetAllOrgWarStats", p);
+            CHECK(c && parse_get_all_org_war_stats(*c) == 1, "ServerGetAllOrgWarStats round-trips WarType");
+
+            const std::vector<OrgWarStatsEntry> lb = {{"Ashen Vanguard", 7, 2, 1}, {"Iron Pact", 3, 5, 1}};
+            const auto rp = receive_org_war_stats_params(*cro_rpc, lb);
+            const auto rc = rp ? trip_rpc(pawn_cls, "ClientReceiveOrgWarStats", *rp) : std::nullopt;
+            const auto parsed = rc ? parse_receive_org_war_stats(*rc) : std::nullopt;
+            CHECK(parsed && *parsed == lb, "ClientReceiveOrgWarStats round-trips OrgWarStats array");
+        }
+
+        // Client GM & Charge Admin RPCs on AoCPlayerControllerBP_C
+        {
+            RpcParams p;
+            const auto* r = pc_cls.rpc("ServerRemoveOldestGuildWarCharges");
+            CHECK(r != nullptr, "PC has ServerRemoveOldestGuildWarCharges");
+            if (r) {
+                set_rpc_param(*r, p, "GuildName", Value::str("Ashen Vanguard"));
+                set_rpc_param(*r, p, "Count", Value::i64(2));
+                const auto c = trip_rpc(pc_cls, "ServerRemoveOldestGuildWarCharges", p);
+                const auto parsed = c ? parse_remove_oldest_guild_war_charges(*c) : std::nullopt;
+                CHECK(parsed && parsed->guild_name == "Ashen Vanguard" && parsed->count == 2,
+                      "ServerRemoveOldestGuildWarCharges round-trips GuildName + Count");
+            }
+        }
+        {
+            RpcParams p;
+            set_rpc_param(*pc_cls.rpc("ServerGMResetAllWarCooldowns"), p, "WarType", Value::u64(1));
+            const auto c = trip_rpc(pc_cls, "ServerGMResetAllWarCooldowns", p);
+            CHECK(c && parse_gm_reset_all_war_cooldowns(*c) == 1, "ServerGMResetAllWarCooldowns round-trips WarType");
+        }
+        {
+            RpcParams p;
+            const auto* r = pc_cls.rpc("ServerGMResetWarCooldownsForOrg");
+            set_rpc_param(*r, p, "OrgName", Value::str("Ashen Vanguard"));
+            set_rpc_param(*r, p, "WarType", Value::u64(1));
+            const auto c = trip_rpc(pc_cls, "ServerGMResetWarCooldownsForOrg", p);
+            const auto parsed = c ? parse_gm_reset_war_cooldowns_for_org(*c) : std::nullopt;
+            CHECK(parsed && parsed->org_name == "Ashen Vanguard" && parsed->war_type == 1,
+                  "ServerGMResetWarCooldownsForOrg round-trips OrgName + WarType");
+        }
+        {
+            RpcParams p;
+            const auto* r = pc_cls.rpc("ServerGMProgressWarBetween");
+            set_rpc_param(*r, p, "DeclaringOrgName", Value::str("Alpha"));
+            set_rpc_param(*r, p, "TargetOrgName", Value::str("Beta"));
+            set_rpc_param(*r, p, "WarType", Value::u64(1));
+            const auto c = trip_rpc(pc_cls, "ServerGMProgressWarBetween", p);
+            const auto parsed = c ? parse_gm_progress_war_between(*c) : std::nullopt;
+            CHECK(parsed && parsed->declaring_org_name == "Alpha" && parsed->target_org_name == "Beta" && parsed->war_type == 1,
+                  "ServerGMProgressWarBetween round-trips org names + WarType");
+        }
+        {
+            RpcParams p;
+            const auto* r = pc_cls.rpc("ServerGMExecuteNextWarEvent");
+            set_rpc_param(*r, p, "WarType", Value::u64(1));
+            set_rpc_param(*r, p, "DeclaringOrgName", Value::str("Alpha"));
+            set_rpc_param(*r, p, "TargetOrgName", Value::str("Beta"));
+            const auto c = trip_rpc(pc_cls, "ServerGMExecuteNextWarEvent", p);
+            const auto parsed = c ? parse_gm_execute_next_war_event(*c) : std::nullopt;
+            CHECK(parsed && parsed->war_type == 1 && parsed->declaring_org_name == "Alpha" && parsed->target_org_name == "Beta",
+                  "ServerGMExecuteNextWarEvent round-trips WarType-first + org names");
+        }
+        {
+            RpcParams p;
+            const auto* r = pc_cls.rpc("ServerGMExecuteNextWarEventInSeconds");
+            set_rpc_param(*r, p, "SecondsTilNextEvent", Value::i64(45));
+            set_rpc_param(*r, p, "WarType", Value::u64(1));
+            set_rpc_param(*r, p, "DeclaringOrgName", Value::str("Alpha"));
+            set_rpc_param(*r, p, "TargetOrgName", Value::str("Beta"));
+            const auto c = trip_rpc(pc_cls, "ServerGMExecuteNextWarEventInSeconds", p);
+            const auto parsed = c ? parse_gm_execute_next_war_event_in_seconds(*c) : std::nullopt;
+            CHECK(parsed && parsed->seconds_til_next_event == 45 && parsed->war_type == 1 &&
+                      parsed->declaring_org_name == "Alpha" && parsed->target_org_name == "Beta",
+                  "ServerGMExecuteNextWarEventInSeconds round-trips seconds + WarType + org names");
+        }
+        {
+            RpcParams p;
+            const auto* r = pc_cls.rpc("ServerGMEndWarBetween");
+            set_rpc_param(*r, p, "DeclaringOrgName", Value::str("Alpha"));
+            set_rpc_param(*r, p, "TargetOrgName", Value::str("Beta"));
+            set_rpc_param(*r, p, "WarType", Value::u64(1));
+            const auto c = trip_rpc(pc_cls, "ServerGMEndWarBetween", p);
+            const auto parsed = c ? parse_gm_end_war_between(*c) : std::nullopt;
+            CHECK(parsed && parsed->declaring_org_name == "Alpha" && parsed->target_org_name == "Beta" && parsed->war_type == 1,
+                  "ServerGMEndWarBetween round-trips org names + WarType");
+        }
+        {
+            RpcParams p;
+            set_rpc_param(*pc_cls.rpc("ServerGMEndAllWars"), p, "WarType", Value::u64(1));
+            const auto c = trip_rpc(pc_cls, "ServerGMEndAllWars", p);
+            CHECK(c && parse_gm_end_all_wars(*c) == 1, "ServerGMEndAllWars round-trips WarType");
+        }
+        {
+            RpcParams p;
+            const auto* r = pc_cls.rpc("ServerGMSurrenderWarAgainst");
+            set_rpc_param(*r, p, "OrgName", Value::str("Beta"));
+            set_rpc_param(*r, p, "WarType", Value::u64(1));
+            const auto c = trip_rpc(pc_cls, "ServerGMSurrenderWarAgainst", p);
+            const auto parsed = c ? parse_gm_surrender_war_against(*c) : std::nullopt;
+            CHECK(parsed && parsed->org_name == "Beta" && parsed->war_type == 1,
+                  "ServerGMSurrenderWarAgainst round-trips OrgName + WarType");
+        }
+        {
+            RpcParams p;
+            const auto* r = pc_cls.rpc("ServerGMGiveWarVictoryPointsToOrg");
+            set_rpc_param(*r, p, "OrgToGivePointsTo", Value::str("Alpha"));
+            set_rpc_param(*r, p, "WarType", Value::u64(1));
+            set_rpc_param(*r, p, "TargetOrgName", Value::str("Beta"));
+            set_rpc_param(*r, p, "PointsToGive", Value::i64(25));
+            const auto c = trip_rpc(pc_cls, "ServerGMGiveWarVictoryPointsToOrg", p);
+            const auto parsed = c ? parse_gm_give_war_victory_points(*c) : std::nullopt;
+            CHECK(parsed && parsed->org_to_give_points_to == "Alpha" && parsed->war_type == 1 &&
+                      parsed->target_org_name == "Beta" && parsed->points_to_give == 25,
+                  "ServerGMGiveWarVictoryPointsToOrg round-trips org names, WarType, and PointsToGive");
+        }
+        {
+            RpcParams p;
+            const auto* r = pc_cls.rpc("ServerGMViewIndividualWarStats");
+            set_rpc_param(*r, p, "WarType", Value::u64(1));
+            set_rpc_param(*r, p, "PlayerName", Value::str("Alice"));
+            set_rpc_param(*r, p, "OpponentOrgName", Value::str("Beta"));
+            const auto c = trip_rpc(pc_cls, "ServerGMViewIndividualWarStats", p);
+            const auto parsed = c ? parse_gm_view_individual_war_stats(*c) : std::nullopt;
+            CHECK(parsed && parsed->war_type == 1 && parsed->player_name == "Alice" && parsed->opponent_org_name == "Beta",
+                  "ServerGMViewIndividualWarStats round-trips WarType, PlayerName, and OpponentOrgName");
+        }
+    }
 }
 
 #include "test_repl_mail_codecs.inc"

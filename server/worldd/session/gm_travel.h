@@ -314,7 +314,25 @@ private:
         GmRunDone   when_done;
     };
     std::map<uint64_t, OfflineSend> offline_sends_;
+    struct PendingWarHistory {
+        uint64_t    job_ticket = 0;
+        std::string active_summary;
+        std::string guild_filter;
+        std::string by;
+        std::string fields;
+        GmRunDone   when_done;
+    };
+    struct PendingWarChargeReset {
+        uint64_t    job_ticket = 0;
+        std::string scope_label;
+        std::string by;
+        std::string fields;
+        GmRunDone   when_done;
+    };
+    std::map<uint64_t, PendingWarHistory>     pending_war_histories_;
+    std::map<uint64_t, PendingWarChargeReset> pending_war_charge_resets_;
     uint64_t                        next_run_ticket_ = 1;
+    static constexpr uint64_t       kWarAdminTicketBase = uint64_t{1} << 61;
     static constexpr uint64_t       kSetMayorTicketBase = uint64_t{1} << 62;   // (the mail jobs' tickets count up from 1)
 };
 

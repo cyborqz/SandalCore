@@ -368,6 +368,32 @@ public:
         (void)include_history;
         return {};
     }
+    virtual svc::ListGuildWarHistoryResult list_guild_war_history_now(const svc::ListGuildWarHistoryRequest& request) {
+        (void)request;
+        svc::ListGuildWarHistoryResult result;
+        result.status = svc::CallStatus::Unavailable;
+        return result;
+    }
+    virtual svc::GetGuildWarPlayerStatsResult get_guild_war_player_stats_now(const std::string& war_guid, const std::string& character_id) {
+        (void)war_guid;
+        (void)character_id;
+        svc::GetGuildWarPlayerStatsResult result;
+        result.status = svc::CallStatus::Unavailable;
+        return result;
+    }
+    virtual svc::ListGuildOrgWarStatsResult list_guild_org_war_stats_now(int32_t war_type = 1, int32_t limit = 200) {
+        (void)war_type;
+        (void)limit;
+        svc::ListGuildOrgWarStatsResult result;
+        result.status = svc::CallStatus::Unavailable;
+        return result;
+    }
+    virtual svc::RemoveGuildWarChargesResult remove_guild_war_charges_now(const svc::RemoveGuildWarChargesRequest& request) {
+        (void)request;
+        svc::RemoveGuildWarChargesResult result;
+        result.status = svc::CallStatus::Unavailable;
+        return result;
+    }
 };
 
 class CharacterSaver : public PositionSink {
@@ -462,6 +488,10 @@ public:
     svc::FinishGuildWarResult      finish_guild_war_now(const svc::FinishGuildWarRequest& request) override;
     svc::ListGuildWarsResult       list_guild_wars(int64_t now_ms, int64_t charge_recovery_ms = 86400000ll,
                                                    const std::string& guild_id = {}, bool include_history = false) override;
+    svc::ListGuildWarHistoryResult    list_guild_war_history_now(const svc::ListGuildWarHistoryRequest& request) override;
+    svc::GetGuildWarPlayerStatsResult get_guild_war_player_stats_now(const std::string& war_guid, const std::string& character_id) override;
+    svc::ListGuildOrgWarStatsResult   list_guild_org_war_stats_now(int32_t war_type = 1, int32_t limit = 200) override;
+    svc::RemoveGuildWarChargesResult  remove_guild_war_charges_now(const svc::RemoveGuildWarChargesRequest& request) override;
 
     /// Waits until the queue is empty and no call is running, at most `max_wait`; true when it was.
     bool flush(std::chrono::milliseconds max_wait);

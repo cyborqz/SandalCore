@@ -21,6 +21,10 @@ type GuildWarStore interface {
 	FlushGuildWarStats(ctx context.Context, req character.FlushGuildWarStatsRequest) (bool, error)
 	FinishGuildWar(ctx context.Context, req character.FinishGuildWarRequest) (character.FinishGuildWarResult, error)
 	ListGuildWars(ctx context.Context, req character.ListGuildWarsRequest) (character.ListGuildWarsResult, error)
+	ListGuildWarHistory(ctx context.Context, req character.ListGuildWarHistoryRequest) (character.ListGuildWarHistoryResult, error)
+	GetGuildWarPlayerStats(ctx context.Context, warGUID, characterID string) (character.GuildWarPlayerStat, bool, error)
+	ListGuildOrgWarStats(ctx context.Context, warType, limit int32) ([]character.GuildOrgWarStats, error)
+	RemoveGuildWarCharges(ctx context.Context, req character.RemoveGuildWarChargesRequest) (character.RemoveGuildWarChargesResult, error)
 }
 
 var _ GuildWarStore = (*character.Store)(nil)
@@ -257,6 +261,110 @@ func (s *Server) ListGuildWars(ctx context.Context, r *characterv1.ListGuildWars
 			WarsReceived: os.WarsReceived,
 			TotalKills:   os.TotalKills,
 			TotalDeaths:  os.TotalDeaths,
+		})
+	}
+	return resp, nil
+}
+
+func (s *Server) ListGuildWarHistory(ctx context.Context, r *characterv1.ListGuildWarHistoryRequest) (*characterv1.ListGuildWarHistoryResponse, error) {
+	gs, ok := s.store.(GuildWarStore)
+	if !ok {
+		return nil, status.Error(codes.Unimplemented, "this character store keeps no guild wars")
+	}
+	res, err := gs.ListGuildWarHistory(ctx, character.ListGuildWarHistoryRequest{
+		GuildID: r.GetGuildId(),
+		WarType: r.GetWarType(),
+		Limit:   r.GetLimit(),
+		Offset:  r.GetOffset(),
+	})
+	if err != nil {
+		return nil, toStatus(ctx, err)
+	}
+	resp := &characterv1.ListGuildWarHistoryResponse{
+		TotalCount: res.TotalCount,
+	}
+	for _, w := range res.Wars {
+		resp.Wars = append(resp.Wars, toProtoGuildWarState(w))
+	}
+	return resp, nil
+}
+
+func (s *Server) GetGuildWarPlayerStats(ctx context.Context, r *characterv1.GetGuildWarPlayerStatsRequest) (*characterv1.GetGuildWarPlayerStatsResponse, error) {
+	gs, ok := s.store.(GuildWarStore)
+	if !ok {
+		return nil, status.Error(codes.Unimplemented, "this character store keeps no guild wars")
+	}
+	st, found, err := gs.GetGuildWarPlayerStats(ctx, r.GetWarGuid(), r.GetCharacterId())
+	if err != nil {
+		return nil, toStatus(ctx, err)
+	}
+	resp := &characterv1.GetGuildWarPlayerStatsResponse{Found: found}
+	if found {
+		resp.Stats = &characterv1.GuildWarPlayerStat{
+			WarGuid:       st.WarGUID,
+			CharacterId:   st.CharacterID,
+			GuildId:       st.GuildID,
+			CharacterName: st.CharacterName,
+			KillingBlows:  st.KillingBlows,
+			Deaths:        st.Deaths,
+			Assists:       st.Assists,
+			DamageDone:    st.DamageDone,
+			DamageTaken:   st.DamageTaken,
+			HealingDone:   st.HealingDone,
+			VictoryPoints: st.VictoryPoints,
+		}
+	}
+	return resp, nil
+}
+
+func (s *Server) ListGuildOrgWarStats(ctx context.Context, r *characterv1.ListGuildOrgWarStatsRequest) (*characterv1.ListGuildOrgWarStatsResponse, error) {
+	gs, ok := s.store.(GuildWarStore)
+	if !ok {
+		return nil, status.Error(codes.Unimplemented, "this character store keeps no guild wars")
+	}
+	rows, err := gs.ListGuildOrgWarStats(ctx, r.GetWarType(), r.GetLimit())
+	if err != nil {
+		return nil, toStatus(ctx, err)
+	}
+	resp := &characterv1.ListGuildOrgWarStatsResponse{}
+	for _, os := range rows {
+		resp.Stats = append(resp.Stats, &characterv1.GuildOrgWarStats{
+			GuildId:      os.GuildID,
+			GuildName:    os.GuildName,
+			Wins:         os.Wins,
+			Losses:       os.Losses,
+			Ties:         os.Ties,
+			WarsDeclared: os.WarsDeclared,
+			WarsReceived: os.WarsReceived,
+			TotalKills:   os.TotalKills,
+			TotalDeaths:  os.TotalDeaths,
+		})
+	}
+	return resp, nil
+}
+
+func (s *Server) RemoveGuildWarCharges(ctx context.Context, r *characterv1.RemoveGuildWarChargesRequest) (*characterv1.RemoveGuildWarChargesResponse, error) {
+	gs, ok := s.store.(GuildWarStore)
+	if !ok {
+		return nil, status.Error(codes.Unimplemented, "this character store keeps no guild wars")
+	}
+	res, err := gs.RemoveGuildWarCharges(ctx, character.RemoveGuildWarChargesRequest{
+		GuildID:          r.GetGuildId(),
+		Count:            r.GetCount(),
+		NowMs:            r.GetNowMs(),
+		ChargeRecoveryMs: r.GetChargeRecoveryMs(),
+	})
+	if err != nil {
+		return nil, toStatus(ctx, err)
+	}
+	resp := &characterv1.RemoveGuildWarChargesResponse{
+		RemovedCount: res.RemovedCount,
+	}
+	for _, ch := range res.RemainingCharges {
+		resp.RemainingCharges = append(resp.RemainingCharges, &characterv1.GuildWarCharge{
+			GuildId:      ch.GuildID,
+			ConsumedAtMs: ch.ConsumedAtMs,
+			WarGuid:      ch.WarGUID,
 		})
 	}
 	return resp, nil

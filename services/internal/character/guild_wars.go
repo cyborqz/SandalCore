@@ -174,6 +174,35 @@ type ListGuildWarsResult struct {
 	MissingGuildIDs []string
 }
 
+// ListGuildWarHistoryRequest paginates finished wars (end_reason != 0) newest-ended first.
+type ListGuildWarHistoryRequest struct {
+	GuildID string
+	WarType int32
+	Limit   int32
+	Offset  int32
+}
+
+// ListGuildWarHistoryResult returns one page of finished wars and the exact total count across all pages.
+type ListGuildWarHistoryResult struct {
+	Wars       []GuildWarState
+	TotalCount int32
+}
+
+// RemoveGuildWarChargesRequest deletes the oldest active charges (or all active charges when Count == 0)
+// for one guild or for every guild when GuildID == "".
+type RemoveGuildWarChargesRequest struct {
+	GuildID          string
+	Count            int32
+	NowMs            int64
+	ChargeRecoveryMs int64
+}
+
+// RemoveGuildWarChargesResult reports how many active charges were deleted and the remaining active charges.
+type RemoveGuildWarChargesResult struct {
+	RemovedCount     int32
+	RemainingCharges []GuildWarCharge
+}
+
 func validateWarPlayerStats(warGUID string, stats []GuildWarPlayerStat) error {
 	for i, st := range stats {
 		if !idPattern.MatchString(st.CharacterID) {
@@ -463,7 +492,7 @@ func (s *Store) UpdateGuildWarState(ctx context.Context, req UpdateGuildWarState
 
 	tag, err := s.pool.Exec(ctx, `UPDATE guild_wars SET
 		current_phase = GREATEST(current_phase, $2),
-		date_phase_started_ms = CASE WHEN $2 > current_phase AND $3::BIGINT > 0 THEN $3::BIGINT ELSE date_phase_started_ms END,
+		date_phase_started_ms = CASE WHEN $2 >= current_phase AND $3::BIGINT > 0 THEN $3::BIGINT ELSE date_phase_started_ms END,
 		phase_duration_ms = CASE WHEN $2 >= current_phase AND $4::BIGINT > 0 THEN $4::BIGINT ELSE phase_duration_ms END,
 		declaring_score = GREATEST(declaring_score, $5),
 		declaring_phase_score = CASE WHEN $2 > current_phase THEN $6 ELSE GREATEST(declaring_phase_score, $6) END,
@@ -848,5 +877,259 @@ func (s *Store) ListGuildWars(ctx context.Context, req ListGuildWarsRequest) (Li
 	}
 	orgRows.Close()
 
+	return out, nil
+}
+
+// ListGuildWarHistory returns one paginated slice of finished wars (end_reason <> 0) ordered
+// newest-ended first (`date_ended_ms DESC, war_guid ASC`) plus the exact total matching row count
+// from the same read-only snapshot.
+func (s *Store) ListGuildWarHistory(ctx context.Context, req ListGuildWarHistoryRequest) (ListGuildWarHistoryResult, error) {
+	if req.GuildID != "" && !isValidNonZeroGUID(req.GuildID) {
+		return ListGuildWarHistoryResult{}, fmt.Errorf("%w: guild_id %q is invalid", ErrInvalid, req.GuildID)
+	}
+	if req.WarType <= 0 {
+		return ListGuildWarHistoryResult{}, fmt.Errorf("%w: war_type must be positive", ErrInvalid)
+	}
+	if req.Limit < 0 || req.Limit > 100 {
+		return ListGuildWarHistoryResult{}, fmt.Errorf("%w: limit %d out of range [0..100]", ErrInvalid, req.Limit)
+	}
+	if req.Offset < 0 {
+		return ListGuildWarHistoryResult{}, fmt.Errorf("%w: offset %d cannot be negative", ErrInvalid, req.Offset)
+	}
+	limit := req.Limit
+	if limit == 0 {
+		limit = 10
+	}
+
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return ListGuildWarHistoryResult{}, err
+	}
+	defer tx.Rollback(ctx)
+
+	var out ListGuildWarHistoryResult
+	if err := tx.QueryRow(ctx, `SELECT COUNT(*)::INT
+		FROM guild_wars
+		WHERE end_reason <> 0
+		  AND war_type = $1
+		  AND ($2 = '' OR declaring_guild_id = $2 OR target_guild_id = $2)`,
+		req.WarType, req.GuildID,
+	).Scan(&out.TotalCount); err != nil {
+		return ListGuildWarHistoryResult{}, err
+	}
+
+	if out.TotalCount > 0 && req.Offset < out.TotalCount {
+		rows, err := tx.Query(ctx, `SELECT `+guildWarSelectCols+`
+			FROM guild_wars
+			WHERE end_reason <> 0
+			  AND war_type = $1
+			  AND ($2 = '' OR declaring_guild_id = $2 OR target_guild_id = $2)
+			ORDER BY date_ended_ms DESC, war_guid ASC
+			LIMIT $3 OFFSET $4`,
+			req.WarType, req.GuildID, limit, req.Offset,
+		)
+		if err != nil {
+			return ListGuildWarHistoryResult{}, err
+		}
+		for rows.Next() {
+			w, err := scanGuildWarState(rows)
+			if err != nil {
+				rows.Close()
+				return ListGuildWarHistoryResult{}, err
+			}
+			out.Wars = append(out.Wars, w)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return ListGuildWarHistoryResult{}, err
+		}
+		rows.Close()
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return ListGuildWarHistoryResult{}, err
+	}
+	return out, nil
+}
+
+// GetGuildWarPlayerStats loads one player's persisted combat statistics row for a war.
+func (s *Store) GetGuildWarPlayerStats(ctx context.Context, warGUID, characterID string) (GuildWarPlayerStat, bool, error) {
+	if !isValidNonZeroGUID(warGUID) {
+		return GuildWarPlayerStat{}, false, fmt.Errorf("%w: war_guid %q is invalid", ErrInvalid, warGUID)
+	}
+	if !idPattern.MatchString(characterID) {
+		return GuildWarPlayerStat{}, false, fmt.Errorf("%w: character_id %q is invalid", ErrInvalid, characterID)
+	}
+	var st GuildWarPlayerStat
+	err := s.pool.QueryRow(ctx, `SELECT war_guid, character_id, guild_id, character_name,
+		killing_blows, deaths, assists, damage_done, damage_taken, healing_done, victory_points
+		FROM guild_war_player_stats
+		WHERE war_guid = $1 AND character_id = $2`,
+		warGUID, characterID,
+	).Scan(&st.WarGUID, &st.CharacterID, &st.GuildID, &st.CharacterName,
+		&st.KillingBlows, &st.Deaths, &st.Assists, &st.DamageDone, &st.DamageTaken, &st.HealingDone, &st.VictoryPoints,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return GuildWarPlayerStat{}, false, nil
+	}
+	if err != nil {
+		return GuildWarPlayerStat{}, false, err
+	}
+	return st, true, nil
+}
+
+// ListGuildOrgWarStats returns cumulative organization W/L/T records ordered by wins DESC, ties DESC, guild_name ASC.
+func (s *Store) ListGuildOrgWarStats(ctx context.Context, warType, limit int32) ([]GuildOrgWarStats, error) {
+	if warType <= 0 {
+		return nil, fmt.Errorf("%w: war_type must be positive", ErrInvalid)
+	}
+	if limit < 0 || limit > 500 {
+		return nil, fmt.Errorf("%w: limit %d out of range [0..500]", ErrInvalid, limit)
+	}
+	if warType != 1 {
+		return nil, nil
+	}
+	if limit == 0 {
+		limit = 200
+	}
+	rows, err := s.pool.Query(ctx, `SELECT guild_id, guild_name, wins, losses, ties, wars_declared, wars_received, total_kills, total_deaths
+		FROM guild_org_war_stats
+		ORDER BY wins DESC, ties DESC, guild_name ASC, guild_id ASC
+		LIMIT $1`,
+		limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []GuildOrgWarStats
+	for rows.Next() {
+		var os GuildOrgWarStats
+		if err := rows.Scan(&os.GuildID, &os.GuildName, &os.Wins, &os.Losses, &os.Ties, &os.WarsDeclared, &os.WarsReceived, &os.TotalKills, &os.TotalDeaths); err != nil {
+			return nil, err
+		}
+		out = append(out, os)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// RemoveGuildWarCharges atomically deletes the oldest `Count` active charges (or all active charges when Count == 0)
+// for one guild or all guilds (when GuildID == ""), preserving guild_wars history rows and returning remaining active charges.
+func (s *Store) RemoveGuildWarCharges(ctx context.Context, req RemoveGuildWarChargesRequest) (RemoveGuildWarChargesResult, error) {
+	if req.GuildID != "" && !isValidNonZeroGUID(req.GuildID) {
+		return RemoveGuildWarChargesResult{}, fmt.Errorf("%w: guild_id %q is invalid", ErrInvalid, req.GuildID)
+	}
+	if req.Count < 0 {
+		return RemoveGuildWarChargesResult{}, fmt.Errorf("%w: count %d cannot be negative", ErrInvalid, req.Count)
+	}
+	if req.NowMs <= 0 || req.ChargeRecoveryMs <= 0 {
+		return RemoveGuildWarChargesResult{}, fmt.Errorf("%w: now_ms and charge_recovery_ms must be positive", ErrInvalid)
+	}
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return RemoveGuildWarChargesResult{}, err
+	}
+	defer tx.Rollback(ctx)
+
+	cutoff := req.NowMs - req.ChargeRecoveryMs
+	var out RemoveGuildWarChargesResult
+
+	if req.GuildID != "" {
+		// Match DeclareGuildWar lock order (guilds -> guild_war_charges) when the guild row exists.
+		var locked string
+		err := tx.QueryRow(ctx, `SELECT id FROM guilds WHERE id = $1 FOR UPDATE`, req.GuildID).Scan(&locked)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return RemoveGuildWarChargesResult{}, err
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM guild_war_charges WHERE guild_id = $1 AND consumed_at_ms <= $2`, req.GuildID, cutoff); err != nil {
+			return RemoveGuildWarChargesResult{}, err
+		}
+		var tag pgconn.CommandTag
+		if req.Count == 0 {
+			tag, err = tx.Exec(ctx, `DELETE FROM guild_war_charges WHERE guild_id = $1 AND consumed_at_ms > $2`, req.GuildID, cutoff)
+		} else {
+			tag, err = tx.Exec(ctx, `DELETE FROM guild_war_charges
+				WHERE ctid IN (
+					SELECT ctid FROM guild_war_charges
+					WHERE guild_id = $1 AND consumed_at_ms > $2
+					ORDER BY consumed_at_ms ASC, war_guid ASC
+					LIMIT $3
+				)`, req.GuildID, cutoff, req.Count)
+		}
+		if err != nil {
+			return RemoveGuildWarChargesResult{}, err
+		}
+		out.RemovedCount = int32(tag.RowsAffected())
+
+		rows, err := tx.Query(ctx, `SELECT guild_id, consumed_at_ms, war_guid
+			FROM guild_war_charges
+			WHERE guild_id = $1 AND consumed_at_ms > $2
+			ORDER BY consumed_at_ms ASC, war_guid ASC`, req.GuildID, cutoff)
+		if err != nil {
+			return RemoveGuildWarChargesResult{}, err
+		}
+		for rows.Next() {
+			var ch GuildWarCharge
+			if err := rows.Scan(&ch.GuildID, &ch.ConsumedAtMs, &ch.WarGUID); err != nil {
+				rows.Close()
+				return RemoveGuildWarChargesResult{}, err
+			}
+			out.RemainingCharges = append(out.RemainingCharges, ch)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return RemoveGuildWarChargesResult{}, err
+		}
+		rows.Close()
+	} else {
+		if _, err := tx.Exec(ctx, `DELETE FROM guild_war_charges WHERE consumed_at_ms <= $1`, cutoff); err != nil {
+			return RemoveGuildWarChargesResult{}, err
+		}
+		var tag pgconn.CommandTag
+		if req.Count == 0 {
+			tag, err = tx.Exec(ctx, `DELETE FROM guild_war_charges WHERE consumed_at_ms > $1`, cutoff)
+		} else {
+			tag, err = tx.Exec(ctx, `DELETE FROM guild_war_charges
+				WHERE ctid IN (
+					SELECT ctid FROM guild_war_charges
+					WHERE consumed_at_ms > $1
+					ORDER BY consumed_at_ms ASC, war_guid ASC
+					LIMIT $2
+				)`, cutoff, req.Count)
+		}
+		if err != nil {
+			return RemoveGuildWarChargesResult{}, err
+		}
+		out.RemovedCount = int32(tag.RowsAffected())
+
+		rows, err := tx.Query(ctx, `SELECT guild_id, consumed_at_ms, war_guid
+			FROM guild_war_charges
+			WHERE consumed_at_ms > $1
+			ORDER BY consumed_at_ms ASC, war_guid ASC`, cutoff)
+		if err != nil {
+			return RemoveGuildWarChargesResult{}, err
+		}
+		for rows.Next() {
+			var ch GuildWarCharge
+			if err := rows.Scan(&ch.GuildID, &ch.ConsumedAtMs, &ch.WarGUID); err != nil {
+				rows.Close()
+				return RemoveGuildWarChargesResult{}, err
+			}
+			out.RemainingCharges = append(out.RemainingCharges, ch)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return RemoveGuildWarChargesResult{}, err
+		}
+		rows.Close()
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return RemoveGuildWarChargesResult{}, err
+	}
 	return out, nil
 }

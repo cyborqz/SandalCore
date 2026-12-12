@@ -43,7 +43,7 @@ flowchart LR
 | | 🛠️ | **10 · City nodes** | The mayor's commissions, the Wilderness camp, acquiring and releasing vassals, and the towns' doors and stairs |
 | | 🛠️ | **11 · Quests** | The quest givers that quests and events bring, quests that start from an item, hand-ins by tag or rarity, the Harbinger quests, the few Destiny tasks still open, group quests and events, the boards' rerolls, the mayor's node buffs and war commissions, and NPC voices |
 | | 🛠️ | **12 · Economy** | The Marketplace's buy orders and more ways to earn node currency |
-| | 🛠️ | **13 · Social** | Guild levels and perks, guild storage, the guild board and calendar, the patron guild hall, loot rules for parties and raids, raid summons, raid and squad chat, ignoring a guild, guild and node wars, suppression areas, guards and pets in PvP, and friends' last-online time and guild |
+| | 🛠️ | **13 · Social** | Guild levels and perks, guild storage, the guild board and calendar, the patron guild hall, loot rules for parties and raids, raid summons, raid and squad chat, ignoring a guild, node wars, suppression areas, guards and pets in PvP, and friends' last-online time and guild |
 | ⚔️ **Wars and world events** | ⬜ | **14 · Node sieges** | All of it: the siege teams and their invites, the siege weapons, and the war's phases |
 | | ⬜ | **15 · Caravans** | All of it: buying a caravan, loading its cargo, and raiding it on the road |
 | | ⬜ | **16 · World events** | All of it: corruption events and other world events, with their stages, goals and rewards |

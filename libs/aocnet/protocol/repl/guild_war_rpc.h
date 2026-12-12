@@ -156,4 +156,106 @@ std::optional<SurrenderWarCall> parse_surrender_war(const RpcCall& call);
 std::optional<RpcParams>        notify_war_end_params(const schema::RpcSchema& rpc, const NotifyWarEndData& data);
 std::optional<NotifyWarEndData> parse_notify_war_end(const RpcCall& call);
 
+// ---- History, individual stats, and org W/L/T leaderboard (APlayerCharacter) -------------------------------------
+struct GetWarHistoryCall {
+    GuidValue org_guid{};
+    uint8_t   war_type = 0;
+    int32_t   page_number = 0;
+    bool operator==(const GetWarHistoryCall&) const = default;
+};
+
+struct GetIndividualWarStatsCall {
+    GuidValue character_guid{};
+    GuidValue war_guid{};
+    bool operator==(const GetIndividualWarStatsCall&) const = default;
+};
+
+struct IndividualWarStats {
+    GuidValue character_guid{};
+    GuidValue war_guid{};
+    int32_t   killing_blows = 0;
+    int32_t   assists = 0;
+    int32_t   deaths = 0;
+    int32_t   victory_points_earned = 0;
+    uint64_t  damage_done = 0;
+    uint64_t  damage_taken = 0;
+    uint64_t  healing_done = 0;
+    bool operator==(const IndividualWarStats&) const = default;
+};
+
+struct OrgWarStatsEntry {
+    std::string org_name;
+    int32_t     wins = 0;
+    int32_t     losses = 0;
+    int32_t     ties = 0;
+    bool operator==(const OrgWarStatsEntry&) const = default;
+};
+
+std::optional<GetWarHistoryCall>          parse_get_war_history(const RpcCall& call);
+std::optional<RpcParams>                  receive_war_history_params(const schema::RpcSchema& rpc, const std::vector<WarDisplayEntry>& wars, int32_t num_pages);
+std::optional<std::pair<std::vector<WarDisplayEntry>, int32_t>> parse_receive_war_history(const RpcCall& call);
+
+std::optional<GetIndividualWarStatsCall>  parse_get_individual_war_stats(const RpcCall& call);
+std::optional<RpcParams>                  receive_individual_war_stats_params(const schema::RpcSchema& rpc, const IndividualWarStats& stats);
+std::optional<IndividualWarStats>         parse_receive_individual_war_stats(const RpcCall& call);
+
+std::optional<uint8_t>                    parse_get_all_org_war_stats(const RpcCall& call);
+std::optional<RpcParams>                  receive_org_war_stats_params(const schema::RpcSchema& rpc, const std::vector<OrgWarStatsEntry>& entries);
+std::optional<std::vector<OrgWarStatsEntry>> parse_receive_org_war_stats(const RpcCall& call);
+
+// ---- Client GM & charge admin RPCs (AAoCPlayerController) --------------------------------------------------------
+struct RemoveOldestGuildWarChargesCall {
+    std::string guild_name;
+    int32_t     count = 0;
+    bool operator==(const RemoveOldestGuildWarChargesCall&) const = default;
+};
+
+struct GmOrgWarCall {
+    std::string org_name;
+    uint8_t     war_type = 0;
+    bool operator==(const GmOrgWarCall&) const = default;
+};
+
+struct GmWarPairCall {
+    std::string declaring_org_name;
+    std::string target_org_name;
+    uint8_t     war_type = 0;
+    bool operator==(const GmWarPairCall&) const = default;
+};
+
+struct GmExecuteNextWarEventInSecondsCall {
+    int64_t     seconds_til_next_event = 0;
+    uint8_t     war_type = 0;
+    std::string declaring_org_name;
+    std::string target_org_name;
+    bool operator==(const GmExecuteNextWarEventInSecondsCall&) const = default;
+};
+
+struct GmGiveWarVictoryPointsCall {
+    std::string org_to_give_points_to;
+    uint8_t     war_type = 0;
+    std::string target_org_name;
+    int32_t     points_to_give = 0;
+    bool operator==(const GmGiveWarVictoryPointsCall&) const = default;
+};
+
+struct GmViewIndividualWarStatsCall {
+    uint8_t     war_type = 0;
+    std::string player_name;
+    std::string opponent_org_name;
+    bool operator==(const GmViewIndividualWarStatsCall&) const = default;
+};
+
+std::optional<RemoveOldestGuildWarChargesCall>    parse_remove_oldest_guild_war_charges(const RpcCall& call);
+std::optional<uint8_t>                            parse_gm_reset_all_war_cooldowns(const RpcCall& call);
+std::optional<GmOrgWarCall>                       parse_gm_reset_war_cooldowns_for_org(const RpcCall& call);
+std::optional<GmWarPairCall>                      parse_gm_progress_war_between(const RpcCall& call);
+std::optional<GmWarPairCall>                      parse_gm_execute_next_war_event(const RpcCall& call);
+std::optional<GmExecuteNextWarEventInSecondsCall> parse_gm_execute_next_war_event_in_seconds(const RpcCall& call);
+std::optional<GmWarPairCall>                      parse_gm_end_war_between(const RpcCall& call);
+std::optional<uint8_t>                            parse_gm_end_all_wars(const RpcCall& call);
+std::optional<GmOrgWarCall>                       parse_gm_surrender_war_against(const RpcCall& call);
+std::optional<GmGiveWarVictoryPointsCall>         parse_gm_give_war_victory_points(const RpcCall& call);
+std::optional<GmViewIndividualWarStatsCall>       parse_gm_view_individual_war_stats(const RpcCall& call);
+
 }}}  // namespace aoc::protocol::repl

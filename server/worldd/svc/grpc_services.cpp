@@ -2003,6 +2003,93 @@ ListGuildWarsResult GrpcServices::list_guild_wars(int64_t now_ms, int64_t charge
     return r;
 }
 
+ListGuildWarHistoryResult GrpcServices::list_guild_war_history(const ListGuildWarHistoryRequest& request) {
+    grpc::ClientContext ctx;
+    prepare(ctx, timeout_);
+    characterv1::ListGuildWarHistoryRequest req;
+    req.set_guild_id(request.guild_id);
+    req.set_war_type(request.war_type);
+    req.set_limit(request.limit);
+    req.set_offset(request.offset);
+    characterv1::ListGuildWarHistoryResponse resp;
+    const grpc::Status s = stubs_->character->ListGuildWarHistory(&ctx, req, &resp);
+    ListGuildWarHistoryResult r;
+    r.status = map_grpc_status(s);
+    if (r.status != CallStatus::Ok) {
+        r.reason = s.error_message();
+        return r;
+    }
+    r.total_count = resp.total_count();
+    r.wars.reserve(static_cast<size_t>(resp.wars_size()));
+    for (const auto& w : resp.wars()) r.wars.push_back(guild_war_of(w));
+    return r;
+}
+
+GetGuildWarPlayerStatsResult GrpcServices::get_guild_war_player_stats(const std::string& war_guid, const std::string& character_id) {
+    grpc::ClientContext ctx;
+    prepare(ctx, timeout_);
+    characterv1::GetGuildWarPlayerStatsRequest req;
+    req.set_war_guid(war_guid);
+    req.set_character_id(character_id);
+    characterv1::GetGuildWarPlayerStatsResponse resp;
+    const grpc::Status s = stubs_->character->GetGuildWarPlayerStats(&ctx, req, &resp);
+    GetGuildWarPlayerStatsResult r;
+    r.status = map_grpc_status(s);
+    if (r.status != CallStatus::Ok) {
+        r.reason = s.error_message();
+        return r;
+    }
+    r.found = resp.found();
+    if (r.found && resp.has_stats()) r.stats = war_player_stat_of(resp.stats());
+    return r;
+}
+
+ListGuildOrgWarStatsResult GrpcServices::list_guild_org_war_stats(int32_t war_type, int32_t limit) {
+    grpc::ClientContext ctx;
+    prepare(ctx, timeout_);
+    characterv1::ListGuildOrgWarStatsRequest req;
+    req.set_war_type(war_type);
+    req.set_limit(limit);
+    characterv1::ListGuildOrgWarStatsResponse resp;
+    const grpc::Status s = stubs_->character->ListGuildOrgWarStats(&ctx, req, &resp);
+    ListGuildOrgWarStatsResult r;
+    r.status = map_grpc_status(s);
+    if (r.status != CallStatus::Ok) {
+        r.reason = s.error_message();
+        return r;
+    }
+    r.stats.reserve(static_cast<size_t>(resp.stats_size()));
+    for (const auto& os : resp.stats()) {
+        r.stats.push_back({os.guild_id(), os.guild_name(), os.wins(), os.losses(), os.ties(),
+                           os.wars_declared(), os.wars_received(), os.total_kills(), os.total_deaths()});
+    }
+    return r;
+}
+
+RemoveGuildWarChargesResult GrpcServices::remove_guild_war_charges(const RemoveGuildWarChargesRequest& request) {
+    grpc::ClientContext ctx;
+    prepare(ctx, save_timeout_);
+    characterv1::RemoveGuildWarChargesRequest req;
+    req.set_guild_id(request.guild_id);
+    req.set_count(request.count);
+    req.set_now_ms(request.now_ms);
+    req.set_charge_recovery_ms(request.charge_recovery_ms);
+    characterv1::RemoveGuildWarChargesResponse resp;
+    const grpc::Status s = stubs_->character->RemoveGuildWarCharges(&ctx, req, &resp);
+    RemoveGuildWarChargesResult r;
+    r.status = map_grpc_status(s);
+    if (r.status != CallStatus::Ok) {
+        r.reason = s.error_message();
+        return r;
+    }
+    r.removed_count = resp.removed_count();
+    r.remaining_charges.reserve(static_cast<size_t>(resp.remaining_charges_size()));
+    for (const auto& ch : resp.remaining_charges()) {
+        r.remaining_charges.push_back({ch.guild_id(), ch.consumed_at_ms(), ch.war_guid()});
+    }
+    return r;
+}
+
 RegisterResult GrpcServices::register_server(const std::string& address,
                                              const std::vector<std::string>& regions) {
     grpc::ClientContext ctx;

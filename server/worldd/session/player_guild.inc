@@ -1445,12 +1445,8 @@ void PlayerSession::on_guild_war_declare_completed(uint64_t ticket,
         const world::GuildWar war = world_->guild_wars().install_committed_war(res.war, pending.consumed_at_sec);
         Guild* decl = guild_by_id(war.declaring_guild_guid);
         Guild* tgt = guild_by_id(war.target_guild_guid);
-        if (decl && guild_ && guild_->id == war.declaring_guild_guid) {
-            guild_->war_charges_cooldown.push_back(pending.consumed_at_sec);
-            guild_->war_charges_cooldown = world_->guild_wars().prune_charges(guild_->war_charges_cooldown, pending.consumed_at_sec);
-        } else if (decl) {
-            decl->war_charges_cooldown.push_back(pending.consumed_at_sec);
-            decl->war_charges_cooldown = world_->guild_wars().prune_charges(decl->war_charges_cooldown, pending.consumed_at_sec);
+        if (decl) {
+            decl->war_charges_cooldown = world_->guild_wars().charges_for_guild(decl->id, std::max(pending.consumed_at_sec, guild_war_now_sec()));
         }
         if (!decl || !tgt) {
             const auto missing = decl ? war.target_guild_guid : war.declaring_guild_guid;
@@ -1632,6 +1628,7 @@ bool PlayerSession::guild_war_defers_hand_over(const char* why, bool periodic) {
 
 void PlayerSession::leave_guild_wars(const char* why) {
     (void)why;
+    guild_war_query_tickets_.clear();
     if (guild_war_declare_.has_value()) {
         PendingWarDeclare op = std::move(*guild_war_declare_);
         guild_war_declare_.reset();
@@ -1720,11 +1717,73 @@ void PlayerSession::war_on_healed_ally(uint64_t target_actor_id, int64_t healed_
                                         guild_hex(guild_guid_of(*target)), healed_hp, guild_war_now_sec());
 }
 
+std::optional<std::array<uint32_t, 4>> PlayerSession::guild_id_by_name(const std::string& name) {
+    if (Guild* g = guild_by_name(name)) return g->id;
+    return std::nullopt;
+}
+
+std::string PlayerSession::guild_name_by_id(const std::array<uint32_t, 4>& id) {
+    if (Guild* g = guild_by_id(id)) return g->name;
+    return {};
+}
+
+void PlayerSession::guild_sync_war_updates(const PlayerWorld* world,
+                                           const std::array<uint32_t, 4>& guild_guid,
+                                           const char* why) {
+    if (!world) return;
+    Guild* g = guild_by_id(guild_guid);
+    if (!g) return;
+    const uint64_t ver = world->guild_wars().version();
+    const auto aligns = world->guild_wars().alignments_for_guild(g->id);
+    for (const GuildMemberRow& row : g->members) {
+        PlayerSession* member = guild_session_of(world, row.guid);
+        if (!member || member->guild_ != g || member->finished_ || member->failed_) continue;
+        if (!member->pb_.set_guild_war_alignments(aligns)) {
+            spdlog::warn("[guild] {}: failed to update guild war alignments on pawn ({})", member->name(), why ? why : "");
+            continue;
+        }
+        member->guild_war_seen_version_ = ver;
+        member->note_shown_alignment();
+        Connection* conn = member->chat_entry_.connection;
+        if (!conn) continue;
+        member->guild_refresh_pawn(*conn);
+        member->guild_drain_war_toasts(*conn);
+        member->guild_drain_war_ends(*conn);
+    }
+}
+
+void PlayerSession::guild_sync_war_charges(const PlayerWorld* world,
+                                           const std::optional<std::array<uint32_t, 4>>& guild_guid,
+                                           int64_t now_sec,
+                                           const char* why) {
+    if (!world) return;
+    auto sync_one = [&](Guild& g) {
+        g.war_charges_cooldown = world->guild_wars().charges_for_guild(g.id, now_sec);
+        for (const GuildMemberRow& row : g.members) {
+            PlayerSession* member = guild_session_of(world, row.guid);
+            if (!member || member->guild_ != &g || member->finished_ || member->failed_) continue;
+            Connection* conn = member->chat_entry_.connection;
+            if (!conn) continue;
+            member->guild_refresh_pawn(*conn);
+        }
+        spdlog::debug("[guild] synced war charges for {} ({} active charge(s), {})",
+                      g.name, g.war_charges_cooldown.size(), why ? why : "");
+    };
+    if (guild_guid) {
+        if (Guild* g = guild_by_id(*guild_guid)) sync_one(*g);
+        return;
+    }
+    for (const auto& g : guild_book()) {
+        if (g) sync_one(*g);
+    }
+}
+
 void PlayerWorld::drain_guild_war_completions() const {
     GuildWarJobs* gwj = guild_war_jobs();
     if (!gwj) return;
-    const GuildWarCompletedOutcomes completed = gwj->drain_completed();
-    for (GuildWarDeclareOutcome d : completed.declares) {
+    GuildWarCompletedOutcomes completed = gwj->drain_completed();
+
+    auto apply_declare = [&](GuildWarDeclareOutcome d) {
         std::optional<OrphanWarDeclare> orphan;
         if (const auto oit = orphan_war_declares_.find(d.ticket); oit != orphan_war_declares_.end()) {
             orphan = std::move(oit->second);
@@ -1746,27 +1805,16 @@ void PlayerWorld::drain_guild_war_completions() const {
                 PlayerSession::Guild* decl = guild_by_id(war.declaring_guild_guid);
                 PlayerSession::Guild* tgt = guild_by_id(war.target_guild_guid);
                 if (decl) {
-                    decl->war_charges_cooldown.push_back(consumed_sec);
-                    decl->war_charges_cooldown = guild_wars_.prune_charges(decl->war_charges_cooldown, consumed_sec);
+                    decl->war_charges_cooldown = guild_wars_.charges_for_guild(decl->id, std::max(consumed_sec, wall_now_ms() / 1000));
                 }
-                auto push_guild = [&](PlayerSession::Guild& g, const char* why) {
-                    for (const PlayerSession::GuildMemberRow& row : g.members) {
-                        if (PlayerSession* member = guild_session_of(this, row.guid)) {
-                            if (member->guild_ == &g && !member->finished_ && !member->failed_) {
-                                member->guild_push_war_updates(g, why);
-                                break;
-                            }
-                        }
-                    }
-                };
                 if (!decl || !tgt) {
                     const auto missing = decl ? war.target_guild_guid : war.declaring_guild_guid;
                     guild_wars_.end_wars_for_guild(missing, wall_now_ms() / 1000);
-                    if (decl) push_guild(*decl, "opposing guild disbanded during war declaration");
-                    if (tgt) push_guild(*tgt, "declaring guild disbanded during war declaration");
+                    if (decl) PlayerSession::guild_sync_war_updates(this, decl->id, "opposing guild disbanded during war declaration");
+                    if (tgt) PlayerSession::guild_sync_war_updates(this, tgt->id, "declaring guild disbanded during war declaration");
                 } else {
-                    push_guild(*decl, "guild war declared");
-                    push_guild(*tgt, "guild war declared");
+                    PlayerSession::guild_sync_war_updates(this, decl->id, "guild war declared");
+                    PlayerSession::guild_sync_war_updates(this, tgt->id, "guild war declared");
                 }
             } else if (!d.undecided && orphan && orphan->save_before_on_refusal && sink_) {
                 sink_->save_inventory(d.request.character_id,
@@ -1779,16 +1827,77 @@ void PlayerWorld::drain_guild_war_completions() const {
             }
         }
         gwj->acknowledge_declare(d.ticket);
+    };
+
+    auto apply_charge_removal = [&](GuildWarRemoveChargesOutcome c) {
+        if (c.result.status == svc::CallStatus::Ok) {
+            const int64_t now_sec = wall_now_ms() / 1000;
+            guild_wars_.apply_db_remaining_charges(c.request.guild_id, c.result.remaining_charges, now_sec);
+            std::optional<std::array<uint32_t, 4>> target_guid;
+            if (!c.request.guild_id.empty()) {
+                target_guid = bootstrap::character_guid_words(c.request.guild_id);
+            }
+            PlayerSession::guild_sync_war_charges(this, target_guid, now_sec, "guild war charges removed");
+        }
+        if (c.admin_request) {
+            admin_war_charge_results_[c.ticket] = std::move(c);
+        }
+    };
+
+    // Replay DeclareGuildWar and RemoveGuildWarCharges in exact FIFO worker execution order so a
+    // charge reset that finished before a declaration in the same tick batch never overwrites the
+    // newly committed charge in RAM or client GuildData.
+    size_t di = 0, ci = 0;
+    while (di < completed.declares.size() || ci < completed.charge_removals.size()) {
+        const bool take_declare =
+            di < completed.declares.size() &&
+            (ci >= completed.charge_removals.size() ||
+             completed.declares[di].exec_seq < completed.charge_removals[ci].exec_seq);
+        if (take_declare) {
+            apply_declare(std::move(completed.declares[di++]));
+        } else {
+            apply_charge_removal(std::move(completed.charge_removals[ci++]));
+        }
+    }
+
+    auto find_live_by_player_id = [this](uint64_t pid) -> PlayerSession* {
+        if (pid == 0) return nullptr;
+        for (PlayerSession::ChatEntry* e : PlayerSession::ChatEntry::in_world(this)) {
+            if (!e || !e->self || e->self->finished_ || e->self->failed_ || !e->self->chat_entry_.connection) continue;
+            if (static_cast<uint64_t>(e->self->pb_.setup().player_id) == pid) return e->self;
+        }
+        return nullptr;
+    };
+
+    for (GuildWarHistoryOutcome h : completed.histories) {
+        if (h.player_id == 0) {
+            admin_war_history_results_[h.ticket] = std::move(h);
+        } else if (PlayerSession* s = find_live_by_player_id(h.player_id); s && s->consume_war_query_ticket(h.ticket)) {
+            s->on_guild_war_history_result(h);
+        }
+    }
+    for (const GuildWarPlayerStatsOutcome& ps : completed.player_stats) {
+        if (PlayerSession* s = find_live_by_player_id(ps.player_id); s && s->consume_war_query_ticket(ps.ticket)) {
+            s->on_guild_war_player_stats_result(ps);
+        }
+    }
+    for (const GuildWarOrgStatsOutcome& os : completed.org_stats) {
+        if (PlayerSession* s = find_live_by_player_id(os.player_id); s && s->consume_war_query_ticket(os.ticket)) {
+            s->on_guild_war_org_stats_result(os);
+        }
     }
 }
 
 void PlayerSession::on_guild_get_active_wars(Connection& conn, const repl::ClientRpc& rpc, Clock::time_point now) {
-    (void)now;
     const auto wt = repl::parse_get_active_wars(rpc.call);
     if (!wt) return;
+    if (!guild_war_query_budget_.take(now)) {
+        ++guild_war_queries_dropped_;
+        return;
+    }
     std::vector<repl::WarDisplayEntry> entries;
-    if (guild_ && world_ && *wt == static_cast<uint8_t>(repl::WarType::Guild)) {
-        entries = world_->guild_wars().war_display_for(guild_->id);
+    if (world_ && *wt == static_cast<uint8_t>(repl::WarType::Guild)) {
+        entries = world_->guild_wars().all_war_display(*wt);
     }
     queue("ClientReceiveActiveWars", [entries, wt = *wt](bootstrap::PlayerBootstrap& pb) {
         return pb.receive_active_wars(entries, wt);
@@ -1857,6 +1966,7 @@ void PlayerSession::leave_guild_on_finish() {
 }
 
 void PlayerSession::forget_guild() {
+    guild_war_query_tickets_.clear();
     guild_cancel_pending();
     if (!guild_) return;
     if (!guild_alive(guild_)) {

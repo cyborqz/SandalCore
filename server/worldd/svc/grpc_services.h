@@ -101,6 +101,10 @@ public:
     FinishGuildWarResult        finish_guild_war(const FinishGuildWarRequest& request) override;
     ListGuildWarsResult         list_guild_wars(int64_t now_ms, int64_t charge_recovery_ms = 86400000ll,
                                                 const std::string& guild_id = {}, bool include_history = false) override;
+    ListGuildWarHistoryResult   list_guild_war_history(const ListGuildWarHistoryRequest& request) override;
+    GetGuildWarPlayerStatsResult get_guild_war_player_stats(const std::string& war_guid, const std::string& character_id) override;
+    ListGuildOrgWarStatsResult  list_guild_org_war_stats(int32_t war_type = 1, int32_t limit = 200) override;
+    RemoveGuildWarChargesResult remove_guild_war_charges(const RemoveGuildWarChargesRequest& request) override;
     /// The node state service (aoc.nodestate.v1, served by the character process; migrations 0035 to 0037): the nodes' state in Postgres.  Each call blocks; a save and a treasury
     /// change carry the save deadline, the others the ordinary one.
     NodeLoadResult load_nodes() override;

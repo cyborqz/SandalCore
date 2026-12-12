@@ -619,6 +619,54 @@ svc::ListGuildWarsResult CharacterSaver::list_guild_wars(int64_t now_ms, int64_t
     }
 }
 
+svc::ListGuildWarHistoryResult CharacterSaver::list_guild_war_history_now(const svc::ListGuildWarHistoryRequest& request) {
+    try {
+        return api_.list_guild_war_history(request);
+    } catch (const std::exception& e) {
+        spdlog::error("[saver] listing guild war history threw {}", e.what());
+        svc::ListGuildWarHistoryResult result;
+        result.status = svc::CallStatus::Unavailable;
+        result.reason = "the call threw";
+        return result;
+    }
+}
+
+svc::GetGuildWarPlayerStatsResult CharacterSaver::get_guild_war_player_stats_now(const std::string& war_guid, const std::string& character_id) {
+    try {
+        return api_.get_guild_war_player_stats(war_guid, character_id);
+    } catch (const std::exception& e) {
+        spdlog::error("[saver] getting guild war player stats ({}, {}) threw {}", war_guid, character_id, e.what());
+        svc::GetGuildWarPlayerStatsResult result;
+        result.status = svc::CallStatus::Unavailable;
+        result.reason = "the call threw";
+        return result;
+    }
+}
+
+svc::ListGuildOrgWarStatsResult CharacterSaver::list_guild_org_war_stats_now(int32_t war_type, int32_t limit) {
+    try {
+        return api_.list_guild_org_war_stats(war_type, limit);
+    } catch (const std::exception& e) {
+        spdlog::error("[saver] listing guild org war stats threw {}", e.what());
+        svc::ListGuildOrgWarStatsResult result;
+        result.status = svc::CallStatus::Unavailable;
+        result.reason = "the call threw";
+        return result;
+    }
+}
+
+svc::RemoveGuildWarChargesResult CharacterSaver::remove_guild_war_charges_now(const svc::RemoveGuildWarChargesRequest& request) {
+    try {
+        return api_.remove_guild_war_charges(request);
+    } catch (const std::exception& e) {
+        spdlog::error("[saver] removing guild war charges threw {}", e.what());
+        svc::RemoveGuildWarChargesResult result;
+        result.status = svc::CallStatus::Unavailable;
+        result.reason = "the call threw";
+        return result;
+    }
+}
+
 svc::MailClaimResult CharacterSaver::claim_mail_items(const std::string& character_id, const std::vector<svc::MailClaim>& claims, std::vector<svc::InventoryItem> items,
                                                       std::vector<svc::WalletEntry> wallet, std::vector<svc::ProcessingJob> jobs, std::vector<int64_t> known_recipes,
                                                       std::vector<svc::WarehouseItem> warehouse) {

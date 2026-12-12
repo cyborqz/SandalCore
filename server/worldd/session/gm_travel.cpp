@@ -940,6 +940,120 @@ bool admin_mail_stacks(int64_t guid, const content::ItemRecord* record, int32_t 
     return true;
 }
 
+std::string war_guid_hex(const std::array<uint32_t, 4>& g) {
+    char buf[33];
+    std::snprintf(buf, sizeof buf, "%08x%08x%08x%08x", g[0], g[1], g[2], g[3]);
+    return buf;
+}
+
+bool resolve_active_guild_war(const PlayerWorld& world,
+                              const std::string& guild_name,
+                              const std::string& target_name,
+                              const std::string& war_hex,
+                              world::GuildWar& out_war,
+                              GmStatus& out_status,
+                              std::string& out_error) {
+    if (!war_hex.empty()) {
+        const auto parsed = bootstrap::character_guid_words(war_hex);
+        if (!parsed) {
+            out_status = GmStatus::InvalidArgument;
+            out_error = "war must be a 32-hex war GUID";
+            return false;
+        }
+        const world::GuildWar* found = world.guild_wars().find_active_war(*parsed);
+        if (!found) {
+            out_status = GmStatus::NotFound;
+            out_error = "no active guild war has GUID " + log_text(war_hex);
+            return false;
+        }
+        out_war = *found;
+        return true;
+    }
+    if (!guild_name.empty() && !target_name.empty()) {
+        const auto found = world.guild_wars().find_active_by_names(guild_name, target_name);
+        if (!found) {
+            out_status = GmStatus::NotFound;
+            out_error = "no active guild war between \"" + log_text(guild_name) + "\" and \"" + log_text(target_name) + "\"";
+            return false;
+        }
+        out_war = *found;
+        return true;
+    }
+    const std::string filter = !guild_name.empty() ? guild_name : target_name;
+    std::vector<world::GuildWar> matches;
+    for (const world::GuildWar& w : world.guild_wars().all_active_wars()) {
+        if (filter.empty() || iequal(w.declaring_guild_name, filter) || iequal(w.target_guild_name, filter)) {
+            matches.push_back(w);
+        }
+    }
+    if (matches.empty()) {
+        out_status = GmStatus::NotFound;
+        out_error = filter.empty() ? "no active guild war found"
+                                   : "no active guild war involves \"" + log_text(filter) + "\"";
+        return false;
+    }
+    if (matches.size() > 1) {
+        out_status = GmStatus::InvalidArgument;
+        out_error = std::to_string(matches.size()) + " active guild wars match; specify target or war GUID";
+        return false;
+    }
+    out_war = std::move(matches.front());
+    return true;
+}
+
+std::string format_active_wars_summary(const PlayerWorld& world, const std::string& guild_filter, int64_t now_sec) {
+    std::vector<world::GuildWar> active;
+    for (const world::GuildWar& w : world.guild_wars().all_active_wars()) {
+        if (guild_filter.empty() || iequal(w.declaring_guild_name, guild_filter) || iequal(w.target_guild_name, guild_filter)) {
+            active.push_back(w);
+        }
+    }
+    std::string msg = std::to_string(active.size()) + " active guild war(s)";
+    if (!active.empty()) {
+        msg += ":";
+        for (size_t i = 0; i < active.size() && i < 10; ++i) {
+            const world::GuildWar& w = active[i];
+            const int64_t rem = std::max<int64_t>(0, (w.date_phase_started_sec + w.phase_duration_sec) - now_sec);
+            msg += (i == 0 ? " " : "; ") + war_guid_hex(w.war_guid) + " " + log_text(w.declaring_guild_name) + " vs " +
+                   log_text(w.target_guild_name) + " phase=" + std::to_string(w.current_phase) +
+                   " rem=" + std::to_string(rem) + "s score=" + std::to_string(w.declaring_score) + "-" +
+                   std::to_string(w.target_score);
+        }
+        if (active.size() > 10) msg += "; and " + std::to_string(active.size() - 10) + " more";
+    }
+    if (!guild_filter.empty()) {
+        if (const auto gid = PlayerSession::guild_id_by_name(guild_filter)) {
+            const auto charges = world.guild_wars().charges_for_guild(*gid, now_sec);
+            msg += "; charges=" + std::to_string(charges.size()) + "/" + std::to_string(world.guild_wars().max_charges());
+        }
+    }
+    return msg;
+}
+
+std::string format_history_records_summary(const std::vector<svc::GuildWarRecord>& wars,
+                                           int32_t total_count,
+                                           const std::string& name_filter) {
+    std::vector<const svc::GuildWarRecord*> shown;
+    for (const svc::GuildWarRecord& w : wars) {
+        if (!name_filter.empty() && !iequal(w.declaring_guild_name, name_filter) && !iequal(w.target_guild_name, name_filter)) {
+            continue;
+        }
+        shown.push_back(&w);
+    }
+    const int32_t count = name_filter.empty() ? total_count : static_cast<int32_t>(shown.size());
+    std::string out = "; history=" + std::to_string(count);
+    if (!shown.empty()) {
+        out += ":";
+        for (size_t i = 0; i < shown.size() && i < 10; ++i) {
+            const svc::GuildWarRecord& w = *shown[i];
+            out += (i == 0 ? " " : ", ") + log_text(w.war_guid) + " " + log_text(w.declaring_guild_name) + " vs " +
+                   log_text(w.target_guild_name) + " " + std::to_string(w.declaring_score) + "-" +
+                   std::to_string(w.target_score) + " reason=" + std::to_string(w.end_reason);
+        }
+    }
+    return out;
+}
+
 }  // namespace
 
 GmRunResult GmTravel::run_command(const std::string& command, const std::map<std::string, std::string>& fields, const std::string& by, GmRunDone when_done) {
@@ -1211,6 +1325,137 @@ GmRunResult GmTravel::run_command(const std::string& command, const std::map<std
             out.ticket = ticket;
             return out;
         }
+    } else if (def->name == "list-wars") {
+        const std::string guild_filter = text("guild");
+        const bool include_history = text("include_history") == "yes";
+        const int64_t now_sec = world_.wall_now_ms() / 1000;
+        std::string active_summary = format_active_wars_summary(world_, guild_filter, now_sec);
+        if (!include_history) {
+            out.message = std::move(active_summary);
+        } else if (GuildWarJobs* gwj = world_.guild_war_jobs()) {
+            svc::ListGuildWarHistoryRequest req;
+            req.war_type = static_cast<int32_t>(protocol::repl::WarType::Guild);
+            req.limit = 10;
+            req.offset = 0;
+            std::string fallback_name_filter;
+            if (!guild_filter.empty()) {
+                if (const auto gid = PlayerSession::guild_id_by_name(guild_filter)) {
+                    req.guild_id = war_guid_hex(*gid);
+                } else if (const auto parsed = bootstrap::character_guid_words(guild_filter)) {
+                    req.guild_id = war_guid_hex(*parsed);
+                } else {
+                    req.limit = 50;
+                    fallback_name_filter = guild_filter;
+                }
+            }
+            const uint64_t job_ticket = gwj->submit_history(/*player_id=*/0, std::move(req));
+            if (job_ticket == 0) return failed(GmStatus::FailedPrecondition, "guild war history worker is unavailable");
+            const uint64_t run_ticket = kWarAdminTicketBase + next_run_ticket_++;
+            pending_war_histories_[run_ticket] = PendingWarHistory{
+                job_ticket, std::move(active_summary), std::move(fallback_name_filter), by, fields_for_log(fields), std::move(when_done)};
+            out.pending = true;
+            out.ticket = run_ticket;
+            return out;
+        } else {
+            // recent_ended_wars() is already newest-first.
+            const std::vector<world::GuildWar> ended = world_.guild_wars().recent_ended_wars();
+            std::vector<svc::GuildWarRecord> recs;
+            for (const world::GuildWar& w : ended) {
+                if (!guild_filter.empty() && !iequal(w.declaring_guild_name, guild_filter) && !iequal(w.target_guild_name, guild_filter)) {
+                    continue;
+                }
+                recs.push_back(w.to_record());
+            }
+            out.message = active_summary + format_history_records_summary(recs, static_cast<int32_t>(recs.size()), {});
+        }
+    } else if (def->name == "war-advance") {
+        world::GuildWar war;
+        GmStatus err_status = GmStatus::NotFound;
+        std::string err_msg;
+        if (!resolve_active_guild_war(world_, text("guild"), text("target"), text("war"), war, err_status, err_msg)) {
+            return failed(err_status, std::move(err_msg));
+        }
+        const int64_t now_sec = world_.wall_now_ms() / 1000;
+        const world::GmWarMutationResult res = value("seconds") != nullptr
+                                                   ? world_.guild_wars().gm_reschedule_war_phase(war.war_guid, whole("seconds"), now_sec)
+                                                   : world_.guild_wars().gm_advance_war(war.war_guid, now_sec);
+        if (!res.ok) return failed(GmStatus::FailedPrecondition, res.message);
+        PlayerSession::guild_sync_war_updates(&world_, res.war.declaring_guild_guid, "worldctl war-advance");
+        PlayerSession::guild_sync_war_updates(&world_, res.war.target_guild_guid, "worldctl war-advance");
+        out.message = "war " + war_guid_hex(res.war.war_guid) + " (" + log_text(res.war.declaring_guild_name) + " vs " +
+                      log_text(res.war.target_guild_name) + "): " + res.message;
+    } else if (def->name == "war-end") {
+        world::GuildWar war;
+        GmStatus err_status = GmStatus::NotFound;
+        std::string err_msg;
+        if (!resolve_active_guild_war(world_, text("guild"), text("target"), text("war"), war, err_status, err_msg)) {
+            return failed(err_status, std::move(err_msg));
+        }
+        const std::string reason_arg = text("reason").empty() ? "gm" : text("reason");
+        const protocol::repl::WarEndReason reason =
+            reason_arg == "surrender" ? protocol::repl::WarEndReason::Surrender : protocol::repl::WarEndReason::GMForce;
+        std::array<uint32_t, 4> surr_guid{};
+        if (reason == protocol::repl::WarEndReason::Surrender) {
+            const std::string guild_arg = text("guild");
+            if (guild_arg.empty()) {
+                return failed(GmStatus::InvalidArgument, "reason=surrender requires guild naming the surrendering guild");
+            }
+            if (iequal(war.declaring_guild_name, guild_arg)) {
+                surr_guid = war.declaring_guild_guid;
+            } else if (iequal(war.target_guild_name, guild_arg)) {
+                surr_guid = war.target_guild_guid;
+            } else {
+                return failed(GmStatus::InvalidArgument, "guild \"" + log_text(guild_arg) + "\" is not a participant in that war");
+            }
+        }
+        const int64_t now_sec = world_.wall_now_ms() / 1000;
+        const world::GmWarMutationResult res = world_.guild_wars().gm_end_war(war.war_guid, reason, surr_guid, now_sec);
+        if (!res.ok) return failed(GmStatus::FailedPrecondition, res.message);
+        PlayerSession::guild_sync_war_updates(&world_, res.war.declaring_guild_guid, "worldctl war-end");
+        PlayerSession::guild_sync_war_updates(&world_, res.war.target_guild_guid, "worldctl war-end");
+        out.message = "war " + war_guid_hex(res.war.war_guid) + " (" + log_text(res.war.declaring_guild_name) + " vs " +
+                      log_text(res.war.target_guild_name) + "): " + res.message;
+    } else if (def->name == "war-reset-charges") {
+        const std::string guild_arg = text("guild");
+        const bool all_guilds = (guild_arg == "*");
+        const int32_t count = value("count") != nullptr ? static_cast<int32_t>(whole("count")) : 0;
+        std::optional<std::array<uint32_t, 4>> target_guid;
+        std::string guild_id_hex;
+        std::string scope_label = "all guilds";
+        if (!all_guilds) {
+            if (const auto gid = PlayerSession::guild_id_by_name(guild_arg)) {
+                target_guid = *gid;
+                guild_id_hex = war_guid_hex(*gid);
+                scope_label = log_text(PlayerSession::guild_name_by_id(*gid));
+            } else if (const auto parsed = bootstrap::character_guid_words(guild_arg)) {
+                target_guid = *parsed;
+                guild_id_hex = war_guid_hex(*parsed);
+                scope_label = guild_id_hex;
+            } else {
+                return failed(GmStatus::NotFound, "no guild is named \"" + log_text(guild_arg) + "\"");
+            }
+        }
+        const int64_t now_sec = world_.wall_now_ms() / 1000;
+        if (GuildWarJobs* gwj = world_.guild_war_jobs()) {
+            svc::RemoveGuildWarChargesRequest req;
+            req.guild_id = std::move(guild_id_hex);
+            req.count = count;
+            req.now_ms = now_sec * 1000;
+            req.charge_recovery_ms = world_.guild_wars().charge_recovery_sec() * 1000;
+            const uint64_t job_ticket = gwj->submit_remove_charges(/*admin_request=*/true, std::move(req));
+            if (job_ticket == 0) return failed(GmStatus::FailedPrecondition, "guild war worker is unavailable");
+            const uint64_t run_ticket = kWarAdminTicketBase + next_run_ticket_++;
+            pending_war_charge_resets_[run_ticket] = PendingWarChargeReset{
+                job_ticket, std::move(scope_label), by, fields_for_log(fields), std::move(when_done)};
+            out.pending = true;
+            out.ticket = run_ticket;
+            return out;
+        }
+        const int32_t removed = all_guilds
+                                    ? world_.guild_wars().reset_all_charges(now_sec, count)
+                                    : world_.guild_wars().remove_oldest_charges(*target_guid, count, now_sec);
+        PlayerSession::guild_sync_war_charges(&world_, target_guid, now_sec, "worldctl war-reset-charges");
+        out.message = "removed " + std::to_string(removed) + " war declaration charge(s) for " + scope_label;
     } else if (def->name == "give-experience") {
         const PlayerSession::GmXpResult r = handle.player->gm_give_experience(*handle.connection, whole("amount"), now_(), by);
         if (!r.ok) return failed(GmStatus::FailedPrecondition, r.refusal);
@@ -1397,6 +1642,61 @@ void GmTravel::poll() {
         spdlog::info("[admin] run send-mail by {}: character=\"{}\" fields={} -> {}{}", log_text(send.by), log_text(done.character), send.fields, refused ? "refused: " : "", log_text(done.message));
         if (send.when_done) send.when_done(done);
         else pending_runs_[ticket] = std::move(done);
+    }
+
+    if (!pending_war_histories_.empty() || !pending_war_charge_resets_.empty()) {
+        world_.drain_guild_war_completions();
+    }
+    for (auto it = pending_war_histories_.begin(); it != pending_war_histories_.end();) {
+        GuildWarHistoryOutcome outcome;
+        if (!world_.take_admin_war_history(it->second.job_ticket, outcome)) {
+            ++it;
+            continue;
+        }
+        const uint64_t run_ticket = it->first;
+        PendingWarHistory req = std::move(it->second);
+        it = pending_war_histories_.erase(it);
+        GmRunResult done;
+        done.command = "list-wars";
+        if (outcome.result.status != svc::CallStatus::Ok) {
+            done.status = GmStatus::FailedPrecondition;
+            done.message = outcome.result.reason.empty()
+                               ? ("guild war history query failed: " + std::string(svc::call_status_name(outcome.result.status)))
+                               : outcome.result.reason;
+        } else {
+            done.status = GmStatus::Ok;
+            done.message = req.active_summary + format_history_records_summary(outcome.result.wars, outcome.result.total_count, req.guild_filter);
+        }
+        spdlog::info("[admin] run list-wars by {}: fields={} -> {}{}",
+                     log_text(req.by), req.fields, done.status == GmStatus::Ok ? "" : "refused: ", log_text(done.message));
+        if (req.when_done) req.when_done(done);
+        else pending_runs_[run_ticket] = std::move(done);
+    }
+    for (auto it = pending_war_charge_resets_.begin(); it != pending_war_charge_resets_.end();) {
+        GuildWarRemoveChargesOutcome outcome;
+        if (!world_.take_admin_war_charge_removal(it->second.job_ticket, outcome)) {
+            ++it;
+            continue;
+        }
+        const uint64_t run_ticket = it->first;
+        PendingWarChargeReset req = std::move(it->second);
+        it = pending_war_charge_resets_.erase(it);
+        GmRunResult done;
+        done.command = "war-reset-charges";
+        if (outcome.result.status != svc::CallStatus::Ok) {
+            done.status = GmStatus::FailedPrecondition;
+            done.message = outcome.result.reason.empty()
+                               ? ("guild war charge removal failed: " + std::string(svc::call_status_name(outcome.result.status)))
+                               : outcome.result.reason;
+        } else {
+            done.status = GmStatus::Ok;
+            done.message = "removed " + std::to_string(outcome.result.removed_count) + " war declaration charge(s) for " +
+                           req.scope_label + "; " + std::to_string(outcome.result.remaining_charges.size()) + " active charge(s) remaining";
+        }
+        spdlog::info("[admin] run war-reset-charges by {}: fields={} -> {}{}",
+                     log_text(req.by), req.fields, done.status == GmStatus::Ok ? "" : "refused: ", log_text(done.message));
+        if (req.when_done) req.when_done(done);
+        else pending_runs_[run_ticket] = std::move(done);
     }
 }
 

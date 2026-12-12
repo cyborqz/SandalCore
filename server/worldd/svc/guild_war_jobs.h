@@ -13,6 +13,7 @@
 
 #include "svc/services.h"
 
+#include <array>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -33,10 +34,16 @@ enum class GuildWarJobKind : uint8_t {
     UpdateState,
     FlushStats,
     Finish,
+    ListHistory,
+    GetPlayerStats,
+    ListOrgStats,
+    RemoveCharges,
+    GmViewStats,
 };
 
 struct GuildWarDeclareOutcome {
     uint64_t                    ticket = 0;
+    uint64_t                    exec_seq = 0;
     bool                        undecided = false;
     svc::DeclareGuildWarRequest request;
     svc::DeclareGuildWarResult  result;
@@ -48,13 +55,49 @@ struct GuildWarFinishOutcome {
     svc::FinishGuildWarResult  result;
 };
 
+struct GuildWarHistoryOutcome {
+    uint64_t                        ticket = 0;
+    uint64_t                        player_id = 0;   // 0 for worldctl admin query
+    int32_t                         page_size = 10;
+    svc::ListGuildWarHistoryRequest request;
+    svc::ListGuildWarHistoryResult  result;
+};
+
+struct GuildWarPlayerStatsOutcome {
+    uint64_t                          ticket = 0;
+    uint64_t                          player_id = 0;
+    std::array<uint32_t, 4>           character_guid{};
+    std::array<uint32_t, 4>           war_guid{};
+    svc::GetGuildWarPlayerStatsResult result;
+};
+
+struct GuildWarOrgStatsOutcome {
+    uint64_t                        ticket = 0;
+    uint64_t                        player_id = 0;
+    svc::ListGuildOrgWarStatsResult result;
+};
+
+struct GuildWarRemoveChargesOutcome {
+    uint64_t                          ticket = 0;
+    uint64_t                          exec_seq = 0;
+    bool                              admin_request = false;
+    svc::RemoveGuildWarChargesRequest request;
+    svc::RemoveGuildWarChargesResult  result;
+};
+
 struct GuildWarCompletedOutcomes {
-    std::vector<GuildWarDeclareOutcome> declares;
-    std::vector<GuildWarFinishOutcome>  finishes;
+    std::vector<GuildWarDeclareOutcome>       declares;
+    std::vector<GuildWarFinishOutcome>        finishes;
+    std::vector<GuildWarHistoryOutcome>       histories;
+    std::vector<GuildWarPlayerStatsOutcome>   player_stats;
+    std::vector<GuildWarOrgStatsOutcome>      org_stats;
+    std::vector<GuildWarRemoveChargesOutcome> charge_removals;
 };
 
 class GuildWarJobs {
 public:
+    static constexpr size_t kMaxQueuedQueries = 128;
+
     struct Config {
         int                       max_attempts = 3;
         std::chrono::milliseconds retry_delay{150};
@@ -79,6 +122,15 @@ public:
     void     submit_stats(svc::FlushGuildWarStatsRequest req);
     uint64_t submit_finish(svc::FinishGuildWarRequest req);
 
+    /// Off-tick read queries (player_id == 0 denotes an operator/worldctl admin query).
+    uint64_t submit_history(uint64_t player_id, svc::ListGuildWarHistoryRequest req);
+    uint64_t submit_player_stats(uint64_t player_id, const std::string& war_guid_hex, const std::string& character_id_hex,
+                                 const std::array<uint32_t, 4>& character_guid, const std::array<uint32_t, 4>& war_guid);
+    uint64_t submit_org_stats(uint64_t player_id, int32_t war_type, int32_t limit = 200);
+    uint64_t submit_remove_charges(bool admin_request, svc::RemoveGuildWarChargesRequest req);
+    uint64_t submit_gm_view_stats(uint64_t player_id, std::string player_name, std::string known_char_id,
+                                  std::string known_guild_id, std::string opponent_org_name);
+
     /// True while `character_id` has a queued, running, or unacknowledged DeclareGuildWar job.
     bool saving(const std::string& character_id) const;
 
@@ -89,10 +141,24 @@ private:
     struct QueuedJob {
         GuildWarJobKind                    kind = GuildWarJobKind::Declare;
         uint64_t                           ticket = 0;
+        uint64_t                           player_id = 0;
+        bool                               admin_request = false;
+        bool                               counted_query = false;
         svc::DeclareGuildWarRequest        declare_req;
         svc::UpdateGuildWarStateRequest    state_req;
         svc::FlushGuildWarStatsRequest     stats_req;
         svc::FinishGuildWarRequest         finish_req;
+        svc::ListGuildWarHistoryRequest    history_req;
+        svc::RemoveGuildWarChargesRequest  remove_charges_req;
+        std::string                        war_guid_hex;
+        std::string                        character_id_hex;
+        std::array<uint32_t, 4>            character_guid{};
+        std::array<uint32_t, 4>            war_guid{};
+        int32_t                            war_type = 1;
+        int32_t                            limit = 200;
+        std::string                        gm_player_name;
+        std::string                        gm_guild_id;
+        std::string                        gm_opponent_org;
     };
 
     void run();
@@ -106,7 +172,9 @@ private:
     bool                                    running_ = false;
     bool                                    stopping_ = false;
     bool                                    busy_ = false;
+    size_t                                  queued_queries_ = 0;
     uint64_t                                next_ticket_ = 1;
+    uint64_t                                next_exec_seq_ = 1;
     std::deque<QueuedJob>                   queue_;
     GuildWarCompletedOutcomes               completed_;
     mutable std::mutex                      gate_mu_;

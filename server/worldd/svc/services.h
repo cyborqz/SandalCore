@@ -1061,6 +1061,47 @@ struct ListGuildWarsResult {
     std::vector<std::string>              missing_guild_ids;
 };
 
+struct ListGuildWarHistoryRequest {
+    std::string guild_id;
+    int32_t     war_type = 1;
+    int32_t     limit = 10;
+    int32_t     offset = 0;
+};
+
+struct ListGuildWarHistoryResult {
+    CallStatus                  status = CallStatus::Unsupported;
+    std::string                 reason;
+    std::vector<GuildWarRecord> wars;
+    int32_t                     total_count = 0;
+};
+
+struct GetGuildWarPlayerStatsResult {
+    CallStatus               status = CallStatus::Unsupported;
+    std::string              reason;
+    bool                     found = false;
+    GuildWarPlayerStatRecord stats;
+};
+
+struct ListGuildOrgWarStatsResult {
+    CallStatus                          status = CallStatus::Unsupported;
+    std::string                         reason;
+    std::vector<GuildOrgWarStatsRecord> stats;
+};
+
+struct RemoveGuildWarChargesRequest {
+    std::string guild_id;
+    int32_t     count = 0;
+    int64_t     now_ms = 0;
+    int64_t     charge_recovery_ms = 86400000ll;
+};
+
+struct RemoveGuildWarChargesResult {
+    CallStatus                        status = CallStatus::Unsupported;
+    std::string                       reason;
+    int32_t                           removed_count = 0;
+    std::vector<GuildWarChargeRecord> remaining_charges;
+};
+
 class GatewayApi {
 public:
     virtual ~GatewayApi() = default;
@@ -1340,6 +1381,24 @@ public:
         (void)charge_recovery_ms;
         (void)guild_id;
         (void)include_history;
+        return {};
+    }
+    virtual ListGuildWarHistoryResult list_guild_war_history(const ListGuildWarHistoryRequest& request) {
+        (void)request;
+        return {};
+    }
+    virtual GetGuildWarPlayerStatsResult get_guild_war_player_stats(const std::string& war_guid, const std::string& character_id) {
+        (void)war_guid;
+        (void)character_id;
+        return {};
+    }
+    virtual ListGuildOrgWarStatsResult list_guild_org_war_stats(int32_t war_type = 1, int32_t limit = 200) {
+        (void)war_type;
+        (void)limit;
+        return {};
+    }
+    virtual RemoveGuildWarChargesResult remove_guild_war_charges(const RemoveGuildWarChargesRequest& request) {
+        (void)request;
         return {};
     }
 };

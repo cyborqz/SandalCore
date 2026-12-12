@@ -9,6 +9,7 @@
 #include "svc/guild_war_jobs.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
@@ -87,7 +88,32 @@ void prune_assists(std::vector<WarAssistTouch>& list, int64_t min_sec) {
                list.end());
 }
 
+bool ieq_org(const std::string& a, const std::string& b) {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i) {
+        if (std::tolower(static_cast<unsigned char>(a[i])) != std::tolower(static_cast<unsigned char>(b[i]))) return false;
+    }
+    return true;
+}
+
 }  // namespace
+
+repl::WarDisplayEntry war_record_to_display(const svc::GuildWarRecord& rec) {
+    repl::WarDisplayEntry d;
+    d.war_record_id = rec.war_record_id;
+    d.current_phase_index = static_cast<uint8_t>(std::clamp<int32_t>(rec.current_phase, 0, 255));
+    d.date_started = static_cast<uint64_t>(std::max<int64_t>(0, rec.date_started_ms / 1000));
+    d.date_ended = static_cast<uint64_t>(std::max<int64_t>(0, rec.date_ended_ms / 1000));
+    d.date_phase_started = static_cast<uint64_t>(std::max<int64_t>(0, rec.date_phase_started_ms / 1000));
+    d.declaring_org_name = rec.declaring_guild_name;
+    d.target_org_name = rec.target_guild_name;
+    d.declaring_org_score = static_cast<uint16_t>(std::clamp<int32_t>(rec.declaring_score, 0, 65535));
+    d.target_org_score = static_cast<uint16_t>(std::clamp<int32_t>(rec.target_score, 0, 65535));
+    if (const auto wg = hex_to_guid(rec.war_guid)) {
+        d.war_guid = to_wire_guid(*wg);
+    }
+    return d;
+}
 
 repl::LightweightWarData GuildWar::to_lightweight() const {
     repl::LightweightWarData w;
@@ -281,6 +307,82 @@ void GuildWarBook::record_charge(const std::array<uint32_t, 4>& guild_guid, int6
     charges_by_guild_[key] = std::move(vec);
 }
 
+int32_t GuildWarBook::remove_oldest_charges(const std::array<uint32_t, 4>& guild_guid, int32_t count, int64_t now_unix_sec) {
+    const std::string key = guid_to_hex(guild_guid);
+    auto it = charges_by_guild_.find(key);
+    if (it == charges_by_guild_.end()) return 0;
+    std::vector<int64_t> vec = prune_charges(std::move(it->second), now_unix_sec);
+    int32_t removed = 0;
+    if (count <= 0) {
+        removed = static_cast<int32_t>(vec.size());
+        vec.clear();
+    } else {
+        const size_t n = std::min<size_t>(vec.size(), static_cast<size_t>(count));
+        vec.erase(vec.begin(), vec.begin() + static_cast<ptrdiff_t>(n));
+        removed = static_cast<int32_t>(n);
+    }
+    if (vec.empty()) charges_by_guild_.erase(it);
+    else it->second = std::move(vec);
+    if (removed > 0) ++version_;
+    return removed;
+}
+
+int32_t GuildWarBook::reset_all_charges(int64_t now_unix_sec, int32_t count) {
+    // Prune expired entries first across all guilds.
+    for (auto it = charges_by_guild_.begin(); it != charges_by_guild_.end();) {
+        it->second = prune_charges(std::move(it->second), now_unix_sec);
+        if (it->second.empty()) it = charges_by_guild_.erase(it);
+        else ++it;
+    }
+    if (count <= 0) {
+        int32_t removed = 0;
+        for (const auto& [k, vec] : charges_by_guild_) removed += static_cast<int32_t>(vec.size());
+        charges_by_guild_.clear();
+        if (removed > 0) ++version_;
+        return removed;
+    }
+    struct Entry {
+        int64_t     consumed_at = 0;
+        std::string guild_key;
+    };
+    std::vector<Entry> all;
+    for (const auto& [k, vec] : charges_by_guild_) {
+        for (int64_t t : vec) all.push_back({t, k});
+    }
+    std::sort(all.begin(), all.end(), [](const Entry& a, const Entry& b) {
+        if (a.consumed_at != b.consumed_at) return a.consumed_at < b.consumed_at;
+        return a.guild_key < b.guild_key;
+    });
+    const size_t n = std::min<size_t>(all.size(), static_cast<size_t>(count));
+    for (size_t i = 0; i < n; ++i) {
+        auto it = charges_by_guild_.find(all[i].guild_key);
+        if (it == charges_by_guild_.end()) continue;
+        auto vit = std::find(it->second.begin(), it->second.end(), all[i].consumed_at);
+        if (vit != it->second.end()) it->second.erase(vit);
+        if (it->second.empty()) charges_by_guild_.erase(it);
+    }
+    if (n > 0) ++version_;
+    return static_cast<int32_t>(n);
+}
+
+void GuildWarBook::apply_db_remaining_charges(const std::string& guild_id_hex,
+                                              const std::vector<svc::GuildWarChargeRecord>& remaining,
+                                              int64_t now_unix_sec) {
+    if (guild_id_hex.empty()) {
+        charges_by_guild_.clear();
+    } else {
+        charges_by_guild_.erase(guild_id_hex);
+    }
+    for (const svc::GuildWarChargeRecord& ch : remaining) {
+        if (ch.guild_id.empty()) continue;
+        const int64_t sec = ch.consumed_at_ms / 1000;
+        if (sec + charge_recovery_sec_ <= now_unix_sec) continue;
+        charges_by_guild_[ch.guild_id].push_back(sec);
+    }
+    for (auto& [k, vec] : charges_by_guild_) std::sort(vec.begin(), vec.end());
+    ++version_;
+}
+
 bool GuildWarBook::has_active_war_between(const std::array<uint32_t, 4>& a, const std::array<uint32_t, 4>& b) const {
     for (const GuildWar& w : wars_) {
         if (!w.active) continue;
@@ -324,6 +426,24 @@ void GuildWarBook::flush_all_dirty_stats() {
     }
 }
 
+std::vector<GuildWar> GuildWarBook::all_active_wars() const {
+    std::vector<GuildWar> out;
+    out.reserve(wars_.size());
+    for (const GuildWar& w : wars_) {
+        if (w.active) out.push_back(w);
+    }
+    return out;
+}
+
+std::vector<GuildWar> GuildWarBook::recent_ended_wars() const {
+    std::vector<GuildWar> out;
+    out.reserve(end_events_.size());
+    for (auto it = end_events_.rbegin(); it != end_events_.rend(); ++it) {
+        out.push_back(it->war);
+    }
+    return out;
+}
+
 std::vector<GuildWar> GuildWarBook::active_wars_for_guild(const std::array<uint32_t, 4>& guild_guid) const {
     std::vector<GuildWar> out;
     for (const GuildWar& w : wars_) {
@@ -344,6 +464,19 @@ std::optional<GuildWar> GuildWarBook::active_war_between(const std::array<uint32
     return std::nullopt;
 }
 
+std::optional<GuildWar> GuildWarBook::find_active_by_names(const std::string& org_a, const std::string& org_b) const {
+    if (org_a.empty() || org_b.empty()) return std::nullopt;
+    for (const GuildWar& w : wars_) {
+        if (!w.active) continue;
+        if (ieq_org(w.declaring_guild_name, org_a) && ieq_org(w.target_guild_name, org_b)) return w;
+    }
+    for (const GuildWar& w : wars_) {
+        if (!w.active) continue;
+        if (ieq_org(w.declaring_guild_name, org_b) && ieq_org(w.target_guild_name, org_a)) return w;
+    }
+    return std::nullopt;
+}
+
 bool GuildWarBook::are_guilds_at_war_flagged(const std::array<uint32_t, 4>& a,
                                              const std::array<uint32_t, 4>& b) const {
     if (a == b) return false;
@@ -351,9 +484,19 @@ bool GuildWarBook::are_guilds_at_war_flagged(const std::array<uint32_t, 4>& a,
     return w && w->flagged;
 }
 
+const GuildWar* GuildWarBook::find_active_war(const std::array<uint32_t, 4>& war_guid) const {
+    for (const GuildWar& w : wars_) {
+        if (w.active && w.war_guid == war_guid) return &w;
+    }
+    return nullptr;
+}
+
 const GuildWar* GuildWarBook::find_war(const std::array<uint32_t, 4>& war_guid) const {
     for (const GuildWar& w : wars_) {
         if (w.war_guid == war_guid) return &w;
+    }
+    for (auto it = end_events_.rbegin(); it != end_events_.rend(); ++it) {
+        if (it->war.war_guid == war_guid) return &it->war;
     }
     return nullptr;
 }
@@ -398,6 +541,14 @@ std::vector<repl::WarDisplayEntry> GuildWarBook::war_display_for(const std::arra
     std::vector<repl::WarDisplayEntry> out;
     for (const GuildWar& w : wars_) {
         if (w.active && w.involves(guild_guid)) out.push_back(w.to_display());
+    }
+    return out;
+}
+
+std::vector<repl::WarDisplayEntry> GuildWarBook::all_war_display(uint8_t war_type) const {
+    std::vector<repl::WarDisplayEntry> out;
+    for (const GuildWar& w : wars_) {
+        if (w.active && w.war_type == war_type) out.push_back(w.to_display());
     }
     return out;
 }
@@ -480,16 +631,6 @@ void GuildWarBook::finish_war_internal(GuildWar& w,
     w.recent_damagers.clear();
     w.recent_healers.clear();
 
-    WarEndEvent end_ev;
-    end_ev.seq = next_end_seq_++;
-    end_ev.war = w;
-    end_events_.push_back(std::move(end_ev));
-    constexpr size_t kMaxEndHistory = 128;
-    if (end_events_.size() > kMaxEndHistory) {
-        end_events_.erase(end_events_.begin(), end_events_.begin() + static_cast<ptrdiff_t>(end_events_.size() - kMaxEndHistory));
-    }
-    ++version_;
-
     if (submit_db && jobs_) {
         svc::FinishGuildWarRequest req;
         req.war_guid = guid_to_hex(w.war_guid);
@@ -504,7 +645,23 @@ void GuildWarBook::finish_war_internal(GuildWar& w,
         req.target_phase_score = w.target_phase_score;
         req.final_stats = w.stat_records();
         jobs_->submit_finish(std::move(req));
+        // Finished player stats are persisted in PostgreSQL; drop RAM map once dispatched.
+        w.player_stats.clear();
     }
+
+    WarEndEvent end_ev;
+    end_ev.seq = next_end_seq_++;
+    end_ev.war = w;
+    end_events_.push_back(std::move(end_ev));
+    constexpr size_t kMaxEndHistory = 128;
+    if (end_events_.size() > kMaxEndHistory) {
+        end_events_.erase(end_events_.begin(), end_events_.begin() + static_cast<ptrdiff_t>(end_events_.size() - kMaxEndHistory));
+    }
+    ++version_;
+}
+
+void GuildWarBook::prune_inactive_wars() {
+    wars_.erase(std::remove_if(wars_.begin(), wars_.end(), [](const GuildWar& w) { return !w.active; }), wars_.end());
 }
 
 GuildWar GuildWarBook::declare_war(const SupportedWarRule& rule,
@@ -603,8 +760,10 @@ GuildWar GuildWarBook::install_committed_war(const svc::GuildWarRecord& rec, int
     w.last_stats_flush_sec = consumed_at_sec > 0 ? consumed_at_sec : w.date_started_sec;
 
     if (consumed_at_sec > 0) record_charge(*dguid, consumed_at_sec);
-    wars_.push_back(w);
-    if (w.active) push_toast(w, repl::WarToastType::WarDeclaration);
+    if (w.active) {
+        wars_.push_back(w);
+        push_toast(w, repl::WarToastType::WarDeclaration);
+    }
     ++version_;
     return w;
 }
@@ -689,6 +848,7 @@ void GuildWarBook::hydrate(const svc::ListGuildWarsResult& loaded, int64_t now_u
             finish_war_internal(w, repl::WarEndReason::OrgDisbanded, w.target_guild_guid, now_unix_sec, /*submit_db=*/true);
         }
     }
+    prune_inactive_wars();
 
     if (now_unix_sec > 0) tick(now_unix_sec);
     ++version_;
@@ -708,6 +868,7 @@ bool GuildWarBook::surrender_war(const std::array<uint32_t, 4>& war_guid,
         return false;
     }
     finish_war_internal(*w, repl::WarEndReason::Surrender, surrendering_guild_guid, now_unix_sec, /*submit_db=*/true);
+    prune_inactive_wars();
     return true;
 }
 
@@ -718,7 +879,182 @@ bool GuildWarBook::end_wars_for_guild(const std::array<uint32_t, 4>& guild_guid,
         finish_war_internal(w, repl::WarEndReason::OrgDisbanded, guild_guid, now_unix_sec, /*submit_db=*/true);
         changed = true;
     }
+    if (changed) prune_inactive_wars();
     return changed;
+}
+
+GmWarMutationResult GuildWarBook::gm_advance_war(const std::array<uint32_t, 4>& war_guid, int64_t now_unix_sec) {
+    GmWarMutationResult out;
+    GuildWar* w = find_active_by_guid_mut(war_guid);
+    if (!w) {
+        out.message = "No active guild war matches that war GUID.";
+        return out;
+    }
+    if (w->current_phase == 0) {
+        w->current_phase = 1;
+        w->date_phase_started_sec = now_unix_sec;
+        w->phase_duration_sec = w->next_phase_duration_sec;
+        w->flagged = w->next_phase_flagged;
+        w->kill_value = w->next_phase_kill_value;
+        w->declaring_phase_score = 0;
+        w->target_phase_score = 0;
+        push_toast(*w, repl::WarToastType::PhaseProgression);
+        ++version_;
+        if (jobs_) {
+            svc::UpdateGuildWarStateRequest req;
+            req.war_guid = guid_to_hex(w->war_guid);
+            req.current_phase = w->current_phase;
+            req.date_phase_started_ms = w->date_phase_started_sec * 1000;
+            req.phase_duration_ms = w->phase_duration_sec * 1000;
+            req.declaring_score = w->declaring_score;
+            req.declaring_phase_score = w->declaring_phase_score;
+            req.target_score = w->target_score;
+            req.target_phase_score = w->target_phase_score;
+            jobs_->submit_state(std::move(req));
+        }
+        out.ok = true;
+        out.war_ended = false;
+        out.war = *w;
+        out.message = "advanced to phase 1 (Deathmatch)";
+        return out;
+    }
+    finish_war_internal(*w, repl::WarEndReason::Finished, {}, now_unix_sec, /*submit_db=*/true);
+    out.ok = true;
+    out.war_ended = true;
+    out.war = *w;
+    out.message = "finished war from phase 1";
+    prune_inactive_wars();
+    return out;
+}
+
+GmWarMutationResult GuildWarBook::gm_reschedule_war_phase(const std::array<uint32_t, 4>& war_guid,
+                                                          int64_t seconds_til_next,
+                                                          int64_t now_unix_sec) {
+    if (seconds_til_next <= 0) return gm_advance_war(war_guid, now_unix_sec);
+    GmWarMutationResult out;
+    GuildWar* w = find_active_by_guid_mut(war_guid);
+    if (!w) {
+        out.message = "No active guild war matches that war GUID.";
+        return out;
+    }
+    const int64_t dur = w->phase_duration_sec > 0
+                            ? w->phase_duration_sec
+                            : (w->current_phase == 0 ? kDeathmatchPrepSec : kDeathmatchActiveSec);
+    // Clamp to the phase's wire duration so DatePhaseStarted never lands in the future
+    // (the client computes elapsed time as utcNow - DatePhaseStarted unsigned).
+    const int64_t clamped = std::clamp<int64_t>(seconds_til_next, 0, dur);
+    w->phase_duration_sec = dur;
+    w->date_phase_started_sec = std::min<int64_t>(now_unix_sec, std::max<int64_t>(1, (now_unix_sec + clamped) - dur));
+    ++version_;
+    if (jobs_) {
+        svc::UpdateGuildWarStateRequest req;
+        req.war_guid = guid_to_hex(w->war_guid);
+        req.current_phase = w->current_phase;
+        req.date_phase_started_ms = w->date_phase_started_sec * 1000;
+        req.phase_duration_ms = w->phase_duration_sec * 1000;
+        req.declaring_score = w->declaring_score;
+        req.declaring_phase_score = w->declaring_phase_score;
+        req.target_score = w->target_score;
+        req.target_phase_score = w->target_phase_score;
+        jobs_->submit_state(std::move(req));
+    }
+    out.ok = true;
+    out.war_ended = false;
+    out.war = *w;
+    out.message = "rescheduled next phase event to " + std::to_string(clamped) + " s from now";
+    return out;
+}
+
+GmWarMutationResult GuildWarBook::gm_end_war(const std::array<uint32_t, 4>& war_guid,
+                                             repl::WarEndReason reason,
+                                             const std::array<uint32_t, 4>& surrendering_guild_guid,
+                                             int64_t now_unix_sec) {
+    GmWarMutationResult out;
+    GuildWar* w = find_active_by_guid_mut(war_guid);
+    if (!w) {
+        out.message = "No active guild war matches that war GUID.";
+        return out;
+    }
+    if (reason == repl::WarEndReason::Surrender && !w->involves(surrendering_guild_guid)) {
+        out.message = "Surrendering guild is not a participant in that war.";
+        return out;
+    }
+    finish_war_internal(*w, reason, surrendering_guild_guid, now_unix_sec, /*submit_db=*/true);
+    out.ok = true;
+    out.war_ended = true;
+    out.war = *w;
+    out.message = reason == repl::WarEndReason::Surrender ? "ended war by surrender" : "force-ended war";
+    prune_inactive_wars();
+    return out;
+}
+
+std::vector<GuildWar> GuildWarBook::gm_end_all_wars(uint8_t war_type, int64_t now_unix_sec) {
+    std::vector<GuildWar> ended;
+    for (GuildWar& w : wars_) {
+        if (!w.active || w.war_type != war_type) continue;
+        finish_war_internal(w, repl::WarEndReason::GMForce, {}, now_unix_sec, /*submit_db=*/true);
+        ended.push_back(w);
+    }
+    if (!ended.empty()) prune_inactive_wars();
+    return ended;
+}
+
+GmWarMutationResult GuildWarBook::gm_give_victory_points(const std::array<uint32_t, 4>& war_guid,
+                                                         const std::array<uint32_t, 4>& scoring_guild_guid,
+                                                         int32_t points,
+                                                         int64_t now_unix_sec) {
+    GmWarMutationResult out;
+    if (points <= 0) {
+        out.message = "Points must be positive.";
+        return out;
+    }
+    GuildWar* w = find_active_by_guid_mut(war_guid);
+    if (!w || !w->involves(scoring_guild_guid)) {
+        out.message = "No active guild war matches those guilds.";
+        return out;
+    }
+    auto add_capped = [points](uint16_t& score) {
+        const int64_t next = static_cast<int64_t>(score) + points;
+        score = static_cast<uint16_t>(std::min<int64_t>(next, std::numeric_limits<uint16_t>::max()));
+    };
+    uint16_t new_score = 0;
+    if (scoring_guild_guid == w->declaring_guild_guid) {
+        add_capped(w->declaring_score);
+        add_capped(w->declaring_phase_score);
+        new_score = w->declaring_score;
+    } else {
+        add_capped(w->target_score);
+        add_capped(w->target_phase_score);
+        new_score = w->target_score;
+    }
+    if (new_score >= w->victory_kill_cap) {
+        finish_war_internal(*w, repl::WarEndReason::Finished, {}, now_unix_sec, /*submit_db=*/true);
+        out.ok = true;
+        out.war_ended = true;
+        out.war = *w;
+        out.message = "victory point cap reached; war finished";
+        prune_inactive_wars();
+        return out;
+    }
+    w->stats_dirty = true;
+    if (jobs_) {
+        svc::FlushGuildWarStatsRequest req;
+        req.war_guid = guid_to_hex(w->war_guid);
+        req.declaring_score = w->declaring_score;
+        req.declaring_phase_score = w->declaring_phase_score;
+        req.target_score = w->target_score;
+        req.target_phase_score = w->target_phase_score;
+        req.stats = w->stat_records();
+        jobs_->submit_stats(std::move(req));
+        w->stats_dirty = false;
+        w->last_stats_flush_sec = now_unix_sec;
+    }
+    ++version_;
+    out.ok = true;
+    out.war_ended = false;
+    out.war = *w;
+    out.message = "added victory points";
+    return out;
 }
 
 void GuildWarBook::record_damage(const std::array<uint32_t, 4>& attacker_guild,
@@ -830,6 +1166,7 @@ bool GuildWarBook::record_kill(const std::array<uint32_t, 4>& killer_guild,
 
     if (new_score >= w->victory_kill_cap) {
         finish_war_internal(*w, repl::WarEndReason::Finished, {}, now_unix_sec, /*submit_db=*/true);
+        prune_inactive_wars();
         if (out_war_ended) *out_war_ended = true;
         return true;
     }
@@ -898,6 +1235,7 @@ bool GuildWarBook::tick(int64_t now_unix_sec) {
             w.last_stats_flush_sec = now_unix_sec;
         }
     }
+    if (changed) prune_inactive_wars();
     return changed;
 }
 

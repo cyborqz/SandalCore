@@ -715,3 +715,185 @@ func TestFinishGuildWarCyclicThreeGuildsConcurrentNoDeadlock(t *testing.T) {
 		}
 	}
 }
+
+func TestGuildWarHistoryPlayerStatsOrgLeaderboardAndRemoveCharges(t *testing.T) {
+	s, acc := setup(t)
+	ctx := context.Background()
+	alice, _, bob, carol, dave, _ := seedGuildWarRoster(t, s, acc)
+
+	gA, err := s.SaveGuild(ctx, guildOf(guid(0xc01), "Alpha Vanguard", guildMember(alice.ID, 0)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gB, err := s.SaveGuild(ctx, guildOf(guid(0xc02), "Bravo Pact", guildMember(bob.ID, 0)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gC, err := s.SaveGuild(ctx, guildOf(guid(0xc03), "Charlie Legion", guildMember(carol.ID, 0)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gD, err := s.SaveGuild(ctx, guildOf(guid(0xc04), "Delta Order", guildMember(dave.ID, 0)))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const baseMs = int64(1_786_000_000_000)
+	const recMs = int64(86_400_000)
+
+	// Declare & finish 3 wars for A (and leave 1 active war A vs D so end_reason=0 is excluded from history).
+	w1, w2, w3, wActive := guid(0xc101), guid(0xc102), guid(0xc103), guid(0xc104)
+	wBC := guid(0xc105)
+	declare := func(warID, charID, dID, dName, tID, tName string, atMs int64) {
+		t.Helper()
+		if _, err := s.DeclareGuildWar(ctx, DeclareGuildWarRequest{
+			CharacterID:      charID,
+			War:              makeWarState(warID, dID, dName, tID, tName, atMs),
+			ConsumedAtMs:     atMs,
+			ChargeRecoveryMs: recMs,
+			MaxCharges:       10,
+			MaxActiveWars:    10,
+		}); err != nil {
+			t.Fatalf("declare %s: %v", warID, err)
+		}
+	}
+
+	declare(w1, alice.ID, gA.ID, gA.Name, gB.ID, gB.Name, baseMs+1000)
+	// Verify same-phase deadline reschedule persists date_phase_started_ms in UpdateGuildWarState.
+	if updated, err := s.UpdateGuildWarState(ctx, UpdateGuildWarStateRequest{
+		WarGUID:            w1,
+		CurrentPhase:       0,
+		DatePhaseStartedMs: baseMs + 500,
+		PhaseDurationMs:    300_000,
+	}); err != nil || !updated {
+		t.Fatalf("same-phase reschedule UpdateGuildWarState = (%v, %v)", updated, err)
+	}
+	if _, err := s.FinishGuildWar(ctx, FinishGuildWarRequest{
+		WarGUID: w1, EndReason: WarEndReasonFinished, DateEndedMs: baseMs + 10_000,
+		DeclaringScore: 100, DeclaringPhaseScore: 100, TargetScore: 40, TargetPhaseScore: 40,
+		FinalStats: []GuildWarPlayerStat{
+			{WarGUID: w1, CharacterID: alice.ID, GuildID: gA.ID, CharacterName: alice.Name,
+				KillingBlows: 12, Deaths: 3, Assists: 7, DamageDone: 98765, DamageTaken: 43210, HealingDone: 11223, VictoryPoints: 12},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	declare(w2, alice.ID, gA.ID, gA.Name, gC.ID, gC.Name, baseMs+20_000)
+	if _, err := s.FinishGuildWar(ctx, FinishGuildWarRequest{
+		WarGUID: w2, EndReason: WarEndReasonFinished, DateEndedMs: baseMs + 30_000,
+		DeclaringScore: 50, DeclaringPhaseScore: 50, TargetScore: 50, TargetPhaseScore: 50, // tie
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	declare(w3, alice.ID, gA.ID, gA.Name, gB.ID, gB.Name, baseMs+40_000)
+	if _, err := s.FinishGuildWar(ctx, FinishGuildWarRequest{
+		WarGUID: w3, EndReason: WarEndReasonSurrender, DateEndedMs: baseMs + 50_000,
+		SurrenderingGuildID: gB.ID, DeclaringScore: 10, TargetScore: 2, // A wins #2
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Fourth finished war not involving A (B vs C, B wins #1) so global vs guild filtering differs.
+	declare(wBC, bob.ID, gB.ID, gB.Name, gC.ID, gC.Name, baseMs+55_000)
+	if _, err := s.FinishGuildWar(ctx, FinishGuildWarRequest{
+		WarGUID: wBC, EndReason: WarEndReasonFinished, DateEndedMs: baseMs + 60_000,
+		DeclaringScore: 80, TargetScore: 20, // B wins #1
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Active war A vs D (must NOT appear in ListGuildWarHistory).
+	declare(wActive, alice.ID, gA.ID, gA.Name, gD.ID, gD.Name, baseMs+70_000)
+
+	// 1. ListGuildWarHistory pagination & ordering for guild A (3 finished wars: w3, w2, w1).
+	p0, err := s.ListGuildWarHistory(ctx, ListGuildWarHistoryRequest{GuildID: gA.ID, WarType: 1, Limit: 2, Offset: 0})
+	if err != nil {
+		t.Fatalf("ListGuildWarHistory p0: %v", err)
+	}
+	if p0.TotalCount != 3 || len(p0.Wars) != 2 || p0.Wars[0].WarGUID != w3 || p0.Wars[1].WarGUID != w2 {
+		t.Fatalf("p0 = (total=%d, wars=%+v), want total=3 [w3, w2]", p0.TotalCount, p0.Wars)
+	}
+	p1, err := s.ListGuildWarHistory(ctx, ListGuildWarHistoryRequest{GuildID: gA.ID, WarType: 1, Limit: 2, Offset: 2})
+	if err != nil {
+		t.Fatalf("ListGuildWarHistory p1: %v", err)
+	}
+	if p1.TotalCount != 3 || len(p1.Wars) != 1 || p1.Wars[0].WarGUID != w1 || p1.Wars[0].DatePhaseStartedMs != baseMs+500 {
+		t.Fatalf("p1 = (total=%d, wars=%+v), want total=3 [w1] with rescheduled DatePhaseStartedMs", p1.TotalCount, p1.Wars)
+	}
+	pOob, err := s.ListGuildWarHistory(ctx, ListGuildWarHistoryRequest{GuildID: gA.ID, WarType: 1, Limit: 2, Offset: 10})
+	if err != nil || pOob.TotalCount != 3 || len(pOob.Wars) != 0 {
+		t.Fatalf("pOob = (%+v, %v), want total=3 empty slice", pOob, err)
+	}
+	pGlobal, err := s.ListGuildWarHistory(ctx, ListGuildWarHistoryRequest{GuildID: "", WarType: 1, Limit: 10, Offset: 0})
+	if err != nil || pGlobal.TotalCount != 4 || len(pGlobal.Wars) != 4 || pGlobal.Wars[0].WarGUID != wBC {
+		t.Fatalf("pGlobal = (total=%d, len=%d, err=%v), want 4 with wBC first", pGlobal.TotalCount, len(pGlobal.Wars), err)
+	}
+
+	// 2. GetGuildWarPlayerStats found (all 7 counters) + clean miss.
+	st, found, err := s.GetGuildWarPlayerStats(ctx, w1, alice.ID)
+	if err != nil || !found {
+		t.Fatalf("GetGuildWarPlayerStats found = (%+v, %v, %v)", st, found, err)
+	}
+	if st.KillingBlows != 12 || st.Deaths != 3 || st.Assists != 7 || st.VictoryPoints != 12 ||
+		st.DamageDone != 98765 || st.DamageTaken != 43210 || st.HealingDone != 11223 {
+		t.Fatalf("unexpected 7 counters: %+v", st)
+	}
+	_, miss, err := s.GetGuildWarPlayerStats(ctx, w1, bob.ID)
+	if err != nil || miss {
+		t.Fatalf("GetGuildWarPlayerStats miss = (%v, %v), want false, nil", miss, err)
+	}
+
+	// 3. ListGuildOrgWarStats deterministic ordering: A (2W 0L 1T) > B (1W 2L 0T) > C (0W 1L 1T) > D (0W 0L 0T).
+	lb, err := s.ListGuildOrgWarStats(ctx, 1, 200)
+	if err != nil || len(lb) != 4 {
+		t.Fatalf("ListGuildOrgWarStats = (len=%d, %v), want 4", len(lb), err)
+	}
+	if lb[0].GuildID != gA.ID || lb[0].Wins != 2 || lb[0].Ties != 1 ||
+		lb[1].GuildID != gB.ID || lb[1].Wins != 1 || lb[1].Losses != 2 ||
+		lb[2].GuildID != gC.ID || lb[2].Wins != 0 || lb[2].Ties != 1 ||
+		lb[3].GuildID != gD.ID {
+		t.Fatalf("leaderboard ordering unexpected: %+v", lb)
+	}
+	lbCap, err := s.ListGuildOrgWarStats(ctx, 1, 2)
+	if err != nil || len(lbCap) != 2 || lbCap[0].GuildID != gA.ID || lbCap[1].GuildID != gB.ID {
+		t.Fatalf("ListGuildOrgWarStats limit=2 = (%+v, %v)", lbCap, err)
+	}
+	lbNode, err := s.ListGuildOrgWarStats(ctx, 2, 10)
+	if err != nil || len(lbNode) != 0 {
+		t.Fatalf("ListGuildOrgWarStats non-guild = (%+v, %v), want empty", lbNode, err)
+	}
+
+	// 4. RemoveGuildWarCharges: guild A currently has 4 active charges (w1, w2, w3, wActive).
+	// Removing oldest 2 deletes w1 & w2 charges while preserving w3 & wActive charges AND preserving w1/w2 history rows!
+	rm2, err := s.RemoveGuildWarCharges(ctx, RemoveGuildWarChargesRequest{
+		GuildID: gA.ID, Count: 2, NowMs: baseMs + 80_000, ChargeRecoveryMs: recMs,
+	})
+	if err != nil || rm2.RemovedCount != 2 || len(rm2.RemainingCharges) != 2 {
+		t.Fatalf("RemoveGuildWarCharges(A, 2) = (%+v, %v), want removed=2 remaining=2", rm2, err)
+	}
+	if rm2.RemainingCharges[0].WarGUID != w3 || rm2.RemainingCharges[1].WarGUID != wActive {
+		t.Fatalf("remaining charges after removing oldest 2 = %+v, want [w3, wActive]", rm2.RemainingCharges)
+	}
+	histAfter, err := s.ListGuildWarHistory(ctx, ListGuildWarHistoryRequest{GuildID: gA.ID, WarType: 1, Limit: 10, Offset: 0})
+	if err != nil || histAfter.TotalCount != 3 {
+		t.Fatalf("removing charges altered guild_wars history: total=%d err=%v", histAfter.TotalCount, err)
+	}
+
+	// Count=0 on guild A clears remaining 2 charges for A, leaving guild B's charge intact.
+	rmA, err := s.RemoveGuildWarCharges(ctx, RemoveGuildWarChargesRequest{
+		GuildID: gA.ID, Count: 0, NowMs: baseMs + 81_000, ChargeRecoveryMs: recMs,
+	})
+	if err != nil || rmA.RemovedCount != 2 || len(rmA.RemainingCharges) != 0 {
+		t.Fatalf("RemoveGuildWarCharges(A, 0) = (%+v, %v), want removed=2 remaining=0", rmA, err)
+	}
+
+	// GuildID="" Count=0 clears all remaining charges globally (guild B's charge).
+	rmAll, err := s.RemoveGuildWarCharges(ctx, RemoveGuildWarChargesRequest{
+		GuildID: "", Count: 0, NowMs: baseMs + 82_000, ChargeRecoveryMs: recMs,
+	})
+	if err != nil || rmAll.RemovedCount != 1 || len(rmAll.RemainingCharges) != 0 {
+		t.Fatalf("RemoveGuildWarCharges('', 0) = (%+v, %v), want removed=1 remaining=0", rmAll, err)
+	}
+}

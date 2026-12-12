@@ -55,3 +55,4 @@ AOC_RPC_FEATURE(gmtools)   // the client's own GM console calls that keep a test
 AOC_RPC_FEATURE(commissions)   // the commission boards
 AOC_RPC_FEATURE(crate_sell)    // construction and commodity crate selling
 AOC_RPC_FEATURE(mayoral)   // the mayor's commissions
+AOC_RPC_FEATURE(guild_wars)   // guild war history, stats and GM controls

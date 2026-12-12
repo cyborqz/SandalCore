@@ -54,6 +54,13 @@ public:
     bool guild_war_declare_pending() const { return guild_war_declare_.has_value() || guild_war_left_in_flight_ || guild_war_undecided_; }
     bool guild_war_undecided() const { return guild_war_undecided_; }
     bool matches_war_declare_ticket(uint64_t ticket) const { return guild_war_declare_ && guild_war_declare_->ticket == ticket; }
+    size_t guild_war_queries_dropped() const { return guild_war_queries_dropped_; }
+    size_t guild_war_queries_in_flight() const { return guild_war_query_tickets_.size(); }
+    /// Guild lookup and war sync helpers shared by session/player_guild_wars.cpp and session/gm_travel.cpp.
+    static std::optional<std::array<uint32_t, 4>> guild_id_by_name(const std::string& name);
+    static std::string guild_name_by_id(const std::array<uint32_t, 4>& id);
+    static void guild_sync_war_updates(const PlayerWorld* world, const std::array<uint32_t, 4>& guild_guid, const char* why);
+    static void guild_sync_war_charges(const PlayerWorld* world, const std::optional<std::array<uint32_t, 4>>& guild_guid, int64_t now_sec, const char* why);
     /// The session's rank in its guild (0 leader, 1 officer, 2 member; -1 when it is in none).
     int guild_rank() const { return guild_rank_; }
     /// The invite the session has waiting (the inviter's name and the guild's), or empty names (tests).
@@ -102,6 +109,25 @@ private:
     void on_guild_get_active_wars(Connection& conn, const protocol::repl::ClientRpc& rpc, Clock::time_point now);
     void on_guild_surrender_war(Connection& conn, const protocol::repl::ClientRpc& rpc, Clock::time_point now);
     bool try_surrender_war_command(Connection& conn, const std::string& raw, Clock::time_point now);
+    void on_guild_get_war_history(Connection& conn, const protocol::repl::ClientRpc& rpc, Clock::time_point now);
+    void on_guild_get_individual_war_stats(Connection& conn, const protocol::repl::ClientRpc& rpc, Clock::time_point now);
+    void on_guild_get_all_org_war_stats(Connection& conn, const protocol::repl::ClientRpc& rpc, Clock::time_point now);
+    void on_gm_remove_oldest_war_charges(Connection& conn, const protocol::repl::ClientRpc& rpc, Clock::time_point now);
+    void on_gm_reset_all_war_cooldowns(Connection& conn, const protocol::repl::ClientRpc& rpc, Clock::time_point now);
+    void on_gm_reset_war_cooldowns_for_org(Connection& conn, const protocol::repl::ClientRpc& rpc, Clock::time_point now);
+    void on_gm_progress_war_between(Connection& conn, const protocol::repl::ClientRpc& rpc, Clock::time_point now);
+    void on_gm_execute_next_war_event(Connection& conn, const protocol::repl::ClientRpc& rpc, Clock::time_point now);
+    void on_gm_execute_next_war_event_in_seconds(Connection& conn, const protocol::repl::ClientRpc& rpc, Clock::time_point now);
+    void on_gm_end_war_between(Connection& conn, const protocol::repl::ClientRpc& rpc, Clock::time_point now);
+    void on_gm_end_all_wars(Connection& conn, const protocol::repl::ClientRpc& rpc, Clock::time_point now);
+    void on_gm_surrender_war_against(Connection& conn, const protocol::repl::ClientRpc& rpc, Clock::time_point now);
+    void on_gm_give_war_victory_points(Connection& conn, const protocol::repl::ClientRpc& rpc, Clock::time_point now);
+    void on_gm_view_individual_war_stats(Connection& conn, const protocol::repl::ClientRpc& rpc, Clock::time_point now);
+    void on_guild_war_history_result(const GuildWarHistoryOutcome& outcome);
+    void on_guild_war_player_stats_result(const GuildWarPlayerStatsOutcome& outcome);
+    void on_guild_war_org_stats_result(const GuildWarOrgStatsOutcome& outcome);
+    bool guild_war_try_begin_query(Clock::time_point now);
+    bool consume_war_query_ticket(uint64_t ticket);
     void surrender_war_from_chat(Connection& conn, const std::string& arg, Clock::time_point now);
     void handle_surrender_war(Connection& conn, const std::optional<std::array<uint32_t, 4>>& war_guid,
                               const std::string& selector, bool from_chat, Clock::time_point now);
@@ -188,4 +214,8 @@ private:
     uint64_t                         guild_war_toast_seq_ = 0;
     uint64_t                         guild_war_end_seq_ = 0;
     LastWarBlow                      last_war_blow_;
+    static constexpr size_t          kMaxInFlightWarQueries = 2;
+    RequestBudget                    guild_war_query_budget_{4, std::chrono::milliseconds(500)};
+    std::set<uint64_t>               guild_war_query_tickets_;
+    size_t                           guild_war_queries_dropped_ = 0;
 private:

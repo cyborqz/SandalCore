@@ -1356,3 +1356,216 @@ static void test_gm_admin_send_mail_online_and_offline_agree() {
     CHECK(h.s->mail_pending() == 0, "no mail job is left pending when the test ends");
 }
 AOC_REGISTER_TEST(test_gm_admin_send_mail_online_and_offline_agree);
+
+namespace {
+
+struct AdminGuildWarSink final : PositionSink {
+    std::mutex                                  mu;
+    std::vector<svc::UpdateGuildWarStateRequest> state_updates;
+    std::vector<svc::FinishGuildWarRequest>      finishes;
+    std::vector<svc::GuildWarRecord>             history;
+    std::vector<svc::GuildWarChargeRecord>       charges;
+
+    void save(const std::string&, const svc::Position&) override {}
+    bool keeps_guild_wars() const override { return true; }
+
+    svc::ListGuildWarsResult list_guild_wars(int64_t, int64_t, const std::string&, bool) override {
+        svc::ListGuildWarsResult r;
+        r.status = svc::CallStatus::Ok;
+        return r;
+    }
+
+    svc::UpdateGuildWarStateResult update_guild_war_state_now(const svc::UpdateGuildWarStateRequest& req) override {
+        std::lock_guard<std::mutex> lock(mu);
+        state_updates.push_back(req);
+        svc::UpdateGuildWarStateResult r;
+        r.status = svc::CallStatus::Ok;
+        r.updated = true;
+        return r;
+    }
+
+    svc::FinishGuildWarResult finish_guild_war_now(const svc::FinishGuildWarRequest& req) override {
+        std::lock_guard<std::mutex> lock(mu);
+        finishes.push_back(req);
+        svc::GuildWarRecord rec;
+        rec.war_guid = req.war_guid;
+        rec.war_record_id = world::kGuildWarDeathmatchV2Guid;
+        rec.war_type = 1;
+        rec.declaring_guild_name = "WarCmd Alpha";
+        rec.target_guild_name = "WarCmd Beta";
+        rec.declaring_score = req.declaring_score;
+        rec.target_score = req.target_score;
+        rec.end_reason = req.end_reason;
+        rec.date_ended_ms = req.date_ended_ms;
+        rec.surrendering_guild_id = req.surrendering_guild_id;
+        history.push_back(rec);
+        svc::FinishGuildWarResult r;
+        r.status = svc::CallStatus::Ok;
+        r.transitioned = true;
+        r.war = rec;
+        return r;
+    }
+
+    svc::ListGuildWarHistoryResult list_guild_war_history_now(const svc::ListGuildWarHistoryRequest& req) override {
+        std::lock_guard<std::mutex> lock(mu);
+        svc::ListGuildWarHistoryResult r;
+        r.status = svc::CallStatus::Ok;
+        for (const auto& w : history) {
+            if (!req.guild_id.empty() && w.declaring_guild_id != req.guild_id && w.target_guild_id != req.guild_id) continue;
+            r.wars.push_back(w);
+        }
+        r.total_count = static_cast<int32_t>(r.wars.size());
+        return r;
+    }
+
+    svc::RemoveGuildWarChargesResult remove_guild_war_charges_now(const svc::RemoveGuildWarChargesRequest& req) override {
+        std::lock_guard<std::mutex> lock(mu);
+        std::sort(charges.begin(), charges.end(), [](const svc::GuildWarChargeRecord& a, const svc::GuildWarChargeRecord& b) {
+            return a.consumed_at_ms < b.consumed_at_ms;
+        });
+        int32_t removed = 0;
+        std::vector<svc::GuildWarChargeRecord> kept;
+        for (const auto& c : charges) {
+            const bool match = req.guild_id.empty() || c.guild_id == req.guild_id;
+            if (match && (req.count <= 0 || removed < req.count)) {
+                ++removed;
+                continue;
+            }
+            kept.push_back(c);
+        }
+        charges = std::move(kept);
+        svc::RemoveGuildWarChargesResult r;
+        r.status = svc::CallStatus::Ok;
+        r.removed_count = removed;
+        for (const auto& c : charges) {
+            if (req.guild_id.empty() || c.guild_id == req.guild_id) r.remaining_charges.push_back(c);
+        }
+        return r;
+    }
+};
+
+}  // namespace
+
+static void test_gm_admin_guild_wars_commands() {
+    std::printf("guild wars admin commands: list-wars, war-advance, war-end, and war-reset-charges\n");
+    AdminGuildWarSink sink;
+    int64_t wall_sec = 1'772'100'000ll;
+    Harness h(cyb_on_the_ground(), [&](PlayerWorld& w) {
+        on_the_ground(w);
+        w.set_wall_clock_for_test([&] { return wall_sec * 1000ll; });
+        w.set_guild_war_job_config({1, std::chrono::milliseconds(0)});
+        w.set_position_sink(&sink);
+    });
+    h.play();
+    PlayerSession::wall_clock_for_test = [&] { return wall_sec * 1000ll; };
+    struct Guard {
+        PlayerWorld* world;
+        ~Guard() {
+            world->set_wall_clock_for_test({});
+            PlayerSession::wall_clock_for_test = nullptr;
+        }
+    } guard{h.fx.world.get()};
+
+    Admin a(h);
+    const std::vector<adminv1::AdminCommand> commands = admin_command_list(a);
+    for (const char* name : {"list-wars", "war-advance", "war-end", "war-reset-charges"}) {
+        const adminv1::AdminCommand* cmd = admin_command_named(commands, name);
+        CHECK(cmd && cmd->group() == "social" && !cmd->acts_on_character() && !cmd->description().empty() && cmd->description().back() == '.',
+              (std::string(name) + " is registered in group social with acts_on_character=false").c_str());
+    }
+
+    GmTravel travel = make_travel(h);
+    // Create WarCmd Alpha with cyb as leader
+    const GmRunResult made_guild = travel.run_command("guild", {{"character", "cyb"}, {"action", "join"}, {"guild", "WarCmd Alpha"}, {"rank", "leader"}}, "the test");
+    CHECK(made_guild.status == GmStatus::Ok, "cyb creates WarCmd Alpha");
+    const std::array<uint32_t, 4> alpha_guid = h.s->guild_id();
+    const std::array<uint32_t, 4> beta_guid{0x55551111u, 0x22223333u, 0x44445555u, 0x66667777u};
+    char alpha_hex[33];
+    std::snprintf(alpha_hex, sizeof alpha_hex, "%08x%08x%08x%08x", alpha_guid[0], alpha_guid[1], alpha_guid[2], alpha_guid[3]);
+
+    const world::SupportedWarRule* dm = h.fx.world->guild_wars().supported_war(world::kGuildWarDeathmatchV2Guid);
+    CHECK(dm != nullptr, "world has Deathmatch war rule");
+    if (!dm) return;
+
+    // Declare active war 1 (Phase 0 prep)
+    const world::GuildWar war1 = h.fx.world->guild_wars().declare_war(*dm, alpha_guid, "WarCmd Alpha", beta_guid, "WarCmd Beta", wall_sec);
+    PlayerSession::guild_sync_war_updates(h.fx.world.get(), alpha_guid, "test seed war 1");
+    {
+        std::lock_guard<std::mutex> lock(sink.mu);
+        sink.charges.push_back({alpha_hex, (wall_sec - 200) * 1000ll, "aaaa0000000000000000000000000001"});
+        sink.charges.push_back({alpha_hex, wall_sec * 1000ll, "aaaa0000000000000000000000000002"});
+    }
+    h.fx.world->guild_wars().apply_db_remaining_charges(alpha_hex, sink.charges, wall_sec);
+    PlayerSession::guild_sync_war_charges(h.fx.world.get(), alpha_guid, wall_sec, "seed charges");
+
+    // 1. list-wars (active only)
+    const GmRunResult listed = travel.run_command("list-wars", {{"guild", "WarCmd Alpha"}}, "the test");
+    CHECK(listed.status == GmStatus::Ok && !listed.pending && one_line(listed.message) &&
+              listed.message.find("WarCmd Alpha vs WarCmd Beta") != std::string::npos &&
+              listed.message.find("phase=0") != std::string::npos &&
+              listed.message.find("charges=2/3") != std::string::npos,
+          "list-wars reports active war, phase, scores, and guild charges in one line");
+
+    // 2. war-advance seconds=45 reschedules Phase 0 deadline; seconds=900 (>300s) clamps so DatePhaseStarted <= now
+    const GmRunResult resched = travel.run_command("war-advance", {{"guild", "WarCmd Alpha"}, {"seconds", "45"}}, "the test");
+    CHECK(resched.status == GmStatus::Ok && one_line(resched.message) && resched.message.find("45 s") != std::string::npos,
+          "war-advance seconds=45 reschedules next phase event");
+    const auto w1_resched = h.fx.world->guild_wars().find_active_war(war1.war_guid);
+    CHECK(w1_resched && w1_resched->current_phase == 0 && w1_resched->date_phase_started_sec == (wall_sec + 45) - 300,
+          "war-advance seconds=45 shifts DatePhaseStarted to match countdown");
+    const GmRunResult resched_cap = travel.run_command("war-advance", {{"guild", "WarCmd Alpha"}, {"seconds", "900"}}, "the test");
+    const auto w1_cap = h.fx.world->guild_wars().find_active_war(war1.war_guid);
+    CHECK(resched_cap.status == GmStatus::Ok && one_line(resched_cap.message) && resched_cap.message.find("300 s") != std::string::npos &&
+              w1_cap && w1_cap->date_phase_started_sec == wall_sec,
+          "war-advance seconds=900 during 300s prep clamps to 300s so DatePhaseStarted is never in the future");
+
+    // 3. war-advance (no seconds) skips Phase 0 prep -> Phase 1 Deathmatch
+    const GmRunResult adv = travel.run_command("war-advance", {{"guild", "WarCmd Alpha"}, {"target", "WarCmd Beta"}}, "the test");
+    CHECK(adv.status == GmStatus::Ok && one_line(adv.message) && adv.message.find("phase 1") != std::string::npos,
+          "war-advance skips Phase 0 prep into Phase 1");
+    const auto w1_p1 = h.fx.world->guild_wars().find_active_war(war1.war_guid);
+    CHECK(w1_p1 && w1_p1->current_phase == 1 && w1_p1->flagged,
+          "war is now Phase 1 flagged in GuildWarBook");
+
+    // 4. war-end (default reason=gm) force-ends war, persists FinishGuildWar
+    const GmRunResult ended_gm = travel.run_command("war-end", {{"guild", "WarCmd Alpha"}, {"target", "WarCmd Beta"}}, "the test");
+    CHECK(ended_gm.status == GmStatus::Ok && one_line(ended_gm.message), "war-end force-ends active guild war");
+    CHECK(h.fx.world->guild_wars().active_war_count_all() == 0, "no active guild war remains after war-end");
+
+    // 5. war-end reason=surrender ends second war with Surrender
+    h.fx.world->guild_wars().declare_war(*dm, alpha_guid, "WarCmd Alpha", beta_guid, "WarCmd Beta", wall_sec + 10);
+    const GmRunResult ended_surr = travel.run_command("war-end", {{"guild", "WarCmd Alpha"}, {"reason", "surrender"}}, "the test");
+    CHECK(ended_surr.status == GmStatus::Ok && one_line(ended_surr.message) && ended_surr.message.find("surrender") != std::string::npos,
+          "war-end reason=surrender ends war by surrender");
+    h.fx.world->settle_guild_wars(std::chrono::seconds(2));
+    {
+        std::lock_guard<std::mutex> lock(sink.mu);
+        CHECK(sink.finishes.size() == 2 && sink.finishes[0].end_reason == 5 && sink.finishes[1].end_reason == 4,
+              "FinishGuildWar persisted GMForce(5) and Surrender(4)");
+    }
+
+    // 6. list-wars include_history=yes runs off-tick via Admin API and reports ended history
+    const AdminRun hist_api = admin_run_ticking(a, "list-wars", {{"include_history", "yes"}});
+    CHECK(hist_api.status.ok() && one_line(hist_api.response.result()) &&
+              hist_api.response.result().find("0 active guild war(s)") != std::string::npos &&
+              hist_api.response.result().find("history=2:") != std::string::npos,
+          "list-wars include_history=yes queries DB off-tick and reports recent history in one line");
+
+    // 7. war-reset-charges removes oldest 1 charge then clears all via Admin API and syncs online client
+    const AdminRun reset_one = admin_run_ticking(a, "war-reset-charges", {{"guild", "WarCmd Alpha"}, {"count", "1"}});
+    CHECK(reset_one.status.ok() && one_line(reset_one.response.result()) &&
+              reset_one.response.result().find("removed 1 war declaration charge(s)") != std::string::npos &&
+              h.fx.world->guild_wars().charges_for_guild(alpha_guid, wall_sec).size() == 1,
+          "war-reset-charges count=1 removes oldest charge in DB+RAM and reports remaining count");
+
+    const AdminRun reset_all = admin_run_ticking(a, "war-reset-charges", {{"guild", "*"}});
+    CHECK(reset_all.status.ok() && one_line(reset_all.response.result()) &&
+              reset_all.response.result().find("removed 1 war declaration charge(s) for all guilds") != std::string::npos &&
+              h.fx.world->guild_wars().charges_for_guild(alpha_guid, wall_sec).empty(),
+          "war-reset-charges guild=* clears remaining charges across all guilds");
+
+    // Clean up guild cleanly
+    const GmRunResult left_guild = travel.run_command("guild", {{"character", "cyb"}, {"action", "leave"}}, "the test");
+    CHECK(left_guild.status == GmStatus::Ok, "cyb leaves WarCmd Alpha cleanly");
+}
+AOC_REGISTER_TEST(test_gm_admin_guild_wars_commands);

@@ -469,6 +469,22 @@ void PlayerWorld::adopt_orphan_war_declare(OrphanWarDeclare op) const {
     orphan_war_declares_[op.ticket] = std::move(op);
 }
 
+bool PlayerWorld::take_admin_war_history(uint64_t ticket, GuildWarHistoryOutcome& out) const {
+    const auto it = admin_war_history_results_.find(ticket);
+    if (it == admin_war_history_results_.end()) return false;
+    out = std::move(it->second);
+    admin_war_history_results_.erase(it);
+    return true;
+}
+
+bool PlayerWorld::take_admin_war_charge_removal(uint64_t ticket, GuildWarRemoveChargesOutcome& out) const {
+    const auto it = admin_war_charge_results_.find(ticket);
+    if (it == admin_war_charge_results_.end()) return false;
+    out = std::move(it->second);
+    admin_war_charge_results_.erase(it);
+    return true;
+}
+
 void PlayerWorld::settle_guild_wars(std::chrono::milliseconds max_wait) {
     guild_wars_.flush_all_dirty_stats();
     GuildWarJobs* gwj = guild_war_jobs();

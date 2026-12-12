@@ -8630,6 +8630,446 @@ func (x *ListGuildWarsResponse) GetMissingGuildIds() []string {
 	return nil
 }
 
+type ListGuildWarHistoryRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	GuildId       string                 `protobuf:"bytes,1,opt,name=guild_id,json=guildId,proto3" json:"guild_id,omitempty"`  // optional 32-hex guild_id; empty returns all guilds
+	WarType       int32                  `protobuf:"varint,2,opt,name=war_type,json=warType,proto3" json:"war_type,omitempty"` // EWarType (> 0; 1 = Guild)
+	Limit         int32                  `protobuf:"varint,3,opt,name=limit,proto3" json:"limit,omitempty"`                    // page size (1..100; 0 defaults to 10)
+	Offset        int32                  `protobuf:"varint,4,opt,name=offset,proto3" json:"offset,omitempty"`                  // >= 0
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListGuildWarHistoryRequest) Reset() {
+	*x = ListGuildWarHistoryRequest{}
+	mi := &file_aoc_character_v1_character_proto_msgTypes[109]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListGuildWarHistoryRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListGuildWarHistoryRequest) ProtoMessage() {}
+
+func (x *ListGuildWarHistoryRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_aoc_character_v1_character_proto_msgTypes[109]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListGuildWarHistoryRequest.ProtoReflect.Descriptor instead.
+func (*ListGuildWarHistoryRequest) Descriptor() ([]byte, []int) {
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{109}
+}
+
+func (x *ListGuildWarHistoryRequest) GetGuildId() string {
+	if x != nil {
+		return x.GuildId
+	}
+	return ""
+}
+
+func (x *ListGuildWarHistoryRequest) GetWarType() int32 {
+	if x != nil {
+		return x.WarType
+	}
+	return 0
+}
+
+func (x *ListGuildWarHistoryRequest) GetLimit() int32 {
+	if x != nil {
+		return x.Limit
+	}
+	return 0
+}
+
+func (x *ListGuildWarHistoryRequest) GetOffset() int32 {
+	if x != nil {
+		return x.Offset
+	}
+	return 0
+}
+
+type ListGuildWarHistoryResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Wars          []*GuildWarState       `protobuf:"bytes,1,rep,name=wars,proto3" json:"wars,omitempty"`
+	TotalCount    int32                  `protobuf:"varint,2,opt,name=total_count,json=totalCount,proto3" json:"total_count,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListGuildWarHistoryResponse) Reset() {
+	*x = ListGuildWarHistoryResponse{}
+	mi := &file_aoc_character_v1_character_proto_msgTypes[110]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListGuildWarHistoryResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListGuildWarHistoryResponse) ProtoMessage() {}
+
+func (x *ListGuildWarHistoryResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_aoc_character_v1_character_proto_msgTypes[110]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListGuildWarHistoryResponse.ProtoReflect.Descriptor instead.
+func (*ListGuildWarHistoryResponse) Descriptor() ([]byte, []int) {
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{110}
+}
+
+func (x *ListGuildWarHistoryResponse) GetWars() []*GuildWarState {
+	if x != nil {
+		return x.Wars
+	}
+	return nil
+}
+
+func (x *ListGuildWarHistoryResponse) GetTotalCount() int32 {
+	if x != nil {
+		return x.TotalCount
+	}
+	return 0
+}
+
+type GetGuildWarPlayerStatsRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	WarGuid       string                 `protobuf:"bytes,1,opt,name=war_guid,json=warGuid,proto3" json:"war_guid,omitempty"`
+	CharacterId   string                 `protobuf:"bytes,2,opt,name=character_id,json=characterId,proto3" json:"character_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetGuildWarPlayerStatsRequest) Reset() {
+	*x = GetGuildWarPlayerStatsRequest{}
+	mi := &file_aoc_character_v1_character_proto_msgTypes[111]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetGuildWarPlayerStatsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetGuildWarPlayerStatsRequest) ProtoMessage() {}
+
+func (x *GetGuildWarPlayerStatsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_aoc_character_v1_character_proto_msgTypes[111]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetGuildWarPlayerStatsRequest.ProtoReflect.Descriptor instead.
+func (*GetGuildWarPlayerStatsRequest) Descriptor() ([]byte, []int) {
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{111}
+}
+
+func (x *GetGuildWarPlayerStatsRequest) GetWarGuid() string {
+	if x != nil {
+		return x.WarGuid
+	}
+	return ""
+}
+
+func (x *GetGuildWarPlayerStatsRequest) GetCharacterId() string {
+	if x != nil {
+		return x.CharacterId
+	}
+	return ""
+}
+
+type GetGuildWarPlayerStatsResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Found         bool                   `protobuf:"varint,1,opt,name=found,proto3" json:"found,omitempty"`
+	Stats         *GuildWarPlayerStat    `protobuf:"bytes,2,opt,name=stats,proto3" json:"stats,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetGuildWarPlayerStatsResponse) Reset() {
+	*x = GetGuildWarPlayerStatsResponse{}
+	mi := &file_aoc_character_v1_character_proto_msgTypes[112]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetGuildWarPlayerStatsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetGuildWarPlayerStatsResponse) ProtoMessage() {}
+
+func (x *GetGuildWarPlayerStatsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_aoc_character_v1_character_proto_msgTypes[112]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetGuildWarPlayerStatsResponse.ProtoReflect.Descriptor instead.
+func (*GetGuildWarPlayerStatsResponse) Descriptor() ([]byte, []int) {
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{112}
+}
+
+func (x *GetGuildWarPlayerStatsResponse) GetFound() bool {
+	if x != nil {
+		return x.Found
+	}
+	return false
+}
+
+func (x *GetGuildWarPlayerStatsResponse) GetStats() *GuildWarPlayerStat {
+	if x != nil {
+		return x.Stats
+	}
+	return nil
+}
+
+type ListGuildOrgWarStatsRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	WarType       int32                  `protobuf:"varint,1,opt,name=war_type,json=warType,proto3" json:"war_type,omitempty"` // EWarType (> 0; 1 = Guild)
+	Limit         int32                  `protobuf:"varint,2,opt,name=limit,proto3" json:"limit,omitempty"`                    // max rows (1..500; 0 defaults to 200)
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListGuildOrgWarStatsRequest) Reset() {
+	*x = ListGuildOrgWarStatsRequest{}
+	mi := &file_aoc_character_v1_character_proto_msgTypes[113]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListGuildOrgWarStatsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListGuildOrgWarStatsRequest) ProtoMessage() {}
+
+func (x *ListGuildOrgWarStatsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_aoc_character_v1_character_proto_msgTypes[113]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListGuildOrgWarStatsRequest.ProtoReflect.Descriptor instead.
+func (*ListGuildOrgWarStatsRequest) Descriptor() ([]byte, []int) {
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{113}
+}
+
+func (x *ListGuildOrgWarStatsRequest) GetWarType() int32 {
+	if x != nil {
+		return x.WarType
+	}
+	return 0
+}
+
+func (x *ListGuildOrgWarStatsRequest) GetLimit() int32 {
+	if x != nil {
+		return x.Limit
+	}
+	return 0
+}
+
+type ListGuildOrgWarStatsResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Stats         []*GuildOrgWarStats    `protobuf:"bytes,1,rep,name=stats,proto3" json:"stats,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListGuildOrgWarStatsResponse) Reset() {
+	*x = ListGuildOrgWarStatsResponse{}
+	mi := &file_aoc_character_v1_character_proto_msgTypes[114]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListGuildOrgWarStatsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListGuildOrgWarStatsResponse) ProtoMessage() {}
+
+func (x *ListGuildOrgWarStatsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_aoc_character_v1_character_proto_msgTypes[114]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListGuildOrgWarStatsResponse.ProtoReflect.Descriptor instead.
+func (*ListGuildOrgWarStatsResponse) Descriptor() ([]byte, []int) {
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{114}
+}
+
+func (x *ListGuildOrgWarStatsResponse) GetStats() []*GuildOrgWarStats {
+	if x != nil {
+		return x.Stats
+	}
+	return nil
+}
+
+type RemoveGuildWarChargesRequest struct {
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	GuildId          string                 `protobuf:"bytes,1,opt,name=guild_id,json=guildId,proto3" json:"guild_id,omitempty"`                               // empty resets all guilds; 32-hex targets one guild
+	Count            int32                  `protobuf:"varint,2,opt,name=count,proto3" json:"count,omitempty"`                                                 // 0 deletes all active charges; > 0 deletes oldest count active charges
+	NowMs            int64                  `protobuf:"varint,3,opt,name=now_ms,json=nowMs,proto3" json:"now_ms,omitempty"`                                    // Unix milliseconds (> 0)
+	ChargeRecoveryMs int64                  `protobuf:"varint,4,opt,name=charge_recovery_ms,json=chargeRecoveryMs,proto3" json:"charge_recovery_ms,omitempty"` // rolling cooldown window (> 0)
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *RemoveGuildWarChargesRequest) Reset() {
+	*x = RemoveGuildWarChargesRequest{}
+	mi := &file_aoc_character_v1_character_proto_msgTypes[115]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RemoveGuildWarChargesRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RemoveGuildWarChargesRequest) ProtoMessage() {}
+
+func (x *RemoveGuildWarChargesRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_aoc_character_v1_character_proto_msgTypes[115]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RemoveGuildWarChargesRequest.ProtoReflect.Descriptor instead.
+func (*RemoveGuildWarChargesRequest) Descriptor() ([]byte, []int) {
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{115}
+}
+
+func (x *RemoveGuildWarChargesRequest) GetGuildId() string {
+	if x != nil {
+		return x.GuildId
+	}
+	return ""
+}
+
+func (x *RemoveGuildWarChargesRequest) GetCount() int32 {
+	if x != nil {
+		return x.Count
+	}
+	return 0
+}
+
+func (x *RemoveGuildWarChargesRequest) GetNowMs() int64 {
+	if x != nil {
+		return x.NowMs
+	}
+	return 0
+}
+
+func (x *RemoveGuildWarChargesRequest) GetChargeRecoveryMs() int64 {
+	if x != nil {
+		return x.ChargeRecoveryMs
+	}
+	return 0
+}
+
+type RemoveGuildWarChargesResponse struct {
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	RemovedCount     int32                  `protobuf:"varint,1,opt,name=removed_count,json=removedCount,proto3" json:"removed_count,omitempty"`
+	RemainingCharges []*GuildWarCharge      `protobuf:"bytes,2,rep,name=remaining_charges,json=remainingCharges,proto3" json:"remaining_charges,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *RemoveGuildWarChargesResponse) Reset() {
+	*x = RemoveGuildWarChargesResponse{}
+	mi := &file_aoc_character_v1_character_proto_msgTypes[116]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RemoveGuildWarChargesResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RemoveGuildWarChargesResponse) ProtoMessage() {}
+
+func (x *RemoveGuildWarChargesResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_aoc_character_v1_character_proto_msgTypes[116]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RemoveGuildWarChargesResponse.ProtoReflect.Descriptor instead.
+func (*RemoveGuildWarChargesResponse) Descriptor() ([]byte, []int) {
+	return file_aoc_character_v1_character_proto_rawDescGZIP(), []int{116}
+}
+
+func (x *RemoveGuildWarChargesResponse) GetRemovedCount() int32 {
+	if x != nil {
+		return x.RemovedCount
+	}
+	return 0
+}
+
+func (x *RemoveGuildWarChargesResponse) GetRemainingCharges() []*GuildWarCharge {
+	if x != nil {
+		return x.RemainingCharges
+	}
+	return nil
+}
+
 var File_aoc_character_v1_character_proto protoreflect.FileDescriptor
 
 const file_aoc_character_v1_character_proto_rawDesc = "" +
@@ -9378,7 +9818,35 @@ const file_aoc_character_v1_character_proto_rawDesc = "" +
 	"\acharges\x18\x02 \x03(\v2 .aoc.character.v1.GuildWarChargeR\acharges\x12G\n" +
 	"\fplayer_stats\x18\x03 \x03(\v2$.aoc.character.v1.GuildWarPlayerStatR\vplayerStats\x12?\n" +
 	"\torg_stats\x18\x04 \x03(\v2\".aoc.character.v1.GuildOrgWarStatsR\borgStats\x12*\n" +
-	"\x11missing_guild_ids\x18\x05 \x03(\tR\x0fmissingGuildIds*\xde\x01\n" +
+	"\x11missing_guild_ids\x18\x05 \x03(\tR\x0fmissingGuildIds\"\x80\x01\n" +
+	"\x1aListGuildWarHistoryRequest\x12\x19\n" +
+	"\bguild_id\x18\x01 \x01(\tR\aguildId\x12\x19\n" +
+	"\bwar_type\x18\x02 \x01(\x05R\awarType\x12\x14\n" +
+	"\x05limit\x18\x03 \x01(\x05R\x05limit\x12\x16\n" +
+	"\x06offset\x18\x04 \x01(\x05R\x06offset\"s\n" +
+	"\x1bListGuildWarHistoryResponse\x123\n" +
+	"\x04wars\x18\x01 \x03(\v2\x1f.aoc.character.v1.GuildWarStateR\x04wars\x12\x1f\n" +
+	"\vtotal_count\x18\x02 \x01(\x05R\n" +
+	"totalCount\"]\n" +
+	"\x1dGetGuildWarPlayerStatsRequest\x12\x19\n" +
+	"\bwar_guid\x18\x01 \x01(\tR\awarGuid\x12!\n" +
+	"\fcharacter_id\x18\x02 \x01(\tR\vcharacterId\"r\n" +
+	"\x1eGetGuildWarPlayerStatsResponse\x12\x14\n" +
+	"\x05found\x18\x01 \x01(\bR\x05found\x12:\n" +
+	"\x05stats\x18\x02 \x01(\v2$.aoc.character.v1.GuildWarPlayerStatR\x05stats\"N\n" +
+	"\x1bListGuildOrgWarStatsRequest\x12\x19\n" +
+	"\bwar_type\x18\x01 \x01(\x05R\awarType\x12\x14\n" +
+	"\x05limit\x18\x02 \x01(\x05R\x05limit\"X\n" +
+	"\x1cListGuildOrgWarStatsResponse\x128\n" +
+	"\x05stats\x18\x01 \x03(\v2\".aoc.character.v1.GuildOrgWarStatsR\x05stats\"\x94\x01\n" +
+	"\x1cRemoveGuildWarChargesRequest\x12\x19\n" +
+	"\bguild_id\x18\x01 \x01(\tR\aguildId\x12\x14\n" +
+	"\x05count\x18\x02 \x01(\x05R\x05count\x12\x15\n" +
+	"\x06now_ms\x18\x03 \x01(\x03R\x05nowMs\x12,\n" +
+	"\x12charge_recovery_ms\x18\x04 \x01(\x03R\x10chargeRecoveryMs\"\x93\x01\n" +
+	"\x1dRemoveGuildWarChargesResponse\x12#\n" +
+	"\rremoved_count\x18\x01 \x01(\x05R\fremovedCount\x12M\n" +
+	"\x11remaining_charges\x18\x02 \x03(\v2 .aoc.character.v1.GuildWarChargeR\x10remainingCharges*\xde\x01\n" +
 	"\rItemContainer\x12\x1e\n" +
 	"\x1aITEM_CONTAINER_UNSPECIFIED\x10\x00\x12\x1b\n" +
 	"\x17ITEM_CONTAINER_BACKPACK\x10\x01\x12\x1c\n" +
@@ -9409,7 +9877,7 @@ const file_aoc_character_v1_character_proto_rawDesc = "" +
 	"$WORLD_CRATE_PICKUP_OUTCOME_NOT_FOUND\x10\x02\x120\n" +
 	",WORLD_CRATE_PICKUP_OUTCOME_LOCKED_TO_DROPPER\x10\x03\x12&\n" +
 	"\"WORLD_CRATE_PICKUP_OUTCOME_EXPIRED\x10\x04\x12'\n" +
-	"#WORLD_CRATE_PICKUP_OUTCOME_CONFLICT\x10\x052\x9a\x1d\n" +
+	"#WORLD_CRATE_PICKUP_OUTCOME_CONFLICT\x10\x052\xfc \n" +
 	"\x10CharacterService\x12f\n" +
 	"\x0fCreateCharacter\x12(.aoc.character.v1.CreateCharacterRequest\x1a).aoc.character.v1.CreateCharacterResponse\x12c\n" +
 	"\x0eListCharacters\x12'.aoc.character.v1.ListCharactersRequest\x1a(.aoc.character.v1.ListCharactersResponse\x12]\n" +
@@ -9447,7 +9915,11 @@ const file_aoc_character_v1_character_proto_rawDesc = "" +
 	"\x13UpdateGuildWarState\x12,.aoc.character.v1.UpdateGuildWarStateRequest\x1a-.aoc.character.v1.UpdateGuildWarStateResponse\x12o\n" +
 	"\x12FlushGuildWarStats\x12+.aoc.character.v1.FlushGuildWarStatsRequest\x1a,.aoc.character.v1.FlushGuildWarStatsResponse\x12c\n" +
 	"\x0eFinishGuildWar\x12'.aoc.character.v1.FinishGuildWarRequest\x1a(.aoc.character.v1.FinishGuildWarResponse\x12`\n" +
-	"\rListGuildWars\x12&.aoc.character.v1.ListGuildWarsRequest\x1a'.aoc.character.v1.ListGuildWarsResponseB2Z0aocrop/services/gen/aoc/character/v1;characterv1b\x06proto3"
+	"\rListGuildWars\x12&.aoc.character.v1.ListGuildWarsRequest\x1a'.aoc.character.v1.ListGuildWarsResponse\x12r\n" +
+	"\x13ListGuildWarHistory\x12,.aoc.character.v1.ListGuildWarHistoryRequest\x1a-.aoc.character.v1.ListGuildWarHistoryResponse\x12{\n" +
+	"\x16GetGuildWarPlayerStats\x12/.aoc.character.v1.GetGuildWarPlayerStatsRequest\x1a0.aoc.character.v1.GetGuildWarPlayerStatsResponse\x12u\n" +
+	"\x14ListGuildOrgWarStats\x12-.aoc.character.v1.ListGuildOrgWarStatsRequest\x1a..aoc.character.v1.ListGuildOrgWarStatsResponse\x12x\n" +
+	"\x15RemoveGuildWarCharges\x12..aoc.character.v1.RemoveGuildWarChargesRequest\x1a/.aoc.character.v1.RemoveGuildWarChargesResponseB2Z0aocrop/services/gen/aoc/character/v1;characterv1b\x06proto3"
 
 var (
 	file_aoc_character_v1_character_proto_rawDescOnce sync.Once
@@ -9462,7 +9934,7 @@ func file_aoc_character_v1_character_proto_rawDescGZIP() []byte {
 }
 
 var file_aoc_character_v1_character_proto_enumTypes = make([]protoimpl.EnumInfo, 4)
-var file_aoc_character_v1_character_proto_msgTypes = make([]protoimpl.MessageInfo, 109)
+var file_aoc_character_v1_character_proto_msgTypes = make([]protoimpl.MessageInfo, 117)
 var file_aoc_character_v1_character_proto_goTypes = []any{
 	(ItemContainer)(0),                          // 0: aoc.character.v1.ItemContainer
 	(StorefrontOutcome)(0),                      // 1: aoc.character.v1.StorefrontOutcome
@@ -9577,9 +10049,17 @@ var file_aoc_character_v1_character_proto_goTypes = []any{
 	(*FinishGuildWarResponse)(nil),              // 110: aoc.character.v1.FinishGuildWarResponse
 	(*ListGuildWarsRequest)(nil),                // 111: aoc.character.v1.ListGuildWarsRequest
 	(*ListGuildWarsResponse)(nil),               // 112: aoc.character.v1.ListGuildWarsResponse
-	(*v1.QuestLog)(nil),                         // 113: aoc.quest.v1.QuestLog
-	(*v11.NodeState)(nil),                       // 114: aoc.nodestate.v1.NodeState
-	(*v11.NodeVersion)(nil),                     // 115: aoc.nodestate.v1.NodeVersion
+	(*ListGuildWarHistoryRequest)(nil),          // 113: aoc.character.v1.ListGuildWarHistoryRequest
+	(*ListGuildWarHistoryResponse)(nil),         // 114: aoc.character.v1.ListGuildWarHistoryResponse
+	(*GetGuildWarPlayerStatsRequest)(nil),       // 115: aoc.character.v1.GetGuildWarPlayerStatsRequest
+	(*GetGuildWarPlayerStatsResponse)(nil),      // 116: aoc.character.v1.GetGuildWarPlayerStatsResponse
+	(*ListGuildOrgWarStatsRequest)(nil),         // 117: aoc.character.v1.ListGuildOrgWarStatsRequest
+	(*ListGuildOrgWarStatsResponse)(nil),        // 118: aoc.character.v1.ListGuildOrgWarStatsResponse
+	(*RemoveGuildWarChargesRequest)(nil),        // 119: aoc.character.v1.RemoveGuildWarChargesRequest
+	(*RemoveGuildWarChargesResponse)(nil),       // 120: aoc.character.v1.RemoveGuildWarChargesResponse
+	(*v1.QuestLog)(nil),                         // 121: aoc.quest.v1.QuestLog
+	(*v11.NodeState)(nil),                       // 122: aoc.nodestate.v1.NodeState
+	(*v11.NodeVersion)(nil),                     // 123: aoc.nodestate.v1.NodeVersion
 }
 var file_aoc_character_v1_character_proto_depIdxs = []int32{
 	4,   // 0: aoc.character.v1.Character.position:type_name -> aoc.character.v1.Position
@@ -9651,7 +10131,7 @@ var file_aoc_character_v1_character_proto_depIdxs = []int32{
 	19,  // 66: aoc.character.v1.SaveInventoryAndQuestsRequest.processing_jobs:type_name -> aoc.character.v1.ProcessingJob
 	16,  // 67: aoc.character.v1.SaveInventoryAndQuestsRequest.warehouse_items:type_name -> aoc.character.v1.WarehouseItem
 	68,  // 68: aoc.character.v1.SaveInventoryAndQuestsRequest.progress:type_name -> aoc.character.v1.NodeActionXp
-	113, // 69: aoc.character.v1.SaveInventoryAndQuestsRequest.quest_log:type_name -> aoc.quest.v1.QuestLog
+	121, // 69: aoc.character.v1.SaveInventoryAndQuestsRequest.quest_log:type_name -> aoc.quest.v1.QuestLog
 	11,  // 70: aoc.character.v1.SaveInventoryAndQuestsRequest.reputation:type_name -> aoc.character.v1.NodeReputation
 	65,  // 71: aoc.character.v1.SaveInventoryAndQuestsRequest.mayoral:type_name -> aoc.character.v1.MayoralHandIn
 	27,  // 72: aoc.character.v1.SaveInventoryAndNodeRequest.items:type_name -> aoc.character.v1.Item
@@ -9659,10 +10139,10 @@ var file_aoc_character_v1_character_proto_depIdxs = []int32{
 	19,  // 74: aoc.character.v1.SaveInventoryAndNodeRequest.processing_jobs:type_name -> aoc.character.v1.ProcessingJob
 	16,  // 75: aoc.character.v1.SaveInventoryAndNodeRequest.warehouse_items:type_name -> aoc.character.v1.WarehouseItem
 	12,  // 76: aoc.character.v1.SaveInventoryAndNodeRequest.citizenship:type_name -> aoc.character.v1.Citizenship
-	114, // 77: aoc.character.v1.SaveInventoryAndNodeRequest.node_state:type_name -> aoc.nodestate.v1.NodeState
+	122, // 77: aoc.character.v1.SaveInventoryAndNodeRequest.node_state:type_name -> aoc.nodestate.v1.NodeState
 	11,  // 78: aoc.character.v1.SaveInventoryAndNodeRequest.reputation:type_name -> aoc.character.v1.NodeReputation
 	68,  // 79: aoc.character.v1.SaveInventoryAndNodeRequest.progress:type_name -> aoc.character.v1.NodeActionXp
-	115, // 80: aoc.character.v1.SaveInventoryAndNodeResponse.versions:type_name -> aoc.nodestate.v1.NodeVersion
+	123, // 80: aoc.character.v1.SaveInventoryAndNodeResponse.versions:type_name -> aoc.nodestate.v1.NodeVersion
 	59,  // 81: aoc.character.v1.ListMarketListingsResponse.listings:type_name -> aoc.character.v1.MarketListing
 	76,  // 82: aoc.character.v1.ListMarketListingsResponse.node_taxes:type_name -> aoc.character.v1.NodeMarketTax
 	72,  // 83: aoc.character.v1.ListMarketListingsResponse.storefronts:type_name -> aoc.character.v1.StorefrontText
@@ -9694,81 +10174,93 @@ var file_aoc_character_v1_character_proto_depIdxs = []int32{
 	100, // 109: aoc.character.v1.ListGuildWarsResponse.charges:type_name -> aoc.character.v1.GuildWarCharge
 	101, // 110: aoc.character.v1.ListGuildWarsResponse.player_stats:type_name -> aoc.character.v1.GuildWarPlayerStat
 	102, // 111: aoc.character.v1.ListGuildWarsResponse.org_stats:type_name -> aoc.character.v1.GuildOrgWarStats
-	28,  // 112: aoc.character.v1.CharacterService.CreateCharacter:input_type -> aoc.character.v1.CreateCharacterRequest
-	30,  // 113: aoc.character.v1.CharacterService.ListCharacters:input_type -> aoc.character.v1.ListCharactersRequest
-	32,  // 114: aoc.character.v1.CharacterService.GetCharacter:input_type -> aoc.character.v1.GetCharacterRequest
-	34,  // 115: aoc.character.v1.CharacterService.GetCharacterByName:input_type -> aoc.character.v1.GetCharacterByNameRequest
-	36,  // 116: aoc.character.v1.CharacterService.SaveCharacterState:input_type -> aoc.character.v1.SaveCharacterStateRequest
-	38,  // 117: aoc.character.v1.CharacterService.DeleteCharacter:input_type -> aoc.character.v1.DeleteCharacterRequest
-	40,  // 118: aoc.character.v1.CharacterService.SaveInventory:input_type -> aoc.character.v1.SaveInventoryRequest
-	42,  // 119: aoc.character.v1.CharacterService.SaveProgress:input_type -> aoc.character.v1.SaveProgressRequest
-	44,  // 120: aoc.character.v1.CharacterService.SaveGuild:input_type -> aoc.character.v1.SaveGuildRequest
-	46,  // 121: aoc.character.v1.CharacterService.SaveGuildCooldown:input_type -> aoc.character.v1.SaveGuildCooldownRequest
-	50,  // 122: aoc.character.v1.CharacterService.GetMails:input_type -> aoc.character.v1.GetMailsRequest
-	52,  // 123: aoc.character.v1.CharacterService.SaveMail:input_type -> aoc.character.v1.SaveMailRequest
-	54,  // 124: aoc.character.v1.CharacterService.CreateMail:input_type -> aoc.character.v1.CreateMailRequest
-	57,  // 125: aoc.character.v1.CharacterService.ClaimMailItems:input_type -> aoc.character.v1.ClaimMailItemsRequest
-	60,  // 126: aoc.character.v1.CharacterService.SaveInventoryAndListing:input_type -> aoc.character.v1.SaveInventoryAndListingRequest
-	62,  // 127: aoc.character.v1.CharacterService.SaveInventoryAndCitizenship:input_type -> aoc.character.v1.SaveInventoryAndCitizenshipRequest
-	64,  // 128: aoc.character.v1.CharacterService.SaveInventoryAndQuests:input_type -> aoc.character.v1.SaveInventoryAndQuestsRequest
-	67,  // 129: aoc.character.v1.CharacterService.SaveInventoryAndNode:input_type -> aoc.character.v1.SaveInventoryAndNodeRequest
-	70,  // 130: aoc.character.v1.CharacterService.ListMarketListings:input_type -> aoc.character.v1.ListMarketListingsRequest
-	77,  // 131: aoc.character.v1.CharacterService.BuyListing:input_type -> aoc.character.v1.BuyListingRequest
-	79,  // 132: aoc.character.v1.CharacterService.RemoveListing:input_type -> aoc.character.v1.RemoveListingRequest
-	81,  // 133: aoc.character.v1.CharacterService.ExpireListing:input_type -> aoc.character.v1.ExpireListingRequest
-	83,  // 134: aoc.character.v1.CharacterService.CommitPlayerTrade:input_type -> aoc.character.v1.CommitPlayerTradeRequest
-	74,  // 135: aoc.character.v1.CharacterService.SetStorefrontDescription:input_type -> aoc.character.v1.SetStorefrontDescriptionRequest
-	86,  // 136: aoc.character.v1.CharacterService.DropWorldCrate:input_type -> aoc.character.v1.DropWorldCrateRequest
-	88,  // 137: aoc.character.v1.CharacterService.PickupWorldCrate:input_type -> aoc.character.v1.PickupWorldCrateRequest
-	90,  // 138: aoc.character.v1.CharacterService.ListWorldCrates:input_type -> aoc.character.v1.ListWorldCratesRequest
-	92,  // 139: aoc.character.v1.CharacterService.ExpireWorldCrates:input_type -> aoc.character.v1.ExpireWorldCratesRequest
-	95,  // 140: aoc.character.v1.CharacterService.GetCommodityTurnIns:input_type -> aoc.character.v1.GetCommodityTurnInsRequest
-	97,  // 141: aoc.character.v1.CharacterService.RecordCommodityTurnIn:input_type -> aoc.character.v1.RecordCommodityTurnInRequest
-	103, // 142: aoc.character.v1.CharacterService.DeclareGuildWar:input_type -> aoc.character.v1.DeclareGuildWarRequest
-	105, // 143: aoc.character.v1.CharacterService.UpdateGuildWarState:input_type -> aoc.character.v1.UpdateGuildWarStateRequest
-	107, // 144: aoc.character.v1.CharacterService.FlushGuildWarStats:input_type -> aoc.character.v1.FlushGuildWarStatsRequest
-	109, // 145: aoc.character.v1.CharacterService.FinishGuildWar:input_type -> aoc.character.v1.FinishGuildWarRequest
-	111, // 146: aoc.character.v1.CharacterService.ListGuildWars:input_type -> aoc.character.v1.ListGuildWarsRequest
-	29,  // 147: aoc.character.v1.CharacterService.CreateCharacter:output_type -> aoc.character.v1.CreateCharacterResponse
-	31,  // 148: aoc.character.v1.CharacterService.ListCharacters:output_type -> aoc.character.v1.ListCharactersResponse
-	33,  // 149: aoc.character.v1.CharacterService.GetCharacter:output_type -> aoc.character.v1.GetCharacterResponse
-	35,  // 150: aoc.character.v1.CharacterService.GetCharacterByName:output_type -> aoc.character.v1.GetCharacterByNameResponse
-	37,  // 151: aoc.character.v1.CharacterService.SaveCharacterState:output_type -> aoc.character.v1.SaveCharacterStateResponse
-	39,  // 152: aoc.character.v1.CharacterService.DeleteCharacter:output_type -> aoc.character.v1.DeleteCharacterResponse
-	41,  // 153: aoc.character.v1.CharacterService.SaveInventory:output_type -> aoc.character.v1.SaveInventoryResponse
-	43,  // 154: aoc.character.v1.CharacterService.SaveProgress:output_type -> aoc.character.v1.SaveProgressResponse
-	45,  // 155: aoc.character.v1.CharacterService.SaveGuild:output_type -> aoc.character.v1.SaveGuildResponse
-	47,  // 156: aoc.character.v1.CharacterService.SaveGuildCooldown:output_type -> aoc.character.v1.SaveGuildCooldownResponse
-	51,  // 157: aoc.character.v1.CharacterService.GetMails:output_type -> aoc.character.v1.GetMailsResponse
-	53,  // 158: aoc.character.v1.CharacterService.SaveMail:output_type -> aoc.character.v1.SaveMailResponse
-	55,  // 159: aoc.character.v1.CharacterService.CreateMail:output_type -> aoc.character.v1.CreateMailResponse
-	58,  // 160: aoc.character.v1.CharacterService.ClaimMailItems:output_type -> aoc.character.v1.ClaimMailItemsResponse
-	61,  // 161: aoc.character.v1.CharacterService.SaveInventoryAndListing:output_type -> aoc.character.v1.SaveInventoryAndListingResponse
-	63,  // 162: aoc.character.v1.CharacterService.SaveInventoryAndCitizenship:output_type -> aoc.character.v1.SaveInventoryAndCitizenshipResponse
-	66,  // 163: aoc.character.v1.CharacterService.SaveInventoryAndQuests:output_type -> aoc.character.v1.SaveInventoryAndQuestsResponse
-	69,  // 164: aoc.character.v1.CharacterService.SaveInventoryAndNode:output_type -> aoc.character.v1.SaveInventoryAndNodeResponse
-	71,  // 165: aoc.character.v1.CharacterService.ListMarketListings:output_type -> aoc.character.v1.ListMarketListingsResponse
-	78,  // 166: aoc.character.v1.CharacterService.BuyListing:output_type -> aoc.character.v1.BuyListingResponse
-	80,  // 167: aoc.character.v1.CharacterService.RemoveListing:output_type -> aoc.character.v1.RemoveListingResponse
-	82,  // 168: aoc.character.v1.CharacterService.ExpireListing:output_type -> aoc.character.v1.ExpireListingResponse
-	84,  // 169: aoc.character.v1.CharacterService.CommitPlayerTrade:output_type -> aoc.character.v1.CommitPlayerTradeResponse
-	75,  // 170: aoc.character.v1.CharacterService.SetStorefrontDescription:output_type -> aoc.character.v1.SetStorefrontDescriptionResponse
-	87,  // 171: aoc.character.v1.CharacterService.DropWorldCrate:output_type -> aoc.character.v1.DropWorldCrateResponse
-	89,  // 172: aoc.character.v1.CharacterService.PickupWorldCrate:output_type -> aoc.character.v1.PickupWorldCrateResponse
-	91,  // 173: aoc.character.v1.CharacterService.ListWorldCrates:output_type -> aoc.character.v1.ListWorldCratesResponse
-	93,  // 174: aoc.character.v1.CharacterService.ExpireWorldCrates:output_type -> aoc.character.v1.ExpireWorldCratesResponse
-	96,  // 175: aoc.character.v1.CharacterService.GetCommodityTurnIns:output_type -> aoc.character.v1.GetCommodityTurnInsResponse
-	98,  // 176: aoc.character.v1.CharacterService.RecordCommodityTurnIn:output_type -> aoc.character.v1.RecordCommodityTurnInResponse
-	104, // 177: aoc.character.v1.CharacterService.DeclareGuildWar:output_type -> aoc.character.v1.DeclareGuildWarResponse
-	106, // 178: aoc.character.v1.CharacterService.UpdateGuildWarState:output_type -> aoc.character.v1.UpdateGuildWarStateResponse
-	108, // 179: aoc.character.v1.CharacterService.FlushGuildWarStats:output_type -> aoc.character.v1.FlushGuildWarStatsResponse
-	110, // 180: aoc.character.v1.CharacterService.FinishGuildWar:output_type -> aoc.character.v1.FinishGuildWarResponse
-	112, // 181: aoc.character.v1.CharacterService.ListGuildWars:output_type -> aoc.character.v1.ListGuildWarsResponse
-	147, // [147:182] is the sub-list for method output_type
-	112, // [112:147] is the sub-list for method input_type
-	112, // [112:112] is the sub-list for extension type_name
-	112, // [112:112] is the sub-list for extension extendee
-	0,   // [0:112] is the sub-list for field type_name
+	99,  // 112: aoc.character.v1.ListGuildWarHistoryResponse.wars:type_name -> aoc.character.v1.GuildWarState
+	101, // 113: aoc.character.v1.GetGuildWarPlayerStatsResponse.stats:type_name -> aoc.character.v1.GuildWarPlayerStat
+	102, // 114: aoc.character.v1.ListGuildOrgWarStatsResponse.stats:type_name -> aoc.character.v1.GuildOrgWarStats
+	100, // 115: aoc.character.v1.RemoveGuildWarChargesResponse.remaining_charges:type_name -> aoc.character.v1.GuildWarCharge
+	28,  // 116: aoc.character.v1.CharacterService.CreateCharacter:input_type -> aoc.character.v1.CreateCharacterRequest
+	30,  // 117: aoc.character.v1.CharacterService.ListCharacters:input_type -> aoc.character.v1.ListCharactersRequest
+	32,  // 118: aoc.character.v1.CharacterService.GetCharacter:input_type -> aoc.character.v1.GetCharacterRequest
+	34,  // 119: aoc.character.v1.CharacterService.GetCharacterByName:input_type -> aoc.character.v1.GetCharacterByNameRequest
+	36,  // 120: aoc.character.v1.CharacterService.SaveCharacterState:input_type -> aoc.character.v1.SaveCharacterStateRequest
+	38,  // 121: aoc.character.v1.CharacterService.DeleteCharacter:input_type -> aoc.character.v1.DeleteCharacterRequest
+	40,  // 122: aoc.character.v1.CharacterService.SaveInventory:input_type -> aoc.character.v1.SaveInventoryRequest
+	42,  // 123: aoc.character.v1.CharacterService.SaveProgress:input_type -> aoc.character.v1.SaveProgressRequest
+	44,  // 124: aoc.character.v1.CharacterService.SaveGuild:input_type -> aoc.character.v1.SaveGuildRequest
+	46,  // 125: aoc.character.v1.CharacterService.SaveGuildCooldown:input_type -> aoc.character.v1.SaveGuildCooldownRequest
+	50,  // 126: aoc.character.v1.CharacterService.GetMails:input_type -> aoc.character.v1.GetMailsRequest
+	52,  // 127: aoc.character.v1.CharacterService.SaveMail:input_type -> aoc.character.v1.SaveMailRequest
+	54,  // 128: aoc.character.v1.CharacterService.CreateMail:input_type -> aoc.character.v1.CreateMailRequest
+	57,  // 129: aoc.character.v1.CharacterService.ClaimMailItems:input_type -> aoc.character.v1.ClaimMailItemsRequest
+	60,  // 130: aoc.character.v1.CharacterService.SaveInventoryAndListing:input_type -> aoc.character.v1.SaveInventoryAndListingRequest
+	62,  // 131: aoc.character.v1.CharacterService.SaveInventoryAndCitizenship:input_type -> aoc.character.v1.SaveInventoryAndCitizenshipRequest
+	64,  // 132: aoc.character.v1.CharacterService.SaveInventoryAndQuests:input_type -> aoc.character.v1.SaveInventoryAndQuestsRequest
+	67,  // 133: aoc.character.v1.CharacterService.SaveInventoryAndNode:input_type -> aoc.character.v1.SaveInventoryAndNodeRequest
+	70,  // 134: aoc.character.v1.CharacterService.ListMarketListings:input_type -> aoc.character.v1.ListMarketListingsRequest
+	77,  // 135: aoc.character.v1.CharacterService.BuyListing:input_type -> aoc.character.v1.BuyListingRequest
+	79,  // 136: aoc.character.v1.CharacterService.RemoveListing:input_type -> aoc.character.v1.RemoveListingRequest
+	81,  // 137: aoc.character.v1.CharacterService.ExpireListing:input_type -> aoc.character.v1.ExpireListingRequest
+	83,  // 138: aoc.character.v1.CharacterService.CommitPlayerTrade:input_type -> aoc.character.v1.CommitPlayerTradeRequest
+	74,  // 139: aoc.character.v1.CharacterService.SetStorefrontDescription:input_type -> aoc.character.v1.SetStorefrontDescriptionRequest
+	86,  // 140: aoc.character.v1.CharacterService.DropWorldCrate:input_type -> aoc.character.v1.DropWorldCrateRequest
+	88,  // 141: aoc.character.v1.CharacterService.PickupWorldCrate:input_type -> aoc.character.v1.PickupWorldCrateRequest
+	90,  // 142: aoc.character.v1.CharacterService.ListWorldCrates:input_type -> aoc.character.v1.ListWorldCratesRequest
+	92,  // 143: aoc.character.v1.CharacterService.ExpireWorldCrates:input_type -> aoc.character.v1.ExpireWorldCratesRequest
+	95,  // 144: aoc.character.v1.CharacterService.GetCommodityTurnIns:input_type -> aoc.character.v1.GetCommodityTurnInsRequest
+	97,  // 145: aoc.character.v1.CharacterService.RecordCommodityTurnIn:input_type -> aoc.character.v1.RecordCommodityTurnInRequest
+	103, // 146: aoc.character.v1.CharacterService.DeclareGuildWar:input_type -> aoc.character.v1.DeclareGuildWarRequest
+	105, // 147: aoc.character.v1.CharacterService.UpdateGuildWarState:input_type -> aoc.character.v1.UpdateGuildWarStateRequest
+	107, // 148: aoc.character.v1.CharacterService.FlushGuildWarStats:input_type -> aoc.character.v1.FlushGuildWarStatsRequest
+	109, // 149: aoc.character.v1.CharacterService.FinishGuildWar:input_type -> aoc.character.v1.FinishGuildWarRequest
+	111, // 150: aoc.character.v1.CharacterService.ListGuildWars:input_type -> aoc.character.v1.ListGuildWarsRequest
+	113, // 151: aoc.character.v1.CharacterService.ListGuildWarHistory:input_type -> aoc.character.v1.ListGuildWarHistoryRequest
+	115, // 152: aoc.character.v1.CharacterService.GetGuildWarPlayerStats:input_type -> aoc.character.v1.GetGuildWarPlayerStatsRequest
+	117, // 153: aoc.character.v1.CharacterService.ListGuildOrgWarStats:input_type -> aoc.character.v1.ListGuildOrgWarStatsRequest
+	119, // 154: aoc.character.v1.CharacterService.RemoveGuildWarCharges:input_type -> aoc.character.v1.RemoveGuildWarChargesRequest
+	29,  // 155: aoc.character.v1.CharacterService.CreateCharacter:output_type -> aoc.character.v1.CreateCharacterResponse
+	31,  // 156: aoc.character.v1.CharacterService.ListCharacters:output_type -> aoc.character.v1.ListCharactersResponse
+	33,  // 157: aoc.character.v1.CharacterService.GetCharacter:output_type -> aoc.character.v1.GetCharacterResponse
+	35,  // 158: aoc.character.v1.CharacterService.GetCharacterByName:output_type -> aoc.character.v1.GetCharacterByNameResponse
+	37,  // 159: aoc.character.v1.CharacterService.SaveCharacterState:output_type -> aoc.character.v1.SaveCharacterStateResponse
+	39,  // 160: aoc.character.v1.CharacterService.DeleteCharacter:output_type -> aoc.character.v1.DeleteCharacterResponse
+	41,  // 161: aoc.character.v1.CharacterService.SaveInventory:output_type -> aoc.character.v1.SaveInventoryResponse
+	43,  // 162: aoc.character.v1.CharacterService.SaveProgress:output_type -> aoc.character.v1.SaveProgressResponse
+	45,  // 163: aoc.character.v1.CharacterService.SaveGuild:output_type -> aoc.character.v1.SaveGuildResponse
+	47,  // 164: aoc.character.v1.CharacterService.SaveGuildCooldown:output_type -> aoc.character.v1.SaveGuildCooldownResponse
+	51,  // 165: aoc.character.v1.CharacterService.GetMails:output_type -> aoc.character.v1.GetMailsResponse
+	53,  // 166: aoc.character.v1.CharacterService.SaveMail:output_type -> aoc.character.v1.SaveMailResponse
+	55,  // 167: aoc.character.v1.CharacterService.CreateMail:output_type -> aoc.character.v1.CreateMailResponse
+	58,  // 168: aoc.character.v1.CharacterService.ClaimMailItems:output_type -> aoc.character.v1.ClaimMailItemsResponse
+	61,  // 169: aoc.character.v1.CharacterService.SaveInventoryAndListing:output_type -> aoc.character.v1.SaveInventoryAndListingResponse
+	63,  // 170: aoc.character.v1.CharacterService.SaveInventoryAndCitizenship:output_type -> aoc.character.v1.SaveInventoryAndCitizenshipResponse
+	66,  // 171: aoc.character.v1.CharacterService.SaveInventoryAndQuests:output_type -> aoc.character.v1.SaveInventoryAndQuestsResponse
+	69,  // 172: aoc.character.v1.CharacterService.SaveInventoryAndNode:output_type -> aoc.character.v1.SaveInventoryAndNodeResponse
+	71,  // 173: aoc.character.v1.CharacterService.ListMarketListings:output_type -> aoc.character.v1.ListMarketListingsResponse
+	78,  // 174: aoc.character.v1.CharacterService.BuyListing:output_type -> aoc.character.v1.BuyListingResponse
+	80,  // 175: aoc.character.v1.CharacterService.RemoveListing:output_type -> aoc.character.v1.RemoveListingResponse
+	82,  // 176: aoc.character.v1.CharacterService.ExpireListing:output_type -> aoc.character.v1.ExpireListingResponse
+	84,  // 177: aoc.character.v1.CharacterService.CommitPlayerTrade:output_type -> aoc.character.v1.CommitPlayerTradeResponse
+	75,  // 178: aoc.character.v1.CharacterService.SetStorefrontDescription:output_type -> aoc.character.v1.SetStorefrontDescriptionResponse
+	87,  // 179: aoc.character.v1.CharacterService.DropWorldCrate:output_type -> aoc.character.v1.DropWorldCrateResponse
+	89,  // 180: aoc.character.v1.CharacterService.PickupWorldCrate:output_type -> aoc.character.v1.PickupWorldCrateResponse
+	91,  // 181: aoc.character.v1.CharacterService.ListWorldCrates:output_type -> aoc.character.v1.ListWorldCratesResponse
+	93,  // 182: aoc.character.v1.CharacterService.ExpireWorldCrates:output_type -> aoc.character.v1.ExpireWorldCratesResponse
+	96,  // 183: aoc.character.v1.CharacterService.GetCommodityTurnIns:output_type -> aoc.character.v1.GetCommodityTurnInsResponse
+	98,  // 184: aoc.character.v1.CharacterService.RecordCommodityTurnIn:output_type -> aoc.character.v1.RecordCommodityTurnInResponse
+	104, // 185: aoc.character.v1.CharacterService.DeclareGuildWar:output_type -> aoc.character.v1.DeclareGuildWarResponse
+	106, // 186: aoc.character.v1.CharacterService.UpdateGuildWarState:output_type -> aoc.character.v1.UpdateGuildWarStateResponse
+	108, // 187: aoc.character.v1.CharacterService.FlushGuildWarStats:output_type -> aoc.character.v1.FlushGuildWarStatsResponse
+	110, // 188: aoc.character.v1.CharacterService.FinishGuildWar:output_type -> aoc.character.v1.FinishGuildWarResponse
+	112, // 189: aoc.character.v1.CharacterService.ListGuildWars:output_type -> aoc.character.v1.ListGuildWarsResponse
+	114, // 190: aoc.character.v1.CharacterService.ListGuildWarHistory:output_type -> aoc.character.v1.ListGuildWarHistoryResponse
+	116, // 191: aoc.character.v1.CharacterService.GetGuildWarPlayerStats:output_type -> aoc.character.v1.GetGuildWarPlayerStatsResponse
+	118, // 192: aoc.character.v1.CharacterService.ListGuildOrgWarStats:output_type -> aoc.character.v1.ListGuildOrgWarStatsResponse
+	120, // 193: aoc.character.v1.CharacterService.RemoveGuildWarCharges:output_type -> aoc.character.v1.RemoveGuildWarChargesResponse
+	155, // [155:194] is the sub-list for method output_type
+	116, // [116:155] is the sub-list for method input_type
+	116, // [116:116] is the sub-list for extension type_name
+	116, // [116:116] is the sub-list for extension extendee
+	0,   // [0:116] is the sub-list for field type_name
 }
 
 func init() { file_aoc_character_v1_character_proto_init() }
@@ -9786,7 +10278,7 @@ func file_aoc_character_v1_character_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_aoc_character_v1_character_proto_rawDesc), len(file_aoc_character_v1_character_proto_rawDesc)),
 			NumEnums:      4,
-			NumMessages:   109,
+			NumMessages:   117,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

@@ -118,12 +118,16 @@ service CharacterService {
   // Crates (migration 0044): increments today's commodity crate turn-in count at a destination node and returns the updated rolling total.
   rpc RecordCommodityTurnIn(RecordCommodityTurnInRequest) returns (RecordCommodityTurnInResponse);
 
-  // Guild Wars (migration 0047): atomic declaration + scroll consume + charge tracking, phase/score/stat flushes, once-only end resolution, and boot reload
+  // Guild Wars (migration 0047): atomic declaration + scroll consume + charge tracking, phase/score/stat flushes, once-only end resolution, boot reload, history/stats queries, and charge resets
   rpc DeclareGuildWar(DeclareGuildWarRequest) returns (DeclareGuildWarResponse);
   rpc UpdateGuildWarState(UpdateGuildWarStateRequest) returns (UpdateGuildWarStateResponse);
   rpc FlushGuildWarStats(FlushGuildWarStatsRequest) returns (FlushGuildWarStatsResponse);
   rpc FinishGuildWar(FinishGuildWarRequest) returns (FinishGuildWarResponse);
   rpc ListGuildWars(ListGuildWarsRequest) returns (ListGuildWarsResponse);
+  rpc ListGuildWarHistory(ListGuildWarHistoryRequest) returns (ListGuildWarHistoryResponse);
+  rpc GetGuildWarPlayerStats(GetGuildWarPlayerStatsRequest) returns (GetGuildWarPlayerStatsResponse);
+  rpc ListGuildOrgWarStats(ListGuildOrgWarStatsRequest) returns (ListGuildOrgWarStatsResponse);
+  rpc RemoveGuildWarCharges(RemoveGuildWarChargesRequest) returns (RemoveGuildWarChargesResponse);
 }
 
 message Position {
@@ -1212,4 +1216,47 @@ message ListGuildWarsResponse {
   repeated GuildWarPlayerStat player_stats = 3;
   repeated GuildOrgWarStats org_stats = 4;
   repeated string missing_guild_ids = 5;
+}
+
+message ListGuildWarHistoryRequest {
+  string guild_id = 1; // optional 32-hex guild_id; empty returns all guilds
+  int32 war_type = 2;  // EWarType (> 0; 1 = Guild)
+  int32 limit = 3;     // page size (1..100; 0 defaults to 10)
+  int32 offset = 4;    // >= 0
+}
+
+message ListGuildWarHistoryResponse {
+  repeated GuildWarState wars = 1;
+  int32 total_count = 2;
+}
+
+message GetGuildWarPlayerStatsRequest {
+  string war_guid = 1;
+  string character_id = 2;
+}
+
+message GetGuildWarPlayerStatsResponse {
+  bool found = 1;
+  GuildWarPlayerStat stats = 2;
+}
+
+message ListGuildOrgWarStatsRequest {
+  int32 war_type = 1; // EWarType (> 0; 1 = Guild)
+  int32 limit = 2;    // max rows (1..500; 0 defaults to 200)
+}
+
+message ListGuildOrgWarStatsResponse {
+  repeated GuildOrgWarStats stats = 1;
+}
+
+message RemoveGuildWarChargesRequest {
+  string guild_id = 1;          // empty resets all guilds; 32-hex targets one guild
+  int32 count = 2;              // 0 deletes all active charges; > 0 deletes oldest count active charges
+  int64 now_ms = 3;             // Unix milliseconds (> 0)
+  int64 charge_recovery_ms = 4; // rolling cooldown window (> 0)
+}
+
+message RemoveGuildWarChargesResponse {
+  int32 removed_count = 1;
+  repeated GuildWarCharge remaining_charges = 2;
 }

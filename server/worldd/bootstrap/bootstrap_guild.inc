@@ -311,3 +311,39 @@ std::optional<Send> PlayerBootstrap::notify_war_end(const repl::NotifyWarEndData
     call.params = *params;
     return rpcs(Role::Pawn, "ClientNotifyWarEnd", std::span<const repl::RpcRequest>(&call, 1));
 }
+
+std::optional<Send> PlayerBootstrap::receive_war_history(const std::vector<repl::WarDisplayEntry>& wars, int32_t num_pages) {
+    if (!ok_ || !second_state_added_ || !pawn_.obj.schema) return std::nullopt;
+    const schema::RpcSchema* rpc = pawn_.obj.schema->rpc("ClientReceiveWarHistory");
+    if (!rpc) return std::nullopt;
+    const auto params = repl::receive_war_history_params(*rpc, wars, num_pages);
+    if (!params) return std::nullopt;
+    repl::RpcRequest call;
+    call.rpc = "ClientReceiveWarHistory";
+    call.params = *params;
+    return rpcs(Role::Pawn, "ClientReceiveWarHistory", std::span<const repl::RpcRequest>(&call, 1));
+}
+
+std::optional<Send> PlayerBootstrap::receive_individual_war_stats(const repl::IndividualWarStats& stats) {
+    if (!ok_ || !second_state_added_ || !pawn_.obj.schema) return std::nullopt;
+    const schema::RpcSchema* rpc = pawn_.obj.schema->rpc("ClientReceiveIndividualWarStats");
+    if (!rpc) return std::nullopt;
+    const auto params = repl::receive_individual_war_stats_params(*rpc, stats);
+    if (!params) return std::nullopt;
+    repl::RpcRequest call;
+    call.rpc = "ClientReceiveIndividualWarStats";
+    call.params = *params;
+    return rpcs(Role::Pawn, "ClientReceiveIndividualWarStats", std::span<const repl::RpcRequest>(&call, 1));
+}
+
+std::optional<Send> PlayerBootstrap::receive_org_war_stats(const std::vector<repl::OrgWarStatsEntry>& stats) {
+    if (!ok_ || !second_state_added_ || !pawn_.obj.schema) return std::nullopt;
+    const schema::RpcSchema* rpc = pawn_.obj.schema->rpc("ClientReceiveOrgWarStats");
+    if (!rpc) return std::nullopt;
+    const auto params = repl::receive_org_war_stats_params(*rpc, stats);
+    if (!params) return std::nullopt;
+    repl::RpcRequest call;
+    call.rpc = "ClientReceiveOrgWarStats";
+    call.params = *params;
+    return rpcs(Role::Pawn, "ClientReceiveOrgWarStats", std::span<const repl::RpcRequest>(&call, 1));
+}

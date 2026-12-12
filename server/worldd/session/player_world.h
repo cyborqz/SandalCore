@@ -269,6 +269,8 @@ public:
     GuildWarJobs*        guild_war_jobs() const;
     void                 adopt_orphan_war_declare(OrphanWarDeclare op) const;
     void                 drain_guild_war_completions() const;
+    bool                 take_admin_war_history(uint64_t ticket, GuildWarHistoryOutcome& out) const;
+    bool                 take_admin_war_charge_removal(uint64_t ticket, GuildWarRemoveChargesOutcome& out) const;
     /// The CrateRecordBase guid (`item_crate.crate_guid`) for a crate item record (0 if none).
     int64_t       crate_record_for_item(int64_t item_record_id) const;
     /// A test's mapping from crate item record to CrateRecordBase guid.
@@ -950,7 +952,9 @@ private:
     mutable std::unique_ptr<GuildWarJobs>     guild_war_jobs_;
     mutable std::mutex                        guild_war_jobs_mu_;
     GuildWarJobs::Config                      guild_war_job_config_;
-    mutable std::unordered_map<uint64_t, OrphanWarDeclare> orphan_war_declares_;
+    mutable std::unordered_map<uint64_t, OrphanWarDeclare>             orphan_war_declares_;
+    mutable std::unordered_map<uint64_t, GuildWarHistoryOutcome>       admin_war_history_results_;
+    mutable std::unordered_map<uint64_t, GuildWarRemoveChargesOutcome> admin_war_charge_results_;
     GuildWarJobs*                             ensure_guild_war_jobs() const;
     std::function<int64_t()>                  wall_clock_for_test_;
     mutable std::map<int64_t, int64_t>        crate_record_cache_;
