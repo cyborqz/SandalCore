@@ -26,7 +26,9 @@
 //             deadline bounds it) and logs what it left.
 //    vassals  the vassal tax (world/vassal_tax.h) is one call of its own: submit_vassal_tax() queues it (one at a time), the worker saves the waiting saves of the nodes it names, makes
 //             the call, and keeps what the answer says of each vassal's due time (vassal_tax_wanted() reads it) and of the nodes' new versions; the answer waits in take_vassal_tax()
-//             for the world's thread, which applies it to the nodes it leased for the call.
+//             for the world's thread, which applies it to the nodes it leased for the call.  A call that comes to nothing (the service does not answer, or a waiting save of one of its nodes is
+//             refused as stale, which puts the call off) is asked for again at the next tick the first time; each miss after it in a row waits longer (retry_first, doubling, up to retry_max),
+//             and a call that is made ends the run.
 // ============================================================================
 #pragma once
 
@@ -206,6 +208,8 @@ private:
     std::optional<VassalTaxOutcome> tax_outcome_;          // its answer, not taken yet
     std::map<int64_t, std::pair<int64_t, int64_t>> tax_dues_;   // by vassal: its lord and its next due time, as the last answer said
     std::atomic<size_t>      tax_failures_{0};             // calls the service did not answer
+    int                      tax_misses_ = 0;              // calls in a row that came to nothing (not answered, or put off by a node's own waiting save): the pause that follows grows with the run
+    std::chrono::steady_clock::time_point tax_next_try_{};   // no call is asked for before this (nothing: ask at the next tick)
     bool                     running_ = false;   // a call of the worker is in flight
     int64_t                  running_node_ = 0;
     uint32_t                 running_parts_ = 0;

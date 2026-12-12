@@ -9,7 +9,8 @@
 //  real call): the first tick makes the vassal's due time and moves nothing; at the due time the live treasuries and the store's both move by exactly a tenth (rounded down) and the next
 //  tick moves nothing; two callers of the world's tick make one call; a restart after the due time pays once; no lord, or a lord that is no node, no tax (and a lord that goes takes the row
 //  with it); a node a player's change holds waits for the next tick; a store that does not answer is asked again; a core save made from the version before the tax is refused as stale and
-//  the world reads the node again, with the money as it was; the session's own tick runs the tax.
+//  the world reads the node again, with the money as it was; the session's own tick runs the tax; and when a building's weekly upkeep falls due in the SAME tick the upkeep is stored first
+//  and the tax is a tenth of what it left (a treasury equal to the bill, above it, below it, and the lord's own upkeep too: the money adds up, live, stored and after a restart).
 //  And the node inventory the client is sent after a payment (and always): its goods are named by their commodity defs, which is the key the client resolves, not by the items the stores keep.
 // ============================================================================
 #include "area_session_citizen_helpers.h"
@@ -174,6 +175,120 @@ std::pair<int64_t, int64_t> row_of(FakeNodeStore& store, int64_t node) {
     std::lock_guard<std::mutex> lock(store.mu());
     const auto it = store.tax_rows.find(node);
     return it == store.tax_rows.end() ? std::pair<int64_t, int64_t>{0, 0} : it->second;
+}
+
+// ---- the weekly upkeep and the tax of the same tick -------------------------------------------------------------------------------------------------------------------------
+
+namespace nb = world::node_buildings;
+
+constexpr int64_t kPlotH = 9701, kPlotJ = 9702;
+
+const nb::Building* building_named(const char* name) {
+    for (size_t i = 0; i < nb::kBuildings_count; ++i) {
+        if (std::string(nb::kBuildings[i].name) == name) return &nb::kBuildings[i];
+    }
+    return nullptr;
+}
+
+/// The data's Factory on a plot a mayor built it on (the plot's own row was Empty, so the building pays an upkeep of its own: the data's copper and goods every week).
+struct Upkeep {
+    const nb::Building* factory = building_named("Construction_Support_Factory_Building");
+    const nb::Building* empty = building_named("Construction_EmptyPlot_Building");
+    int64_t copper = 0;
+    nb::CostList goods;
+    Upkeep() {
+        if (!factory) return;
+        copper = nb::cost_copper(factory->maintenance_cost);
+        goods = nb::cost_items(factory->maintenance_cost);
+    }
+    bool ok() const { return factory && empty && copper > 0 && !goods.empty(); }
+    world::PlotInfo plot(int64_t id) const {
+        world::PlotInfo p;
+        p.plot = id;
+        p.building = empty->guid;
+        p.empty_building = empty->guid;
+        p.candidates = {factory->guid};
+        return p;
+    }
+};
+
+/// `node` has the Factory running on plot `plot_id`, `treasury` copper and the goods of one upkeep, and that upkeep falls due at `due_ms`; the store holds the same.
+bool owe_upkeep(Rig& r, int64_t node, int64_t plot_id, int64_t treasury, int64_t due_ms) {
+    const Upkeep u;
+    const world::PlotInfo plot = u.plot(plot_id);
+    r.w().set_node_plots_for_test(node, {plot});
+    r.w().elections()->change_node(node, [&](world::NodeElection& e) {
+        e.treasury = treasury;
+        for (const auto& [item, quantity] : u.goods) e.stored[item] += quantity;
+        nb::set_state(e, plot, u.factory->guid, world::kPlotOperational, due_ms - 1);
+        e.buildings.next_upkeep_ms = due_ms;
+        return true;
+    });
+    r.w().save_elections();
+    return r.h.fx.world->flush_node_state(std::chrono::seconds(3));
+}
+
+/// What a vassal and its lord held before and after a tick at which the tax and a weekly upkeep fall due together, live and in the store, and then in a world that was started again.
+struct Money {
+    bool set_up = false;
+    int64_t h_before = 0, j_before = 0;                        // the vassal's and the lord's treasury before the tick (live and stored were the same)
+    int64_t h_live = 0, h_store = 0, j_live = 0, j_store = 0;  // after it
+    int64_t h_restart = 0, j_restart = 0;                      // what a world started again reads
+    int64_t j_version_before = 0, j_version_after = 0;
+    size_t upkeep_events = 0;
+    uint8_t plot_state = 0;                                    // the vassal's Factory
+    int payments = 0;                                          // the payments of more than 0 copper the store's call made at the due time
+};
+
+/// Halcyon (the vassal) holds `h` copper and its Factory's upkeep falls due at the tick at which its tax does; Joeva (its lord) holds `j` and, with `j_owes`, has an upkeep falling due then too.
+Money upkeep_and_tax_together(FakeNodeStore& store, int64_t h, int64_t j, bool j_owes) {
+    Money m;
+    int64_t due = 0;
+    {
+        Rig r(store);
+        const int64_t t0 = wall();
+        r.tick(t0);   // the first tick makes the due time: one period (120 s) on
+        due = t0 + 120'000;
+        bool set_up = owe_upkeep(r, kHalcyon, kPlotH, h, due);
+        if (j_owes) {
+            set_up = owe_upkeep(r, kJoeva, kPlotJ, j, due) && set_up;
+        } else {
+            r.w().elections()->change_node(kJoeva, [&](world::NodeElection& e) {
+                e.treasury = j;
+                return true;
+            });
+            r.w().save_elections();
+            set_up = r.h.fx.world->flush_node_state(std::chrono::seconds(3)) && set_up;
+        }
+        m.h_before = stored(store, kHalcyon);
+        m.j_before = stored(store, kJoeva);
+        m.set_up = set_up && m.h_before == h && m.j_before == j && r.live(kHalcyon) == h && r.live(kJoeva) == j;
+        m.j_version_before = stored_version(store, kJoeva);
+        const size_t events = r.w().building_events();
+        r.tick(due);
+        r.h.fx.world->flush_node_state(std::chrono::seconds(3));   // (whatever the world still has to store after the tax)
+        m.upkeep_events = r.w().building_events() - events;
+        m.h_live = r.live(kHalcyon);
+        m.j_live = r.live(kJoeva);
+        m.h_store = stored(store, kHalcyon);
+        m.j_store = stored(store, kJoeva);
+        m.j_version_after = stored_version(store, kJoeva);
+        const world::NodeElection* node = r.w().elections()->node(kHalcyon);
+        const auto plot = node ? node->buildings.plots.find(kPlotH) : decltype(node->buildings.plots.end()){};
+        m.plot_state = node && plot != node->buildings.plots.end() ? plot->second.state : 255;
+    }
+    {
+        std::lock_guard<std::mutex> lock(store.mu());
+        for (const FakeNodeStore::VassalCall& c : store.vassal_log) {
+            if (c.request.now_ms == due) m.payments = c.paid;
+        }
+    }
+    {
+        Rig again(store);   // (the server is started again, the first world gone: the nodes are the store's)
+        m.h_restart = again.live(kHalcyon);
+        m.j_restart = again.live(kJoeva);
+    }
+    return m;
 }
 
 }  // namespace vtax
@@ -502,6 +617,64 @@ void test_vassal_tax_runs_from_the_sessions_tick() {
           "Halcyon paid Joeva 152,505, in the store and in the world");
 }
 
+/// The tick at which a vassal's tax falls due is also the tick of its Factory's weekly upkeep: the tax is a tenth of what the upkeep LEFT, never of what it took, so no copper is made or lost
+/// and the world's treasuries are the store's.  A vassal that has enough for both pays both.
+void test_vassal_tax_is_a_tenth_of_what_the_upkeep_of_the_same_tick_left() {
+    std::printf("the vassal tax: with the weekly upkeep due in the same tick, the tax is a tenth of what the upkeep left\n");
+    const vtax::Upkeep u;
+    CHECK(u.ok(), "(the data's Factory, its empty plot and its upkeep: copper and goods)");
+    if (!u.ok()) return;
+    const int64_t bill = u.copper;
+    const int64_t kStart = vtax::kStart;
+    const auto tenth = [](int64_t x) { return x / 10; };
+    const auto text = [](const vtax::Money& m) {
+        return " [vassal " + std::to_string(m.h_before) + " -> live " + std::to_string(m.h_live) + " / stored " + std::to_string(m.h_store) + ", lord " + std::to_string(m.j_before) + " -> live " +
+               std::to_string(m.j_live) + " / stored " + std::to_string(m.j_store) + ", payments " + std::to_string(m.payments) + "]";
+    };
+    // the money on both sides adds up: what the two held before = what they hold after + the upkeeps the buildings took; the world holds what the store holds, and so does a server started again
+    const auto adds_up = [&](const vtax::Money& m, int upkeeps) {
+        return m.h_store + m.j_store + upkeeps * bill == m.h_before + m.j_before && m.h_live == m.h_store && m.j_live == m.j_store && m.h_restart == m.h_store && m.j_restart == m.j_store;
+    };
+    // a treasury that is exactly the bill: the upkeep empties it and the lord gets nothing (before the fix the lord got a tenth of the bill)
+    {
+        vtax::FakeNodeStore store;
+        const vtax::Money m = vtax::upkeep_and_tax_together(store, bill, kStart, false);
+        CHECK(m.set_up, "(the vassal holds exactly the bill, its upkeep and its tax fall due together)");
+        CHECK(m.upkeep_events == 1 && m.plot_state == world::kPlotOperational, "the tick paid the Factory's upkeep");
+        CHECK(m.h_live == 0 && m.h_store == 0, ("the vassal holds 0, live and stored" + text(m)).c_str());
+        CHECK(m.j_live == kStart && m.j_store == kStart && m.j_version_after == m.j_version_before && m.payments == 0,
+              ("the lord's treasury is as it was, live and stored, and the store moved no money" + text(m)).c_str());
+        CHECK(adds_up(m, 1), ("vassal before + lord before = vassal after + lord after + the upkeep, and the world's and a restarted world's money are the store's" + text(m)).c_str());
+    }
+    // a treasury above the bill: the tax is a tenth of what is left after it, rounded down
+    {
+        vtax::FakeNodeStore store;
+        const int64_t held = bill + 1'000'000;
+        const vtax::Money m = vtax::upkeep_and_tax_together(store, held, kStart, false);
+        CHECK(m.set_up && m.upkeep_events == 1, "(the vassal holds the bill and a million more)");
+        CHECK(m.h_store == 1'000'000 - tenth(1'000'000) && m.j_store == kStart + tenth(1'000'000) && m.payments == 1,
+              ("the lord got a tenth of the million that was left, not a tenth of what the vassal held before its upkeep" + text(m)).c_str());
+        CHECK(adds_up(m, 1), ("the money adds up, live and stored" + text(m)).c_str());
+    }
+    // a treasury below the bill: the upkeep is not paid (the Factory falls into disarray), and the tax is a tenth of the treasury that is still there
+    {
+        vtax::FakeNodeStore store;
+        const int64_t held = bill - 1;
+        const vtax::Money m = vtax::upkeep_and_tax_together(store, held, kStart, false);
+        CHECK(m.set_up && m.upkeep_events == 1 && m.plot_state == world::kPlotDisarray, "(the vassal holds a copper less than the bill: the Factory falls into disarray, nothing is taken)");
+        CHECK(m.h_store == held - tenth(held) && m.j_store == kStart + tenth(held) && m.payments == 1, ("the tax is a tenth of the whole treasury" + text(m)).c_str());
+        CHECK(adds_up(m, 0), ("the money adds up, live and stored" + text(m)).c_str());
+    }
+    // the lord's own upkeep falls due in the same tick too: it takes its bill, then receives a tenth of what the vassal had left
+    {
+        vtax::FakeNodeStore store;
+        const vtax::Money m = vtax::upkeep_and_tax_together(store, bill + 500'000, bill, true);
+        CHECK(m.set_up && m.upkeep_events == 2, "(both hold their bill, the vassal 500,000 more, and both upkeeps fall due with the tax)");
+        CHECK(m.h_store == 500'000 - tenth(500'000) && m.j_store == tenth(500'000) && m.payments == 1, ("the vassal pays a tenth of the 500,000 its upkeep left, the lord has 0 + that" + text(m)).c_str());
+        CHECK(adds_up(m, 2), ("the money adds up with both upkeeps, live and stored" + text(m)).c_str());
+    }
+}
+
 /// A world that has no vassal tax set up (no service to call): the tick makes no call and the nodes' money is untouched.
 void test_vassal_tax_off_without_a_setup() {
     std::printf("the vassal tax: off when it is not set up\n");
@@ -606,5 +779,6 @@ AOC_REGISTER_TEST(test_vassal_tax_asks_again_when_the_store_does_not_answer);
 AOC_REGISTER_TEST(test_vassal_tax_a_vassal_with_nothing_pays_nothing);
 AOC_REGISTER_TEST(test_vassal_tax_a_save_from_the_version_before_it_is_refused_and_the_money_is_kept);
 AOC_REGISTER_TEST(test_vassal_tax_runs_from_the_sessions_tick);
+AOC_REGISTER_TEST(test_vassal_tax_is_a_tenth_of_what_the_upkeep_of_the_same_tick_left);
 AOC_REGISTER_TEST(test_vassal_tax_off_without_a_setup);
 AOC_REGISTER_TEST(test_node_inventory_names_the_goods_by_their_commodity);

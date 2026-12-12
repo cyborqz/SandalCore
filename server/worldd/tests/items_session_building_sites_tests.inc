@@ -30,6 +30,7 @@ namespace nbs = world::node_buildings;
 constexpr int64_t kWinstead = 108646108518008ll;
 constexpr int64_t kSmallProject = 6064633939449282569ll;  // Default_NodeXP_ConstructionProject_Small_01
 constexpr int64_t kMiningCrate = 6064633856324599808ll;
+constexpr int64_t kSportCast = 6064634244341170176ll;   // the Sport Fishing cast ability
 
 /// citynode, as far as a node's experience goes.
 struct Control : world::NodeControl {
@@ -383,6 +384,42 @@ void test_nodes_building_sites_session() {
             h.request(ws_interact(full_site.component), h.pawn_ch);
             CHECK(!h.s->site_channel_active() && h.s->site_uses_cancelled() == cancelled_before + 1 && on_back(h, other_kind) && plot_state(*el, full_plot) == nullptr,
                   "a second interaction ends the use that ran: nothing is given to either plot");
+        }
+        {   // a sport-fishing line that is out is a channel too, as a plain fishing line is: no use of a scaffold starts while it is out, and a use that runs ends when a line goes out
+            // (and the other way round: the cast is an ability, and any ability ends the use of a scaffold)
+            const size_t started_before = h.s->site_uses_started();
+            const size_t cancelled_before = h.s->site_uses_cancelled();
+            const size_t given_before = plot_state(*el, half_plot) ? plot_state(*el, half_plot)->given.size() : 0;
+            const size_t from3 = h.got.size();
+            h.s->set_sport_line_for_test(true);
+            CHECK(h.s->sport_active(), "(a sport line is out)");
+            h.t += milliseconds(500);
+            h.request(ws_interact(half_site.component), h.pawn_ch);
+            run_ms(h, 5000);
+            CHECK(!h.s->site_channel_active() && h.s->site_uses_started() == started_before && h.s->site_uses_cancelled() == cancelled_before && on_back(h, other_kind) &&
+                      plot_state(*el, half_plot) && plot_state(*el, half_plot)->given.size() == given_before && nsh_last(pawn_calls_since(h, from3), "ClientOnDoInteract") == nullptr,
+                  "with a sport line out the interact at the scaffold starts no bar: nothing is given, the crate is on his back, the object does not answer");
+            h.s->set_sport_line_for_test(false);
+            h.t += milliseconds(500);
+            h.request(ws_interact(half_site.component), h.pawn_ch);
+            CHECK(h.s->site_channel_active() && h.s->site_uses_started() == started_before + 1, "(with no line out the same interact starts the bar)");
+            run_ms(h, 1500);
+            h.s->set_sport_line_for_test(true);
+            run_ms(h, 3500);
+            CHECK(!h.s->site_channel_active() && h.s->site_uses_cancelled() == cancelled_before + 1 && on_back(h, other_kind) && plot_state(*el, half_plot)->given.size() == given_before &&
+                      nsh_last(pawn_calls_since(h, from3), "ClientOnDoInteract") == nullptr,
+                  "a sport line that goes out while the bar runs ends it: nothing is given, the crate is on his back, the object does not answer");
+            h.s->set_sport_line_for_test(false);
+            h.t += milliseconds(500);
+            h.request(ws_interact(half_site.component), h.pawn_ch);
+            CHECK(h.s->site_channel_active(), "(the bar runs again)");
+            run_ms(h, 1000);
+            const size_t triggers_before = h.s->ability_triggers();
+            h.t += milliseconds(500);
+            h.client_sends({h.client.actor(h.pawn_ch, trigger_with_item(h.s->bootstrap().setup().guids.ability, kSportCast, 9, -1, repl::ItemInstance{}, 0), true)});
+            CHECK(h.s->ability_triggers() == triggers_before + 1 && !h.s->site_channel_active() && h.s->site_uses_cancelled() == cancelled_before + 2 && on_back(h, other_kind) &&
+                      plot_state(*el, half_plot)->given.size() == given_before,
+                  "a sport cast made while the bar runs ends it: nothing is given, the crate is on his back");
         }
 
         // ---- the gifts: the rest of the 20 crates, one use each ----

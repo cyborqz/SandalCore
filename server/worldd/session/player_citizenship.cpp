@@ -576,6 +576,10 @@ std::vector<world::Elections::Change> PlayerWorld::tick_elections(int64_t now_ms
     auto changes = elections_->advance(now_ms, [rules, registry](int64_t node) { return rules->takes_citizens(registry->level_of(node)); }, nodes,
                                        [this](int64_t node) { return node_leased(node); });   // (a node a player's change of which is being stored waits for the next tick)
     tick_buildings(now_ms);   // Nodes 3: the service buildings' phases, income and upkeep (session/player_node_buildings.cpp)
+    // what the election and the buildings did to the nodes in this tick (the weekly upkeep takes the treasury) is queued for the writer's thread BEFORE the vassal tax is: the tax is a tenth of
+    // what the STORE holds when the writer's thread makes the call, and that thread stores the waiting saves of the nodes the call names first.  Queued after the leases below, the upkeep of
+    // this tick would not be stored yet (a leased node is not queued): the lord would be paid a tenth of money the upkeep had already spent.
+    save_elections();
     // the vassal tax (world/vassal_tax.h), on this same tick and so once per world: when the writer says a call is worth making (a link it has no due time of, a lord that changed, a due time
     // that has passed) the nodes it can move money of are leased and the call is queued for the writer's thread.  A node a player's change holds waits for the next tick.  The registry must
     // have been told its parents (the citynode service's or the seed's): a registry at its defaults sees no lord, and the tax would take every vassal's due time away.

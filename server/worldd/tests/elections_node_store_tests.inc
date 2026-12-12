@@ -815,3 +815,114 @@ void test_node_writer_a_retrying_action_does_not_block_the_writer() {
           "once the service answers the action commits once (the node is at the next version), with the failures counted, and the character has nothing open");
 }
 AOC_REGISTER_TEST(test_node_writer_a_retrying_action_does_not_block_the_writer);
+
+/// The vassal tax's call that comes to nothing (the service does not answer, or a node's own waiting save is refused as stale, which puts the call off) is asked again at the next tick
+/// the first time, and then after a pause that doubles with each miss and never grows past the writer's longest pause: a node that another world server keeps changing does not make
+/// the writer ask at every tick.  A call that is paid ends the run of misses.
+void test_node_writer_vassal_tax_waits_longer_after_each_miss() {
+    std::printf("the nodes in Postgres: a vassal tax that keeps coming to nothing is asked again after longer pauses, up to the writer's longest\n");
+    using namespace std::chrono_literals;
+    constexpr int64_t kVassal = 11, kLord = 12, kOther = 13;
+    constexpr int64_t kNow = 1'800'000'000'000, kPeriod = 120'000;
+    nst::FakeNodeStore store;
+    for (const int64_t n : {kVassal, kLord, kOther}) {
+        svc::NodeState s = nst::small_node(n, 1000);
+        s.version = 3;
+        store.put(s);
+    }
+    world::NodeStateWriter::Config c = nst::quick();
+    c.retry_first = 300ms;   // (the pause after the second miss in a row; each next one is twice the one before, and none is longer than retry_max)
+    c.retry_max = 600ms;
+    c.vassal_tax.api = &store;
+    c.vassal_tax.rate_ppm = 100000;
+    c.vassal_tax.period_ms = kPeriod;
+    world::NodeStateWriter writer(store, c);
+    for (const int64_t n : {kVassal, kLord, kOther}) writer.set_version(n, 3);
+    const std::vector<svc::VassalLink> links{svc::VassalLink{kVassal, kLord}};
+    // a gate the worker waits in while a save of the third node runs: the vassal's own save and the tax's call are queued behind it, so the call finds the vassal's save waiting
+    std::mutex gate_mu;
+    std::condition_variable gate_cv;
+    bool hold = false, entered = false, open = false;
+    store.before_save = [&](int64_t node) {
+        std::unique_lock<std::mutex> lock(gate_mu);
+        if (!hold || node != kOther) return;
+        entered = true;
+        gate_cv.notify_all();
+        gate_cv.wait(lock, [&] { return open; });
+    };
+    const auto take = [&](world::NodeStateWriter::VassalTaxOutcome& out) {
+        return nst::wait_for([&] {
+            if (auto got = writer.take_vassal_tax()) {
+                out = std::move(*got);
+                return true;
+            }
+            return false;
+        });
+    };
+    int64_t third = 1000;
+    // one call that is put off: the vassal's save is made from a version the store has moved past (another world server changed the node), so the save is stale and the call waits
+    const auto stale_call = [&](world::NodeStateWriter::VassalTaxOutcome& out) {
+        {
+            std::lock_guard<std::mutex> lock(gate_mu);
+            hold = true;
+            entered = false;
+            open = false;
+        }
+        writer.submit(nst::small_node(kOther, ++third), svc::kNodeCore);
+        const bool in = nst::wait_for([&] {
+            std::lock_guard<std::mutex> lock(gate_mu);
+            return entered;
+        });
+        store.change_behind(kVassal, 1);
+        writer.submit(nst::small_node(kVassal, 1000), svc::kNodeCore);
+        const bool queued = writer.submit_vassal_tax(links, kNow);
+        {
+            std::lock_guard<std::mutex> lock(gate_mu);
+            open = true;
+            hold = false;
+        }
+        gate_cv.notify_all();
+        const bool got = take(out);
+        writer.flush(std::chrono::seconds(3));   // (the vassal's node is read again)
+        return in && queued && got;
+    };
+    world::NodeStateWriter::VassalTaxOutcome out;
+    CHECK(writer.vassal_tax_wanted(links, kNow), "a vassal whose due time is not known is wanted");
+    // the first miss: asked again at the next tick, as before
+    CHECK(stale_call(out) && out.result.status == svc::CallStatus::Unavailable && store.vassal_calls == 0, "a call that finds the vassal's save stale is put off: nothing was asked of the service");
+    CHECK(writer.vassal_tax_wanted(links, kNow + 1), "the first miss is asked again at the next tick (no pause)");
+    // the second miss in a row waits retry_first (300 ms)
+    CHECK(stale_call(out) && out.result.status == svc::CallStatus::Unavailable, "a second call is put off the same way");
+    auto at = std::chrono::steady_clock::now();
+    CHECK(!writer.vassal_tax_wanted(links, kNow + 2) && !writer.submit_vassal_tax(links, kNow + 2), "after the second miss in a row the call is not asked for, and is not taken if asked");
+    std::this_thread::sleep_until(at + 450ms);
+    CHECK(writer.vassal_tax_wanted(links, kNow + 3), "... until its pause (300 ms) is over");
+    // the third waits twice that (600 ms)
+    CHECK(stale_call(out) && out.result.status == svc::CallStatus::Unavailable, "a third call is put off");
+    at = std::chrono::steady_clock::now();
+    std::this_thread::sleep_until(at + 350ms);
+    CHECK(!writer.vassal_tax_wanted(links, kNow + 4), "after the third miss in a row the pause is longer: it is still on after 350 ms");
+    std::this_thread::sleep_until(at + 750ms);
+    CHECK(writer.vassal_tax_wanted(links, kNow + 5), "... and over after 750 ms (600 ms)");
+    // the fourth would wait 1,200 ms, and no pause is longer than retry_max
+    CHECK(stale_call(out) && out.result.status == svc::CallStatus::Unavailable, "a fourth call is put off");
+    at = std::chrono::steady_clock::now();
+    std::this_thread::sleep_until(at + 350ms);
+    CHECK(!writer.vassal_tax_wanted(links, kNow + 6), "after the fourth miss in a row the pause is on after 350 ms");
+    std::this_thread::sleep_until(at + 750ms);
+    CHECK(writer.vassal_tax_wanted(links, kNow + 7), "... and over after 750 ms: it stops growing at retry_max (600 ms)");
+    // a call that is paid ends the run: the service is asked (nothing is waiting any more) and makes the vassal's due time
+    CHECK(writer.submit_vassal_tax(links, kNow + 8) && take(out) && out.result.status == svc::CallStatus::Ok && store.vassal_calls == 1 && out.result.started == 1,
+          "the next call is made: the service answers and makes the vassal's due time");
+    CHECK(!writer.vassal_tax_wanted(links, kNow + 9), "(its due time is known now: nothing is wanted before it)");
+    // the service does not answer at the due time: the first miss after a paid call has no pause again
+    {
+        std::lock_guard<std::mutex> lock(store.mu());
+        store.fail_vassal_tax = 1;
+    }
+    const int64_t due = kNow + 8 + kPeriod + 1;
+    CHECK(writer.vassal_tax_wanted(links, due) && writer.submit_vassal_tax(links, due) && take(out) && out.result.status == svc::CallStatus::Unavailable && store.vassal_calls == 2,
+          "at the due time the service does not answer");
+    CHECK(writer.vassal_tax_wanted(links, due + 1), "a first miss after a call that was paid has no pause: the run of misses started again");
+}
+AOC_REGISTER_TEST(test_node_writer_vassal_tax_waits_longer_after_each_miss);

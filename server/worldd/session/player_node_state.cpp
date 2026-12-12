@@ -159,7 +159,7 @@ void PlayerWorld::poll_node_state() {
         elections_queued_ = 0;   // (what the leases kept from being saved is looked at again)
         const auto name_of = [this](int64_t node) { return city_nodes_ && city_nodes_->by_guid(node) ? city_nodes_->by_guid(node)->display_name : std::to_string(node); };
         if (taxed->result.status != svc::CallStatus::Ok) {
-            spdlog::debug("[nodes] the vassal tax was not run ({}: {}): it is asked for again at the next tick", svc::call_status_name(taxed->result.status), taxed->result.reason);
+            spdlog::debug("[nodes] the vassal tax was not run ({}: {}): it is asked for again later (the writer's pause grows with each miss in a row)", svc::call_status_name(taxed->result.status), taxed->result.reason);
         } else {
             for (const world::VassalPayment& p : world::vassal_payments(taxed->result)) {
                 apply_treasury_delta(p.node, -p.amount);

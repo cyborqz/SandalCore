@@ -23,6 +23,11 @@ public:
     bool   sport_locks_slot(svc::ItemContainer container, int slot) const;
     /// A sport cast is out (before or after its bite).
     bool   sport_active() const { return sport_.has_value(); }
+    /// Test only: a sport line is out (true) or not (false), with no sport world behind it: what the other channels (a building site's scaffold) ask is only whether one is out.
+    void   set_sport_line_for_test(bool out) {
+        if (out) sport_.emplace(SportRun{sportfish::Line(0.0, sportfish::LineConfig{})});
+        else sport_.reset();
+    }
     /// A fish is on the line.
     bool   sport_hooked() const { return sport_ && sport_->hooked; }
     /// The registry id of the fish on the line (0: none), and the strain the player carries.

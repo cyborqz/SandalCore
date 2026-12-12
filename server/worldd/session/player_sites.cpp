@@ -115,7 +115,7 @@ void PlayerSession::on_site_interact(Connection& conn, const world::WorldActor& 
         if (site_channel_.actor_id == a.id) return;   // (the same scaffold again: the use runs)
         cancel_site_use(&conn, "another scaffold was used");
     }
-    if (gather_.node != 0 || foliage_.row != kNoInstance || quick_active() || fishing_.has_value() || crate_channel_.active || prop_using_) return ignore("another channel is active");
+    if (gather_.node != 0 || foliage_.row != kNoInstance || quick_active() || fishing_.has_value() || sport_.has_value() || crate_channel_.active || prop_using_) return ignore("another channel is active");
     const int64_t node = site->node, plot = site->plot;
     // the definition's own numbers: its reach, its tolerance, its channel
     double reach = kDefaultReachCm, tolerance = kDefaultToleranceCm, seconds = kDefaultChannelSeconds;
@@ -172,7 +172,7 @@ void PlayerSession::run_sites(Connection& conn, Clock::time_point now) {
     }
     if (dead_) return cancel_site_use(&conn, "the player died");
     if (mounted()) return cancel_site_use(&conn, "the player mounted");
-    if (gather_.node != 0 || foliage_.row != kNoInstance || quick_active() || fishing_.has_value() || crate_channel_.active || prop_using_) return cancel_site_use(&conn, "another channel started");
+    if (gather_.node != 0 || foliage_.row != kNoInstance || quick_active() || fishing_.has_value() || sport_.has_value() || crate_channel_.active || prop_using_) return cancel_site_use(&conn, "another channel started");
     if (bags_commit_pending() || world_bags_saving() || !mail_claim_in_flight_.empty() || !market_pending_.empty() || node_bags_in_flight()) return cancel_site_use(&conn, "another inventory action started");
     const GoodPosition at = checker_.good();
     if (std::hypot(at.x - site_channel_.start_x, at.y - site_channel_.start_y) > kDriftCm) {
