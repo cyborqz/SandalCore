@@ -31,6 +31,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <process.h>
 #include <deque>
 #include <filesystem>
 #include <fstream>
@@ -374,7 +375,9 @@ static void test_water_file(World& w) {
 // ---- the water's errors and the synthetic lake ----------------------------------------------------------------------------------------------------
 
 static std::string tmp_file(const char* name, const std::string& text) {
-    const fs::path p = fs::temp_directory_path() / name;
+    // (the process id in the name: two copies of this program, on two drafts or in two pools, never share a file)
+    const fs::path stem(name);
+    const fs::path p = fs::temp_directory_path() / (stem.stem().string() + "_" + std::to_string(_getpid()) + stem.extension().string());
     std::ofstream(p, std::ios::binary) << text;
     return p.string();
 }

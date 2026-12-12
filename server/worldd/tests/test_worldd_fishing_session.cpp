@@ -46,6 +46,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <process.h>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -411,7 +412,7 @@ struct Rig {
             text.precision(10);
             text << "body\t0\tlake\tTestLake\t" << id::kLakeData << "\t" << kCx + 5300 << "\t" << kCy << "\t" << surface << "\n";
             text << "outline\t0\t" << kCx + 300 << "," << kCy - 5000 << "\t" << kCx + 10300 << "," << kCy - 5000 << "\t" << kCx + 10300 << "," << kCy + 5000 << "\t" << kCx + 300 << "," << kCy + 5000 << "\n";
-            water_file = (fs::temp_directory_path() / "fishing_session_water.tsv").string();
+            water_file = (fs::temp_directory_path() / ("fishing_session_water_" + std::to_string(_getpid()) + ".tsv")).string();   // (the process id in the name: no other program or copy shares the file)
             std::ofstream(water_file, std::ios::binary) << text.str();
             fishing::Config fc;
             fc.water_path = water_file;
