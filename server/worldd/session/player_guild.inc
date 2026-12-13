@@ -1096,6 +1096,10 @@ void PlayerSession::on_guild_message(Connection& conn, const repl::ClientRpc& rp
         if (++guild_unreadable_logged_ <= kLoggedPerKind) spdlog::warn("[guild] {}: a ServerSendMessageToGuild does not read ({} parameter bits): ignored", name(), rpc.call.param_bits);
         return;
     }
+    if (group_chat::is_group_line(*category) || group_chat::is_server_only(*category) || *category == 124) {   // (16 to 26, 122 and the server's own line)
+        spdlog::log(level_for(guild_logged_, 20), "[guild] {}: a guild line in category {} cannot be another channel's: not sent", name(), *category);
+        return;
+    }
     const std::string line = *sent;
     if (line.empty() || line.size() > 512 || std::all_of(line.begin(), line.end(), [](unsigned char c) { return std::isspace(c) != 0; })) {
         receive_chat_line(conn, "A guild message cannot be empty or over 512 characters.", 124, "Server");

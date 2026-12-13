@@ -33,6 +33,7 @@
 #include "session/player_session.h"
 
 #include "protocol/repl/rpc_fields.h"
+#include "world/group_chat.h"
 #include "world/relevancy.h"
 
 #include <spdlog/spdlog.h>
@@ -213,6 +214,70 @@ void PlayerSession::drop_held_chat_lines() {
     held_tells_.clear();
 }
 
+// ---- a party's, a raid's and a squad's lines (world/group_chat.h) ----------------------------------------------------------------
+
+group_chat::Place PlayerSession::group_place() const {
+    group_chat::Place place;
+    if (!party_group_) return place;
+    const PartyGroup& group = *party_group_;
+    const auto& c = bootstrap().setup().character_guid;
+    const std::array<uint32_t, 4> me{c[0], c[1], c[2], c[3]};
+    place.group = group.raid ? group_chat::Place::Group::Raid : group_chat::Place::Group::Party;
+    place.leader = group.leader_guid == me;
+    place.party_member_shouts = group.member_shouts;
+    place.raid_shout_privilege = group.shout_privilege;
+    if (const GroupSquad* squad = own_squad()) {
+        place.in_squad = true;
+        place.squad_leader = squad->leader_guid == me;
+        place.squad_member_shouts = squad->member_shouts;
+    }
+    return place;
+}
+
+void PlayerSession::on_group_chat(Connection& conn, const std::string& line, uint64_t category, Clock::time_point now) {
+    if (group_chat::is_server_only(category)) {
+        // an info, a leader or a roll line is the server's: a client that sends one would fake the group's own line
+        ++chat_refused_;
+        spdlog::log(level_for(chat_refusals_logged_), "[chat] {}: category {} is a line only the server sends: not sent", name(), category);
+        return;
+    }
+    if (!within_budget(group_chat_budget_, "a group chat line", now)) {   // (a line to a raid is 40 sends)
+        ++chat_refused_;
+        return;
+    }
+    const group_chat::Routing route = group_chat::route(category, group_place());
+    if (!room_for(1)) {
+        ++chat_refused_;
+        return;
+    }
+    if (route.verdict == group_chat::Routing::Verdict::Refuse) {
+        ++chat_echoes_;
+        spdlog::log(level_for(chat_logged_), "[chat] {}: a line in category {} is refused: {}", name(), category, route.refusal);
+        const std::string text = route.refusal;
+        queue("ClientReceiveChatMessages (group)", [text](bootstrap::PlayerBootstrap& pb) { return pb.chat_line(text, kSysBroadcastCategory, "Server"); }, conn);
+        return;
+    }
+    // who reads it, looked up now from the group as it is; the sends below only queue replies, they change no group
+    std::vector<PlayerSession*> readers;
+    const GroupSquad* squad = route.reach == group_chat::Reach::OwnSquad ? own_squad() : nullptr;
+    if (route.reach == group_chat::Reach::WholeGroup && party_group_) readers = party_group_->members;
+    else if (squad) readers = squad->members;
+    if (std::find(readers.begin(), readers.end(), this) == readers.end()) readers.push_back(this);   // (a raid member who stands in no squad reads his own line only)
+    ++chat_echoes_;
+    const std::string from = name();
+    size_t reached = 0, missed = 0;
+    for (PlayerSession* reader : readers) {
+        if (reader == this) {
+            queue("ClientReceiveChatMessages (group)", [line, category, from](bootstrap::PlayerBootstrap& pb) { return pb.chat_line(line, static_cast<int>(category), from); }, conn);
+            continue;
+        }
+        Connection* reader_conn = reader->chat_entry_.connection;
+        if (reader_conn && reader->chat_entry_.reachable() && reader->receive_chat_line(*reader_conn, line, static_cast<int>(category), from)) ++reached;
+        else ++missed;   // (still loading, ended, or no room in its queue: the others still read the line)
+    }
+    spdlog::log(level_for(chat_logged_), "[chat] {}: a group line in category {} ({} characters) reached {} other player(s), {} missed it", name(), category, line.size(), reached, missed);
+}
+
 /// SendChatMessage(ChatData): the step-2 echo, a /say's fan-out, a /tell's two copies, or a refusal.
 void PlayerSession::on_send_chat_message(Connection& conn, const repl::ClientRpc& rpc, Clock::time_point now) {
     (void)now;
@@ -249,6 +314,10 @@ void PlayerSession::on_send_chat_message(Connection& conn, const repl::ClientRpc
     }
     const std::string from = name();
     if (try_surrender_war_command(conn, line, now)) return;
+    if (group_chat::is_group_line(chat_category) || group_chat::is_server_only(chat_category)) {
+        on_group_chat(conn, line, chat_category, now);
+        return;
+    }
     if (chat_category == kSayCategory) {
         if (!room_for(1)) {
             ++chat_refused_;

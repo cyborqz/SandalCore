@@ -363,6 +363,11 @@ add_library(worldd_core STATIC
     world/corpse.h
     world/ground_crates.cpp
     world/ground_crates.h
+    session/player_group_lines.cpp
+    world/group_chat.cpp
+    world/group_chat.h
+    world/group_info.cpp
+    world/group_info.h
     world/guild_wars.cpp
     world/guild_wars.h
     world/actor_registry.cpp
@@ -856,6 +861,9 @@ target_compile_definitions(test_worldd_trade PRIVATE
 worldd_add_test(test_worldd_ground_crates)
 target_compile_definitions(test_worldd_ground_crates PRIVATE
     CRATES_CONTENT_DB_PATH="${PROJECT_SOURCE_DIR}/dist/content/content.db")
+
+# party, raid and squad chat: the routing of a group line and the texts of the group's info lines (no session in either)
+worldd_add_test(test_worldd_group_chat)
 
 # construction and commodity crate selling (pricing, filters, Crate Sell Window, carried-crate cleanup)
 worldd_add_test(test_worldd_crate_sell)

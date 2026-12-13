@@ -35,6 +35,7 @@ public:
         bool                        raid = false;
         std::vector<GroupSquad>     squads;             // a raid's non-empty squads, in number order; a party's is built
         uint64_t                    shout_privilege = 2;   // RaidSettings.ShoutPrivilege of a raid
+        bool                        member_shouts = true;  // PartySettings.bEnableMemberShouts: a party's "Enable Party Member Shouts" (a new party starts with it on)
     };
 
     /// True when the session is in a group.
@@ -75,17 +76,51 @@ private:
     void send_party_frame(PlayerSession& to, const PartyGroup& group, const char* what);
     /// The frame of every member, the leader included.
     void send_party_frame(PartyGroup& group, const char* what);
-    /// ClientUpdateGroupSettings with the defaults, once after the first two-member frame of a new party and after a party's leader transfer.
+    /// ClientUpdateGroupSettings with the group's own settings, once after the first two-member frame of a new party, after a party's leader transfer and when the leader
+    /// changes the party's member shouts.
     void send_party_settings(const PartyGroup& group);
+    /// The same to one member: the asker whose call to change the party's member shouts was refused is sent the real settings again, so that his box goes back.
+    void send_party_settings(PlayerSession& to, const PartyGroup& group);
     /// ClientUpdateGroup of the empty group, which clears a player's frame.
     void send_empty_group(PlayerSession& to);
     /// One SYSBROADCAST line from Server on a player's connection (a refused invitation, a refused accept and the reason).
     void send_party_line(PlayerSession& to, const std::string& text);
     /// The load answer: the player's group, or the empty group for a player in none.
     void queue_party_or_empty(Connection& conn);
-    /// Removes `who` from its group and tells the members that remain; `tell_who` also clears the removed player's frame, and a group
-    /// that drops to one member sends that member the one-member state and then the empty group.
-    void remove_from_party(PlayerSession& who, bool tell_who, const char* why);
+    /// How a player leaves his group: he leaves, he is kicked, or his session ends (nothing is sent to it).
+    enum class GroupExit { Left, Kicked, LoggedOut };
+    /// Removes `who` from its group and tells the members that remain; a player who leaves or is kicked also has his frame cleared, and a group
+    /// that drops to one member sends that member the one-member state and then the empty group.  The info lines of the change (session/player_group_lines.cpp) go out last.
+    void remove_from_party(PlayerSession& who, GroupExit how, const char* why);
+    /// ServerSetPartyEnableMemberShouts: the leader turns the party's member shouts on or off.
+    void on_party_set_member_shouts(Connection& conn, const protocol::repl::ClientRpc& rpc, Clock::time_point now);
+    // ---- the group's info lines (session/player_group_lines.cpp) ----
+    /// The squad of a raid this player stands in, or nullptr (a party's one squad is built, not stored).
+    const GroupSquad* own_squad() const {
+        if (!party_group_) return nullptr;
+        for (const GroupSquad& squad : party_group_->squads) {
+            for (const PlayerSession* member : squad.members) {
+                if (member == this) return &squad;
+            }
+        }
+        return nullptr;
+    }
+    /// One info line for this player: it joins his queue and goes out when its turn comes.  Skipped (and counted) when the session is still loading or has ended, or the
+    /// queue already holds kMaxGroupLinesWaiting.
+    void receive_group_line(group_info::Line line, const std::string& player_name);
+    /// Sends the first line of the queue as a callout of type 4 when the last callout of that kind was sent kGroupLineSpacing ago or earlier and the reply queue has room;
+    /// otherwise it stays first and is tried again at the next tick.
+    void send_group_lines(Connection& conn, Clock::time_point now);
+    /// The lines still waiting go with the session that ends: dropped and counted.
+    void drop_group_lines();
+    /// The lines of `news`, in order, to the sessions they name.
+    static void send_group_news(const GroupNews& news);
+    /// `line` (with `player_name` in it) for each of `to`.
+    static void announce_all(const std::vector<PlayerSession*>& to, group_info::Line line, const std::string& player_name = std::string());
+    /// This player has just joined `group` (`group_is_new`: he is the first invited player to accept, so the leader is told of the party too).
+    void announce_joined(const PartyGroup& group, bool group_is_new);
+    /// What the members read when `who` leaves `group` (collected before `who` is taken out: the group may be erased by it).
+    static GroupNews leaving_news(const PartyGroup& group, PlayerSession& who, GroupExit how);
     /// The invitation of `group` for `name` is over: it goes, and a leader still alone with nothing waiting gets the one-member state and
     /// the empty group.
     void expire_invite(PartyGroup& group, const std::string& name);
@@ -98,3 +133,23 @@ private:
     void forget_party();
     PartyGroup* party_group_ = nullptr;
     size_t      party_logged_ = 0, party_refused_logged_ = 0, party_unreadable_logged_ = 0;
+    size_t      group_lines_skipped_ = 0;   // info lines this session missed or dropped: still loading, ended, the queue full, or the session ending with lines waiting
+    /// One info line that waits for its turn: plain values taken at the event (the line, with its category, and the name in it), no pointer to a group or a session.
+    struct GroupLineWaiting {
+        group_info::Line line = group_info::Line::CreateParty;
+        std::string      name;
+    };
+    std::deque<GroupLineWaiting>     group_lines_;
+    std::optional<Clock::time_point> last_type4_callout_;   // when the last callout of type 4 was sent to this player (an info line, or the economy's interruption callout)
+    static constexpr size_t                    kMaxGroupLinesWaiting = 20;
+    static constexpr std::chrono::milliseconds kGroupLineSpacing{1000};
+    /// The party's shout setting costs a frame and an update to every member: four calls at once, then two a second.
+    RequestBudget party_setting_budget_{4, std::chrono::milliseconds(500)};
+public:
+    /// The group info lines this session missed (still loading or ended when they went out, or its reply queue was full).
+    size_t group_lines_skipped() const { return group_lines_skipped_; }
+    /// The group info lines waiting for their turn on this player's screen.
+    size_t group_lines_waiting() const { return group_lines_.size(); }
+    /// The game's other type-4 callout (an interruption's or the economy's text) raised by hand, for the tests of the group's info lines, which wait for it.
+    void economy_callout_for_test(Connection& conn, const std::string& message_key, Clock::time_point now) { send_economy_callout(conn, message_key, now); }
+private:

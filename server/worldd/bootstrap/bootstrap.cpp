@@ -72,9 +72,9 @@ bool set_loot_methods(const schema::RpcSchema& rpc, repl::RpcParams& params, con
     return ok;
 }
 
-/// The party settings a frame carries: member shouts on and the loot methods of a party.
-bool set_party_settings(const schema::RpcSchema& rpc, repl::RpcParams& params, const std::string& block) {
-    bool ok = repl::set_rpc_param(rpc, params, block + ".bEnableMemberShouts", Value::boolean(true));
+/// The party settings a frame carries: whether member shouts are on, and the loot methods of a party.
+bool set_party_settings(const schema::RpcSchema& rpc, repl::RpcParams& params, const std::string& block, bool member_shouts) {
+    bool ok = repl::set_rpc_param(rpc, params, block + ".bEnableMemberShouts", Value::boolean(member_shouts));
     return set_loot_methods(rpc, params, block + ".LootAllocationMethods") && ok;
 }
 
@@ -2393,7 +2393,7 @@ std::optional<Send> PlayerBootstrap::group_update(const GroupClientData& group) 
     }
     set("NewGroup.Squads", Value(std::move(squads)));
     good = set_raid_settings(*rpc, params, "NewGroup.RaidSettings", group.shout_privilege) && good;
-    good = set_party_settings(*rpc, params, "NewGroup.PartySettings") && good;
+    good = set_party_settings(*rpc, params, "NewGroup.PartySettings", group.party_member_shouts) && good;
     if (!good) return std::nullopt;
     BunchWriter bits;
     bool failed = false;
@@ -2467,14 +2467,14 @@ std::optional<Send> PlayerBootstrap::resurrect_prompt(const std::array<uint32_t,
     return finish(Role::PlayerController, false, "ClientPromptResurrect", std::move(e));
 }
 
-std::optional<Send> PlayerBootstrap::group_settings() {
+std::optional<Send> PlayerBootstrap::group_settings(const GroupSettings& settings) {
     if (!ok_) return std::nullopt;
     const schema::RpcSchema* rpc = pc_.obj.schema->rpc("ClientUpdateGroupSettings");
     if (!rpc) return std::nullopt;
     repl::RpcParams params;
-    bool good = set_party_settings(*rpc, params, "PartySettings");
-    good = set_raid_settings(*rpc, params, "RaidSettings", 2) && good;
-    good = repl::set_rpc_param(*rpc, params, "SquadSettings.bEnableMemberShouts", Value::boolean(true)) && good;
+    bool good = set_party_settings(*rpc, params, "PartySettings", settings.party_member_shouts);
+    good = set_raid_settings(*rpc, params, "RaidSettings", settings.raid_shout_privilege) && good;
+    good = repl::set_rpc_param(*rpc, params, "SquadSettings.bEnableMemberShouts", Value::boolean(settings.squad_member_shouts)) && good;
     if (!good) return std::nullopt;
     BunchWriter bits;
     bool failed = false;
@@ -2541,12 +2541,12 @@ namespace {
 
 /// The values of a CalloutQueueReplication item by handle (the schema element commands, in order: the value members, then the key FGuid).
 repl::ElementState callout_state(const std::string& message, int32_t type, int32_t point_size, int64_t creation_ticks, uint64_t key, const std::string& table = std::string(),
-                                 const std::string& message_key = std::string(), uint64_t chat_category = 2) {
+                                 const std::string& message_key = std::string(), uint64_t chat_category = 2, const repl::TextValue& text_message = repl::TextValue{}) {
     repl::ElementState es;
     auto& v = es.values;
     v[1] = Value::str("");                              // Title
     v[2] = Value::str(message);                         // Message
-    v[3] = Value(repl::TextValue{});                    // TextMessage
+    v[3] = Value(text_message);                         // TextMessage (empty but for the group's info lines)
     v[4] = Value(repl::LocalizedMessage{table, message_key});   // LocalizedMessage (empty for a plain message)
     v[5] = Value::str("");                              // FormattedOnScreenMessage
     v[6] = Value::str("");                              // FromSourcePlayer
@@ -2575,12 +2575,12 @@ repl::ElementState callout_state(const std::string& message, int32_t type, int32
 }  // namespace
 
 std::optional<Send> PlayerBootstrap::callout_add(const std::string& message, int32_t type, int32_t point_size, int64_t creation_ticks, uint64_t key, const std::string& table,
-                                                 const std::string& message_key, uint64_t chat_category) {
+                                                 const std::string& message_key, uint64_t chat_category, const repl::TextValue& text_message) {
     if (!ok_ || !second_state_added_ || key == 0 || callouts_removed_.count(key) != 0) return std::nullopt;
     if (callout_ids_.count(key) == 0) {
         repl::FastArrayState* array = pc_.obj.arrays.get(*pc_.obj.schema, "CalloutQueueReplication");
         if (!array) return std::nullopt;
-        const auto id = array->add(callout_state(message, type, point_size, creation_ticks, key, table, message_key, chat_category));
+        const auto id = array->add(callout_state(message, type, point_size, creation_ticks, key, table, message_key, chat_category, text_message));
         if (!id) return std::nullopt;
         callout_ids_[key] = *id;
     }

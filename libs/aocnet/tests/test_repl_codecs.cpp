@@ -346,6 +346,223 @@ static void test_text() {
     CHECK(!write_text(w, other), "a history type outside None and Base is not written");
 }
 
+// ---- FText, the ordered format: the party and raid info lines -------------------------------------------------------------------------------------------------
+// The bytes of eight texts the game sent to a party and to a raid, each cut at the first bit of its FText: four plain table entries (history Base) and four
+// ordered formats whose one text argument is a player's name.  The names in the four formats are made up, of the same length as the ones the game sent, so every
+// bit count holds.
+namespace group_texts {
+inline constexpr capture_blocks::Slice kTextCreateParty = {
+    "CreateParty", "Text", 448,
+    "0800000000030000005549000c00000043726561746550617274790018000000596f7527766520637265617465642061"
+    "2070617274792100"};
+inline constexpr capture_blocks::Slice kTextPlayerJoinedParty = {
+    "PlayerJoinedParty", "Text", 744,
+    "010000000208000000000300000055490012000000506c617965724a6f696e65645061727479001a0000007b307d2068"
+    "6173206a6f696e6564207468652070617274792100010000000402000000ff01000000060000004f7277656e00"};
+inline constexpr capture_blocks::Slice kTextNewPartyLeader = {
+    "NewPartyLeader", "Text", 744,
+    "01000000020800000000030000005549000f0000004e657750617274794c6561646572001d0000007b307d206973206e"
+    "6f7720746865207061727479206c65616465722e00010000000402000000ff01000000060000004f7277656e00"};
+inline constexpr capture_blocks::Slice kTextYouLeftParty = {
+    "YouLeftParty", "Text", 464,
+    "0800000000030000005549000d000000596f754c65667450617274790019000000596f752068617665206c6566742074"
+    "68652070617274792e00"};
+inline constexpr capture_blocks::Slice kTextPartyToRaid = {
+    "PartyToRaid", "Text", 584,
+    "0800000000030000005549000c0000005061727479546f526169640029000000596f7572207061727479206861732062"
+    "65656e20636f6e76657274656420746f206120726169642e00"};
+inline constexpr capture_blocks::Slice kTextPlayerLeftRaid = {
+    "PlayerLeftRaid", "Text", 704,
+    "01000000020800000000030000005549000f000000506c617965724c6566745261696400170000007b307d2068617320"
+    "6c6566742074686520726169642e00010000000402000000ff010000000700000048616c76696b00"};
+inline constexpr capture_blocks::Slice kTextRaidDisbanded = {
+    "RaidDisbanded", "Text", 512,
+    "0800000000030000005549000e0000005261696444697362616e646564001e000000596f757220726169642068617320"
+    "6265656e2064697362616e6465642e00"};
+inline constexpr capture_blocks::Slice kTextPlayerJoinedPartyWithAnotherName = {
+    "PlayerJoinedParty", "Text", 752,
+    "010000000208000000000300000055490012000000506c617965724a6f696e65645061727479001a0000007b307d2068"
+    "6173206a6f696e6564207468652070617274792100010000000402000000ff010000000700000048616c76696b00"};
+}  // namespace group_texts
+
+/// A plain table entry of the "UI" table (what the game sends: flags 8, history Base).
+static TextValue table_text(const char* key, const char* source) {
+    TextValue t;
+    t.flags = 8;
+    t.history = 0;
+    t.ns = "UI";
+    t.key = key;
+    t.source = source;
+    return t;
+}
+
+/// A text argument: a culture-invariant string (flags 2, history None).
+static TextValue name_text(const char* name) {
+    TextValue t;
+    t.flags = 2;
+    t.history = 0xFF;
+    t.has_string = true;
+    t.source = name;
+    return t;
+}
+
+/// The bits of an ordered format as the game writes them, laid by hand: flags 1, history 2, the format text, the argument count, then each argument as its
+/// type byte and its text.
+struct HandFormat {
+    BunchWriter w;
+    HandFormat(const TextValue& format, int32_t count) {
+        w.write_uint32(1);
+        w.write_uint8(2);
+        write_text(w, format);
+        w.write_int32(count);
+    }
+    HandFormat& arg(uint8_t type, const TextValue& text) {
+        w.write_uint8(type);
+        write_text(w, text);
+        return *this;
+    }
+    /// Another text's bits as they are, for a format laid inside a format.
+    HandFormat& raw(const BunchWriter& bits) {
+        w.write_bit_range(bits.data(), 0, bits.bit_pos());
+        return *this;
+    }
+};
+
+/// True when read_text reads `w` to its last bit.
+static bool reads_whole(const BunchWriter& w) {
+    PacketReader r(w.data(), w.byte_size(), w.bit_pos());
+    const auto t = read_text(r);
+    return t.has_value() && r.pos() == w.bit_pos();
+}
+
+static void test_text_ordered_format() {
+    std::printf("FText: ordered format, the party and raid info lines\n");
+    auto read = [](PacketReader& r) -> std::optional<Value> {
+        auto t = read_text(r);
+        return t ? std::optional<Value>(Value(*t)) : std::nullopt;
+    };
+    auto write = [](const Value& v, BunchWriter& w) { return v.get_if<TextValue>() && write_text(w, *v.get_if<TextValue>()); };
+    struct Row {
+        const capture_blocks::Slice* slice;
+        const char* key;
+        const char* source;
+        const char* name;   // nullptr: a plain table entry
+    };
+    const Row rows[] = {
+        {&group_texts::kTextCreateParty, "CreateParty", "You've created a party!", nullptr},
+        {&group_texts::kTextPlayerJoinedParty, "PlayerJoinedParty", "{0} has joined the party!", "Orwen"},
+        {&group_texts::kTextNewPartyLeader, "NewPartyLeader", "{0} is now the party leader.", "Orwen"},
+        {&group_texts::kTextYouLeftParty, "YouLeftParty", "You have left the party.", nullptr},
+        {&group_texts::kTextPartyToRaid, "PartyToRaid", "Your party has been converted to a raid.", nullptr},
+        {&group_texts::kTextPlayerLeftRaid, "PlayerLeftRaid", "{0} has left the raid.", "Halvik"},
+        {&group_texts::kTextRaidDisbanded, "RaidDisbanded", "Your raid has been disbanded.", nullptr},
+        {&group_texts::kTextPlayerJoinedPartyWithAnotherName, "PlayerJoinedParty", "{0} has joined the party!", "Halvik"},
+    };
+    for (const Row& row : rows) {
+        Value v;
+        const std::string what = std::string(row.slice->name) + (row.name ? " (" + std::string(row.name) + ")" : std::string());
+        CHECK(captured_round_trip(*row.slice, read, write, &v), (what + ": " + std::to_string(row.slice->bits) + " bits read to the last bit and written back identically").c_str());
+        const TextValue* t = v.get_if<TextValue>();
+        if (!row.name) {
+            CHECK(t && *t == table_text(row.key, row.source) && t->parts.empty(), (what + ": a plain table entry (flags 8, history Base, namespace UI, the key and the English text)").c_str());
+        } else {
+            const bool shape = t && t->flags == 1 && t->history == 2 && t->parts.size() == 2;
+            CHECK(shape && t->parts[0] == table_text(row.key, row.source) && t->parts[1] == name_text(row.name),
+                  (what + ": an ordered format (flags 1, history 2): the table entry with {0}, and the name as its one text argument").c_str());
+        }
+    }
+
+    // arguments: up to four, text only
+    TextValue four;
+    four.flags = 1;
+    four.history = 2;
+    four.parts = {table_text("Four", "{0} {1} {2} {3}"), name_text("a"), name_text("bb"), table_text("Third", "three"), name_text("dddd")};
+    BunchWriter fw;
+    CHECK(write_text(fw, four), "an ordered format with four text arguments is written");
+    {
+        PacketReader r(fw.data(), fw.byte_size(), fw.bit_pos());
+        const auto back = read_text(r);
+        CHECK(back && *back == four && r.pos() == fw.bit_pos(), "and reads back whole and equal, an argument may be a table entry as well as a string");
+    }
+    TextValue no_arguments;
+    no_arguments.flags = 1;
+    no_arguments.history = 2;
+    no_arguments.parts = {table_text("None", "no argument")};
+    BunchWriter zw;
+    CHECK(write_text(zw, no_arguments) && reads_whole(zw), "a format with no argument round trips");
+
+    // what the reader refuses
+    const TextValue format = table_text("PlayerLeftRaid", "{0} has left the raid.");
+    CHECK(reads_whole(HandFormat(format, 1).arg(4, name_text("Tavin")).w), "(the hand-laid format with one text argument reads, so the refusals below are the refusals' own)");
+    CHECK(reads_whole(HandFormat(format, 4).arg(4, name_text("a")).arg(4, name_text("b")).arg(4, name_text("c")).arg(4, name_text("d")).w), "four arguments read");
+    CHECK(!reads_whole(HandFormat(format, 5).arg(4, name_text("a")).arg(4, name_text("b")).arg(4, name_text("c")).arg(4, name_text("d")).arg(4, name_text("e")).w),
+          "five arguments are refused");
+    CHECK(!reads_whole(HandFormat(format, -1).w), "a negative count is refused");
+    CHECK(!reads_whole(HandFormat(format, 0x7fffffff).arg(4, name_text("a")).w), "a count of 2,147,483,647 is refused, with no argument read for it");
+    CHECK(!reads_whole(HandFormat(format, 2).arg(4, name_text("a")).w), "a count that promises more arguments than the bits hold is refused");
+    for (const uint8_t type : {0, 1, 2, 3, 5, 6, 255}) {
+        HandFormat h(format, 1);
+        h.w.write_uint8(type);
+        h.w.write_uint32(0);   // (whatever the other types carry: the reader stops at the type)
+        h.w.write_uint32(0);
+        CHECK(!reads_whole(h.w), (std::string("an argument of type ") + std::to_string(type) + " (not a text) is refused").c_str());
+    }
+    {   // a format inside the format text, and one as an argument
+        HandFormat inner(table_text("Inner", "{0}"), 1);
+        inner.arg(4, name_text("x"));
+        BunchWriter outer_source;
+        outer_source.write_uint32(1);
+        outer_source.write_uint8(2);
+        outer_source.write_bit_range(inner.w.data(), 0, inner.w.bit_pos());
+        outer_source.write_int32(1);
+        outer_source.write_uint8(4);
+        write_text(outer_source, name_text("y"));
+        CHECK(!reads_whole(outer_source), "a format whose own format text is a format is refused");
+        BunchWriter outer_argument;
+        outer_argument.write_uint32(1);
+        outer_argument.write_uint8(2);
+        write_text(outer_argument, format);
+        outer_argument.write_int32(1);
+        outer_argument.write_uint8(4);
+        outer_argument.write_bit_range(inner.w.data(), 0, inner.w.bit_pos());
+        CHECK(!reads_whole(outer_argument), "a format that has a format as its argument is refused");
+        CHECK(reads_whole(inner.w), "(the inner format alone reads)");
+    }
+    BunchWriter other_history;
+    other_history.write_uint32(0);
+    other_history.write_uint8(3);
+    other_history.write_uint32(0);
+    CHECK(!reads_whole(other_history), "a history the reader does not know (3) is refused, as before");
+
+    // what the writer refuses
+    TextValue bad;
+    bad.flags = 1;
+    bad.history = 2;
+    BunchWriter w1;
+    CHECK(!write_text(w1, bad) && w1.bit_pos() == 0, "an ordered format with no format text is not written");
+    bad.parts = {format, name_text("a"), name_text("b"), name_text("c"), name_text("d"), name_text("e")};
+    BunchWriter w2;
+    CHECK(!write_text(w2, bad) && w2.bit_pos() == 0 && !text_fits(bad), "an ordered format with five arguments is not written, and does not fit");
+    bad.parts = {format, four};
+    BunchWriter w3;
+    CHECK(!write_text(w3, bad) && !text_fits(bad), "a format inside a format is not written");
+    bad.parts = {four, name_text("a")};
+    BunchWriter w4;
+    CHECK(!write_text(w4, bad), "a format as the format text is not written");
+    TextValue base_with_parts = table_text("Key", "text");
+    base_with_parts.parts = {name_text("a")};
+    BunchWriter w5;
+    CHECK(!write_text(w5, base_with_parts) && !text_fits(base_with_parts), "a plain text that carries arguments is not written: nothing is dropped silently");
+    TextValue odd_argument = four;
+    odd_argument.parts[1].history = 4;
+    BunchWriter w6;
+    CHECK(!write_text(w6, odd_argument) && !text_fits(odd_argument), "an argument in a history the codec does not write is not written");
+    CHECK(text_fits(four) && text_fits(no_arguments) && text_fits(table_text("Key", "text")), "the formats and the texts that are written fit");
+    TextValue long_name = four;
+    long_name.parts[1].source = std::string(70000, 'n');
+    CHECK(!text_fits(long_name), "an argument string over the FString limit does not fit");
+}
+
 static void test_soft_object_and_name() {
     std::printf("soft object, FName, FString, object\n");
     Value v;
@@ -525,6 +742,7 @@ int main() {
     test_gameplay_tags();
     test_other_structs();
     test_text();
+    test_text_ordered_format();
     test_soft_object_and_name();
     test_strings();
     test_string_limits();

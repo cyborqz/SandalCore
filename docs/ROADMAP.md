@@ -127,6 +127,7 @@ Phases 1-6 (the network protocol, login, entering the world, stats, mounts, and 
 - The world clock: the day runs 6 game seconds per real second and the night 9, so a game day takes 200 minutes. One clock drives the sky and the hour the mobs spawn for, and every server start begins at 7 in the morning. Still to come: a command to skip ahead, and mobs that change at dawn and dusk.
 - Stealth: the full-bag pile on the ground, the client's own Camouflage look pinned on the wire, and creatures that detect a stealthed player by the game's rule.
 - Mob moves: the Skin Walkers heal themselves with Revitalization; the Hoarders open when their fight begins and close again after a lost fight, and the Animated Armor Blasters drop out of blast mode on a broken leash; the Ocular's far blink carries it to the place 16 m ahead of its target; the rare Frost Spiders (the Ysshokk and Ysshokk Arbiss) call their Weaverlings; and the Minotaur Summoners call a spirit wolf (with two or three stars also three ravens) and use it up with their commands. Still to come: the summons of the stronger Mycellions (their kid), the Ashen Haunts (an animated weapon) and the Cyclops Shaman (spirit wolves); the Plant Monsters' blink and the Ocular's other blinks; the bandits' short dash and the Skeletal Reapers' Shadowslip; and the Hoarders' closing up in the middle of a fight.
+- Group chat (social): party, raid and squad chat with the group shouts and their settings, and the lines that tell a group who joined, left and leads, and that it became a raid or was disbanded. Loot rules, the loot vote and rolls are next.
 
 ### Left
 - Quests: objects that stand in the map itself (the Harbinger quests), group quests and events.
@@ -142,7 +143,7 @@ Phases 1-6 (the network protocol, login, entering the world, stats, mounts, and 
 - The world: spawns that follow node levels, mobs that appear and leave at dawn and dusk, lava, world events and weather, treasure hunts, random gatherables, and the open world's camp props (the goblin camps' tents and totems, caches, doors).
 - Nodes: the Camp's stations, acquiring and releasing vassals with their limits, and the game master's vassal commands.
 - Economy: the remaining crate types and sportfishing crate pricing.
-- Social: guild storage, guild levels and perks, the guild board and calendar, the patron guild hall, loot rules for parties and raids, raid summons, raid and squad chat, ignoring a guild, and friends' last-online time and guild.
+- Social: guild storage, guild levels and perks, the guild board and calendar, the patron guild hall, loot rules for parties and raids, raid summons, ignoring a guild, and friends' last-online time and guild.
 - Node sieges and territory wars: the siege teams and their invites, the siege weapons, and the war's phases.
 - Caravans and trade routes: buying one, loading its cargo, and raiding it on the road.
 - Conversations: NPC voice and animation while they talk.

@@ -233,6 +233,7 @@ bootstrap::GroupClientData party_frame_data(const PlayerSession::PartyGroup& gro
     data.master_looter_guid = group.master_looter_guid;
     data.group_type = group.raid ? 1 : 0;
     data.shout_privilege = group.shout_privilege;
+    data.party_member_shouts = group.member_shouts;
     for (PlayerSession* member : group.members) {
         if (!member) continue;
         data.members.push_back(party_member_of(*member));
@@ -242,7 +243,7 @@ bootstrap::GroupClientData party_frame_data(const PlayerSession::PartyGroup& gro
         squad.number = 1;
         squad.members = data.members;
         squad.leaders.push_back(group.leader_guid);
-        squad.member_shouts = true;
+        squad.member_shouts = group.member_shouts;   // (a party's squad shouts follow the party's setting: /sshout in a party does)
         data.squads.push_back(std::move(squad));
     } else {
         for (const PlayerSession::GroupSquad& held : group.squads) {
@@ -394,12 +395,20 @@ void PlayerSession::send_party_frame(PartyGroup& group, const char* what) {
     }
 }
 
+void PlayerSession::send_party_settings(PlayerSession& to, const PartyGroup& group) {
+    Connection* conn = to.chat_entry_.connection;
+    if (!conn || to.finished_ || to.failed_) return;
+    bootstrap::GroupSettings settings;
+    settings.party_member_shouts = group.member_shouts;
+    settings.raid_shout_privilege = group.shout_privilege;
+    settings.squad_member_shouts = group.raid ? true : group.member_shouts;   // (a party's squad shouts follow the party's setting; a raid member's squad holds its own)
+    if (const GroupSquad* squad = to.own_squad()) settings.squad_member_shouts = squad->member_shouts;
+    to.queue("ClientUpdateGroupSettings", [settings](bootstrap::PlayerBootstrap& pb) { return pb.group_settings(settings); }, *conn);
+}
+
 void PlayerSession::send_party_settings(const PartyGroup& group) {
     for (PlayerSession* member : group.members) {
-        if (!member) continue;
-        Connection* conn = member->chat_entry_.connection;
-        if (!conn || member->finished_ || member->failed_) continue;
-        member->queue("ClientUpdateGroupSettings", [](bootstrap::PlayerBootstrap& pb) { return pb.group_settings(); }, *conn);
+        if (member) send_party_settings(*member, group);
     }
 }
 
@@ -438,7 +447,7 @@ void PlayerSession::expire_invite(PartyGroup& group, const std::string& name) {
     erase_group(&group);
 }
 
-void PlayerSession::remove_from_party(PlayerSession& who, bool tell_who, const char* why) {
+void PlayerSession::remove_from_party(PlayerSession& who, GroupExit how, const char* why) {
     PartyGroup* group = who.party_group_;
     if (!group) return;
     const auto at = std::find(group->members.begin(), group->members.end(), &who);
@@ -448,10 +457,11 @@ void PlayerSession::remove_from_party(PlayerSession& who, bool tell_who, const c
     }
     const bool was_leader = is_party_leader(*group, who);
     const bool was_master_looter = party_same_guid(group->master_looter_guid, party_guid_of(who));
+    const GroupNews news = leaving_news(*group, who, how);   // the names, the kind and the receivers, before the group changes (it may be erased below)
     group->members.erase(at);
     if (group->raid) remove_from_squad(*group, who);
     who.party_group_ = nullptr;
-    if (tell_who) send_empty_group(who);
+    if (how != GroupExit::LoggedOut) send_empty_group(who);
     if (group->members.empty()) {
         erase_group(group);
         return;
@@ -471,9 +481,11 @@ void PlayerSession::remove_from_party(PlayerSession& who, bool tell_who, const c
         send_empty_group(*last);
         last->party_group_ = nullptr;
         erase_group(group);
+        send_group_news(news);
         return;
     }
     send_party_frame(*group, why);
+    send_group_news(news);
 }
 
 void PlayerSession::clear_pending_invitations() {
@@ -492,7 +504,8 @@ void PlayerSession::clear_pending_invitations() {
 
 void PlayerSession::leave_party_on_finish() {
     clear_pending_invitations();
-    remove_from_party(*this, /*tell_who=*/false, "a member logged out");
+    remove_from_party(*this, GroupExit::LoggedOut, "a member logged out");
+    drop_group_lines();
 }
 
 void PlayerSession::forget_party() {
@@ -522,6 +535,7 @@ void PlayerSession::forget_party() {
 }
 
 void PlayerSession::run_party(Connection& conn, Clock::time_point now) {
+    send_group_lines(conn, now);   // (the next info line, when its turn has come)
     std::vector<PartyGroup*> due;
     for (const auto& group : party_groups()) {
         for (const GroupInvite& invite : group->invitations) {
@@ -615,6 +629,7 @@ void PlayerSession::on_party_accept(Connection& conn, const repl::ClientRpc& rpc
     }
     send_party_frame(*group, "a member joined the party");
     if (first_two_members) send_party_settings(*group);
+    announce_joined(*group, first_two_members && !raid);
     spdlog::log(level_for(party_logged_, 20), "[party] {}: joins the group ({} member(s))", name(), group->members.size());
 }
 
@@ -650,7 +665,7 @@ void PlayerSession::on_party_leave(Connection& conn, Clock::time_point now) {
         spdlog::log(level_for(party_refused_logged_), "[party] {}: a leave while it is in no group is ignored", name());
         return;
     }
-    remove_from_party(*this, /*tell_who=*/true, "a member left the party");
+    remove_from_party(*this, GroupExit::Left, "a member left the party");
     spdlog::log(level_for(party_logged_, 20), "[party] {}: leaves its group", name());
 }
 
@@ -672,7 +687,7 @@ void PlayerSession::on_party_kick(Connection& conn, const repl::ClientRpc& rpc, 
         return;
     }
     const std::string removed = target->name();
-    remove_from_party(*target, /*tell_who=*/true, "a member was removed from the party");
+    remove_from_party(*target, GroupExit::Kicked, "a member was removed from the party");
     spdlog::log(level_for(party_logged_, 20), "[party] {}: kicks {}", name(), removed);
 }
 
@@ -697,7 +712,31 @@ void PlayerSession::on_party_transfer(Connection& conn, const repl::ClientRpc& r
     // a party's one squad is built from the leader, so there is no squad leader to move; a raid's squad marks stay as they are
     send_party_frame(*party_group_, "the leader changed");
     if (!party_group_->raid) send_party_settings(*party_group_);
+    announce_all(party_group_->members, party_group_->raid ? group_info::Line::NewRaidLeader : group_info::Line::NewPartyLeader, target->name());
     spdlog::log(level_for(party_logged_, 20), "[party] {}: makes {} the leader", name(), target->name());
+}
+
+void PlayerSession::on_party_set_member_shouts(Connection& conn, const repl::ClientRpc& rpc, Clock::time_point now) {
+    (void)conn;
+    if (!within_budget(party_setting_budget_, "a party shout setting", now)) return;   // (each change costs every member a frame and an update)
+    const std::optional<bool> on = party_call_bool(rpc, "bEnableMemberShouts");
+    if (!on) {
+        if (++party_unreadable_logged_ <= kLoggedPerKind) {
+            spdlog::warn("[party] {}: a ServerSetPartyEnableMemberShouts does not read ({} parameter bits): ignored", name(), rpc.call.param_bits);
+        }
+        return;
+    }
+    if (!party_group_ || !is_party_leader(*party_group_, *this)) {
+        spdlog::log(level_for(party_refused_logged_), "[party] {}: a party shout setting while it is not the leader is refused", name());
+        if (party_group_) send_party_settings(*this, *party_group_);   // (his box has flipped: it goes back to what the group holds; nobody else is told)
+        return;
+    }
+    if (party_group_->member_shouts == *on) return;
+    // the party's setting is the group's: a raid keeps it while it is a raid (a raid's shouts are its squads' and its privilege) and a party again has it as it was
+    party_group_->member_shouts = *on;
+    send_party_frame(*party_group_, "the party's member shouts changed");
+    send_party_settings(*party_group_);
+    spdlog::log(level_for(party_logged_, 20), "[party] {}: sets the party's member shouts to {}", name(), *on ? "on" : "off");
 }
 
 void PlayerSession::on_party_disband(Connection& conn, Clock::time_point now) {
@@ -709,11 +748,13 @@ void PlayerSession::on_party_disband(Connection& conn, Clock::time_point now) {
     }
     PartyGroup* group = party_group_;
     const std::vector<PlayerSession*> members = group->members;
+    const bool raid = group->raid;   // (the group is erased below)
     for (PlayerSession* member : members) {
         member->party_group_ = nullptr;
         send_empty_group(*member);
     }
     erase_group(group);
+    if (members.size() >= 2) announce_all(members, raid ? group_info::Line::RaidDisbanded : group_info::Line::PartyDisbanded);   // (a lone leader was never told of a party)
     spdlog::log(level_for(party_logged_, 20), "[party] {}: disbands the group ({} member(s))", name(), members.size());
 }
 
@@ -725,6 +766,7 @@ void PlayerSession::register_party_rpcs(RpcTable& t) {
     t.add(RpcScope::PlayerController, "ServerKickFromGroup", [](PlayerSession& s, const RpcContext& c) { s.on_party_kick(c.conn, c.rpc, c.now); });
     t.add(RpcScope::PlayerController, "ServerTransferGroupLeadership", [](PlayerSession& s, const RpcContext& c) { s.on_party_transfer(c.conn, c.rpc, c.now); });
     t.add(RpcScope::PlayerController, "ServerDisbandGroup", [](PlayerSession& s, const RpcContext& c) { s.on_party_disband(c.conn, c.now); });
+    t.add(RpcScope::PlayerController, "ServerSetPartyEnableMemberShouts", [](PlayerSession& s, const RpcContext& c) { s.on_party_set_member_shouts(c.conn, c.rpc, c.now); });
 }
 
 // The party's live stats (social, live Health and Mana): the social component's items and the frame's refresh, in a file of their own.

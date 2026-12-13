@@ -299,7 +299,7 @@ static void test_say_echo() {
     const schema::ClassSchema& pc_cls = class_named("AoCPlayerControllerBP_C");
     const uint32_t pc_ch = h.s->channel_of(bs::Role::PlayerController);
     const size_t before = h.got.size();
-    h.client_sends({h.client.actor(pc_ch, chat_call(pc_cls, "hi", 18), true)});
+    h.client_sends({h.client.actor(pc_ch, chat_call(pc_cls, "hi", 10), true)});
     h.settle();
     const auto lines = chat_lines(h, pc_cls, before);
     CHECK(lines.size() == 1, "one SendChatMessage is answered with exactly one ClientReceiveChatMessages");
@@ -307,11 +307,11 @@ static void test_say_echo() {
         const ChatLine& line = lines[0];
         CHECK(line.message == "hi", "the text is the one that was sent");
         CHECK(line.from == h.s->name() && line.from == "cyb", "From is the sender's character name");
-        CHECK(line.category == 18, "the client's own category (18) comes back unchanged");
+        CHECK(line.category == 10, "the client's own category (10) comes back unchanged");
         CHECK(line.decoration.empty() && !line.gm && !line.has_item, "Decoration empty, bGM false, an empty item");
     }
     spdlog::default_logger()->flush();
-    CHECK(g_log.str().find("category 18") != std::string::npos, "the category number is logged");
+    CHECK(g_log.str().find("category 10") != std::string::npos, "the category number is logged");
 }
 
 AOC_REGISTER_TEST(test_say_echo);
@@ -323,19 +323,19 @@ static void test_say_refusals() {
     const schema::ClassSchema& pc_cls = class_named("AoCPlayerControllerBP_C");
     const uint32_t pc_ch = h.s->channel_of(bs::Role::PlayerController);
     size_t before = h.got.size();
-    h.client_sends({h.client.actor(pc_ch, chat_call(pc_cls, "", 18), true)});
+    h.client_sends({h.client.actor(pc_ch, chat_call(pc_cls, "", 10), true)});
     h.settle();
     CHECK(chat_lines(h, pc_cls, before).empty(), "an empty line gets nothing");
     before = h.got.size();
-    h.client_sends({h.client.actor(pc_ch, chat_call(pc_cls, "   \t ", 18), true)});
+    h.client_sends({h.client.actor(pc_ch, chat_call(pc_cls, "   \t ", 10), true)});
     h.settle();
     CHECK(chat_lines(h, pc_cls, before).empty(), "a whitespace-only line gets nothing");
     before = h.got.size();
-    h.client_sends({h.client.actor(pc_ch, chat_call(pc_cls, std::string(513, 'x'), 18), true)});
+    h.client_sends({h.client.actor(pc_ch, chat_call(pc_cls, std::string(513, 'x'), 10), true)});
     h.settle();
     CHECK(chat_lines(h, pc_cls, before).empty(), "a line of 513 characters gets nothing");
     before = h.got.size();
-    h.client_sends({h.client.actor(pc_ch, chat_call(pc_cls, std::string(512, 'x'), 18), true)});
+    h.client_sends({h.client.actor(pc_ch, chat_call(pc_cls, std::string(512, 'x'), 10), true)});
     h.settle();
     CHECK(chat_lines(h, pc_cls, before).size() == 1, "a line of 512 characters (the limit) comes back");
     spdlog::default_logger()->flush();
@@ -354,12 +354,12 @@ static void test_say_item_link() {
         "<a id=\"Item\" style=\"Item_Epic\" metaType=\"ItemLink\" metaGUID=\"6064633023086460928\" metaItemQuality=\"51\" "
         "metaEnchantLevel=\"6\" metaTemperingPercent=\"0\" metaDurability=\"22\">[Dustbound Ring +6]</> ";
     const size_t before = h.got.size();
-    h.client_sends({h.client.actor(pc_ch, chat_call(pc_cls, link, 18), true)});
+    h.client_sends({h.client.actor(pc_ch, chat_call(pc_cls, link, 10), true)});
     h.settle();
     const auto lines = chat_lines(h, pc_cls, before);
     CHECK(lines.size() == 1, "the linked line comes back once");
     CHECK(lines.size() == 1 && lines[0].message == link, "the markup is passed through, not parsed");
-    CHECK(lines.size() == 1 && lines[0].category == 18 && lines[0].from == h.s->name(), "with the client's category and the character's name");
+    CHECK(lines.size() == 1 && lines[0].category == 10 && lines[0].from == h.s->name(), "with the client's category and the character's name");
 }
 
 AOC_REGISTER_TEST(test_say_item_link);
@@ -460,7 +460,7 @@ static void test_say_other_categories_stay_with_the_sender() {
           "two players join and enter the world, 5 m apart");
     if (!w[0].s || !w[1].s) return;
     const uint32_t pc_ch = w[0].s->channel_of(bs::Role::PlayerController);
-    const uint64_t categories[] = {10, 18, 31, 49, 50, 54, 55, 124};
+    const uint64_t categories[] = {10, 31, 49, 50, 54, 55, 124};
     for (const uint64_t category : categories) {
         const std::string text = "category " + std::to_string(category);
         const size_t ba = w[0].got.size(), bb = w[1].got.size();

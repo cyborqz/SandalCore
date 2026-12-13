@@ -293,12 +293,14 @@
 #include "session/rpc_table.h"
 #include "session/position_saver.h"
 #include "session/professions.h"
+#include "session/group_news.h"
 #include "session/talents.h"
 #include "session/weapon_lines.h"
 #include "stats/character_stats.h"
 #include "svc/services.h"
 #include "vendor/shop_window.h"
 #include "warehouse/warehouse.h"
+#include "world/group_chat.h"
 
 #include <spdlog/common.h>
 

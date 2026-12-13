@@ -900,11 +900,22 @@ bool fstring_fits(const std::string& s) {
 
 bool name_fits(const NameValue& n) { return n.hardcoded || fstring_fits(n.text); }
 
-bool text_fits(const TextValue& t) {
-    if (t.history == 0xFF) return !t.has_string || fstring_fits(t.source);
-    if (t.history == 0) return fstring_fits(t.ns) && fstring_fits(t.key) && fstring_fits(t.source);
-    return false;
+namespace {
+
+/// text_fits for a text that may stand inside an ordered format (`inside`): there another ordered format is not carried.
+bool text_fits_at(const TextValue& t, bool inside) {
+    if (t.history == kTextHistoryNone) return t.parts.empty() && (!t.has_string || fstring_fits(t.source));
+    if (t.history == kTextHistoryBase) return t.parts.empty() && fstring_fits(t.ns) && fstring_fits(t.key) && fstring_fits(t.source);
+    if (t.history != kTextHistoryOrderedFormat || inside || t.parts.empty() || t.parts.size() - 1 > kMaxFormatArguments) return false;
+    for (const TextValue& part : t.parts) {
+        if (!text_fits_at(part, true)) return false;
+    }
+    return true;
 }
+
+}  // namespace
+
+bool text_fits(const TextValue& t) { return text_fits_at(t, false); }
 
 bool write_fstring(BunchWriter& out, const std::string& utf8) {
     if (!fstring_fits(utf8)) return false;
@@ -956,18 +967,22 @@ bool write_name(BunchWriter& out, const NameValue& n) {
 }
 // [C-Y-B - CoA]
 
-std::optional<TextValue> read_text(PacketReader& r) {
+namespace {
+
+/// FText::SerializeText.  An ordered format (history 2) is its format text, an int32 count of arguments (at most kMaxFormatArguments) and each argument as a type byte
+/// (kFormatArgumentText, the only type carried) and its text; `inside` is true for the format text and the arguments, where another ordered format is refused.
+std::optional<TextValue> read_text_at(PacketReader& r, bool inside) {
     TextValue t;
     t.flags = r.read_uint32();
     t.history = r.read_uint8();
-    if (t.history == 0xFF) {
+    if (t.history == kTextHistoryNone) {
         t.has_string = r.read_uint32() != 0;
         if (t.has_string) {
             auto s = read_fstring(r);
             if (!s) return std::nullopt;
             t.source = std::move(*s);
         }
-    } else if (t.history == 0) {
+    } else if (t.history == kTextHistoryBase) {
         auto ns = read_fstring(r);
         auto key = read_fstring(r);
         auto src = read_fstring(r);
@@ -975,22 +990,50 @@ std::optional<TextValue> read_text(PacketReader& r) {
         t.ns = std::move(*ns);
         t.key = std::move(*key);
         t.source = std::move(*src);
+    } else if (t.history == kTextHistoryOrderedFormat && !inside) {
+        auto format = read_text_at(r, true);
+        if (!format) return std::nullopt;
+        const int32_t count = static_cast<int32_t>(r.read_uint32());
+        if (overran(r) || count < 0 || static_cast<size_t>(count) > kMaxFormatArguments) return std::nullopt;
+        t.parts.push_back(std::move(*format));
+        for (int32_t i = 0; i < count; ++i) {
+            if (r.read_uint8() != kFormatArgumentText || overran(r)) return std::nullopt;   // (an argument that is not a text is not carried)
+            auto argument = read_text_at(r, true);
+            if (!argument) return std::nullopt;
+            t.parts.push_back(std::move(*argument));
+        }
     } else {
-        return std::nullopt;   // other histories are not decoded
+        return std::nullopt;   // other histories are not decoded, nor is a format inside a format
     }
     if (overran(r)) return std::nullopt;
     return t;
 }
 
-bool write_text(BunchWriter& out, const TextValue& t) {
-    if (t.history != 0xFF && t.history != 0) return false;
+/// The bits of a text that text_fits accepted.
+bool write_text_at(BunchWriter& out, const TextValue& t) {
     out.write_uint32(t.flags);
     out.write_uint8(t.history);
-    if (t.history == 0xFF) {
+    if (t.history == kTextHistoryNone) {
         out.write_uint32(t.has_string ? 1u : 0u);
         return !t.has_string || write_fstring(out, t.source);
     }
-    return write_fstring(out, t.ns) && write_fstring(out, t.key) && write_fstring(out, t.source);
+    if (t.history == kTextHistoryBase) return write_fstring(out, t.ns) && write_fstring(out, t.key) && write_fstring(out, t.source);
+    if (!write_text_at(out, t.parts.front())) return false;
+    out.write_int32(static_cast<int32_t>(t.parts.size() - 1));
+    for (size_t i = 1; i < t.parts.size(); ++i) {
+        out.write_uint8(kFormatArgumentText);
+        if (!write_text_at(out, t.parts[i])) return false;
+    }
+    return true;
+}
+
+}  // namespace
+
+std::optional<TextValue> read_text(PacketReader& r) { return read_text_at(r, false); }
+
+bool write_text(BunchWriter& out, const TextValue& t) {
+    if (!text_fits(t)) return false;   // (nothing is written for a text that does not fit)
+    return write_text_at(out, t);
 }
 
 std::optional<emit::FIntrepidNetworkGUID> read_object(PacketReader& r) {

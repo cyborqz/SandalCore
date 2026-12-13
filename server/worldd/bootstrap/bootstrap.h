@@ -222,8 +222,17 @@ struct GroupClientData {
     std::array<uint32_t, 4>   master_looter_guid{};
     uint64_t                  group_type = 0;
     uint64_t                  shout_privilege = 2;
+    bool                      party_member_shouts = true;   // PartySettings.bEnableMemberShouts: the party's "Enable Party Member Shouts"
     std::vector<GroupMember>  members;
     std::vector<GroupSquadData> squads;
+};
+
+/// The settings a ClientUpdateGroupSettings carries to one member: the party's member shouts, the raid's shout privilege (0 everybody, 1 squad leaders, 2 raid leader only)
+/// and the member shouts of the squad he is in.  The loot methods are the party frame's defaults.
+struct GroupSettings {
+    bool     party_member_shouts = true;
+    uint64_t raid_shout_privilege = 2;
+    bool     squad_member_shouts = true;
 };
 
 /// One member of a group as ClientUpdateGroup's squad element carries it: the name, the character GUID, the class, the nine PlayerStats values and the online flag
@@ -747,8 +756,8 @@ public:
     std::optional<Send> group_invite(const std::array<uint32_t, 4>& group_guid, const std::string& inviter_name, uint64_t group_type);
     /// ClientRequestConvertToRaid(InvitedPlayer): the 9th invitation's ask to the leader; his yes is ServerAcceptConvertToRaid.
     std::optional<Send> convert_to_raid_request(const std::string& invited_player);
-    /// ClientUpdateGroupSettings with the settings a party starts with (member shouts on, the loot methods of the party frame).
-    std::optional<Send> group_settings();
+    /// ClientUpdateGroupSettings with `settings` (the group's own; a new party's are member shouts on, the raid's privilege 2) and the loot methods of the party frame.
+    std::optional<Send> group_settings(const GroupSettings& settings = GroupSettings{});
     /// ClientPromptResurrect(InstigatorGuid): the dead player is asked whether `instigator` (the Cleric's character GUID) raises him.  Social, seeing other
     /// players: their death (the three calls are the generated schema's, AAoCPlayerController; no recording of the path exists).
     std::optional<Send> resurrect_prompt(const std::array<uint32_t, 4>& instigator);
@@ -768,8 +777,9 @@ public:
     /// `table` and `message_key` (both non-empty): the callout's text is the string table's entry, the item's LocalizedMessage, and `message` is empty, as the retail server shows
     /// "GatheringInterruption_Movement" of the table "Economy" [R: the retail capture packet 191: type 4, point size 32].
     /// `chat_category`: the item's ChatCategory [R: 2 in the mounts' refusals 876 and 870; 4 in the retail capture's interruption].
+    /// `text_message`: the item's TextMessage, an FText (empty for every callout but the group's info lines, whose words are the text: a table entry, or an ordered format with a name).
     std::optional<Send> callout_add(const std::string& message, int32_t type, int32_t point_size, int64_t creation_ticks, uint64_t key, const std::string& table = std::string(),
-                                    const std::string& message_key = std::string(), uint64_t chat_category = 2);
+                                    const std::string& message_key = std::string(), uint64_t chat_category = 2, const repl::TextValue& text_message = repl::TextValue{});
     /// Takes the item of `key` off the array (retail does, three seconds after it was shown). Idempotent; nullopt for a key never added.
     std::optional<Send> callout_remove(uint64_t key);
     /// The callouts the array holds (tests).

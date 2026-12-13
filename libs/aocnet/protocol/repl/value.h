@@ -63,14 +63,20 @@ struct NameValue {
     static NameValue plain(std::string s, int32_t number = 0) { NameValue n; n.text = std::move(s); n.number = number; return n; }
 };
 
-/// FText::SerializeText for the two histories the capture carries: None
-/// (0xFF: a culture-invariant string when has_string) and Base (0: namespace,
-/// key, source string).  Other histories are not decoded.
+/// FText::SerializeText for the three histories carried: None (0xFF: a culture-invariant string when has_string), Base (0: namespace, key, source string)
+/// and OrderedFormat (2: a format text and its text arguments, "{0} has joined the party!" with a player's name).  Other histories are not decoded.
+inline constexpr uint8_t kTextHistoryBase = 0, kTextHistoryOrderedFormat = 2, kTextHistoryNone = 0xFF;
+/// The most arguments an ordered format carries, and the argument type byte of a text (EFormatArgumentType::Text): the only type carried.
+inline constexpr size_t  kMaxFormatArguments = 4;
+inline constexpr uint8_t kFormatArgumentText = 4;
 struct TextValue {
     uint32_t    flags = 0;
     uint8_t     history = 0xFF;
     bool        has_string = false;   // None
     std::string ns, key, source;      // Base; None keeps its string in `source`
+    /// OrderedFormat (history 2): `parts[0]` is the format text ("{0} has joined the party!") and `parts[1..]` its arguments, at most kMaxFormatArguments, each a
+    /// text of history None or Base (an argument of another type, or a format inside a format, is not carried).  Empty for every other history.
+    std::vector<TextValue> parts;
     bool operator==(const TextValue&) const = default;
 };
 

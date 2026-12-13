@@ -27,6 +27,9 @@ public:
         PlayerSession*     self = nullptr;
         Connection*        connection = nullptr;   // the session's own connection, set at its first tick
         const PlayerWorld* world = nullptr;        // the world the session is in: a /say and a /tell reach their own world only
+        /// True when a line can reach the player: he is in the world, his connection is known, and it is not going away (the server queued its close,
+        /// as a kick does, the client closed it, or it broke the protocol).
+        bool reachable() const;
         /// The entries of `world` a line can reach, in the order the sessions joined.
         static std::vector<ChatEntry*> in_world(const PlayerWorld* world);
         /// The entry of the player named `name` (case does not count) in `world` that a line can reach, or nullptr.
@@ -38,9 +41,6 @@ public:
         /// player who is still loading is held by that session until it is in the world.  A known connection that is going away is no such player.
         static ChatEntry* loading(const PlayerWorld* world, const std::string& name);
     private:
-        /// True when a line can reach the player: he is in the world, his connection is known, and it is not going away (the server queued its close,
-        /// as a kick does, the client closed it, or it broke the protocol).
-        bool reachable() const;
         static std::vector<ChatEntry*>& registry();
     };
 
@@ -51,6 +51,15 @@ private:
     void send_welcome(Connection& conn);
     /// Server SendChatMessage: the step-2 echo, a /say's fan-out, a /tell's two copies, or a refusal.
     void on_send_chat_message(Connection& conn, const protocol::repl::ClientRpc& rpc, Clock::time_point now);
+    /// A line in a group's category (18, 19, 22, 23, 25, 26), or one only the server sends (16, 17, 20, 21, 24, 122): read by the party, the raid or the sender's squad, or
+    /// refused (world/group_chat.h has the rules).  The readers are looked up when the line is handled, from the group as it is.
+    void on_group_chat(Connection& conn, const std::string& line, uint64_t category, Clock::time_point now);
+    /// Where the player stands in his group and what the group allows: the routing's input.
+    group_chat::Place group_place() const;
+    /// A group line is up to 40 sends; a typist never meets this (ten lines at once, then four a second).
+    static constexpr uint32_t                  kGroupChatBurst = 10;
+    static constexpr std::chrono::milliseconds kGroupChatInterval{250};
+    RequestBudget group_chat_budget_{kGroupChatBurst, kGroupChatInterval};
     /// One chat line another session sends this player (a /say in range, a /tell): queued behind what the session already has (true), or dropped and counted when
     /// the queue has no room (false).
     bool receive_chat_line(Connection& conn, std::string text, int category, std::string from);

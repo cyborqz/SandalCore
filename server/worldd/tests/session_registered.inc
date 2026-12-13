@@ -28,3 +28,5 @@
 #include "session_mail_tests.inc"
 #include "session_mail_claim_tests.inc"
 #include "session_guild_war_tests.inc"
+#include "session_group_chat_tests.inc"
+#include "session_group_lines_tests.inc"

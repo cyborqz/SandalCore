@@ -88,6 +88,7 @@ void PlayerSession::send_economy_callout(Connection& conn, const std::string& me
     const std::string text = message_key;
     queue("a callout", [ticks, callout_key, text](bootstrap::PlayerBootstrap& pb) { return pb.callout_add("", kInterruptCalloutType, kCalloutPointSize, ticks, callout_key, "Economy", text, kInterruptChatCategory); }, conn);
     gather_callouts_.push_back({now + kCalloutLife, callout_key});
+    last_type4_callout_ = now;   // (the client shows one callout of type 4 at a time: the group's info lines wait for this one, session/player_group_lines.cpp)
 }
 
 void PlayerSession::unlock_foliage_client(Connection& conn, uint32_t index, const std::string& owner, const std::string& component) {
