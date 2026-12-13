@@ -56,7 +56,13 @@ void CombatWorld::land_alert_hit(Npc& caster, const abilities::AbilityDef& abili
     const abilities::HitDef* hit = catalog_.hit(hit_guid);
     if (!hit) return;
     const int mask = hit->row.applicable_targets;
-    const bool heal = is_heal_move(ability, catalog_, data_.ids().health);
+    // the wolf's Howl of Sacrifice: its heal hit (an ally's mask) heals the master it came back to, and its other hit, on itself, is its death
+    const bool howl = ability.row.guid == kSacrificeHowl;
+    if (howl && (mask & 4) == 0 && (mask & 1) != 0) {
+        kill(caster, 0, now);
+        return;
+    }
+    const bool heal = howl ? (mask & 4) != 0 : is_heal_move(ability, catalog_, data_.ids().health);
     std::vector<Npc*> targets;
     if (!heal && (mask & (1 | 8)) != 0) targets.push_back(&caster);   // Self (Party names the caster too, as the player's own hits do); a heal's Self is the caster only when it is the creature picked
     // the hit's own cap: 40 when it names none, as a player's hit is capped
@@ -135,6 +141,7 @@ void CombatWorld::land_alert_hit(Npc& caster, const abilities::AbilityDef& abili
             const double shield = resolver_.effect_shield(caster, *target, *a.def);
             if (shield > 0) add_shield(target->actor_id, shield, std::isinf(a.duration) ? 0.0 : a.duration, now, a.def->row.guid, a.by_creature);
             land_effect(*target, a, caster.actor_id, now);
+            if (a.def->row.guid == kSpiritAidEffect && target != &caster) target->bb_targets["Spirit Aid Caller"] = caster.actor_id;   // (the wolf's tree walks back to the one who called it)
             // what the effect landed on, once for each creature of the cast however many of the montage's pulses put it there
             if (a.def && target->book.stacks_of(a.def->row.guid) > 0 && logged.insert({a.def->row.guid, target->actor_id}).second) {
                 const auto line = std::find_if(landed.begin(), landed.end(), [&](const Landed& l) { return l.effect == a.def; });
@@ -143,6 +150,14 @@ void CombatWorld::land_alert_hit(Npc& caster, const abilities::AbilityDef& abili
                 ++entry.count;
             }
         }
+    }
+    // the Howl's montage has a notify for its heal hit only (the hit of its death has none): the wolf dies as the howl lands
+    if (howl && (mask & 4) != 0 && !caster.dead) kill(caster, 0, now);
+    // the Spirit Aura's zone is attached to the creature it was put on: it stands where that creature stands, for the zone's life
+    if (!hit->zones.empty() && plays_summon_order(ability.row.guid) && chosen && !chosen->dead) {
+        const size_t before = creature_zones_.size();
+        open_hit_zones(caster, ability, *hit, chosen->position(), now);
+        for (size_t z = before; z < creature_zones_.size(); ++z) creature_zones_[z].follow = chosen->actor_id;
     }
     // (the cast's own line names the move; these say where its effects went)
     for (const Landed& l : landed) {

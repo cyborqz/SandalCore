@@ -915,6 +915,7 @@ CombatWorld::Attack CombatWorld::choose_animated(Npc& n, const Fighter* target, 
         if (t.unknown || t.off || !t.fight) continue;
         if (!t.leash.empty() && !t.forms.empty()) continue;   // (a move the tree plays on a broken leash, with a change of form: the reset plays it, the fight never does)
         if (task_held(n, t)) continue;
+        if (t.ability == kSacrificeHowl) continue;   // (the wolf's order of its master: serve_call plays it when the wolf is back beside him)
         const abilities::AbilityDef* d = catalog_.ability(t.ability);
         if (!d || !animates(n, *d)) continue;
         if (summon_blocked(n, *d)) continue;   // (a caster whose creatures all stand fights on with its other attacks; one that cannot make them does not play the move)
@@ -2389,6 +2390,16 @@ void CombatWorld::seed_own_effect(uint64_t npc_actor, int64_t effect_guid) {
 
 void CombatWorld::run_effect_hits(Npc& n, const effects::Instance& e, const char* const* phases, size_t count, double at) {
     if (!e.def || n.dead) return;
+    if (e.by_creature && plays_expiring_effect(e.def->row.guid)) {
+        // the one kind of creature's effect that plays its Expire hit when it runs out (summon.h): the Spirit Instability on a wolf
+        for (size_t i = 0; i < count; ++i) {
+            if (std::string_view(phases[i]) == "Expire") {
+                explode_holder(n, e, at);
+                return;
+            }
+        }
+        return;
+    }
     if (e.by_creature) {
         // a creature's own effect has no player to run its Apply, Tick and Expire hits from: it ends by its own time (and with the holder's death or reset).  The one hit it runs is the tick of an effect that
         // heals its holder (effect_heals_holder: the Skin Walker's Revitalization), put on the creature by the creature itself: each Tick hit is worked out by the resolver as the creature's own hit on itself
@@ -2793,6 +2804,8 @@ void CombatWorld::think(Npc& n, double now) {
     }
     if (o.in_combat) set_flags(n, true, o.target);
     else if (n.ai.state() == npc::ai::State::Idle || n.ai.state() == npc::ai::State::Reset) set_flags(n, false, 0);
+    // a wolf its master called back (Spirit Aid) walks to him and howls instead of fighting
+    if (!o.began_reset && o.target != 0 && is_minion(n.actor_id) && n.holds_effect(kSpiritAidEffect, now) && serve_call(n, o.target, now)) return;
     // A montage that carries the creature (a lunge) is played to the end of its carry: the client moves its copy along the whole montage, so a walk order that took the creature's feet back
     // half way would leave the server's creature behind it.  The AI's walking and turning wait until the carry is over; a reset (the way home) and a death end it.
     const bool carried = npcs_world_ && (npcs_world_->root_motion_active(n.actor_id) || npcs_world_->displaced(n.actor_id));   // (a creature that is thrown or pushed waits as well, until it comes to rest)

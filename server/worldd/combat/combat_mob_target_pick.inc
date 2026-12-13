@@ -9,7 +9,7 @@
 //  a random term, the hate list's own target), a scheme that combines the scores (the product, the highest, the average) and the blackboard variable the winner
 //  goes into.  This reads the selector the table folds to a `pick` condition: it scores each candidate, clamps each score to [0, 1], combines them, keeps the
 //  best in the creature's blackboard, and returns it, so that the ability the state gates is aimed at it (or only gated by it, when the tree's task reads the
-//  hate list's target instead).  A creature's spawned NPCs are not tracked yet: that candidate set picks nobody.
+//  hate list's target instead).  A creature's spawned NPCs are the ones the world listed when it brought them.
 //  (included by combat_world.cpp)
 // ============================================================================
 #pragma once
@@ -169,8 +169,9 @@ std::vector<CombatWorld::PickCandidate> CombatWorld::pick_candidates(const Npc& 
             break;
         }
         case PickRule::Candidates::Spawned:
-            // (a creature's spawned NPCs are not tracked yet: no candidate names one)
-            return {};
+            // the creatures the caster brought into the world and that still live (the world lists them: combat/combat_summons.inc)
+            for (const uint64_t id : minions_of(caster.actor_id)) add(id);
+            break;
     }
     // the tree's filters: a candidate counts when every one of them holds
     out.erase(std::remove_if(out.begin(), out.end(),

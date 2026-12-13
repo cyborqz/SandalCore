@@ -94,9 +94,11 @@ void test_the_cultists_rows_follow_their_trees_and_the_missing_health_rule_is_no
             (t.off ? off : on) += t.unknown ? 0 : 1;
         }
     }
-    CULT(rows == 27 && blueprints.size() == 22 && held == 0 && still_named == 0, "27 rows of 22 Blueprints carry the condition and none is held back (%zu rows, %zu Blueprints, %zu held, %zu still name it)", rows, blueprints.size(), held,
+    // (the 7 rows of the 7 Minotaur Summoner Blueprints' Spirit Aid are the same condition: its chance grows as the Summoner's health falls under 60 %, read as the same missing-health curve; they add
+    // 5 on and 2 off to the 10 on and 17 off of the creatures the condition was first read for)
+    CULT(rows == 27 + 7 && blueprints.size() == 22 + 7 && held == 0 && still_named == 0, "34 rows of 29 Blueprints carry the condition and none is held back (%zu rows, %zu Blueprints, %zu held, %zu still name it)", rows, blueprints.size(), held,
          still_named);
-    CULT(on == 10 && off == 17, "the trees' own parameters switch 17 of them off and leave 10 on (%zu on, %zu off)", on, off);
+    CULT(on == 10 + 5 && off == 17 + 2, "the trees' own parameters switch 19 of them off and leave 15 on (%zu on, %zu off)", on, off);
     // the Basilisks and the Crawler Automata, each with its own tree's numbers
     const char* const basilisks[] = {"Basilisk", "Basilisk1", "Basilisk_Rarespawn"};
     const char* const basilisk_classes[] = {"Basilisk_C", "Basilisk1_C", "Basilisk_RareSpawn_C"};   // (the rare's file and its class are spelt differently)

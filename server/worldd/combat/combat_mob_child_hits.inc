@@ -402,6 +402,15 @@ void CombatWorld::land_creature_effect_hit(Npc& n, PlayerPort& port, const abili
 
 void CombatWorld::advance_creature_zones(double now) {
     for (size_t i = 0; i < creature_zones_.size();) {
+        if (creature_zones_[i].follow != 0) {   // a zone attached to a creature (the Spirit Aura on a wolf) stands where it stands and ends when it dies
+            const Npc* held = combatant(creature_zones_[i].follow);
+            if (!held || held->dead) {
+                end_zone_actor(creature_zones_[i].id, now, false);
+                creature_zones_.erase(creature_zones_.begin() + static_cast<std::ptrdiff_t>(i));
+                continue;
+            }
+            creature_zones_[i].at = held->position();
+        }
         const uint64_t npc = creature_zones_[i].npc;
         const uint64_t zone_id = creature_zones_[i].id;
         const Vec3 at = creature_zones_[i].at;

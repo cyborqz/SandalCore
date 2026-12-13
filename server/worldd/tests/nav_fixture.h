@@ -106,7 +106,14 @@ inline nav::NavFile build_file(int threads = 2) {
 }
 
 /// One shared navmesh of the test world (a test that changes nothing uses it).
+/// A test that fights on the real walking map points this at it for as long as the fight lasts (null: the test floor below).
+inline nav::AreaNav*& shared_nav_override() {
+    static nav::AreaNav* p = nullptr;
+    return p;
+}
+
 inline nav::AreaNav& shared_nav() {
+    if (nav::AreaNav* real = shared_nav_override()) return *real;
     static std::unique_ptr<nav::AreaNav> n = [] {
         std::string err;
         auto p = nav::AreaNav::from_file(build_file(), &err);

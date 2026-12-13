@@ -151,11 +151,6 @@ static class Selectors
         }
         string function = m.Groups[1].Value;
         rule.Set = function == "GetHatedCharacters" ? "hated" : function == "GetPerceivedActors" ? "perceived" : "spawned";
-        if (rule.Set == "spawned")
-        {
-            rule.Why = "the selector names a creature's spawned NPCs, which the world does not track";
-            return rule.Set;
-        }
         if (filterText.Length > 0)
         {
             string postfix = Expression(filterText, out string why);

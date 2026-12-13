@@ -657,6 +657,12 @@ public:
     size_t                minions_alive(uint64_t caster) const;
     /// Every creature the world brought that is still listed (a creature that leaves the world leaves the list).
     size_t                minions() const { return minions_.size(); }
+    /// The guids of the spawning effects of the hit that the creature's rank lets it put on itself (tests): `played_only` false lists the ones the world does not play yet too.
+    std::vector<int64_t>  summon_effects_for(uint64_t caster, int64_t hit_guid, bool played_only = true);
+    /// How many times the summons asked the hit resolver (tests: a creature with no spawning ability never does).
+    size_t                summon_resolver_runs() const { return summon_resolver_runs_; }
+    /// Sets a creature's health to a share of its maximum (a game master's wound, and the tests').
+    bool                  gm_wound(uint64_t actor_id, double share);
 
     // ---- a game master's hands on an NPC (the admin API's NPC actions; the network thread)
     /// Kills the NPC as a lethal hit would (its death, its flags and the death hook, which gets `gm` set: nobody fought it).  False, with `why`, for an NPC that has no stats to fight with
@@ -872,7 +878,7 @@ private:
     /// hit takes the effects it names off the creature and puts its own on it (combat/combat_forms.inc).
     bool  plays_form(const Npc& n, const abilities::AbilityDef& def) const;
     /// A move the world plays with no target whose hits land on its own side: a heal, or a swap of its own effects.
-    bool  plays_own_move(const Npc& n, const abilities::AbilityDef& def) const { return plays_heal(n, def) || plays_form(n, def); }
+    bool  plays_own_move(const Npc& n, const abilities::AbilityDef& def) const { return plays_heal(n, def) || plays_form(n, def) || plays_summon_order(def.row.guid) || ability_spawns(def); }
     /// ---- the changes of form a creature's tree makes (combat/combat_forms.inc, combat/npc_form.h)
     /// Whether a player may target and hit the NPC: its form when it is a combatant, else the form its tree starts it in.
     bool  npc_targetable(const world::WorldActor& a) const;
@@ -949,6 +955,7 @@ private:
         int64_t  ability = 0, zone = 0;
         Vec3     at;
         double   radius = 0, open_at = 0, end_at = 0, next_tick = 0, tick = 1.0;
+        uint64_t follow = 0;      // a zone attached to a creature (the Spirit Aura on a wolf) stands where that creature stands and ends when it dies
         std::set<uint64_t> inside;
     };
     /// One effect a creature's hit put on a player, whose hits and ticks the world runs (the player's own runtime only shows it and moves the stats).
@@ -1174,11 +1181,28 @@ private:
     void  begin_reset(Npc& n, double now);
     // ---- creatures that bring other creatures into the world (combat/combat_summons.inc)
     /// The effect of the ability's hit that brings creatures the world plays (summon.h kPlayedSummonEffects); null for an ability that has none.
-    const abilities::EffectDef* summon_effect_of(const abilities::AbilityDef& def) const;
+    const abilities::EffectDef* summon_effect_of(Npc& n, const abilities::AbilityDef& def);
+    /// The effects of a hit that the caster's rank (the stack count of each) lets bring creatures; `played_only`: only the ones the world plays (summon.h).
+    std::vector<const abilities::EffectDef*> summoning_effects(Npc& caster, const abilities::HitDef& hit, bool played_only);
     /// Whether the creature does not play `def` now: it brings creatures and cannot (no way to make them), or already has the most standing (kMaxMinionsPerCaster).
-    bool  summon_blocked(const Npc& n, const abilities::AbilityDef& def) const;
+    bool  summon_blocked(Npc& n, const abilities::AbilityDef& def);
     /// The hit of a played ability falls due: the effects it puts on the caster that bring creatures are asked for (they come at the end of the step: summon_minions).
     void  summon_from_hit(Npc& caster, const abilities::HitDef& hit, double now);
+    /// Whether an ability has a hit that lists a spawning effect the world plays (worked out once for each ability); only such an ability and such a hit ever reach the hit resolver.
+    bool  ability_spawns(const abilities::AbilityDef& def) const;
+    /// What the call costs its caster: the Health term of the spawn hit on itself (a tenth of its health for a wolf, a quarter for the ravens; it never takes the caster below 1).
+    void  pay_for_summon(Npc& caster, const abilities::HitDef& hit);
+    bool  hit_spawns(const abilities::HitDef& hit) const;
+    mutable std::map<int64_t, bool> spawning_abilities_;
+    size_t summon_resolver_runs_ = 0;
+    /// What a creature the world brought carries from its birth (summon.h birth_effects_of): its own effects, as its Blueprint gives them.
+    void  give_birth_effects(Npc& m, const std::string& archetype, double now);
+    /// The master's death: its creatures that do not persist fall dead (their corpses are any creature's).
+    void  kill_minions(Npc& master, double now);
+    /// A wolf under Spirit Aid walks back to its master at a quarter of its speed and howls when it is within 300 cm of it; false when it has no master to go back to.
+    bool  serve_call(Npc& wolf, uint64_t target, double now);
+    /// A creature's own effect that ran out and plays a hit (the Spirit Instability: its holder dies and explodes); only the effects summon.h lists (plays_expiring_effect).
+    void  explode_holder(Npc& holder, const effects::Instance& e, double at);
     /// Brings the creatures an effect lists (up to the limit), each at the caster's place, level and threat list; returns how many came.
     size_t summon_minions(Npc& caster, const abilities::EffectDef& effect, double now);
     /// A creature the world brought leaves: asked here, done by settle_minions at the end of the step (the loops of the step never change the registry).

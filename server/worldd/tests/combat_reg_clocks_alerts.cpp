@@ -19,6 +19,8 @@ namespace combat_tests {
 #include "combat_summon_tests.inc"
 #include "combat_summon_open_tests.inc"
 #include "combat_ground_reach_tests.inc"
+#include "combat_minotaur_rank_tests.inc"
+#include "combat_minotaur_tests.inc"
 #include "combat_tree_clock_tests.inc"
 #include "combat_tree_clock_respawn_tests.inc"
 #include "combat_alert_moves_tests.inc"

@@ -451,6 +451,15 @@ public static partial class Reader
                 var holder = obj?.Properties.FirstOrDefault(x => x.Name.Text == (cls == "AoCSTC_EvaluateExpression" ? "ExpressionToEvaluate" : "ExpressionValue"))?.Tag?.GenericValue is FScriptStruct es ? es.StructType as FStructFallback : null;
                 if (holder == null || !holder.TryGetValue(out string expression, "Expression")) return Unsaid(cls + "(expression)");
                 var counted = EffectCount.Match(expression);
+                var health = counted.Success ? null : HealthChance.Match(expression);
+                if (health != null && health.Success)
+                {
+                    double share = Parsed(health.Groups[3]), start = Parsed(health.Groups[4]), slope = Parsed(health.Groups[5]);
+                    if (Math.Abs(Parsed(health.Groups[6]) - share) > 1e-9 || Math.Abs(Parsed(health.Groups[7]) - share) > 1e-9 || !(share > 0 && share <= 1) || start < 0 || start + slope > 1.0000001) return Unsaid(cls + "(health chance)");
+                    // the curve of the chance by the share lost: constant 0 up to 1 - share, then a line from the start value to start + slope at a whole share lost (interpolation 0 is linear, 1 constant; no tangents)
+                    string Key(double time, double value, int interp) => string.Join(",", Num(time), Num(value), interp.ToString(CultureInfo.InvariantCulture), "0", "0", "0", "0", "0");
+                    return new Atom { Text = "mhc(0,3," + Key(0, 0, 1) + "," + Key(1 - share, start, 0) + "," + Key(1, start + slope, 0) + ")" };
+                }
                 if (!counted.Success)
                 {
                     // "GetArraySize(GetHatedCharacters() # {GetDistanceBetween(GetSource(),@) < 250.}) > 0": a character of the set passes the filter (the Flame Ring's "a hated target within 250 cm").  It is the selector's
@@ -628,6 +637,9 @@ public static partial class Reader
     /// <summary>An expression that compares how many of an effect the creature itself (or the condition's source, the creature) carries with a number.</summary>
     /// <summary>An expression that asks whether at least one character of a set passes a filter: the set's function, then the filter in braces after a '#'.</summary>
     static readonly Regex AnyOfSet = new(@"^\s*GetArraySize\(\s*(GetHatedCharacters|GetPerceivedActors)\(\)\s*#\s*\{(.*)\}\s*\)\s*(?:>\s*0|>=\s*1|!=\s*0)\s*;?\s*$", RegexOptions.CultureInvariant | RegexOptions.Singleline);
+
+    /// <summary>A chance that grows as the creature's own health falls under a share: "var Perct = GetHealthPercentage(GetSource()); var Chance = 0.0; if(Perct < 0.6) { set Chance = 0.25 + 0.75 * (0.6 - Perct) / 0.6; } RandDouble() < Chance"  (the Minotaur Summoner's Spirit Aid: nothing at 60 % health or more, a quarter just under it, a sure thing at none).  It is the curve of the chance by the share of health lost, read as the missing-health condition: 0 up to 1 - T, A at 1 - T and A + B at 1.</summary>
+    static readonly Regex HealthChance = new(@"^\s*var\s+(\w+)\s*=\s*GetHealthPercentage\(\s*Get(?:Self|Source)\(\)\s*\)\s*;\s*var\s+(\w+)\s*=\s*0(?:\.0*)?\s*;\s*if\s*\(\s*\1\s*<\s*(" + NumberText + @")\s*\)\s*\{\s*set\s+\2\s*=\s*(" + NumberText + @")\s*\+\s*(" + NumberText + @")\s*\*\s*\(\s*(" + NumberText + @")\s*-\s*\1\s*\)\s*/\s*(" + NumberText + @")\s*;\s*\}\s*RandDouble\(\)\s*<\s*\2\s*;?\s*$", RegexOptions.CultureInvariant);
 
     static readonly Regex EffectCount = new(@"^\s*GetEffectCount\(\s*Get(?:Self|Source)\(\)\s*,\s*\$#\d+:\d+\$\s*\)\s*(>=|<=|==|!=|>|<)\s*(" + NumberText + @")\s*$", RegexOptions.CultureInvariant);
 
