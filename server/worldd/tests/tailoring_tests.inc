@@ -559,7 +559,7 @@ static void test_tl_plan(const content::ContentDb& db, const PlayerWorld& world)
                 ++refused["cert"];
             } else if (plan.refusal.find("made only in the biomes") != std::string::npos) {
                 ++refused["biome"];
-            } else if (plan.refusal.find("needs a service building") != std::string::npos) {
+            } else if (waits_on_building(plan.refusal)) {
                 bool recipe_building = false;
                 for (const content::CraftPred& p : r.preds) recipe_building = recipe_building || p.type == "BuildingModification";
                 ++refused[recipe_building ? "building" : "list"];
@@ -653,13 +653,13 @@ static void test_tl_plan(const content::ContentDb& db, const PlayerWorld& world)
     {
         const std::set<int64_t> taught = {tl::kAnnalistRecipe};
         const cr::Plan annalist = plan_of("Tailoring_T2_Armor_Annalist_Chest", *t2, 1, taught, 3, "Riverlands");
-        CHECK_SHOWN(!annalist.ok && annalist.refusal == "Tailoring_T2_Armor_Annalist_Chest: it needs a service building in the node, and no node has one yet",
-                    "a service-building recipe: \"<recipe>: it needs a service building in the node, and no node has one yet\"");
+        CHECK_SHOWN(!annalist.ok && annalist.refusal == "Tailoring_T2_Armor_Annalist_Chest: it needs a finished Textile Mill in the node",
+                    "a service-building recipe at a node with no Textile Mill: \"<recipe>: it needs a finished Textile Mill in the node\"");
     }
     {
         const cr::Plan befallen = plan_of("Tailoring_T3_Artisan_Mining_Shirt_Befallen", *t3, 2, {tl::kMiningShirtBefallen}, 3, "Riverlands");
-        CHECK_SHOWN(!befallen.ok && befallen.refusal == "Tailoring_T3_Artisan_Mining_Shirt_Befallen: it needs a service building in the node, and no node has one yet",
-                    "the Befallen Forge list's own predicate is the service-building text too");
+        CHECK_SHOWN(!befallen.ok && befallen.refusal == "Tailoring_T3_Artisan_Mining_Shirt_Befallen: it needs the Befallen Anvil relic in the node",
+                    "the Befallen Forge list's own predicate names the relic, which no building gives: \"<recipe>: it needs the Befallen Anvil relic in the node\"");
     }
     {
         // the station tier: a real Journeyman recipe in a station that reaches Apprentice (the data has no such station; its shape is tested on a copy)

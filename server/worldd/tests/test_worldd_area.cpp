@@ -1958,6 +1958,155 @@ static void test_quest_objects_at_briarmoor(const content::ContentDb& db) {
     CHECK(text.find("quest objects sent as a plain actor") != std::string::npos && text.find("JUN_HAR_ARCQ_1204_ForgingFurnace 1") != std::string::npos,
           "the log names the furnace among the quest objects sent as a plain actor");
 }
+// ---- the stations made from a recorded one: the states the client's gate asks for (artisan t3-crafting, J6) --------------------------------
+
+/// One input of a station's CurrentInputStates as its open holds it: the current and the cached interaction state (-1: the element does not carry the member) and whether it lists players.
+struct test_input_state {
+    int64_t current = -1, cached = -1;
+    bool    players = false;
+    bool    operator==(const test_input_state&) const = default;
+};
+
+static int64_t test_state_of(const repl::Value& v) {
+    if (const int64_t* i = v.get_if<int64_t>()) return *i;
+    if (const uint64_t* u = v.get_if<uint64_t>()) return static_cast<int64_t>(*u);
+    return -2;
+}
+
+/// The inputs' states an open's interactable holds, read back with the class's schema; nullopt when the open has no interactable or the block does not name the array.
+static std::optional<std::vector<test_input_state>> test_input_states(const spawns::OpenTemplate& t) {
+    const int at = t.find("UInteractableComponent");
+    if (at <= 0) return std::nullopt;
+    const spawns::ParsedBlock& b = t.blocks[static_cast<size_t>(at)];
+    if (!b.schema) return std::nullopt;
+    const repl::Value* v = b.state.state.get(*b.schema, "CurrentInputStates");
+    const auto* array = v ? v->get_if<repl::ArrayValue>() : nullptr;
+    if (!array) return std::nullopt;
+    std::vector<test_input_state> out;
+    for (const repl::ElementState& e : array->elements) {
+        test_input_state s;
+        if (const auto it = e.values.find(1); it != e.values.end()) s.current = test_state_of(it->second);
+        if (const auto it = e.values.find(3); it != e.values.end()) s.cached = test_state_of(it->second);
+        s.players = e.values.count(2) != 0 || e.values.count(4) != 0;
+        out.push_back(s);
+    }
+    return out;
+}
+
+/// What retail sends for a station whose Blueprint sets no states: four inputs, each current state 1 (public), the first one's cached state 1 as well, no players listed.
+static const std::vector<test_input_state> test_public_states = {{1, 1, false}, {1, -1, false}, {1, -1, false}, {1, -1, false}};
+
+static bool test_is_station_blueprint(const std::string& path) {
+    if (path.find("/Artisanship/") == std::string::npos) return false;
+    const std::string leaf = spawns::blueprint_leaf(path);
+    return leaf.rfind("CraftingStation_", 0) == 0 || leaf.rfind("ProcessingStation_", 0) == 0;
+}
+
+static void test_station_interaction_states(const content::ContentDb& db, const spawns::CapturedData& captured) {
+    std::printf("the stations made from a recorded one: each opens with the four public interaction states the client's gate asks for; a recorded station's open is as it was\n");
+    std::string error;
+    const auto population = db.population_data(error);
+    CHECK(population.has_value(), "the population chain loads");
+    if (!population) return;
+    std::map<std::string, const content::NpcAssetRow*> by_path;   // the station Blueprints of the data, once each
+    for (const auto& [guid, a] : population->assets) {
+        if (test_is_station_blueprint(a.archetype_path)) by_path.emplace(a.archetype_path, &a);
+    }
+    const auto asset_named = [&](const std::string& leaf) -> const content::NpcAssetRow* {
+        for (const auto& [path, a] : by_path) {
+            if (spawns::blueprint_leaf(path) == leaf) return a;
+        }
+        return nullptr;
+    };
+    // the recorded opens the stations are made from (the first of each family's Apprentice stations) and the recorded Weaponsmithing station whose states are the pattern
+    const spawns::OpenTemplate *fast_donor = nullptr, *processing_donor = nullptr;
+    for (const spawns::OpenTemplate& t : captured.opens()) {
+        if (t.category != "station" || t.blocks.size() != 4) continue;
+        const std::string leaf = spawns::blueprint_leaf(t.archetype_path);
+        if (leaf.size() < 3 || leaf.compare(leaf.size() - 3, 3, "_T2") != 0) continue;
+        const bool processing = leaf.rfind("ProcessingStation_", 0) == 0;
+        if (processing && !processing_donor) processing_donor = &t;
+        if (!processing && !fast_donor) fast_donor = &t;
+    }
+    const content::NpcAssetRow* recorded = asset_named("CraftingStation_Weaponsmithing_T2");
+    const spawns::OpenTemplate* weaponsmithing_t2 = recorded ? captured.template_for(recorded->archetype_path) : nullptr;
+    CHECK(fast_donor && processing_donor && weaponsmithing_t2 && !by_path.empty(), "the recorded Apprentice stations and the data's station Blueprints are there");
+    if (!fast_donor || !processing_donor || !weaponsmithing_t2 || by_path.empty()) return;
+    const auto pattern = test_input_states(*weaponsmithing_t2);
+    CHECK(pattern && *pattern == test_public_states, "the recorded Weaponsmithing station sends four public states, the first one's cached state as well: the pattern");
+    CHECK(!test_input_states(*fast_donor).has_value(), "the recorded station the crafting stations are made from sends none (its Blueprint sets them)");
+
+    // a recorded station's open, as it is before any station is made
+    std::vector<std::pair<const spawns::OpenTemplate*, std::vector<repl::ObjectState>>> before;
+    for (const spawns::OpenTemplate& t : captured.opens()) {
+        if (t.category != "station") continue;
+        std::vector<repl::ObjectState> states;
+        for (const spawns::ParsedBlock& b : t.blocks) states.push_back(b.state);
+        before.emplace_back(&t, std::move(states));
+    }
+
+    spawns::GenericNpcs generic(captured, nullptr, spawns::GenericConfig{});
+    // the stations the owner named, and one of each kind that was dead on a client: a made station sends the public states, and nothing else of it differs from its donor's open
+    const char* kNamed[] = {"CraftingStation_Weaponsmithing_T1", "CraftingStation_Weaponsmithing_T3", "CraftingStation_Weaponsmithing_T4", "CraftingStation_Scribing_T1", "CraftingStation_Scribing_T3",
+                            "CraftingStation_Scribing_T4", "CraftingStation_Tailoring_T4", "CraftingStation_BefallenForge", "CraftingStation_GatheringTools_Mining_T1", "CraftingStation_GatheringTools_Fishing_T2"};
+    for (const char* name : kNamed) {
+        const content::NpcAssetRow* asset = asset_named(name);
+        CHECK(asset != nullptr, (std::string(name) + " is a station Blueprint of the data").c_str());
+        if (!asset) continue;
+        spawns::Verdict why = spawns::Verdict::Generic;
+        const spawns::OpenTemplate* made = generic.station_template(*asset, &why);
+        CHECK(made != nullptr, (std::string(name) + " is made").c_str());
+        if (!made) continue;
+        const auto states = test_input_states(*made);
+        CHECK(states && *states == test_public_states, (std::string("the made ") + name + " sends four public interaction states (the recorded Weaponsmithing station's)").c_str());
+        std::set<std::string> others;
+        for (size_t i = 0; i < made->blocks.size() && i < fast_donor->blocks.size(); ++i) {
+            const std::set<std::string> d = differing(made->blocks[i].state, fast_donor->blocks[i].state);
+            others.insert(d.begin(), d.end());
+        }
+        CHECK(made->blocks.size() == fast_donor->blocks.size() && others == std::set<std::string>{"CurrentInputStates"},
+              (std::string("the made ") + name + " differs from its donor's open in the interaction states only").c_str());
+    }
+
+    // every station Blueprint of the data that no capture opened (crafting and processing): its made open carries four public states; a processing station keeps its donor's own
+    size_t made_count = 0, carrying = 0, processing_made = 0, processing_kept = 0, captured_paths = 0;
+    const auto donor_states = test_input_states(*processing_donor);
+    for (const auto& [path, asset] : by_path) {
+        if (captured.template_for(path)) {
+            ++captured_paths;
+            continue;
+        }
+        const spawns::OpenTemplate* made = generic.station_template(*asset);
+        if (!made) continue;
+        ++made_count;
+        const auto states = test_input_states(*made);
+        const bool processing = spawns::blueprint_leaf(path).rfind("ProcessingStation_", 0) == 0;
+        if (processing) {
+            ++processing_made;
+            processing_kept += states && donor_states && *states == *donor_states ? 1 : 0;
+        }
+        bool all_public = states && states->size() == 4;
+        for (size_t i = 0; all_public && i < states->size(); ++i) all_public = (*states)[i].current == 1 && !(*states)[i].players;
+        carrying += all_public ? 1 : 0;
+    }
+    std::printf("    %zu station Blueprints made (%zu processing), %zu recorded ones\n", made_count, processing_made, captured_paths);
+    CHECK(made_count > 60 && carrying == made_count, "every station Blueprint no capture opened is made with four public interaction states (nothing is dead)");
+    CHECK(processing_made > 0 && processing_kept == processing_made, "a processing station keeps the states its donor's open carries");
+
+    // the recorded stations are not touched: not their open, and not the donor the others are copied from
+    size_t same = 0;
+    for (const auto& [t, states] : before) {
+        bool equal = states.size() == t->blocks.size();
+        for (size_t i = 0; equal && i < states.size(); ++i) equal = differing(states[i], t->blocks[i].state).empty();
+        same += equal ? 1 : 0;
+    }
+    CHECK(!before.empty() && same == before.size(), "every recorded station's open is what it was before the others were made");
+    CHECK(!test_input_states(*fast_donor).has_value(), "the donor of the crafting stations still sends no states of its own");
+    bool is_generic = true;
+    const spawns::TemplateSource source{&captured, &generic};
+    const spawns::OpenTemplate* found = recorded ? source.find(*recorded, &is_generic) : nullptr;
+    CHECK(recorded && found == weaponsmithing_t2 && !is_generic, "a recorded station is made from its own open, as before");
+}
 // ~ Cyb | C.O.A ~
 
 int main() {
@@ -1991,6 +2140,7 @@ int main() {
     test_quest_objects_at_briarmoor(*db);
     test_load_area(*db, *captured);
     test_interaction_state(*db, *captured);
+    test_station_interaction_states(*db, *captured);
     test_gm_vendors(*db);
     test_mount_donors(*db);
     test_player_world(*db);

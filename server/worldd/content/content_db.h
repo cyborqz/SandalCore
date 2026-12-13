@@ -51,6 +51,7 @@
 #include <array>
 #include <cctype>
 #include <cstdint>
+#include <cstdlib>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -1017,6 +1018,21 @@ struct CraftPred {
     int         node_level = -1; // the least node level (Wilderness 0 ... Metropolis 6), for NodeLevel
     std::string biomes, modifications, nodes;   // comma separated
     bool        hidden = false;
+    /// The record name (node_modification) of each modification in `modifications`, in the same order ("" for one the file has no record of, or all of them for a file without the table):
+    /// what a refusal tells the player the node lacks, in the data's own words.
+    std::vector<std::string> modification_names;
+    /// The node modification records a BuildingModification predicate names, in order (`modifications` is their guids, comma separated).  The live data names exactly one in each of its 1,729.
+    std::vector<int64_t> modification_ids() const {
+        std::vector<int64_t> out;
+        size_t at = 0;
+        while (at < modifications.size()) {
+            size_t end = modifications.find(',', at);
+            if (end == std::string::npos) end = modifications.size();
+            if (end > at) out.push_back(static_cast<int64_t>(std::strtoll(modifications.substr(at, end - at).c_str(), nullptr, 10)));
+            at = end + 1;
+        }
+        return out;
+    }
 };
 struct CraftRecipe {
     int64_t     guid = 0;

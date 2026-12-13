@@ -4388,6 +4388,19 @@ std::optional<CraftRecipeData> ContentDb::craft_recipe_data(std::string& error) 
         }
         if (step != SQLITE_DONE) return failed("craft_recipe_input");
     }
+    std::map<int64_t, std::string> modification_names;   // the node modifications' record names, by guid: a BuildingModification predicate tells what it needs by them (a file without the table: none)
+    {
+        Stmt q(db_, "SELECT guid, name FROM node_modification");
+        if (q.ok()) {
+            int step;
+            while ((step = sqlite3_step(q.get())) == SQLITE_ROW) {
+                sqlite3_stmt* s = q.get();
+                if (!column_is_int(s, 0)) return unread("node_modification");
+                modification_names[sqlite3_column_int64(s, 0)] = column_text(s, 1);
+            }
+            if (step != SQLITE_DONE) return failed("node_modification");
+        }
+    }
     {
         Stmt q(db_, "SELECT owner_kind, owner_guid, type, node_level_n, biomes, modifications, nodes, hidden FROM craft_pred ORDER BY owner_kind, owner_guid, ord");
         if (!q.ok()) return failed("craft_pred");
@@ -4402,6 +4415,10 @@ std::optional<CraftRecipeData> ContentDb::craft_recipe_data(std::string& error) 
             p.modifications = column_text(s, 5);
             p.nodes = column_text(s, 6);
             p.hidden = sqlite3_column_int64(s, 7) != 0;
+            for (const int64_t mod : p.modification_ids()) {
+                const auto named = modification_names.find(mod);
+                p.modification_names.push_back(named == modification_names.end() ? std::string() : named->second);
+            }
             const int64_t owner = sqlite3_column_int64(s, 1);
             if (column_text(s, 0) == "list") {
                 out.list_preds[owner].push_back(std::move(p));

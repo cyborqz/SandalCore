@@ -329,7 +329,7 @@ static void test_ws_plan(const content::ContentDb& db, const PlayerWorld& world)
                 ++refused["cert"];
             } else if (plan.refusal.find("made only in the biomes") != std::string::npos) {
                 ++refused["biome"];
-            } else if (plan.refusal.find("needs a service building") != std::string::npos) {
+            } else if (waits_on_building(plan.refusal)) {
                 ++refused["building"];
             } else if (plan.refusal.find("lists no items for filters") != std::string::npos) {
                 ++refused["filter"];
@@ -670,8 +670,8 @@ static void test_ws_smithy(const content::ContentDb& db, const PlayerWorld& worl
         const WsStart start = ws_start_for(data, *held, 1, world);
         auto bag = bag_of(start.items);
         const cr::Plan plan = bag ? cr::plan_start(start.req, ws_facts(data, *t3, *bag, world, 2, true, 3)) : cr::Plan{};
-        CHECK_SHOWN(!plan.ok && plan.refusal.find("needs a service building in the node") != std::string::npos,
-                    "it is refused for the service building, not for the station, the tier or the learning");
+        CHECK_SHOWN(!plan.ok && plan.refusal == "Weaponsmithing_T3_Weapon_Axe_1H_Academant: it needs the Smithy's Weaponsmithing expansion (rank 2) in the node",
+                    "it is refused for the Smithy's expansion it names, not for the station, the tier or the learning: \"<recipe>: it needs the Smithy's Weaponsmithing expansion (rank 2) in the node\"");
     }
 
     // no node pre-builds the Smithy: the 3 modification records name it; 0 service plots have it pre-constructed (the Python check)

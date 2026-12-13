@@ -9,7 +9,8 @@
 //
 //  The order.  The recipe exists and may be made at a station (not blacklisted); it is in the station's recipe set; the player knows it (a recipe the game makes
 //  the player learn is known only once a game master taught it); the player's certification in the recipe's profession reaches its tier and the station's tier reaches it; the node the
-//  station is in allows it (the recipe's and its list's availability predicates: the node's level and biome, the nodes it is for, and the service building it needs, which no node has yet);
+//  station is in allows it (the recipe's and its list's availability predicates: the node's level and biome, the nodes it is for, and the service building or expansion it needs, which the node
+//  has when it runs the node modification the predicate names: NodeFacts::modifications);
 //  the quantity is 1 to 250 (a quick make is one unit); the player's queue at the station has room (a quick make has none); the stacks the player named add up to the recipe's inputs for that
 //  quantity (the same records, rarities at or above the recipe's minimum, no warehouse), the bags hold them, and hold the reagent too; the purse holds the price.
 //
@@ -45,6 +46,7 @@
 
 #include "content/content_db.h"
 #include "crafting/artisan.h"
+#include "crafting/building_words.h"
 #include "crafting/job.h"
 #include "items/inventory.h"
 #include "items/rarity.h"
@@ -86,6 +88,9 @@ struct NodeFacts {
     int64_t     guid = 0;
     int         level = -1;   // Wilderness 0 ... Metropolis 6; -1 when unknown
     std::string biome;
+    /// The node modifications the node runs now: those of its Operational buildings and their built expansions (PlayerWorld::building_mods).  A COPY, taken when the facts are made: the world
+    /// replaces its own list when a building changes, and a check that reads a list it is replacing would read freed memory.  A building in Disarray, being repaired or demolished runs none.
+    std::vector<int64_t> modifications;
 };
 
 struct StartFacts {
@@ -242,8 +247,19 @@ inline bool predicate_holds(const content::CraftPred& p, const NodeFacts& n, std
         return false;
     }
     if (p.type == "BuildingModification") {
-        why = "it needs a service building in the node, and no node has one yet";
-        return false;
+        // the node runs a modification when one of its Operational buildings or their built expansions does (NodeFacts::modifications); every one the predicate names is needed (the data names exactly one in
+        // each of its 1,729, so this is the rule the data's other predicate types follow, not one it exercises)
+        const std::vector<int64_t> needed = p.modification_ids();
+        if (needed.empty()) {
+            why = "it needs a building condition that names no building or expansion";
+            return false;
+        }
+        for (size_t i = 0; i < needed.size(); ++i) {
+            if (std::find(n.modifications.begin(), n.modifications.end(), needed[i]) != n.modifications.end()) continue;
+            why = "it needs " + modification_need(i < p.modification_names.size() ? p.modification_names[i] : std::string(), needed[i]) + " in the node";
+            return false;
+        }
+        return true;
     }
     why = "it has the unknown condition " + p.type;
     return false;
@@ -254,6 +270,24 @@ inline bool predicates_hold(const std::vector<content::CraftPred>& preds, const 
         if (!predicate_holds(p, n, why)) return false;
     }
     return true;
+}
+
+/// Whether the node allows a recipe: all of the recipe's own predicates hold, and one of the lists that hold it (`lists`, the lists of the station's set that name it: CraftRecipeData::set_holds)
+/// allows it (a list with no predicate does, and so does a recipe in no list).  `why` says which does not.  This is the one place the rule is made: plan_start asks it, and so does the census
+/// of the tests.
+inline bool recipe_available(const content::CraftRecipeData& data, const content::CraftRecipe& r, const std::vector<int64_t>& lists, const NodeFacts& n, std::string& why) {
+    if (!predicates_hold(r.preds, n, why)) return false;
+    bool any = lists.empty();
+    std::string last;
+    for (const int64_t list : lists) {
+        const auto p = data.list_preds.find(list);
+        if (p == data.list_preds.end() || predicates_hold(p->second, n, last)) {
+            any = true;
+            break;
+        }
+    }
+    if (!any) why = last;
+    return any;
 }
 
 /// Runs the checks for `req` at the station in `f`.  Pure: nothing is changed.
@@ -287,19 +321,7 @@ inline Plan plan_start(const protocol::repl::StartCraft& req, const StartFacts& 
     if (have < r->tier) return refuse(r->name + " needs certification tier " + std::to_string(r->tier) + " and the character has " + std::to_string(have));
     if (f.station->max_tier >= 0 && r->tier > f.station->max_tier) return refuse(r->name + " needs tier " + std::to_string(r->tier) + " and " + station_label() + " reaches " + std::to_string(f.station->max_tier));
     std::string why;
-    if (!predicates_hold(r->preds, f.node, why)) return refuse(r->name + ": " + why);
-    {   // the lists that hold it: one of them has to allow it (a list with no predicate does)
-        bool any = lists.empty();
-        std::string last;
-        for (const int64_t list : lists) {
-            const auto p = f.recipes->list_preds.find(list);
-            if (p == f.recipes->list_preds.end() || predicates_hold(p->second, f.node, last)) {
-                any = true;
-                break;
-            }
-        }
-        if (!any) return refuse(r->name + ": " + last);
-    }
+    if (!recipe_available(*f.recipes, *r, lists, f.node, why)) return refuse(r->name + ": " + why);   // (the recipe's own predicates, then the lists that hold it: one of them has to allow it)
     if (f.quick) {
         if (req.quantity != 1) return refuse("a quantity of " + std::to_string(req.quantity) + " (a quick make is one unit)");
     } else {

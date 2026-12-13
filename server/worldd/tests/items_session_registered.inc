@@ -6,3 +6,4 @@
 // ============================================================================
 
 #include "items_session_citizen_vendor_tests.inc"
+#include "items_session_town_shop_holds_tests.inc"

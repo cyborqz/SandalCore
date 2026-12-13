@@ -633,8 +633,16 @@ public:
     size_t building_events() const { return building_events_; }
     /// A test: the node's plots, with no node data (node_plots and tick_buildings use them).
     void set_node_plots_for_test(int64_t node, std::vector<world::PlotInfo> plots) { plots_for_test_[node] = std::move(plots); }
-    /// A test: the modifications the node runs, in place of its buildings' (building_mods); an empty list runs none.
-    void set_building_mods_for_test(int64_t node, std::vector<int64_t> mods) { mods_for_test_[node] = std::move(mods); }
+    /// A test: the modifications the node runs, in place of its buildings' (building_mods); an empty list runs none.  The node's stations carry it as they carry the buildings' own.
+    void set_building_mods_for_test(int64_t node, std::vector<int64_t> mods) {
+        mods_for_test_[node] = std::move(mods);
+        refresh_station_modifications(node);
+    }
+    /// The modifications the node runs, as its stations carry them (ACraftingStationBase::StationModifications, which the client reads to tell a recipe that names a building or an expansion
+    /// is available): each once, in order of the record numbers.  The same modifications as building_mods, which the server's own rule reads.
+    std::vector<int64_t> station_modifications_of(int64_t node) const;
+    /// Whether the station actor carries exactly `mods` in its StationModifications (an actor whose class has no such property carries none, and an empty list is what it carries then).
+    static bool station_carries(const world::WorldActor& a, const std::vector<int64_t>& mods);
     /// Nodes 1, stage 2: what the client is told about the nodes (world/node_wire.h; built from content.db and the registry), set by main with the registry; null in a world
     /// with no nodes (a GameStateMode::Tier3 join then lists none).  The pointer must outlive this object.
     void set_node_wire(const world::NodeWire* wire) { node_wire_ = wire; }
@@ -877,6 +885,12 @@ private:
     void describe_station(uint64_t id, const world::CityNodeInfo& node, int64_t plot, int64_t building = 0);
     /// ... and puts it on the ground like the town's people (a post that never moves).
     void finish_station(uint64_t id, const world::CityNodeInfo& node, int64_t plot, int64_t building = 0);
+    /// Puts `mods` in the station actor's StationModifications, in place of whatever it held (the captured template's); the caller counts the change in the registry (modify).  False for an
+    /// actor of a class that has no such property.
+    static bool put_station_modifications(world::WorldActor& a, const std::vector<int64_t>& mods);
+    /// Brings the StationModifications of all the node's stations (every station whose node is `node`, also those outside its buildings) to what the node runs now: only when that is not what
+    /// they were last brought to, and only the stations that differ, so a tick that changes nothing sends nothing (the registry's version is not touched).
+    void refresh_station_modifications(int64_t node) const;
     /// The placed stations of nodes that dropped below a Village, or whose plot is gone, leave (checked when the nodes' levels move).
     void reap_placed_stations();
     struct TownCheck {
@@ -931,6 +945,7 @@ private:
     // Node levels: contributed by MrJambix in #19.
     double                               node_experience_rate_ = 100.0;
     mutable std::map<int64_t, std::vector<int64_t>> building_mods_;   // node -> the modifications its buildings run (show_node_plots)
+    mutable std::map<int64_t, std::vector<int64_t>> station_mods_sent_;   // node -> what its stations were last brought to (refresh_station_modifications); a node not in it was brought to none
     std::map<int64_t, std::vector<world::PlotInfo>> plots_for_test_;
     std::map<int64_t, std::vector<int64_t>>         mods_for_test_;
     mutable size_t                       building_events_ = 0;
@@ -966,7 +981,7 @@ private:
     GuildWarJobs*                             ensure_guild_war_jobs() const;
     std::function<int64_t()>                  wall_clock_for_test_;
     mutable std::map<int64_t, int64_t>        crate_record_cache_;
-    world::ActorRegistry                 registry_;
+    mutable world::ActorRegistry         registry_;   // (mutable: show_node_plots, which the buildings' tick calls on a const world, brings the nodes' stations to what the node runs)
     std::shared_ptr<world::DuelBook>     duel_book_ = std::make_shared<world::DuelBook>(&registry_, [this] { return guids_.next(); });   // PvP: the duels (after the registry it names)   // #23 (MrJambix)
     std::shared_ptr<trade::TradeBook>    trade_book_ = std::make_shared<trade::TradeBook>(&registry_);
     std::shared_ptr<world::GroundCrates> ground_crates_ = std::make_shared<world::GroundCrates>(&registry_, [this] { return guids_.next(); });

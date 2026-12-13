@@ -339,10 +339,11 @@ void PlayerSession::buy_from_town_shop(Connection& conn, const repl::VendorPurch
     const bool in_money = !in_glint && !in_node;
     // a player trade's commit writes this character's bags and purse in a call of its own, from the worker's thread: a purchase made now would be written under it or over it, as the node
     // actions that write the bags are refused for it (PlayerSession::node_job).  on_vendor_purchase already refuses every purchase while a commit this session is part of is out; the
-    // commit the world still saves for the character (a session that ended left it) is not seen there, so a purchase that writes the purse waits for both
+    // commit the world still saves for the character (a session that ended left it) is not seen there, so a purchase waits for both.  Every purchase writes the bags (the goods, and the Glint
+    // that pays them or the purse's copper), so this holds for a price in money, in Glint and in node currency alike
     const bool node_holds_bags = node_bags_in_flight();
     const bool trade_holds_bags = bags_commit_pending() || world_bags_saving();
-    if (in_node && (node_holds_bags || trade_holds_bags)) {
+    if (node_holds_bags || trade_holds_bags) {
         // a call of the node's store is out with these bags (a join, the dues, a crate, a taxed purchase): were it refused, its undo would take this purchase back too (the Marketplace and
         // the mail wait for it the same way).  Nothing is taken; the player is told why (the node's line for a call of the node's store, node_job's line for a trade, as node_job tells
         // them, the node's first), and the vendor window shows its own refusal message as for any other refusal.

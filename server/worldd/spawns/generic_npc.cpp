@@ -81,6 +81,29 @@ bool is_station_path(const std::string& path) {
     return leaf.rfind("CraftingStation_", 0) == 0 || leaf.rfind("ProcessingStation_", 0) == 0;
 }
 
+/// A station's four inputs as retail sends them for a station whose Blueprint sets none (the recorded Weaponsmithing station's): each input's current interaction state is public (1), the
+/// first input's cached state is public as well, and no player is named.  The client offers an input (the outline, and F) only while its current state is public, and it starts a component
+/// with all four busy, so a station whose open carries no states and whose Blueprint sets none cannot be used.
+repl::ArrayValue public_input_states() {
+    constexpr uint64_t kPublicInteraction = 1;
+    repl::ArrayValue states;
+    states.elements.resize(4);
+    for (repl::ElementState& e : states.elements) e.values[1] = repl::Value::u64(kPublicInteraction);   // CurrentInputStates.CurrentState.InteractionState
+    states.elements[0].values[3] = repl::Value::u64(kPublicInteraction);                                  // ... CachedState.InteractionState
+    return states;
+}
+
+/// Makes a station's open carry the public states: its interactable component's CurrentInputStates, unless the open carries them already (the processing donor's does: it is kept).  false when
+/// the open has no interactable component or the component does not take them.
+bool open_to_use(OpenTemplate& t) {
+    const int at = t.find("UInteractableComponent");
+    if (at <= 0) return false;
+    ParsedBlock& block = t.blocks[static_cast<size_t>(at)];
+    if (!block.schema || !block.schema->command("CurrentInputStates")) return false;
+    if (block.state.state.get(*block.schema, "CurrentInputStates")) return true;
+    return block.state.state.set(*block.schema, "CurrentInputStates", repl::Value(public_input_states()));
+}
+
 /// The stock interaction that opens a conversation, and the component definition whose only input it is.
 constexpr int64_t kOpenDialogueInteraction = 6064633690231341063ll;
 constexpr int64_t kConversationComponent = 6064633962143220744ll;
@@ -510,6 +533,8 @@ const OpenTemplate* GenericNpcs::station_template(const content::NpcAssetRow& as
     const repl::ExportChain* exported = archetype_export(path);
     if (!exported) return fail(Verdict::NoPath);
     t.archetype = *exported;
+    // whatever the target Blueprint sets, its open carries the public states (the donor's own Blueprint sets them, so a fast-craft donor's open carries none): a station sent without them stands dead
+    if (!open_to_use(t)) return fail(Verdict::NoDonor);
     ++stations_made_;
     return &made_.emplace(path, std::move(t)).first->second;
 }

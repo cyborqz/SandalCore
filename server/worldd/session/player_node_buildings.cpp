@@ -182,6 +182,14 @@ void PlayerWorld::show_node_plots(int64_t node) const {
     }
     city_nodes_->set_live_plots(node, std::move(live));
     building_mods_[node] = nb::running_mods(b, node_plots(node));
+    refresh_station_modifications(node);   // (the node's stations carry what it runs: the client tells a recipe that names a building or an expansion from it)
+}
+
+std::vector<int64_t> PlayerWorld::station_modifications_of(int64_t node) const {
+    std::vector<int64_t> out = building_mods(node);
+    std::sort(out.begin(), out.end());
+    out.erase(std::unique(out.begin(), out.end()), out.end());
+    return out;
 }
 
 void PlayerWorld::tick_buildings(int64_t now_ms) const {

@@ -8,6 +8,7 @@
 
 #include "tailoring_session_tests.inc"
 #include "tailoring_review_session_tests.inc"
+#include "artisan_t3_crafting_session_tests.inc"
 
 void run_items_session_tailoring_tests() {
     test_tls_vendor_learn_craft();

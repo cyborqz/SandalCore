@@ -1289,7 +1289,55 @@ void PlayerWorld::describe_station(uint64_t id, const world::CityNodeInfo& node,
             s.obj.state.set(*s.obj.schema, "PlotRecordGuid", protocol::repl::Value::i64(plot));
             s.obj.state.set(*s.obj.schema, "BuildingRecordGuid", protocol::repl::Value::i64(w.station.building));
         }
+        // the modifications the station's own node runs now, in place of the captured template's (the client tells a recipe that names a building or an expansion from them); a node whose
+        // buildings are not read yet runs none, and refresh_station_modifications brings the station to them when they are
+        put_station_modifications(w, station_modifications_of(node.guid));
     });
+}
+
+bool PlayerWorld::station_carries(const world::WorldActor& a, const std::vector<int64_t>& mods) {
+    const protocol::repl::ObjectState& o = a.actor.obj;
+    if (!o.schema || !o.schema->command("StationModifications")) return mods.empty();
+    const protocol::repl::Value* held = o.state.get(*o.schema, "StationModifications");
+    const protocol::repl::ArrayValue* array = held ? held->get_if<protocol::repl::ArrayValue>() : nullptr;
+    if (!array) return mods.empty();
+    if (array->elements.size() != mods.size()) return false;
+    for (size_t i = 0; i < mods.size(); ++i) {
+        const auto it = array->elements[i].values.find(1);
+        const int64_t* got = it == array->elements[i].values.end() ? nullptr : it->second.get_if<int64_t>();
+        if (!got || *got != mods[i]) return false;
+    }
+    return true;
+}
+
+bool PlayerWorld::put_station_modifications(world::WorldActor& a, const std::vector<int64_t>& mods) {
+    protocol::repl::ObjectState& o = a.actor.obj;
+    if (!o.schema || !o.schema->command("StationModifications")) return false;
+    if (station_carries(a, mods)) return true;   // (nothing to change: the state is not set, so that it does not become dirty)
+    protocol::repl::ArrayValue list;
+    list.elements.reserve(mods.size());
+    for (const int64_t mod : mods) {
+        protocol::repl::ElementState e;
+        e.values[1] = protocol::repl::Value::i64(mod);   // the array's one member
+        list.elements.push_back(std::move(e));
+    }
+    return o.state.set(*o.schema, "StationModifications", protocol::repl::Value(std::move(list)));
+}
+
+void PlayerWorld::refresh_station_modifications(int64_t node) const {
+    if (node == 0) return;
+    const std::vector<int64_t> want = station_modifications_of(node);
+    std::vector<int64_t>& sent = station_mods_sent_[node];
+    if (sent == want) return;   // (a tick that changed nothing: no station is looked at)
+    sent = want;
+    std::vector<uint64_t> differing;
+    registry_.for_each([&](const world::WorldActor& a) {
+        if (a.kind == world::ActorKind::Station && a.station.node == node && !station_carries(a, want)) differing.push_back(a.id);
+    });
+    for (const uint64_t id : differing) {
+        registry_.modify(id, world::Change::State, [&](world::WorldActor& a) { put_station_modifications(a, want); });
+    }
+    if (!differing.empty()) spdlog::debug("[nodes] node {}: {} station(s) carry the node's {} running modification(s) now", node, differing.size(), want.size());
 }
 
 namespace {

@@ -17,6 +17,7 @@
 //                 rank of the Smithy, with the rank on another plot and with the rank on the same plot of another node; it opens with the Armorsmithing rank, and the purchase is judged at its
 //                 own time, not at the window's; a vendor no plot placed never opens it
 // ============================================================================
+#include "items_session_held_trade.h"
 #include "world/node_buildings.h"
 
 #include <array>
@@ -367,7 +368,7 @@ static void edit_plot(PlayerWorld& w, const world::PlotInfo& plot, const std::fu
 }
 
 /// The world the harness joins: Joeva with the Smithy of one plot built before the people start, so that the Smithy building's vendor is one the town's people placed at that plot.
-static void prepare_world(PlayerWorld& w, Rig& rig) {
+static void prepare_world(PlayerWorld& w, Rig& rig, bool smithy_built = true) {
     spawns::SpawnContext base;
     base.hour = 11.0;
     w.set_spawn_context(base);
@@ -383,7 +384,7 @@ static void prepare_world(PlayerWorld& w, Rig& rig) {
     circle.center_y = joeva ? joeva->y : kStartY;
     circle.radius_cm = 150000.0;
     CHECK(w.load_area(circle, error), ("a 1.5 km circle around Joeva loads (" + error + ")").c_str());
-    if (w.elections()) build_smithy(w, rig, rig.smithy_plot);
+    if (w.elections() && smithy_built) build_smithy(w, rig, rig.smithy_plot);
     CHECK(w.start_node_people({}) > 0, "the town's people start");
 }
 
@@ -669,3 +670,88 @@ void test_abt_t3_follows_the_plots_expansion() {
     refused_t3("I: a T3 recipe item with the expansion built on the same plot of another node");
 }
 AOC_REGISTER_TEST(test_abt_t3_follows_the_plots_expansion);
+
+// ---- a purchase in money waits for the bags (the bag hold of every town shop, whatever it is paid in) ---------------------------------------------------------
+
+void test_abt_a_journeyman_purchase_waits_for_a_commit_that_holds_the_bags() {
+    std::printf("artisan building vendors 2: a recipe item bought from the Journeyman tab, in money, waits while the world saves a commit for the buyer's bags: refused whole, nothing taken, made when it is answered\n");
+    if (!ws_real_db()) {
+        std::printf("  [skip] no real content.db: the building vendor tests are skipped\n");
+        return;
+    }
+    abt::Rig rig;
+    std::string error;
+    const bool loaded = rig.load(error);
+    CHECK(loaded, ("Joeva's plots, its people and the elections' rules load (" + error + ")").c_str());
+    if (!loaded) return;
+    svc::Character who = tls_character(0, {}, {}, "cyb", 100000, 25);
+    who.has_position = true;
+    who.position = {abt::kStartX, abt::kStartY, abt::kStartZ, 0};
+    Harness h(who, true, true, ws_real_db(), [&](PlayerWorld& w) { abt::prepare_world(w, rig); });
+    if (!h.s) return;
+    CsvHeldTrade held(h);   // (after the harness: it lets its commit go before the world waits for the worker)
+    PlayerWorld& world = *h.fx.world;
+    const vendor::TownShops* shops = world.town_shops();
+    if (!shops || !world.node_people() || !world.elections()) return;
+    abt::Keeper keeper;
+    size_t keepers = 0;
+    world.registry().for_each([&](const world::WorldActor& a) {
+        if (a.kind != world::ActorKind::Npc || a.npc.is_gm_vendor || shops->shop_of(a.npc.instance_guid, a.npc.asset_guid) != abv::kSmithyDef) return;
+        ++keepers;
+        keeper.id = a.id;
+        keeper.component = a.npc.interact_component;
+        keeper.x = a.x;
+        keeper.y = a.y;
+        keeper.z = a.z;
+    });
+    CHECK(keepers == 1, "Joeva's people stand the Smithy building's Armorsmithing vendor once");
+    if (keepers != 1) return;
+    const PlayerSession::GmMoveResult moved = h.s->gm_teleport(h.conn, keeper.x + 300.0, keeper.y, keeper.z, h.t, "the test");
+    CHECK(moved.status == PlayerSession::GmMoveResult::Status::Moved, "(the character is put 3 m from the vendor)");
+    h.settle();
+    ws_phase_in(h);
+
+    // the Smithy's Armorsmithing expansion is built, so the Journeyman tab sells; its first recipe item at 2,560 copper that the Riverlands do not hide
+    abt::edit_plot(world, rig.smithy_plot, [&](world::PlotState& s) { s.ranks = {abt::kArmorsmithRank}; });
+    vendor::ShopkeeperPlot all_built;
+    all_built.plot = rig.smithy_plot.plot;
+    all_built.expansion_built = [](int64_t, int64_t, int64_t) { return true; };
+    const repl::UnavailableList open_list = vendor::window_unavailable(*shops, abv::kSmithyDef, rig.nodes.get(), keeper.x, keeper.y, keeper.x, keeper.y, nullptr, 0, 5, all_built);
+    std::set<int> blocked;
+    if (const repl::UnavailableTab* t3 = abt::tab_in(open_list, 2)) {
+        for (const repl::UnavailableEntry& e : t3->listings) blocked.insert(e.index);
+    }
+    int64_t t3_item = 0;
+    for (const abv_data::Listing& l : abv_data::listings_of(*shops, abv::kSmithyDef)) {
+        if (l.tab == 2 && l.price == 2560 && !blocked.count(l.ord)) {
+            t3_item = l.item;
+            break;
+        }
+    }
+    CHECK(t3_item != 0, "(the Smithy's T3 tab has a recipe item at 2,560 copper that the Riverlands do not hide)");
+    if (t3_item == 0) return;
+    h.t += milliseconds(500);
+    h.request(ws_interact(keeper.component), h.pawn_ch);
+    CHECK(h.s->vendor_actor() == keeper.id && h.s->vendor_def() == abv::kSmithyDef, "the Smithy building's window is open");
+
+    // the world saves a commit for the buyer's bags: a trade of two other characters, one of them the buyer's own earlier session
+    const std::string id = h.s->character_id();
+    CHECK(held.start(id), "(two other characters, one of them the buyer's, trade: their commit is held at the sink)");
+    CHECK(h.fx.world->trade_saving(id) && !h.s->trade_commit_pending(), "(the world saves the buyer's bags for that trade, and the buyer's session is no part of it)");
+    const size_t saves = h.sink.inventories.size();
+    h.t += milliseconds(500);
+    rso_expect_refused(h, tls_cart(abv::kSmithyDef, {{t3_item, 1}}), "a player trade is saving this character's bags", "a T3 recipe item paid in money while a trade commit holds the buyer's bags");
+    CHECK(h.s->wallet().copper() == 100000 && tls_total(*h.s, t3_item) == 0 && h.sink.inventories.size() == saves, "(the purse and the bags are as they were, and nothing was saved)");
+    h.t += milliseconds(500);
+    rso_expect_refused(h, tls_cart(abv::kSmithyDef, {{abv::kT1Item, 1}}), "a player trade is saving this character's bags", "a T1 recipe item paid in money, the same hold");
+
+    // answered: the same purchase is made, at 3,840
+    held.let_go();
+    CHECK(held.wait_settled(h, id), "the commit is answered and the world no longer saves the buyer's bags");
+    h.t += milliseconds(500);
+    const size_t purchases = h.s->vendor_purchases();
+    h.request(tls_purchase(tls_cart(abv::kSmithyDef, {{t3_item, 1}})), h.pc_ch);
+    CHECK(h.s->vendor_purchases() == purchases + 1 && h.s->wallet().copper() == 100000 - abv::kT3Cost && tls_total(*h.s, t3_item) == 1,
+          "when the commit is answered the same T3 recipe item sells for 3,840 copper and arrives in the bag");
+}
+AOC_REGISTER_TEST(test_abt_a_journeyman_purchase_waits_for_a_commit_that_holds_the_bags);

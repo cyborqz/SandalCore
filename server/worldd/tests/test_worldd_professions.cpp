@@ -58,6 +58,12 @@ static int g_pass = 0, g_fail = 0;
 
 static bool contains(const std::string& s, const char* part) { return s.find(part) != std::string::npos; }
 
+/// Whether a refusal (or the reason under it) is the one for a service building or an expansion the node does not run: "<recipe>: it needs a finished Smithy in the node" (crafting/rules.h).
+static bool waits_on_building(const std::string& refusal) {
+    const std::string tail = " in the node";
+    return contains(refusal, "it needs ") && refusal.size() >= tail.size() && refusal.compare(refusal.size() - tail.size(), tail.size(), tail) == 0;
+}
+
 // ---- a small book: three professions on the real curve, the real five certification levels --------------------------------------------------------------
 
 static constexpr int64_t kMining = 108752769996425ll, kLumber = 108752769996426ll, kAlchemy = 108752757020295ll;
@@ -1500,6 +1506,7 @@ static void test_filter_real_data(const content::ContentDb& db) {
 #include "weaponsmithing_review_tests.inc"
 #include "tailoring_tests.inc"
 #include "tailoring_review_tests.inc"
+#include "artisan_t3_crafting_tests.inc"
 
 int main() {
     const char* env = std::getenv("AOC_CONTENT_DB");
@@ -1558,6 +1565,12 @@ int main() {
     test_tl_holdbacks(*db);
     test_tlr_shopkeepers(*db);
     test_tlr_window(*db);
+    test_at3_data(*db);
+    test_at3_rule();
+    test_at3_smithy(*db, world);
+    test_at3_job(*db, world);
+    test_at3_census(*db);
+    test_at3_stations(*db, world);
     test_scrolls(path, world);
     test_tools_and_vendor(path, world);
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);

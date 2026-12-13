@@ -57,6 +57,26 @@ namespace wire = ::aoc::protocol::wire;
 using bootstrap::Role;
 using protocol::emit::FIntrepidNetworkGUID;
 
+namespace {
+
+/// The node a station stands in, as the recipes' availability predicates see it: its level and biome, and the node modifications its Operational buildings and their built expansions run now.  The
+/// modifications are copied: PlayerWorld::building_mods hands out the list the world keeps for the node, and the world replaces that list when a building changes (a tick, the node's records), so
+/// the reference is read now and not kept.  A node the world has no buildings for (no node data, no record of its buildings) runs none.
+crafting::NodeFacts node_facts_of(const PlayerWorld& world, int64_t node) {
+    crafting::NodeFacts out;
+    out.guid = node;
+    if (world.city_nodes() && world.node_wire()) {
+        if (const world::CityNodeInfo* info = world.city_nodes()->by_guid(node)) {
+            out.level = world.city_nodes()->level_of(info->guid);
+            out.biome = spawns::node_site_of(*world.city_nodes(), *world.node_wire(), *info, out.level).biome;
+        }
+    }
+    out.modifications = world.building_mods(node);
+    return out;
+}
+
+}  // namespace
+
 // -- crafting, step 0: the stations --------------------------------------------------------------------------------------------------------------------------
 
 void PlayerSession::on_station_interact(Connection& conn, const world::WorldActor& a, Clock::time_point now) {
@@ -164,13 +184,7 @@ void PlayerSession::on_start_craft(Connection& conn, const repl::ClientRpc& rpc,
     facts.station = &def->second;
     facts.taught = [this](int64_t recipe) { return std::find(taught_.begin(), taught_.end(), recipe) != taught_.end(); };
     facts.tax = crafting::station_tax(a->station.tax_tag);
-    facts.node.guid = a->station.node;
-    if (world_->city_nodes() && world_->node_wire()) {
-        if (const world::CityNodeInfo* node = world_->city_nodes()->by_guid(a->station.node)) {
-            facts.node.level = world_->city_nodes()->level_of(node->guid);
-            facts.node.biome = spawns::node_site_of(*world_->city_nodes(), *world_->node_wire(), *node, facts.node.level).biome;
-        }
-    }
+    facts.node = node_facts_of(*world_, a->station.node);
     facts.tier_of = [this](int64_t profession) { return professions_.valid() ? professions_.tier(profession) : 0; };
     facts.inventory = &inventory_;
     facts.rarity_facts = [this](int64_t item) { return world_->item_rarity_facts(item); };   // (the rarity the client shows for a stack: the inputs are found by it)
@@ -284,13 +298,7 @@ void PlayerSession::on_quick_start(Connection& conn, const repl::StartCraft& req
     facts.quick = true;
     facts.taught = [this](int64_t recipe) { return std::find(taught_.begin(), taught_.end(), recipe) != taught_.end(); };
     facts.tax = crafting::station_tax(a.station.tax_tag);
-    facts.node.guid = a.station.node;
-    if (world_->city_nodes() && world_->node_wire()) {
-        if (const world::CityNodeInfo* node = world_->city_nodes()->by_guid(a.station.node)) {
-            facts.node.level = world_->city_nodes()->level_of(node->guid);
-            facts.node.biome = spawns::node_site_of(*world_->city_nodes(), *world_->node_wire(), *node, facts.node.level).biome;
-        }
-    }
+    facts.node = node_facts_of(*world_, a.station.node);
     facts.tier_of = [this](int64_t profession) { return professions_.valid() ? professions_.tier(profession) : 0; };
     facts.inventory = &inventory_;
     facts.rarity_facts = [this](int64_t item) { return world_->item_rarity_facts(item); };   // (the rarity the client shows for a stack: the inputs are found by it)
@@ -420,13 +428,7 @@ bool PlayerSession::complete_quick_make(Connection& conn, Clock::time_point now)
     facts.quick = true;
     facts.taught = [this](int64_t recipe) { return std::find(taught_.begin(), taught_.end(), recipe) != taught_.end(); };
     facts.tax = crafting::station_tax(a->station.tax_tag);
-    facts.node.guid = a->station.node;
-    if (world_->city_nodes() && world_->node_wire()) {
-        if (const world::CityNodeInfo* node = world_->city_nodes()->by_guid(a->station.node)) {
-            facts.node.level = world_->city_nodes()->level_of(node->guid);
-            facts.node.biome = spawns::node_site_of(*world_->city_nodes(), *world_->node_wire(), *node, facts.node.level).biome;
-        }
-    }
+    facts.node = node_facts_of(*world_, a->station.node);
     facts.tier_of = [this](int64_t profession) { return professions_.valid() ? professions_.tier(profession) : 0; };
     facts.inventory = &inventory_;
     facts.rarity_facts = [this](int64_t item) { return world_->item_rarity_facts(item); };   // (the rarity the client shows for a stack: the inputs are found by it)
