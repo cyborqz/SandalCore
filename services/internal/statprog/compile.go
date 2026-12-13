@@ -1687,6 +1687,14 @@ func (f *fnc) call(e aocexpr.Call) (val, error) {
 			return val{}, err
 		}
 		return f.hostCall(e, aocexpr.HostNarrativeLevel, "", tNum)
+	case "GetRewardQuantity":
+		if len(args) == 0 {
+			return f.hostCall(e, aocexpr.HostRewardQuantity, "", tNum)
+		}
+		if err := check(tNum); err != nil {
+			return val{}, err
+		}
+		return f.hostCall(e, aocexpr.HostRewardQuantity, "", tNum, args[0])
 	case "DoesNPCContainTag":
 		if err := check(tStr); err != nil {
 			return val{}, err

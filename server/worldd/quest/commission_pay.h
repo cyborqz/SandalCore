@@ -44,11 +44,12 @@ inline uint64_t reward_seed(const QuestInstance& q) { return reward_seed(q.previ
 
 /// What one or more rolls of reward tables come to, ready to pay.
 struct QuestPay {
-    std::vector<combat::RolledItem> items;      // the items (the loot, then the direct ones), the Glint in the biggest kinds when a currency table was given
-    int64_t                         adventuring_xp = 0, node_xp = 0, profession_xp = 0, weapon_xp = 0;
-    size_t                          tables = 0;     // the tables rolled, the sub tables they chose included
-    size_t                          gated = 0;      // the formulas that did not run (read as none)
-    size_t                          currency_lines = 0;   // the currency lines (node currency, copper) that are counted and not paid
+    std::vector<combat::RolledItem>     items;      // the items (the loot, then the direct ones), the Glint in the biggest kinds when a currency table was given
+    std::vector<combat::RolledCurrency> currencies; // aggregated rolled currencies (summed by currency_def GUID)
+    int64_t                             adventuring_xp = 0, node_xp = 0, profession_xp = 0, weapon_xp = 0;
+    size_t                              tables = 0;     // the tables rolled, the sub tables they chose included
+    size_t                              gated = 0;      // the formulas that did not run (read as none)
+    size_t                              currency_lines = 0;   // raw count of currency lines rolled across selected containers
 };
 
 /// The lines of `rolled` with the Glint of each currency tier made one and paid in kinds, the biggest first, each under its rate: the lines of the tier's kinds are summed in units of its
@@ -95,6 +96,19 @@ inline void merge_roll(combat::Rolled& into, const combat::Rolled& from) {
         }
         if (!added) into.xp.push_back(x);
     }
+    for (const combat::RolledCurrency& c : from.currencies) {
+        if (c.currency <= 0 || c.amount <= 0) continue;
+        bool added = false;
+        for (combat::RolledCurrency& m : into.currencies) {
+            if (m.currency == c.currency) {
+                const int64_t room = std::max<int64_t>(0, combat::kMaxRolledCurrency - m.amount);
+                m.amount += std::min(c.amount, room);
+                added = true;
+                break;
+            }
+        }
+        if (!added) into.currencies.push_back({c.currency, std::min(c.amount, combat::kMaxRolledCurrency)});
+    }
     into.tables += from.tables;
     into.gated += from.gated;
     into.currency += from.currency;
@@ -116,6 +130,16 @@ inline QuestPay make_pay(const combat::Rolled& rolled, const items::CurrencyTabl
         if (x.type == "Adventuring") pay.adventuring_xp += x.amount;
         else if (x.type == "Profession") pay.profession_xp += x.amount;
         else if (x.type == "Weapon") pay.weapon_xp += x.amount;
+    }
+    for (const combat::RolledCurrency& c : rolled.currencies) {
+        if (c.currency <= 0 || c.amount <= 0) continue;
+        const auto same = std::find_if(pay.currencies.begin(), pay.currencies.end(), [&](const combat::RolledCurrency& x) { return x.currency == c.currency; });
+        if (same != pay.currencies.end()) {
+            const int64_t room = std::max<int64_t>(0, combat::kMaxRolledCurrency - same->amount);
+            same->amount += std::min(c.amount, room);
+        } else {
+            pay.currencies.push_back({c.currency, std::min(c.amount, combat::kMaxRolledCurrency)});
+        }
     }
     pay.node_xp = commission_node_xp(rolled);
     pay.tables = rolled.tables;

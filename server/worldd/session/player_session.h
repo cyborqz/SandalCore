@@ -267,6 +267,7 @@
 #include "dialogue/talk.h"
 #include "gather/gathering.h"
 #include "items/inventory.h"
+#include "items/reward_currency.h"
 #include "items/wallet.h"
 #include "net/connection.h"
 #include "net/control_channel.h"
@@ -776,6 +777,8 @@ public:
     size_t   hand_ins() const { return hand_ins_; }
     size_t   hand_ins_refused() const { return hand_ins_refused_; }
     size_t   hand_in_items() const { return hand_in_items_; }
+    size_t   quest_rewards_waiting_for_test() const { return quest_rewards_waiting_.size(); }
+    uint64_t quest_rng_state_for_test() const { return quest_rng_.state; }
     size_t   quests_abandoned() const { return quests_abandoned_; }
     /// Storage clerks, step 0: whether the storage window is open, the guid the pawn's component of a container of an area has (the one the open window shows; else the first the connection
     /// made; zero when it has none), the storage windows opened and the stacks moved, the requests refused, and what the character keeps.
@@ -973,7 +976,10 @@ private:
     void on_activate_item_ignored();
     // ---- quests: the talking window ------------------------------------------------------------------------------------------
     /// What the conditions of a conversation ask of this character (the bag, the level, where the player and the NPC stand).
-    std::unique_ptr<dialogue::Facts> dialogue_facts(const world::WorldActor* npc) const;
+    /// Optional `quests_override` and `items_override` let pre-flight checks evaluate post-action transitions against trial state without mutating live state.
+    std::unique_ptr<dialogue::Facts> dialogue_facts(const world::WorldActor* npc,
+                                                    const quest::QuestLog* quests_override = nullptr,
+                                                    const std::vector<svc::InventoryItem>* items_override = nullptr) const;
     /// The click on an NPC that has a conversation: opens the window with its greeting.  False when the NPC has none that can be shown (the caller then answers as before).
     bool open_dialogue(Connection& conn, const world::WorldActor& npc, Clock::time_point now);
     /// ServerSelectDialogueChoice: a line chosen, the window closed, a window the line opened closed.
@@ -1026,13 +1032,29 @@ private:
     // ---- quests: objectives, hand-in and rewards (quest/session_quests2.cpp) ------------------------------------------------------------
     /// The quests' clock: the world's seconds.
     double quest_clock(Clock::time_point now);
-    /// Builds the quest engine over the character's log and the conversations' evaluator, lets `fn` use it, carries out what the engine says the world has to do and tells the client of a change.
-    void quest_engine(Connection& conn, Clock::time_point now, const char* why, const std::function<void(quest::Engine&)>& fn);
+    /// Pre-rolled reward tables for a single quest reward effect (used to pre-validate purse caps before completing a quest or consuming items).
+    struct RolledQuestReward {
+        combat::Rolled        rolled;
+        items::CurrencyPayout payout;
+        int64_t               node_guid = 0;
+        size_t                held_tables = 0;
+        bool                  giver_set = false;
+        double                giver_x = 0, giver_y = 0;
+    };
+    /// Rolls `tables` for `quest` using `rng` (no bags/wallet mutation).  False when this world has no reward book or stat run.
+    bool roll_quest_reward(const std::vector<int64_t>& tables, int64_t quest, stats::SplitMix& rng, RolledQuestReward& out, const char* why);
+    /// Pre-rolls every GrantRewards/GrantTable in `effects` against a trial copy of `quest_rng_` and checks whether all wallet currencies (including already queued waiting rewards) fit below their purse caps.
+    /// When true, `prerolled` (indexed parallel to `effects`) holds the rolled rewards and `rng_after` is the advanced RNG state; when false, `overflow_currency` names the overflowing base currency.
+    bool precheck_quest_effects_purse(const std::vector<quest::Effect>& effects, std::vector<std::optional<RolledQuestReward>>& prerolled, stats::SplitMix& rng_after,
+                                      int64_t* overflow_currency = nullptr, bool* has_wallet_grant = nullptr);
+    /// Builds the quest engine over the character's log and the conversations' evaluator, lets `fn` use it, pre-checks purse caps, carries out what the engine says the world has to do and tells the client of a change.  False when refused for purse-cap overflow or deferred during an in-flight bag commit (zero quest mutation).
+    bool quest_engine(Connection& conn, Clock::time_point now, const char* why, const std::function<void(quest::Engine&)>& fn, bool from_tick = false);
     /// What the engine asked for: rewards, items taken, toasts, quests finished or failed, quests started.
-    void apply_quest_effects(Connection& conn, std::vector<quest::Effect>& effects, Clock::time_point now);
-    /// Rolls the reward tables as the character and gives the items and the experience; a reward that has no room in the reply queue yet waits for the next tick.
-    void grant_quest_rewards(Connection& conn, const std::vector<int64_t>& tables, const char* why, Clock::time_point now, int64_t quest = 0);
-    bool deliver_quest_rewards(Connection& conn, const std::vector<int64_t>& tables, const char* why, Clock::time_point now, int64_t quest = 0);
+    void apply_quest_effects(Connection& conn, std::vector<quest::Effect>& effects, Clock::time_point now, const std::vector<std::optional<RolledQuestReward>>* prerolled = nullptr);
+    /// Rolls the reward tables as the character and gives the items, currency and experience; a reward that has no room in the reply queue yet waits for the next tick.
+    void grant_quest_rewards(Connection& conn, const std::vector<int64_t>& tables, const char* why, Clock::time_point now, int64_t quest = 0, const RolledQuestReward* prerolled = nullptr);
+    bool deliver_quest_rewards(Connection& conn, const std::vector<int64_t>& tables, const char* why, Clock::time_point now, int64_t quest = 0, const RolledQuestReward* prerolled = nullptr,
+                               bool* purse_full_told = nullptr);
     /// The items a RemoveItem action takes (item record, quantity; 0: all) leave the bags.
     void take_quest_items(Connection& conn, const std::vector<std::pair<int64_t, int64_t>>& items);
     /// The hand-in's take: the stacks the player picked (instance guid, quantity) lose those quantities, wherever they lie (the item bag or the quest bag); the client is told.
@@ -1833,11 +1855,14 @@ private:
     double               quest_giver_x_ = 0, quest_giver_y_ = 0;   // where the NPC a conversation's quest actions ran for stands (node experience goes to its town)
     bool                 quest_giver_set_ = false;
     struct WaitingReward {
-        std::vector<int64_t> tables;
-        std::string          why;
-        int64_t              quest = 0;   // the quest the tables belong to (its level is the narrative content level of their formulas); 0: none
+        std::vector<int64_t>             tables;
+        std::string                      why;
+        int64_t                          quest = 0;   // the quest the tables belong to (its level is the narrative content level of their formulas); 0: none
+        std::optional<RolledQuestReward> prerolled;   // preserved roll & giver context so deferred delivery never re-rolls or drops rewards
+        bool                             purse_full_told = false;   // avoids repeating the purse-full toast every tick while waiting
     };
     std::deque<WaitingReward> quest_rewards_waiting_;   // rewards that wait for room in the reply queue
+    Clock::time_point         quest_purse_toast_at_{};  // debounces 1 Hz tick_quests "Your purse is full." toasts
     struct CrateEvent {   // what construction_crate_equipped / construction_deposit noted for the next quest tick
         bool    deposit = false;
         int64_t node = 0, project = 0, item = 0;

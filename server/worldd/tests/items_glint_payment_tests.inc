@@ -392,6 +392,8 @@ void test_currency_def_index_and_wallet() {
               !items::Wallet::supports_currency(6064629087537987586ll) &&
               !items::Wallet::supports_currency(0),
           "Wallet supports only Copper and Node Currency base defs");
+    CHECK(items::kNodeCurrencyCap == 15'000ll,
+          "kNodeCurrencyCap matches the 15,000 node currency purse cap");
     CHECK(w.currency_room(items::kCopperCurrency) == items::kMoneyCap &&
               w.currency_room(items::kNodeCurrency) == items::kNodeCurrencyCap &&
               w.currency_room(6064629087537987586ll) == 0 &&

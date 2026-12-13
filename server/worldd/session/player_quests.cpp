@@ -157,7 +157,7 @@ void PlayerSession::start_quest(Connection& conn, const content::QuestRow& def, 
             q->node = from->node;
         }
     });
-    if (!quest_log_.find(def.guid)) {   // (a world with no conversations' book has no engine: the quest joins the log as it did in the first slice)
+    if ((!world_ || !world_->dialogue()) && !quest_log_.find(def.guid)) {   // (a world with no conversations' book has no engine: the quest joins the log as it did in the first slice)
         quest::Started s = quest_log_.start(def, quest_clock(now), source);
         if (s.instance && from) {
             s.instance->preview = from->card;

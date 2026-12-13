@@ -389,7 +389,11 @@ PlayerSession::GmObjectiveResult PlayerSession::gm_complete_objective(Connection
     r.quest = quest;
     r.quest_name = def ? def->name : std::to_string(quest);
     bool done = false;
-    quest_engine(conn, now, "a GM completed an objective", [&](quest::Engine& eng) { done = eng.succeed(quest, objective); });
+    const bool ran = quest_engine(conn, now, "a GM completed an objective", [&](quest::Engine& eng) { done = eng.succeed(quest, objective); });
+    if (!ran) {
+        r.refusal = bags_commit_pending() ? bags_committing_reason() : "the character's purse is full";
+        return r;
+    }
     if (!done) {
         r.refusal = "the objective " + std::to_string(objective) + " of " + r.quest_name + " is not active or is done already";
         return r;

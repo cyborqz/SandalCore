@@ -113,6 +113,12 @@ public:
     /// SubQuest objective stays as it was before this part: an objective nothing ever counts.
     void set_sub_quests(bool on) { sub_quests_ = on; }
 
+    /// Quests to skip inside `settle()`: direct events still run on them, while unrelated starts or actions are not blocked by a background quest held at the purse cap.
+    void set_skip_settle(std::set<int64_t> skip) { skip_settle_ = std::move(skip); }
+
+    /// Quests directly targeted or modified by an event call (never populated by background `settle()` / `tick_quest()`).
+    const std::set<int64_t>& direct_quests() const { return direct_quests_; }
+
     /// Takes the quest (the caller has asked QuestLog::can_start): the instance joins the log, its start actions run and everything settles.  The instance, or null when the log has none.
     /// An objective that starts awake starts active (QuestLog::start_instance) and nothing activates it, so what it does when it starts (its start actions: the item a hand-in objective asks
     /// for, a variable raised ...) is done here, after the quest's own start actions; an objective one of those actions activates ran its start actions then and is not run twice.
@@ -121,6 +127,7 @@ public:
         QuestInstance* q = s.instance;
         if (!q) return nullptr;
         const int64_t record = q->record;
+        direct_quests_.insert(record);
         std::vector<size_t> starting;   // the objectives that start active
         for (size_t i = 0; i < q->objectives.size() && i < def.objectives.size(); ++i) {
             if (!q->objectives[i].active) continue;
@@ -157,7 +164,7 @@ public:
         for (int pass = 0; pass < kMaxPasses; ++pass) {
             bool changed = false;
             for (QuestInstance& q : log_.instances_for_wire()) {
-                if (q.status != Status::Active) continue;
+                if (q.status != Status::Active || skip_settle_.count(q.record) != 0) continue;
                 const content::QuestRow* d = book_.quest(q.record);
                 if (d) changed = tick_quest(q, *d) || changed;
             }
@@ -171,9 +178,20 @@ public:
     // ---- events ---------------------------------------------------------------------------------------------------------------------------------------------------
 
     /// A dialogue action CompleteDialogueObjective (`complete`) or IncrementDialogueObjective ran in a conversation with the NPC `npc` (its population instance) that has visited the
-    /// nodes `visited`: every active Dialogue objective that names this NPC and one of those nodes counts.
-    bool dialogue(int64_t npc, const std::set<int64_t>& visited, bool complete) {
+    /// nodes `visited`: when `objective` is non-zero and matches an active Dialogue objective (of `quest`, when non-zero), that objective counts directly (even when its `sources` list is
+    /// empty); otherwise every active Dialogue objective whose `sources` name this NPC and one of `visited` counts.
+    bool dialogue(int64_t npc, const std::set<int64_t>& visited, bool complete, int64_t quest = 0, int64_t objective = 0) {
         bool any = false;
+        if (objective != 0) {
+            each_active("Dialogue", [&](QuestInstance& q, size_t i, const content::QuestObjectiveRow& r) {
+                if (r.guid != objective) return;
+                if (quest != 0 && q.record != quest) return;
+                direct_quests_.insert(q.record);
+                update_objective(q, i, r, complete ? r.count - q.objectives[i].count : 1);
+                any = true;
+            });
+            if (any) return finish_event(true);
+        }
         each_active("Dialogue", [&](QuestInstance& q, size_t i, const content::QuestObjectiveRow& r) {
             bool match = false;
             for (const content::QuestSource& s : r.sources) {
@@ -181,6 +199,7 @@ public:
                 if (s.node == 0 || visited.count(s.node)) match = true;
             }
             if (!match) return;
+            direct_quests_.insert(q.record);
             update_objective(q, i, r, complete ? r.count - q.objectives[i].count : 1);
             any = true;
         });
@@ -204,6 +223,7 @@ public:
         const int64_t before = o.count;
         update_objective(*q, at, r, count);
         const int64_t taken = q->objectives[at].count - before;
+        if (taken > 0) direct_quests_.insert(q->record);
         if (taken > 0 && r.inc_variable && !r.quest_variable.empty()) log_.set_quest_variable(q->record, r.quest_variable, log_.quest_variable(q->record, r.quest_variable) + taken);
         finish_event(taken > 0);
         return taken;
@@ -222,6 +242,7 @@ public:
         const content::QuestObjectiveRow& r = d->objectives[at];
         const ObjectiveState& o = q->objectives[at];
         if (r.type != "TurnIn" || r.crate || !o.active || o.completed || o.failed) return false;
+        direct_quests_.insert(q->record);
         update_objective(*q, at, r, complete ? r.count - o.count : 1);
         return finish_event(true);
     }
@@ -235,6 +256,7 @@ public:
         if (i < 0) return false;
         const content::QuestRow* d = book_.quest(q->record);
         if (!d || static_cast<size_t>(i) >= d->objectives.size()) return false;
+        direct_quests_.insert(q->record);
         return finish_event(complete_objective(*q, static_cast<size_t>(i)));
     }
 
@@ -260,6 +282,7 @@ public:
                     e.quest = q.record;
                     e.tables.push_back(ir.table);
                     fx_.push_back(std::move(e));
+                    direct_quests_.insert(q.record);
                     any = true;
                 }
             }
@@ -271,6 +294,7 @@ public:
             for (size_t k = 0; k < sets.size() && !match; ++k) match = std::find(r.kill_sets.begin(), r.kill_sets.end(), sets[k]) != r.kill_sets.end();
             if (!match && r.kill_query) match = vendor::tag_query_matches(*r.kill_query, tags);
             if (!match) return;
+            direct_quests_.insert(q.record);
             update_objective(q, i, r, 1);
             any = true;
         });
@@ -284,6 +308,7 @@ public:
             const bool match = (component != 0 && std::find(r.components.begin(), r.components.end(), component) != r.components.end()) ||
                                (actor != 0 && std::find(r.actors.begin(), r.actors.end(), actor) != r.actors.end());
             if (!match) return;
+            direct_quests_.insert(q.record);
             update_objective(q, i, r, 1);
             any = true;
         });
@@ -298,6 +323,7 @@ public:
                 if (!l.completes) continue;
                 const double dx = x - l.x, dy = y - l.y, dz = z - l.z;
                 if (std::sqrt(dx * dx + dy * dy) > l.radius || std::fabs(dz) > std::max(l.radius, 2000.0)) continue;
+                direct_quests_.insert(q.record);
                 update_objective(q, i, r, r.count - q.objectives[i].count);
                 any = true;
                 break;
@@ -325,6 +351,7 @@ public:
             if (!match) return;
             const int64_t before = q.objectives[i].count;
             update_objective(q, i, r, count);
+            if (q.objectives[i].count > before) direct_quests_.insert(q.record);
             taken = std::max(taken, q.objectives[i].count - before);
             if (r.inc_variable && !r.quest_variable.empty()) log_.set_quest_variable(q.record, r.quest_variable, log_.quest_variable(q.record, r.quest_variable) + count);
         });
@@ -339,6 +366,7 @@ public:
         each_active("EventNotification", [&](QuestInstance& q, size_t i, const content::QuestObjectiveRow& r) {
             if (r.notify != type) return;
             if (r.recipe != 0 && r.recipe != recipe) return;
+            direct_quests_.insert(q.record);
             update_objective(q, i, r, 1);
             any = true;
         });
@@ -351,6 +379,7 @@ public:
         bool any = false;
         each_active("Collect", [&](QuestInstance& q, size_t i, const content::QuestObjectiveRow& r) {
             if (r.collect_type != how || std::find(r.items.begin(), r.items.end(), item) == r.items.end() || !rarity_counts(r, rarity)) return;
+            direct_quests_.insert(q.record);
             update_objective(q, i, r, count);
             any = true;
         });
@@ -365,6 +394,7 @@ public:
             if (!r.gather_professions.empty() && std::find(r.gather_professions.begin(), r.gather_professions.end(), profession) == r.gather_professions.end()) return;
             if ((!r.items.empty() || !r.tags.empty()) && std::find(r.items.begin(), r.items.end(), item) == r.items.end()) return;   // (tags and no item: a query nothing satisfies)
             if (!rarity_counts(r, rarity)) return;
+            direct_quests_.insert(q.record);
             update_objective(q, i, r, count);
             any = true;
         });
@@ -377,6 +407,7 @@ public:
         bool any = false;
         each_active("SkillTreeChange", [&](QuestInstance& q, size_t i, const content::QuestObjectiveRow& r) {
             if (!r.leveling_types.empty() && std::find(r.leveling_types.begin(), r.leveling_types.end(), leveling_type) == r.leveling_types.end()) return;
+            direct_quests_.insert(q.record);
             update_objective(q, i, r, count);
             any = true;
         });
@@ -390,6 +421,7 @@ public:
         each_active("UseAbility", [&](QuestInstance& q, size_t i, const content::QuestObjectiveRow& r) {
             if (std::find(r.abilities.begin(), r.abilities.end(), ability_id) == r.abilities.end()) return;
             if (r.in_combat && !in_combat) return;
+            direct_quests_.insert(q.record);
             update_objective(q, i, r, 1);
             any = true;
         });
@@ -414,6 +446,7 @@ public:
             const int i = index_of(*parent, m->objective);
             if (i < 0 || !parent->objectives[static_cast<size_t>(i)].active) return false;
         }
+        direct_quests_.insert(q->record);
         complete_quest(*q, /*claimed=*/true);
         return finish_event(true);
     }
@@ -424,6 +457,7 @@ public:
     bool hand_in_commission(int64_t quest) {
         QuestInstance* q = log_.find(quest);
         if (!q || !commission_held(book_, *q)) return false;
+        direct_quests_.insert(q->record);
         complete_quest(*q, /*claimed=*/true);
         return finish_event(true);
     }
@@ -451,6 +485,7 @@ public:
         act.quest = a.quest;
         act.objective = a.objective;
         const bool changed = apply(act, *q, -1);
+        if (changed) direct_quests_.insert(q->record);
         settle();
         return changed;
     }
@@ -465,6 +500,8 @@ private:
     std::vector<Effect>&      fx_;
     double                    now_;
     bool                      sub_quests_ = true;
+    std::set<int64_t>         skip_settle_;
+    std::set<int64_t>         direct_quests_;
     std::set<std::string>     told_;
     std::set<std::pair<int64_t, int64_t>> started_;   // (quest, objective) whose start actions have run in this engine's start of a quest
     std::set<std::pair<int64_t, int64_t>> granted_;   // (quest, objective) of the SubQuest objectives whose quest this engine has asked the world to start

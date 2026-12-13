@@ -22,8 +22,14 @@
 //    the crates     a ground crate's drop in flight (the crate worker's call to the character service has not answered) refuses a commission's hand-in and a Destiny task's Claim: nothing is paid, nothing is
 //                   saved, the quest stays done; after the drop settles the pay comes once, in one call, with the bags the drop left (no crate), and the crate lies on the ground once
 // ============================================================================
+#include "protocol/repl/dialogue_rpc.h"
 #include "session/gm_travel.h"
+#include "world/citizenship.h"
 #include "world/city_nodes.h"
+#include "world/elections.h"
+#include "world/interaction_state.h"
+#include "world/mayoral_commissions.h"
+#include "world/mayoral_world.h"
 #include "world/node_control.h"
 
 #include <spdlog/sinks/ostream_sink.h>
@@ -1044,3 +1050,1232 @@ static void test_destiny_task_claim_waits_for_a_ground_crate_commit() {
     session.flush();
 }
 AOC_REGISTER_TEST(test_destiny_task_claim_waits_for_a_ground_crate_commit);
+
+static void test_quest_node_currency_and_purse_cap_real() {
+    std::printf("regular quest (zLegacy_CSQ_0155_FTUE_SoYouWantToBeACitizen): pays exact 45 NC at Lv10 and refuses whole when purse would overflow\n");
+    namespace qq = aoc::worldd::quest;
+    const char* path = ws_real_db();
+    if (!path) {
+        std::printf("  [skip] no real content.db: regular quest currency tests are skipped\n");
+        return;
+    }
+    std::string why;
+    const auto data = rw::load(path, why);
+    CHECK(data.has_value(), "(real quests load from content.db)");
+    if (!data) return;
+    const qq::QuestBook book(data->quests);
+    constexpr int64_t kCitizenQuest = 6064634349883364308ll;     // zLegacy_CSQ_0155_FTUE_SoYouWantToBeACitizen
+    constexpr int64_t kCompleteObj = 6064634349883573212ll;      // QuestCompletionObjective (completes_quest = 1)
+    CHECK(book.quest(kCitizenQuest) != nullptr, "(zLegacy_CSQ_0155_FTUE_SoYouWantToBeACitizen exists in content.db)");
+    if (!book.quest(kCitizenQuest)) return;
+
+    auto make_lvl10 = [&](destiny_task_rig::Api& api, int64_t start_nc) {
+        svc::Character who = tc::level5(api, false);
+        who.level = 10;
+        if (start_nc > 0) who.wallet.push_back({items::kNodeCurrency, start_nc});
+        who.quest_log = chi::taken_log(book, {kCitizenQuest}, 0);
+        return who;
+    };
+
+    // Case 1: Purse 10 below cap (reward is 45 NC -> overflow): refused whole, quest stays active, zero items/XP/wallet saved
+    {
+        destiny_task_rig::Api api;
+        const int64_t start_nc = items::kNodeCurrencyCap - 10;
+        rw::Session session(api, *data, make_lvl10(api, start_nc));
+        Harness& h = *session.h;
+        CHECK(h.s != nullptr && h.s->quests_on(), "(joined at Lv10 near NC cap)");
+        if (!h.s || !h.s->quests_on()) return;
+        ws_phase_in(h);
+        ws_run(h, 2000);
+        const size_t inv_before = h.sink.inventories.size();
+        const size_t callouts_before = h.mirror.currency_callouts.size();
+        const int64_t xp_before = h.s->progress().xp;
+        const int64_t glint_before = rw::held(h, tc::kGlintT1) + rw::held(h, tc::kGlintT2);
+
+        const auto res = h.s->gm_complete_objective(h.conn, kCompleteObj, h.t, "the test", kCitizenQuest);
+        ws_run(h, 1000);
+        const qq::QuestInstance* q = h.s->quest_log().find(kCitizenQuest);
+        CHECK(!res.ok && q != nullptr && q->status == qq::Status::Active && h.s->quest_log().completions(kCitizenQuest) == 0,
+              "purse-cap overflow refuses regular quest completion and keeps quest Active");
+        CHECK(h.s->wallet().balance(items::kNodeCurrency) == start_nc && h.s->progress().xp == xp_before &&
+                  (rw::held(h, tc::kGlintT1) + rw::held(h, tc::kGlintT2)) == glint_before && h.sink.inventories.size() == inv_before,
+              "purse-cap refusal grants zero NC, zero XP, zero Glint, and performs zero inventory save");
+        size_t nc_callouts = 0;
+        for (size_t i = callouts_before; i < h.mirror.currency_callouts.size(); ++i) {
+            if (h.mirror.currency_callouts[i].tier == items::kNodeCurrencyTier) ++nc_callouts;
+        }
+        CHECK(nc_callouts == 0, "purse-cap refusal sends zero NC currency callouts");
+        session.flush();
+    }
+
+    // Case 2: Room in purse -> completes cleanly, pays exact 45 NC + callout + Currencies update + persisted wallet save
+    {
+        destiny_task_rig::Api api;
+        rw::Session session(api, *data, make_lvl10(api, 0));
+        Harness& h = *session.h;
+        CHECK(h.s != nullptr && h.s->quests_on(), "(joined at Lv10 with empty NC purse)");
+        if (!h.s || !h.s->quests_on()) return;
+        ws_phase_in(h);
+        ws_run(h, 2000);
+        const size_t inv_before = h.sink.inventories.size();
+        const size_t callouts_before = h.mirror.currency_callouts.size();
+
+        const auto res = h.s->gm_complete_objective(h.conn, kCompleteObj, h.t, "the test", kCitizenQuest);
+        for (int i = 0; i < 10; ++i) h.step();
+        const qq::QuestInstance* q = h.s->quest_log().find(kCitizenQuest);
+        CHECK(res.ok && q != nullptr && q->status == qq::Status::Completed,
+              "zLegacy_CSQ_0155_FTUE_SoYouWantToBeACitizen completes cleanly when purse has room");
+        CHECK(h.s->wallet().balance(items::kNodeCurrency) == 45,
+              "zLegacy_CSQ_0155_FTUE_SoYouWantToBeACitizen pays exact 45 NC at Lv10");
+        const auto mit = h.mirror.currencies.find(items::kNodeCurrency);
+        CHECK(mit != h.mirror.currencies.end() && mit->second == 45,
+              "replicated OwnerInfo.Currencies updates to 45 NC");
+        size_t nc_callouts = 0;
+        int64_t nc_delta = 0;
+        for (size_t i = callouts_before; i < h.mirror.currency_callouts.size(); ++i) {
+            if (h.mirror.currency_callouts[i].tier == items::kNodeCurrencyTier) {
+                ++nc_callouts;
+                nc_delta += h.mirror.currency_callouts[i].delta;
+            }
+        }
+        CHECK(nc_callouts == 1 && nc_delta == 45, "ClientShowCurrencyCallout reports +45 NC once");
+        int64_t saved_nc = -1;
+        if (h.sink.inventories.size() > inv_before) {
+            saved_nc = 0;
+            for (const svc::WalletEntry& w : h.sink.inventories.back().wallet) {
+                if (w.currency_guid == items::kNodeCurrency) saved_nc += w.amount;
+            }
+        }
+        CHECK(h.sink.inventories.size() == inv_before + 1 && saved_nc == 45,
+              "wallet NC (45) persists in one hand_over_inventory save with quest reward items");
+        session.flush();
+    }
+}
+AOC_REGISTER_TEST(test_quest_node_currency_and_purse_cap_real);
+
+static void test_commission_node_currency_and_purse_cap_real() {
+    std::printf("commission hand-in (Mayoral_Commission_GoTo): pays real NC, Noble 1.5x, zero 'counted, not given', and refuses on purse cap\n");
+    namespace qq = aoc::worldd::quest;
+    const char* path = ws_real_db();
+    if (!path) {
+        std::printf("  [skip] no real content.db: commission NC tests are skipped\n");
+        return;
+    }
+    std::string why;
+    const auto data = rw::load(path, why);
+    CHECK(data.has_value(), "(real quests load from content.db)");
+    if (!data) return;
+    const qq::QuestBook book(data->quests);
+    constexpr int64_t kGoToCommission = 6064634349883298195ll;   // zLegacy_MCOM_RVR_Miraleth_GoTo_Scout (uses Mayoral_Commission_GoTo -> ab_expr 2279)
+    CHECK(book.commission_child(kGoToCommission) && book.quest(kGoToCommission) != nullptr,
+          "(zLegacy_MCOM_RVR_Miraleth_GoTo_Scout is a commission in content.db)");
+    if (!book.commission_child(kGoToCommission)) return;
+
+    const int64_t now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    auto run_claim = [&](bool citizen, double rep, int64_t start_nc, bool expect_ok, int64_t& paid_nc_out) {
+        destiny_task_rig::Api api;
+        svc::Character who = tc::level5(api, false);
+        who.level = 10;
+        if (start_nc > 0) who.wallet.push_back({items::kNodeCurrency, start_nc});
+        if (citizen) {
+            who.citizenship = svc::Citizenship{chi::kGrowing, kCyb, now_ms, now_ms + 14LL * 86400000, 0};
+            who.node_reputation.push_back({chi::kGrowing, rep, now_ms});
+        }
+        who.quest_log = chi::done_log(book, {kGoToCommission}, chi::kGrowing);
+        chi::LogCapture log;
+        rw::Session session(api, *data, std::move(who));
+        Harness& h = *session.h;
+        CHECK(h.s != nullptr && h.s->quests_on(), "(joined for commission NC test)");
+        if (!h.s || !h.s->quests_on()) return;
+        ws_phase_in(h);
+        ws_run(h, 2000);
+        const qq::QuestInstance* q = h.s->quest_log().find(kGoToCommission);
+        CHECK(q && qq::commission_held(book, *q), "(commission waits done in log)");
+        if (!q) return;
+        const qq::Guid128 guid = q->guid;
+        const size_t callouts_before = h.mirror.currency_callouts.size();
+        const size_t refused_before = h.s->destiny_claims_refused();
+
+        rw::claim(h, guid);
+        for (int i = 0; i < 10; ++i) h.step();
+
+        size_t nc_callouts = 0;
+        int64_t nc_delta = 0;
+        for (size_t i = callouts_before; i < h.mirror.currency_callouts.size(); ++i) {
+            if (h.mirror.currency_callouts[i].tier == items::kNodeCurrencyTier) {
+                ++nc_callouts;
+                nc_delta += h.mirror.currency_callouts[i].delta;
+            }
+        }
+        if (expect_ok) {
+            paid_nc_out = h.s->wallet().balance(items::kNodeCurrency) - start_nc;
+            int64_t saved_nc = -1;
+            if (!h.sink.quest_saves.empty()) {
+                saved_nc = 0;
+                for (const svc::WalletEntry& w : h.sink.quest_saves.back().wallet) {
+                    if (w.currency_guid == items::kNodeCurrency) saved_nc += w.amount;
+                }
+            }
+            const auto mit = h.mirror.currencies.find(items::kNodeCurrency);
+            CHECK(h.s->commission_hand_ins() == 1 && h.sink.quest_saves.size() == 1 && paid_nc_out > 0 &&
+                      saved_nc == start_nc + paid_nc_out && mit != h.mirror.currencies.end() && mit->second == start_nc + paid_nc_out &&
+                      nc_callouts == 1 && nc_delta == paid_nc_out && log.text().find("counted, not given") == std::string::npos,
+                  "commission hand-in grants real NC in one atomic quest_saves call with callout and zero 'counted, not given'");
+        } else {
+            const qq::QuestInstance* after = h.s->quest_log().find(kGoToCommission);
+            CHECK(h.s->commission_hand_ins() == 0 && h.s->destiny_claims_refused() == refused_before + 1 &&
+                      h.sink.quest_saves.empty() && h.s->wallet().balance(items::kNodeCurrency) == start_nc &&
+                      after != nullptr && after->status == qq::Status::Active && qq::commission_held(book, *after) &&
+                      nc_callouts == 0,
+                  "commission hand-in overflowing kNodeCurrencyCap is refused whole with zero quest_saves and quest still held");
+        }
+        session.flush();
+    };
+
+    int64_t base_nc = 0, noble_nc = 0, unused = 0;
+    run_claim(/*citizen=*/false, 0.0, 0, /*expect_ok=*/true, base_nc);
+    run_claim(/*citizen=*/true, 60000.0, 0, /*expect_ok=*/true, noble_nc);
+    CHECK(base_nc > 0 && noble_nc == combat::rolled_currency(static_cast<double>(base_nc) * 1.5),
+          "citizen Noble receives exact 1.5x Node Currency over non-citizen on Mayoral_Commission_GoTo");
+    run_claim(/*citizen=*/true, 60000.0, items::kNodeCurrencyCap - 1, /*expect_ok=*/false, unused);
+
+    // Combined mayoral NC (+45 Noble) + real reward-table NC (+noble_nc) overlap:
+    // Case A: start_nc = cap - (45 + noble_nc) + 1 -> EACH alone fits, COMBINED overflows by 1 -> refused whole!
+    // Case B: start_nc = 0 -> succeeds in ONE quest_saves call with combined (45 + noble_nc) NC and +250 rep!
+    if (noble_nc > 0) {
+        constexpr int64_t kMayoralRec = 9990001ll;
+        const auto run_overlap = [&](int64_t start_nc, bool expect_ok) {
+            destiny_task_rig::Api api;
+            svc::Character who = tc::level5(api, false);
+            who.level = 10;
+            if (start_nc > 0) who.wallet.push_back({items::kNodeCurrency, start_nc});
+            who.citizenship = svc::Citizenship{chi::kGrowing, kCyb, now_ms, now_ms + 14LL * 86400000, 0};
+            who.node_reputation.push_back({chi::kGrowing, 60000.0, now_ms});
+            who.quest_log = chi::done_log(book, {kGoToCommission}, chi::kGrowing);
+            rw::Session session(api, *data, std::move(who));
+            Harness& h = *session.h;
+            if (!h.s || !h.s->quests_on()) return;
+            h.fx.world->set_elections(world::ElectionRules{}, "");
+            world::Elections* el = h.fx.world->elections();
+            CHECK(el != nullptr, "(elections enabled for overlap test)");
+            if (!el) return;
+            const qq::Guid128 card = chi::card_of(kGoToCommission);
+            const world::MayorGuid mg{card.a, card.b, card.c, card.d};
+            world::MayoralData md;
+            world::MayoralRecord mr;
+            mr.guid = kMayoralRec;
+            mr.name = "MCOM_Overlap_Test";
+            mr.region = "RVR";
+            mr.kind = "PlayerSponsored";
+            mr.level = 10;
+            mr.completion_count = 100;
+            mr.reputation = 250;
+            mr.currency_expr = 77;
+            mr.twin = kGoToCommission;
+            md.records[mr.guid] = mr;
+            h.fx.world->mayoral().set_data(std::move(md));
+            h.fx.world->mayoral().currency_base = [](int64_t, int64_t) -> std::optional<double> { return 30.0; };   // Noble -> 45 NC
+            el->change_node(chi::kGrowing, [&](world::NodeElection& e) {
+                world::MayoralCommission mc;
+                mc.guid = mg;
+                mc.commission = kMayoralRec;
+                mc.bought_ms = now_ms - 1000;
+                mc.expires_ms = now_ms + 48 * 3600000ll;
+                e.mayoral.commissions.push_back(mc);
+                return true;
+            });
+
+            ws_phase_in(h);
+            ws_run(h, 2000);
+            const qq::QuestInstance* q = h.s->quest_log().find(kGoToCommission);
+            CHECK(q && qq::commission_held(book, *q), "(overlap commission waits done in log)");
+            if (!q) return;
+            const qq::Guid128 guid = q->guid;
+            const size_t callouts_before = h.mirror.currency_callouts.size();
+            const size_t refused_before = h.s->destiny_claims_refused();
+
+            rw::claim(h, guid);
+            for (int i = 0; i < 10; ++i) h.step();
+
+            size_t nc_callouts = 0;
+            int64_t nc_delta = 0;
+            for (size_t i = callouts_before; i < h.mirror.currency_callouts.size(); ++i) {
+                if (h.mirror.currency_callouts[i].tier == items::kNodeCurrencyTier) {
+                    ++nc_callouts;
+                    nc_delta += h.mirror.currency_callouts[i].delta;
+                }
+            }
+            const world::MayoralCommission* mc_after = world::mayoral::find(el->node(chi::kGrowing)->mayoral, mg);
+            if (expect_ok) {
+                const int64_t want_total = 45 + noble_nc;
+                int64_t saved_nc = -1;
+                if (!h.sink.quest_saves.empty()) {
+                    saved_nc = 0;
+                    for (const svc::WalletEntry& w : h.sink.quest_saves.back().wallet) {
+                        if (w.currency_guid == items::kNodeCurrency) saved_nc += w.amount;
+                    }
+                }
+                CHECK(h.s->commission_hand_ins() == 1 && h.s->mayoral_paid() == 1 && h.sink.quest_saves.size() == 1 &&
+                          h.s->wallet().balance(items::kNodeCurrency) == start_nc + want_total && saved_nc == start_nc + want_total &&
+                          nc_callouts == 1 && nc_delta == want_total && mc_after && mc_after->done.size() == 1 &&
+                          h.s->node_reputation(chi::kGrowing) > 60249 && h.s->node_reputation(chi::kGrowing) < 60251,
+                      "overlap mayoral + table commission grants exact combined (mayoral + table) NC in one save and one callout plus +250 rep");
+            } else {
+                const qq::QuestInstance* after = h.s->quest_log().find(kGoToCommission);
+                CHECK(h.s->commission_hand_ins() == 0 && h.s->mayoral_paid() == 0 && h.s->destiny_claims_refused() == refused_before + 1 &&
+                          h.sink.quest_saves.empty() && h.s->wallet().balance(items::kNodeCurrency) == start_nc &&
+                          after != nullptr && after->status == qq::Status::Active && qq::commission_held(book, *after) &&
+                          mc_after && mc_after->done.empty() && nc_callouts == 0 &&
+                          h.s->node_reputation(chi::kGrowing) > 59990 && h.s->node_reputation(chi::kGrowing) < 60001,
+                      "overlap commission where mayoral NC and table NC each fit individually but COMBINED exceeds cap is refused whole");
+            }
+            session.flush();
+        };
+        const int64_t combined_overflow_start = items::kNodeCurrencyCap - (45 + noble_nc) + 1;
+        run_overlap(combined_overflow_start, /*expect_ok=*/false);
+        run_overlap(0, /*expect_ok=*/true);
+    }
+}
+AOC_REGISTER_TEST(test_commission_node_currency_and_purse_cap_real);
+
+static void test_quest_item_handin_purse_cap_refusal_real() {
+    std::printf("quest item hand-in (ServerRequestItemDelivery): purse-cap overflow refuses BEFORE consuming bag items, then succeeds with room\n");
+    namespace qq = aoc::worldd::quest;
+    const char* path = ws_real_db();
+    if (!path) {
+        std::printf("  [skip] no real content.db: item hand-in purse-cap test skipped\n");
+        return;
+    }
+    std::string why;
+    auto loaded = rw::load(path, why);
+    CHECK(loaded.has_value(), "(real quests and dialogues load from content.db)");
+    if (!loaded) return;
+
+    constexpr int64_t kBeyamInstance = 6064634726276071434ll;
+    constexpr int64_t kBeyamRoot = 6064634722647147783ll;
+    constexpr int64_t kHungryForMore = 6064634722458600699ll;
+    constexpr int64_t kBreadObjective = 6064634722533704963ll;
+    constexpr int64_t kBread = 6064634776923734016ll;
+    constexpr int64_t kKillNcTable = 6064633940311998472ll;   // Reward_NodeCurrency_Kill -> 45 NC at Lv10
+
+    rw::Data data = std::move(*loaded);
+    auto qit = data.quests.quests.find(kHungryForMore);
+    CHECK(qit != data.quests.quests.end() && !qit->second.objectives.empty() && qit->second.objectives[0].guid == kBreadObjective,
+          "(Hungry For More and its TurnIn bread objective exist in content.db)");
+    if (qit == data.quests.quests.end() || qit->second.objectives.empty()) return;
+    // Make the TurnIn bread objective immediately complete the quest at level 10 and pay Reward_NodeCurrency_Kill (45 NC)
+    qit->second.level = 10;
+    qit->second.objectives[0].completes = true;
+    qit->second.rewards = {kKillNcTable};
+    const qq::QuestBook book(data.quests);
+
+    const auto build_delivery = [](int64_t quest, const qq::Guid128& context, int64_t obj, int64_t item, const qq::Guid128& stack, int32_t qty, uint8_t loc) {
+        const schema::ClassSchema& pc = class_named("AoCPlayerControllerBP_C");
+        const schema::RpcSchema* rpc = pc.rpc("ServerRequestItemDelivery");
+        if (!rpc) return BunchWriter();
+        const auto at = [&](std::string_view p) -> uint16_t {
+            for (const schema::RepCommand& c : rpc->element_commands) {
+                if (p == c.path) return c.handle;
+            }
+            return 0;
+        };
+        repl::ArrayValue stacks;
+        repl::ElementState s;
+        s.values[at("ItemQuantityAndLocations.FItemInstanceGuid.A")] = repl::Value::i64(static_cast<int32_t>(stack.a));
+        s.values[at("ItemQuantityAndLocations.FItemInstanceGuid.B")] = repl::Value::i64(static_cast<int32_t>(stack.b));
+        s.values[at("ItemQuantityAndLocations.FItemInstanceGuid.C")] = repl::Value::i64(static_cast<int32_t>(stack.c));
+        s.values[at("ItemQuantityAndLocations.FItemInstanceGuid.D")] = repl::Value::i64(static_cast<int32_t>(stack.d));
+        s.values[at("ItemQuantityAndLocations.Quantity")] = repl::Value::i64(qty);
+        s.values[at("ItemQuantityAndLocations.InventoryLocated")] = repl::Value::u64(loc);
+        stacks.elements.push_back(std::move(s));
+
+        repl::ArrayValue items_arr;
+        repl::ElementState row;
+        row.values[at("Items.ItemRecordId")] = repl::Value::i64(item);
+        row.values[at("Items.SelectedItems")] = repl::Value(repl::ArrayValue{});
+        row.values[at("Items.ItemQuantityAndLocations")] = repl::Value(std::move(stacks));
+        items_arr.elements.push_back(std::move(row));
+
+        repl::ArrayValue deliveries;
+        repl::ElementState d;
+        d.values[at("DeliveryItems.ContextGuid.A")] = repl::Value::i64(static_cast<int32_t>(context.a));
+        d.values[at("DeliveryItems.ContextGuid.B")] = repl::Value::i64(static_cast<int32_t>(context.b));
+        d.values[at("DeliveryItems.ContextGuid.C")] = repl::Value::i64(static_cast<int32_t>(context.c));
+        d.values[at("DeliveryItems.ContextGuid.D")] = repl::Value::i64(static_cast<int32_t>(context.d));
+        d.values[at("DeliveryItems.ObjectiveId")] = repl::Value::i64(obj);
+        d.values[at("DeliveryItems.Items")] = repl::Value(std::move(items_arr));
+        deliveries.elements.push_back(std::move(d));
+
+        repl::RpcParams params;
+        if (!repl::set_rpc_param(*rpc, params, "QuestRecordId", repl::Value::i64(quest)) ||
+            !repl::set_rpc_param(*rpc, params, "DeliveryItems", repl::Value(std::move(deliveries)))) return BunchWriter();
+        return actor_rpc(pc, "ServerRequestItemDelivery", params);
+    };
+
+    const auto run_handin = [&](int64_t start_nc, bool expect_ok) {
+        destiny_task_rig::Api api;
+        std::vector<svc::InventoryItem> inv;
+        inv.push_back(make_item(Bag, 2, kBread, 300, 3));
+        const qq::Guid128 stack_guid{0xA0000000u + 300u, 0x1000u + 300u, 0x2000u + 300u, 300u};
+        svc::Character who = tc::level5(api, false, std::move(inv));
+        who.level = 10;
+        if (start_nc > 0) who.wallet.push_back({items::kNodeCurrency, start_nc});
+        who.quest_log = chi::taken_log(book, {kHungryForMore}, 0);
+        const double px = who.has_position ? who.position.x : bootstrap::kDefaultSpawn.x;
+        const double py = who.has_position ? who.position.y : bootstrap::kDefaultSpawn.y;
+        const double pz = who.has_position ? who.position.z : bootstrap::kDefaultSpawn.z;
+        rw::Session session(api, data, std::move(who));
+        Harness& h = *session.h;
+        CHECK(h.s != nullptr && h.s->quests_on(), "(joined for item hand-in purse-cap test)");
+        if (!h.s || !h.s->quests_on()) return;
+
+        // Spawn Cleric Beyam right next to the player
+        std::string err;
+        const auto captured = spawns::CapturedData::load(err);
+        const spawns::OpenTemplate* t = captured ? captured->template_for(spawns::kGmVendorArchetype) : nullptr;
+        CHECK(t != nullptr, "(vendor donor loaded for Cleric Beyam)");
+        if (!t) return;
+        spawns::InstanceParams p;
+        p.x = px + 200;
+        p.y = py;
+        p.z = pz;
+        p.server_id = kServerId;
+        p.seed = 0x6262u;
+        auto w = spawns::instantiate(*t, [&] { return h.fx.guids.next(); }, p, err);
+        CHECK(w.has_value(), "(Cleric Beyam instantiated)");
+        if (!w) return;
+        w->npc.is_gm_vendor = false;
+        w->npc.vendor_guid = 0;
+        w->npc.instance_guid = kBeyamInstance;
+        w->npc.dialogue_root = kBeyamRoot;
+        w->npc.name = "Cleric Beyam";
+        world::allow_inputs(w->actor);
+        const uint64_t comp = w->npc.interact_component;
+        CHECK(h.fx.world->registry().add(std::move(*w)), "(Cleric Beyam registered)");
+        ws_phase_in(h);
+        ws_run(h, 1500);
+
+        const qq::QuestInstance* qi = h.s->quest_log().find(kHungryForMore);
+        CHECK(qi != nullptr && qi->status == qq::Status::Active, "(Hungry For More active in log)");
+        if (!qi) return;
+        const qq::Guid128 ctx_guid = qi->guid;
+        const int64_t bread_before = h.s->inventory().count_of(kBread);
+
+        // Open Beyam's conversation and walk to the hand-in panel
+        h.t += milliseconds(300);
+        h.request(ws_interact(comp), h.pawn_ch);
+        for (int step = 0; step < 12 && !h.s->talk().sub(); ++step) {
+            const auto& st = h.s->talk().state();
+            if (st.lines.empty()) break;
+            repl::DialogueResponse resp;
+            resp.response_type = static_cast<uint8_t>(repl::DialogueResponseType::Choice);
+            resp.node = st.lines.front().node;
+            resp.node_type_id = repl::kDialogueNodeTypeId;
+            resp.choice_index = st.lines.front().index;
+            const schema::ClassSchema& pc = class_named("AoCPlayerControllerBP_C");
+            const schema::RpcSchema* rpc = pc.rpc("ServerSelectDialogueChoice");
+            const auto params = rpc ? repl::dialogue_response_params(*rpc, resp) : std::nullopt;
+            h.t += milliseconds(300);
+            if (params) h.request(actor_rpc(pc, "ServerSelectDialogueChoice", *params), h.pc_ch);
+        }
+        CHECK(h.s->talk().sub().has_value() && h.s->talk().sub()->type == 3, "(reached Beyam's ItemTurnIn panel)");
+        if (!h.s->talk().sub()) return;
+
+        const size_t callouts_before = h.mirror.currency_callouts.size();
+        const size_t refused_before = h.s->hand_ins_refused();
+        h.t += milliseconds(300);
+        h.request(build_delivery(kHungryForMore, ctx_guid, kBreadObjective, kBread, stack_guid, 1, 3), h.pc_ch);
+        for (int i = 0; i < 10; ++i) h.step();
+
+        size_t nc_callouts = 0;
+        int64_t nc_delta = 0;
+        for (size_t i = callouts_before; i < h.mirror.currency_callouts.size(); ++i) {
+            if (h.mirror.currency_callouts[i].tier == items::kNodeCurrencyTier) {
+                ++nc_callouts;
+                nc_delta += h.mirror.currency_callouts[i].delta;
+            }
+        }
+        const qq::QuestInstance* after = h.s->quest_log().find(kHungryForMore);
+        if (expect_ok) {
+            CHECK(h.s->hand_ins() == 1 && h.s->inventory().count_of(kBread) == bread_before - 1 &&
+                      after != nullptr && after->status == qq::Status::Completed &&
+                      h.s->wallet().balance(items::kNodeCurrency) == start_nc + 45 &&
+                      nc_callouts == 1 && nc_delta == 45,
+                  "item hand-in with purse room consumes 1 bread, completes quest, and pays +45 NC");
+        } else {
+            CHECK(h.s->hand_ins() == 0 && h.s->hand_ins_refused() == refused_before + 1 &&
+                      h.s->inventory().count_of(kBread) == bread_before &&
+                      after != nullptr && after->status == qq::Status::Active && after->objectives[0].count == 0 &&
+                      h.s->wallet().balance(items::kNodeCurrency) == start_nc && nc_callouts == 0,
+                  "item hand-in overflowing kNodeCurrencyCap is refused BEFORE taking bag items, leaving quest Active and bread intact");
+        }
+        session.flush();
+    };
+
+    run_handin(items::kNodeCurrencyCap - 10, /*expect_ok=*/false);
+    run_handin(0, /*expect_ok=*/true);
+}
+AOC_REGISTER_TEST(test_quest_item_handin_purse_cap_refusal_real);
+
+static void test_quest_currency_deferred_during_bags_commit_and_waiting_queue_real() {
+    std::printf("regular quest currency: bags_commit_pending deferral, quest_rewards_waiting_ prerolled/RNG/cap accounting, and tick toast debounce\n");
+    namespace qq = aoc::worldd::quest;
+    const char* path = ws_real_db();
+    if (!path) {
+        std::printf("  [skip] no real content.db: deferred quest currency tests skipped\n");
+        return;
+    }
+    std::string why;
+    auto loaded = rw::load(path, why);
+    CHECK(loaded.has_value(), "(real quests load from content.db)");
+    if (!loaded) return;
+
+    constexpr int64_t kCitizenQuest = 6064634349883364308ll;     // zLegacy_CSQ_0155_FTUE_SoYouWantToBeACitizen (Lv10, 45 NC)
+    constexpr int64_t kCompleteObj = 6064634349883573212ll;
+    constexpr int64_t kKillNcTable = 6064633940311998472ll;      // Reward_NodeCurrency_Kill -> 45 NC at Lv10
+    constexpr int64_t kBread = 6064634776923734016ll;
+
+    // Subcase A: Currency-granting quest completion is deferred cleanly while bags_commit_pending() is true (in-flight ground crate drop)
+    {
+        const qq::QuestBook book(loaded->quests);
+        destiny_task_rig::Api api;
+        svc::Character who = tc::level5(api, false, {chi::crate_on_back()});
+        who.level = 10;
+        who.quest_log = chi::taken_log(book, {kCitizenQuest}, 0);
+        rw::Session session(api, *loaded, std::move(who));
+        Harness& h = *session.h;
+        CHECK(h.s != nullptr && h.s->quests_on(), "(joined at Lv10 with crate on back)");
+        if (!h.s || !h.s->quests_on()) return;
+        ws_phase_in(h);
+        ws_run(h, 2000);
+
+        chi::CrateLatch latch(h.sink);
+        CHECK(chi::start_drop_in_flight(h, latch), "(ground crate drop is in flight: bags_commit_pending == true)");
+        const size_t callouts_before = h.mirror.currency_callouts.size();
+        const auto refused = h.s->gm_complete_objective(h.conn, kCompleteObj, h.t, "the test", kCitizenQuest);
+        const qq::QuestInstance* q_during = h.s->quest_log().find(kCitizenQuest);
+        CHECK(!refused.ok && q_during != nullptr && q_during->status == qq::Status::Active &&
+                  h.s->quest_log().completions(kCitizenQuest) == 0 && h.s->wallet().balance(items::kNodeCurrency) == 0 &&
+                  h.s->quest_rewards_waiting_for_test() == 0 && h.mirror.currency_callouts.size() == callouts_before,
+              "currency-granting quest completion is deferred while bags_commit_pending() is true with zero lost rewards or premature completion");
+
+        CHECK(chi::settle_drop(h, latch), "(ground crate drop settles)");
+        const auto ok = h.s->gm_complete_objective(h.conn, kCompleteObj, h.t, "the test", kCitizenQuest);
+        for (int i = 0; i < 10; ++i) h.step();
+        const qq::QuestInstance* q_after = h.s->quest_log().find(kCitizenQuest);
+        CHECK(ok.ok && q_after != nullptr && q_after->status == qq::Status::Completed &&
+                  h.s->wallet().balance(items::kNodeCurrency) == 45 && h.s->quest_rewards_waiting_for_test() == 0,
+              "after bags_commit_pending() settles, quest completes cleanly for exact +45 NC");
+        session.flush();
+    }
+
+    // Subcase B: Queued WaitingReward preserves prerolled (zero RNG re-roll on tick drain) AND second quest precheck counts pending queued NC
+    {
+        constexpr int64_t kCitizenQuest2 = 9990155ll;
+        constexpr int64_t kCompleteObj2 = 9990156ll;
+        rw::Data data = *loaded;
+        auto base_it = data.quests.quests.find(kCitizenQuest);
+        CHECK(base_it != data.quests.quests.end(), "(citizen quest template found)");
+        if (base_it == data.quests.quests.end()) return;
+        content::QuestRow q2 = base_it->second;
+        q2.guid = kCitizenQuest2;
+        q2.name = "Test_Deferred_NC_Quest_2";
+        q2.level = 10;
+        q2.rewards = {kKillNcTable};
+        q2.objectives.resize(1);
+        q2.objectives[0].guid = kCompleteObj2;
+        q2.objectives[0].name = "Test_Deferred_Obj_2";
+        q2.objectives[0].type = "Dialogue";
+        q2.objectives[0].count = 1;
+        q2.objectives[0].awake = true;
+        q2.objectives[0].completes = true;
+        data.quests.quests[kCitizenQuest2] = q2;
+        const qq::QuestBook book(data.quests);
+
+        destiny_task_rig::Api api;
+        const int64_t start_nc = items::kNodeCurrencyCap - 60;   // room for one +45 NC quest, NOT two (+90 > 60)
+        svc::Character who = tc::level5(api, false);
+        who.level = 10;
+        who.wallet.push_back({items::kNodeCurrency, start_nc});
+        who.quest_log = chi::taken_log(book, {kCitizenQuest, kCitizenQuest2}, 0);
+        rw::Session session(api, data, std::move(who));
+        Harness& h = *session.h;
+        CHECK(h.s != nullptr && h.s->quests_on(), "(joined at Lv10 with cap-60 and two 45 NC quests)");
+        if (!h.s || !h.s->quests_on()) return;
+        ws_phase_in(h);
+        ws_run(h, 2000);
+
+        // Fill reply queue until deliver_quest_rewards's room_for(...) threshold is exceeded
+        const size_t need_room = 16 + h.fx.world->auto_grants().size() + 6;
+        for (int i = 0; i < 1000 && h.s->replies_pending() + need_room <= PlayerSession::kMaxPendingReplies; ++i) {
+            h.s->gm_send_clock(h.conn, h.t);
+        }
+        CHECK(h.s->replies_pending() + need_room > PlayerSession::kMaxPendingReplies,
+              "(reply queue filled past deliver_quest_rewards room_for threshold)");
+        const size_t callouts_before = h.mirror.currency_callouts.size();
+        const auto res1 = h.s->gm_complete_objective(h.conn, kCompleteObj, h.t, "the test", kCitizenQuest);
+        const uint64_t rng_after_q1 = h.s->quest_rng_state_for_test();
+        CHECK(res1.ok && h.s->quest_rewards_waiting_for_test() == 1 && h.s->wallet().balance(items::kNodeCurrency) == start_nc,
+              "quest 1 completes while reply queue is full and queues prerolled +45 NC reward in quest_rewards_waiting_");
+
+        // Second 45 NC quest MUST count the pending +45 NC in quest_rewards_waiting_ (45 + 45 = 90 > 60) and refuse cleanly
+        const auto res2 = h.s->gm_complete_objective(h.conn, kCompleteObj2, h.t, "the test", kCitizenQuest2);
+        const qq::QuestInstance* q2_now = h.s->quest_log().find(kCitizenQuest2);
+        CHECK(!res2.ok && q2_now != nullptr && q2_now->status == qq::Status::Active &&
+                  h.s->quest_rewards_waiting_for_test() == 1 && h.s->quest_rng_state_for_test() == rng_after_q1,
+              "quest 2 precheck accounts for pending NC in quest_rewards_waiting_ and refuses combined overflow without touching queue or RNG");
+
+        // Drain replies: tick_quests delivers quest 1's preserved prerolled reward with ZERO RNG re-roll
+        ws_run(h, 4000);
+        size_t nc_callouts = 0;
+        int64_t nc_delta = 0;
+        for (size_t i = callouts_before; i < h.mirror.currency_callouts.size(); ++i) {
+            if (h.mirror.currency_callouts[i].tier == items::kNodeCurrencyTier) {
+                ++nc_callouts;
+                nc_delta += h.mirror.currency_callouts[i].delta;
+            }
+        }
+        const qq::QuestInstance* q2_after = h.s->quest_log().find(kCitizenQuest2);
+        CHECK(h.s->quest_rewards_waiting_for_test() == 0 && h.s->wallet().balance(items::kNodeCurrency) == start_nc + 45 &&
+                  h.s->quest_rng_state_for_test() == rng_after_q1 && nc_callouts == 1 && nc_delta == 45 &&
+                  q2_after != nullptr && q2_after->status == qq::Status::Active,
+              "queued reward drains with exact prerolled +45 NC and zero RNG re-roll while quest 2 stays Active");
+        session.flush();
+    }
+
+    // Subcase C: 1 Hz tick_quests purse-full toast is debounced (fires once across multiple 1 s ticks, not once per second)
+    {
+        constexpr int64_t kTickQuest = 9990160ll;
+        constexpr int64_t kTickObj = 9990161ll;
+        rw::Data data = *loaded;
+        content::QuestRow qt;
+        qt.guid = kTickQuest;
+        qt.name = "Test_Tick_Purse_Debounce";
+        qt.flavor = "Quest";
+        qt.level = 10;
+        qt.can_abandon = true;
+        qt.rewards = {kKillNcTable};
+        content::QuestObjectiveRow obj;
+        obj.guid = kTickObj;
+        obj.name = "Collect_Bread_Tick";
+        obj.type = "Collect";
+        obj.collect_type = "InventoryUpdate";
+        obj.count = 1;
+        obj.awake = true;
+        obj.completes = true;
+        obj.items = {kBread};
+        qt.objectives.push_back(obj);
+        data.quests.quests[kTickQuest] = qt;
+        const qq::QuestBook book(data.quests);
+
+        destiny_task_rig::Api api;
+        svc::Character who = tc::level5(api, false, {make_item(Bag, 2, kBread, 310, 1)});
+        who.level = 10;
+        who.wallet.push_back({items::kNodeCurrency, items::kNodeCurrencyCap - 10});
+        who.quest_log = chi::taken_log(book, {kTickQuest}, 0);
+        rw::Session session(api, data, std::move(who));
+        Harness& h = *session.h;
+        CHECK(h.s != nullptr && h.s->quests_on(), "(joined for tick purse-full toast debounce test)");
+        if (!h.s || !h.s->quests_on()) return;
+        chi::LogCapture tick_log;
+        const auto t_before_phase = h.t;
+        ws_phase_in(h);
+        const auto t_after_phase = h.t;
+        ws_run(h, 4500);   // 4+ 1 Hz quest ticks while carrying kBread at purse cap
+        const auto count_purse_callouts = [&]() -> size_t {
+            size_t n = 0;
+            const schema::ClassSchema& pc = class_named("AoCPlayerControllerBP_C");
+            const auto layout = repl::fast_array_layout(pc, "CalloutQueueReplication");
+            for (size_t i = 0; layout && i < h.got.size(); ++i) {
+                if (h.got[i].channel != h.pc_ch || h.got[i].open || h.got[i].close) continue;
+                const auto blocks = repl::read_content_blocks(h.got[i].content.data(), h.got[i].content.bit_pos(), 0);
+                if (!blocks) continue;
+                for (const auto& b : *blocks) {
+                    if (!b.header.is_actor || b.header.has_rep_layout) continue;
+                    size_t pos = b.payload_pos;
+                    const auto fields = repl::read_fast_array_fields(pc, h.got[i].content.data(), b.payload_pos + b.payload_bits, pos);
+                    if (!fields) continue;
+                    for (const repl::FastArrayField& f : *fields) {
+                        if (f.field != layout->field) continue;
+                        for (const auto& ch : f.delta.changed) {
+                            const auto msg = ch.values.values.find(2);
+                            if (msg != ch.values.values.end() && msg->second.get_if<std::string>() && *msg->second.get_if<std::string>() == "Your purse is full.") ++n;
+                        }
+                    }
+                }
+            }
+            return n;
+        };
+        const auto count_refusals = [&]() -> size_t {
+            const std::string all = tick_log.text();
+            const std::string needle = "quest completion/reward refused (a quest tick)";
+            size_t n = 0, pos = 0;
+            while ((pos = all.find(needle, pos)) != std::string::npos) {
+                ++n;
+                pos += needle.size();
+            }
+            return n;
+        };
+        const qq::QuestInstance* q_tick = h.s->quest_log().find(kTickQuest);
+        const size_t toasts_4s = count_purse_callouts();
+        const size_t refusals_4s = count_refusals();
+        const size_t active_quests = h.s->quest_log().instances().size();
+        const auto phase_ms = std::chrono::duration_cast<std::chrono::milliseconds>(t_after_phase - t_before_phase).count();
+        const std::string note_4s = "auto-completing quest at purse cap stays Active, does not block Destiny seeding, and debounces 1 Hz tick toast to 1 callout over 4.5 s (phase_ms=" +
+                                    std::to_string(phase_ms) + ", toasts_4s=" + std::to_string(toasts_4s) +
+                                    ", refusals_4s=" + std::to_string(refusals_4s) +
+                                    ", active_quests=" + std::to_string(active_quests) +
+                                    ", status=" + std::to_string(q_tick ? static_cast<int>(q_tick->status) : -1) + ")";
+        CHECK(q_tick != nullptr && q_tick->status == qq::Status::Active &&
+                  active_quests > 1 &&
+                  h.s->wallet().balance(items::kNodeCurrency) == items::kNodeCurrencyCap - 10 &&
+                  refusals_4s >= 4 && toasts_4s == 1,
+              note_4s.c_str());
+        ws_run(h, 7000);   // advance past the 10 s debounce window
+        const size_t toasts_11s = count_purse_callouts();
+        const std::string note_11s = "after the 10 s debounce window elapses, tick purse-full toast fires once more (toasts_11s=" +
+                                     std::to_string(toasts_11s) + ", refusals=" + std::to_string(count_refusals()) + ")";
+        CHECK(toasts_11s == 2, note_11s.c_str());
+        session.flush();
+    }
+}
+AOC_REGISTER_TEST(test_quest_currency_deferred_during_bags_commit_and_waiting_queue_real);
+
+static void test_quest_item_handin_on_success_branch_purse_cap_refusal_real() {
+    std::printf("quest item hand-in (on_success ObjectiveState + post-take item branch): refuses BEFORE consuming bag items on cap overflow\n");
+    namespace qq = aoc::worldd::quest;
+    const char* path = ws_real_db();
+    if (!path) {
+        std::printf("  [skip] no real content.db: on_success branch item hand-in test skipped\n");
+        return;
+    }
+    std::string why;
+    auto db = content::ContentDb::open(path, why);
+    CHECK(db.has_value(), "(content.db opens)");
+    if (!db) return;
+    auto conversations = db->dialogue_data(why);
+    auto quests = db->quest_data(why);
+    CHECK(conversations.has_value() && quests.has_value(), "(dialogue and quest data load)");
+    if (!conversations || !quests) return;
+
+    constexpr int64_t kBeyamInstance = 6064634726276071434ll;
+    constexpr int64_t kBeyamRoot = 6064634722647147783ll;
+    constexpr int64_t kBeyamTurnIn = 6064634722658551050ll;
+    constexpr int64_t kHungryForMore = 6064634722458600699ll;
+    constexpr int64_t kBreadObjective = 6064634722533704963ll;
+    constexpr int64_t kBread = 6064634776923734016ll;
+    constexpr int64_t kKillNcTable = 6064633940311998472ll;   // Reward_NodeCurrency_Kill -> 45 NC at Lv10
+    constexpr int64_t kFollowupObj = 9990201ll;
+    constexpr int64_t kBranchNode = 9990210ll;
+    constexpr int64_t kRewardNode = 9990211ll;
+    constexpr int64_t kNoRewardNode = 9990212ll;
+
+    // Modify Hungry For More: objective 0 (TurnIn bread) does NOT set completes=true!
+    // Instead, objective 1 (awake Dialogue objective for Beyam) completes the quest when the on_success Automatic branch
+    // verifies BOTH ObjectiveState(kBreadObjective)==Succeeded AND post-take Item(kBread)<=2.
+    auto qit = quests->quests.find(kHungryForMore);
+    CHECK(qit != quests->quests.end() && !qit->second.objectives.empty() && qit->second.objectives[0].guid == kBreadObjective,
+          "(Hungry For More TurnIn objective exists)");
+    if (qit == quests->quests.end() || qit->second.objectives.empty()) return;
+    qit->second.level = 10;
+    qit->second.rewards = {kKillNcTable};
+    qit->second.objectives.resize(1);
+    qit->second.objectives[0].completes = false;   // does NOT finish quest directly!
+    content::QuestObjectiveRow dlg_obj;
+    dlg_obj.guid = kFollowupObj;
+    dlg_obj.name = "Followup_Complete_On_Success";
+    dlg_obj.type = "Dialogue";
+    dlg_obj.count = 1;
+    dlg_obj.awake = true;
+    dlg_obj.completes = true;
+    dlg_obj.sources.push_back({"NPC", kBeyamInstance, 0});
+    qit->second.objectives.push_back(std::move(dlg_obj));
+
+    // Wire TurnIn on_success -> Automatic branch checking ObjectiveState==Succeeded && post-take Item(kBread)<=2
+    bool patched_turnin = false;
+    if (auto it = quests->turn_ins.find(kBeyamTurnIn); it != quests->turn_ins.end()) {
+        it->second.on_success = kBranchNode;
+        patched_turnin = true;
+    }
+    CHECK(patched_turnin, "(patched Beyam TurnIn on_success to conditional Automatic branch)");
+    if (!patched_turnin) return;
+
+    content::DialogueNodeRow branch;
+    branch.guid = kBranchNode;
+    branch.name = "Test_OnSuccess_Branch";
+    branch.type = "Automatic";
+    {
+        content::DialogueChoiceRow ok_branch;
+        ok_branch.next = kRewardNode;
+        ok_branch.requirement.tokens = {1, 2, 0, 1};   // ALL of criteria[0] and criteria[1]
+        content::DialogueCriterion c_obj;
+        c_obj.kind = "ObjectiveState";
+        c_obj.op = "Equal";
+        c_obj.value = 1;
+        c_obj.quest = kHungryForMore;
+        c_obj.objective = kBreadObjective;
+        c_obj.objective_query = "Succeeded";
+        content::DialogueCriterion c_item;
+        c_item.kind = "Item";
+        c_item.op = "LessThanOrEqual";
+        c_item.value = 2;   // player starts with 3 bread; only <= 2 AFTER delivering 1!
+        c_item.items = {kBread};
+        ok_branch.requirement.criteria = {c_obj, c_item};
+        branch.choices.push_back(std::move(ok_branch));
+
+        content::DialogueChoiceRow stale_fallback;
+        stale_fallback.next = kNoRewardNode;   // empty requirement: what stale pre-TurnIn facts would wrongly pick!
+        branch.choices.push_back(std::move(stale_fallback));
+    }
+    content::DialogueNodeRow reward_node;
+    reward_node.guid = kRewardNode;
+    reward_node.name = "Test_OnSuccess_Reward";
+    reward_node.type = "Response";
+    reward_node.exhaust = "CloseAndClear";
+    reward_node.has_text = false;
+    {
+        content::DialogueActionRow done_act;
+        done_act.action = "CompleteDialogueObjective";
+        reward_node.on_enter.push_back(std::move(done_act));
+    }
+    content::DialogueNodeRow no_reward_node;
+    no_reward_node.guid = kNoRewardNode;
+    no_reward_node.name = "Test_OnSuccess_NoReward";
+    no_reward_node.type = "Response";
+    no_reward_node.exhaust = "CloseAndClear";
+    no_reward_node.has_text = false;
+
+    conversations->nodes[kBranchNode] = std::move(branch);
+    conversations->nodes[kRewardNode] = std::move(reward_node);
+    conversations->nodes[kNoRewardNode] = std::move(no_reward_node);
+
+    rw::Data data;
+    data.book.emplace(std::move(*conversations));
+    data.book->set_accepts(quests->accepts);
+    data.book->set_turn_ins(quests->turn_ins);
+    data.quests = std::move(*quests);
+    const qq::QuestBook book(data.quests);
+
+    const auto build_delivery = [](int64_t quest, const qq::Guid128& context, int64_t obj, int64_t item, const qq::Guid128& stack, int32_t qty, uint8_t loc) {
+        const schema::ClassSchema& pc = class_named("AoCPlayerControllerBP_C");
+        const schema::RpcSchema* rpc = pc.rpc("ServerRequestItemDelivery");
+        if (!rpc) return BunchWriter();
+        const auto at = [&](std::string_view p) -> uint16_t {
+            for (const schema::RepCommand& c : rpc->element_commands) {
+                if (p == c.path) return c.handle;
+            }
+            return 0;
+        };
+        repl::ArrayValue stacks;
+        repl::ElementState s;
+        s.values[at("ItemQuantityAndLocations.FItemInstanceGuid.A")] = repl::Value::i64(static_cast<int32_t>(stack.a));
+        s.values[at("ItemQuantityAndLocations.FItemInstanceGuid.B")] = repl::Value::i64(static_cast<int32_t>(stack.b));
+        s.values[at("ItemQuantityAndLocations.FItemInstanceGuid.C")] = repl::Value::i64(static_cast<int32_t>(stack.c));
+        s.values[at("ItemQuantityAndLocations.FItemInstanceGuid.D")] = repl::Value::i64(static_cast<int32_t>(stack.d));
+        s.values[at("ItemQuantityAndLocations.Quantity")] = repl::Value::i64(qty);
+        s.values[at("ItemQuantityAndLocations.InventoryLocated")] = repl::Value::u64(loc);
+        stacks.elements.push_back(std::move(s));
+
+        repl::ArrayValue items_arr;
+        repl::ElementState row;
+        row.values[at("Items.ItemRecordId")] = repl::Value::i64(item);
+        row.values[at("Items.SelectedItems")] = repl::Value(repl::ArrayValue{});
+        row.values[at("Items.ItemQuantityAndLocations")] = repl::Value(std::move(stacks));
+        items_arr.elements.push_back(std::move(row));
+
+        repl::ArrayValue deliveries;
+        repl::ElementState d;
+        d.values[at("DeliveryItems.ContextGuid.A")] = repl::Value::i64(static_cast<int32_t>(context.a));
+        d.values[at("DeliveryItems.ContextGuid.B")] = repl::Value::i64(static_cast<int32_t>(context.b));
+        d.values[at("DeliveryItems.ContextGuid.C")] = repl::Value::i64(static_cast<int32_t>(context.c));
+        d.values[at("DeliveryItems.ContextGuid.D")] = repl::Value::i64(static_cast<int32_t>(context.d));
+        d.values[at("DeliveryItems.ObjectiveId")] = repl::Value::i64(obj);
+        d.values[at("DeliveryItems.Items")] = repl::Value(std::move(items_arr));
+        deliveries.elements.push_back(std::move(d));
+
+        repl::RpcParams params;
+        if (!repl::set_rpc_param(*rpc, params, "QuestRecordId", repl::Value::i64(quest)) ||
+            !repl::set_rpc_param(*rpc, params, "DeliveryItems", repl::Value(std::move(deliveries)))) return BunchWriter();
+        return actor_rpc(pc, "ServerRequestItemDelivery", params);
+    };
+
+    const auto run_branch_handin = [&](int64_t start_nc, bool expect_ok) {
+        destiny_task_rig::Api api;
+        std::vector<svc::InventoryItem> inv;
+        inv.push_back(make_item(Bag, 2, kBread, 320, 3));
+        const qq::Guid128 stack_guid{0xA0000000u + 320u, 0x1000u + 320u, 0x2000u + 320u, 320u};
+        svc::Character who = tc::level5(api, false, std::move(inv));
+        who.level = 10;
+        if (start_nc > 0) who.wallet.push_back({items::kNodeCurrency, start_nc});
+        who.quest_log = chi::taken_log(book, {kHungryForMore}, 0);
+        const double px = who.has_position ? who.position.x : bootstrap::kDefaultSpawn.x;
+        const double py = who.has_position ? who.position.y : bootstrap::kDefaultSpawn.y;
+        const double pz = who.has_position ? who.position.z : bootstrap::kDefaultSpawn.z;
+        rw::Session session(api, data, std::move(who));
+        Harness& h = *session.h;
+        if (!h.s || !h.s->quests_on()) return;
+
+        std::string err;
+        const auto captured = spawns::CapturedData::load(err);
+        const spawns::OpenTemplate* t = captured ? captured->template_for(spawns::kGmVendorArchetype) : nullptr;
+        if (!t) return;
+        spawns::InstanceParams p;
+        p.x = px + 200;
+        p.y = py;
+        p.z = pz;
+        p.server_id = kServerId;
+        p.seed = 0x6263u;
+        auto w = spawns::instantiate(*t, [&] { return h.fx.guids.next(); }, p, err);
+        if (!w) return;
+        w->npc.is_gm_vendor = false;
+        w->npc.vendor_guid = 0;
+        w->npc.instance_guid = kBeyamInstance;
+        w->npc.dialogue_root = kBeyamRoot;
+        w->npc.name = "Cleric Beyam";
+        world::allow_inputs(w->actor);
+        const uint64_t comp = w->npc.interact_component;
+        if (!h.fx.world->registry().add(std::move(*w))) return;
+        ws_phase_in(h);
+        ws_run(h, 1500);
+
+        const qq::QuestInstance* qi = h.s->quest_log().find(kHungryForMore);
+        if (!qi) return;
+        const qq::Guid128 ctx_guid = qi->guid;
+        const int64_t bread_before = h.s->inventory().count_of(kBread);
+
+        h.t += milliseconds(300);
+        h.request(ws_interact(comp), h.pawn_ch);
+        for (int step = 0; step < 12 && !h.s->talk().sub(); ++step) {
+            const auto& st = h.s->talk().state();
+            if (st.lines.empty()) break;
+            repl::DialogueResponse resp;
+            resp.response_type = static_cast<uint8_t>(repl::DialogueResponseType::Choice);
+            resp.node = st.lines.front().node;
+            resp.node_type_id = repl::kDialogueNodeTypeId;
+            resp.choice_index = st.lines.front().index;
+            const schema::ClassSchema& pc = class_named("AoCPlayerControllerBP_C");
+            const schema::RpcSchema* rpc = pc.rpc("ServerSelectDialogueChoice");
+            const auto params = rpc ? repl::dialogue_response_params(*rpc, resp) : std::nullopt;
+            h.t += milliseconds(300);
+            if (params) h.request(actor_rpc(pc, "ServerSelectDialogueChoice", *params), h.pc_ch);
+        }
+        CHECK(h.s->talk().sub().has_value() && h.s->talk().sub()->type == 3 && h.s->talk().sub()->pending_next == kBranchNode,
+              "(reached Beyam's TurnIn panel wired to conditional on_success branch)");
+        if (!h.s->talk().sub()) return;
+
+        const size_t callouts_before = h.mirror.currency_callouts.size();
+        const size_t refused_before = h.s->hand_ins_refused();
+        h.t += milliseconds(300);
+        h.request(build_delivery(kHungryForMore, ctx_guid, kBreadObjective, kBread, stack_guid, 1, 3), h.pc_ch);
+        for (int i = 0; i < 10; ++i) h.step();
+
+        size_t nc_callouts = 0;
+        int64_t nc_delta = 0;
+        for (size_t i = callouts_before; i < h.mirror.currency_callouts.size(); ++i) {
+            if (h.mirror.currency_callouts[i].tier == items::kNodeCurrencyTier) {
+                ++nc_callouts;
+                nc_delta += h.mirror.currency_callouts[i].delta;
+            }
+        }
+        const qq::QuestInstance* after = h.s->quest_log().find(kHungryForMore);
+        if (expect_ok) {
+            CHECK(h.s->hand_ins() == 1 && h.s->inventory().count_of(kBread) == bread_before - 1 &&
+                      after != nullptr && after->status == qq::Status::Completed &&
+                      h.s->wallet().balance(items::kNodeCurrency) == start_nc + 45 &&
+                      nc_callouts == 1 && nc_delta == 45,
+                  "on_success conditional branch hand-in with purse room consumes 1 bread, follows Succeeded+Item<=2 branch, completes quest, and pays +45 NC");
+        } else {
+            CHECK(h.s->hand_ins() == 0 && h.s->hand_ins_refused() == refused_before + 1 &&
+                      h.s->inventory().count_of(kBread) == bread_before &&
+                      after != nullptr && after->status == qq::Status::Active && after->objectives[0].count == 0 &&
+                      h.s->talk().sub().has_value() && h.s->wallet().balance(items::kNodeCurrency) == start_nc &&
+                      nc_callouts == 0,
+                  "on_success conditional branch hand-in overflowing cap is detected via trial_log+trial_items and refused BEFORE taking bag items");
+        }
+        session.flush();
+    };
+
+    run_branch_handin(items::kNodeCurrencyCap - 10, /*expect_ok=*/false);
+    run_branch_handin(0, /*expect_ok=*/true);
+}
+AOC_REGISTER_TEST(test_quest_item_handin_on_success_branch_purse_cap_refusal_real);
+
+static void test_quest_dialogue_completion_purse_cap_rollback_real() {
+    std::printf("real SoYouWantToBeACitizen flow (unmodified content.db): citizenship join fires FirstTimeCitizen, Node Administrator on_exit completes empty-sources QuestCompletionObjective (+45 NC) and rolls back cleanly at kNodeCurrencyCap\n");
+    namespace qq = aoc::worldd::quest;
+    CHECK(items::kNodeCurrencyCap == 15'000ll, "(kNodeCurrencyCap is 15,000)");
+    const char* path = ws_real_db();
+    if (!path) {
+        std::printf("  [skip] no real content.db: citizenship quest dialogue test skipped\n");
+        return;
+    }
+    std::string why;
+    auto loaded = rw::load(path, why);
+    auto nodes = world::CityNodes::load(path, why);
+    auto rules = world::CitizenshipRules::load(path, why);
+    auto election_rules = world::ElectionRules::load(path, why);
+    CHECK(loaded.has_value() && nodes != nullptr && rules.has_value(), "(unmodified content.db quests, dialogue, city nodes, and citizenship rules load)");
+    if (!loaded || !nodes || !rules) return;
+
+    constexpr int64_t kJoeva = 108646121231993ll;                // Verra_RVR_Joeva
+    constexpr double  kJoevaX = -1094396.042325, kJoevaY = 521336.340728, kJoevaZ = 11836.445459;
+    constexpr int64_t kVoucher = 6064631941172822016ll;          // TaxVoucher (Tax Receipt)
+    constexpr int64_t kCitizenQuest = 6064634349883364308ll;     // zLegacy_CSQ_0155_FTUE_SoYouWantToBeACitizen (Lv10, +45 NC)
+    constexpr int64_t kBecomeObj = 6064634349883364309ll;        // objective 0: EventNotification FirstTimeCitizen
+    constexpr int64_t kTalkObj = 6064634349883364310ll;          // objective 1: Dialogue TalkToAdmin (revealed & activated on obj 0 success)
+    constexpr int64_t kCompleteObj = 6064634349883573212ll;      // objective 2: Dialogue QuestCompletionObjective (empty sources, completes=1)
+    constexpr int64_t kAdminNpc = 6064630270761762917ll;         // real Node Administrator instance from content.db
+    constexpr int64_t kAdminRoot = 6064634349883573180ll;        // zLegacy_DD_ServiceNPC_NodeAdministrator
+    constexpr int64_t kAdminLines = 6064634349883573185ll;       // zLegacy_DD_ServiceNPC_NodeAdministrator_14
+    constexpr int64_t kAdminPaperwork = 6064634349883573211ll;   // zLegacy_DD_ServiceNPC_NodeAdministrator_131 (on_exit completes obj 1 & obj 2)
+    constexpr int64_t kAdminAfter = 6064634349883573187ll;       // zLegacy_DD_ServiceNPC_NodeAdministrator_32 (choice 1 ends conversation)
+
+    nodes->apply_snapshot({{kJoeva, 4, 0, 0}});   // Joeva at Town (level 4): takes citizens
+    const qq::QuestBook book(loaded->quests);
+    const content::QuestRow* qdef = book.quest(kCitizenQuest);
+    CHECK(qdef != nullptr && qdef->objectives.size() >= 3 &&
+              qdef->objectives[0].guid == kBecomeObj &&
+              qdef->objectives[1].guid == kTalkObj &&
+              qdef->objectives[2].guid == kCompleteObj &&
+              qdef->objectives[2].sources.empty(),
+          "(unmodified SoYouWantToBeACitizen quest has expected 3 objectives with empty sources on QuestCompletionObjective)");
+    if (!qdef || qdef->objectives.size() < 3) return;
+
+    const auto spawn_admin = [&](Harness& h) -> uint64_t {
+        h.fx.world->set_city_nodes(nodes.get());
+        h.fx.world->set_citizenship_rules(*rules);
+        h.fx.world->set_elections(election_rules.value_or(world::ElectionRules{}), "");
+        std::string err;
+        const auto captured = spawns::CapturedData::load(err);
+        const spawns::OpenTemplate* t = captured ? captured->template_for(spawns::kGmVendorArchetype) : nullptr;
+        if (!t) return 0;
+        spawns::InstanceParams p;
+        p.x = kJoevaX + 200;
+        p.y = kJoevaY;
+        p.z = kJoevaZ;
+        p.server_id = kServerId;
+        p.seed = 0x6264u;
+        auto w = spawns::instantiate(*t, [&] { return h.fx.guids.next(); }, p, err);
+        if (!w) return 0;
+        w->npc.is_gm_vendor = false;
+        w->npc.vendor_guid = 0;
+        w->npc.instance_guid = kAdminNpc;
+        w->npc.dialogue_root = kAdminRoot;
+        w->npc.name = "Node Administrator";
+        world::allow_inputs(w->actor);
+        const uint64_t comp = w->npc.interact_component;
+        if (!h.fx.world->registry().add(std::move(*w))) return 0;
+        return comp;
+    };
+    const auto send_choice = [&](Harness& h, int64_t node, int32_t idx) {
+        repl::DialogueResponse resp;
+        resp.response_type = static_cast<uint8_t>(repl::DialogueResponseType::Choice);
+        resp.node = node;
+        resp.node_type_id = repl::kDialogueNodeTypeId;
+        resp.choice_index = idx;
+        const schema::ClassSchema& pc = class_named("AoCPlayerControllerBP_C");
+        const schema::RpcSchema* rpc = pc.rpc("ServerSelectDialogueChoice");
+        const auto params = rpc ? repl::dialogue_response_params(*rpc, resp) : std::nullopt;
+        h.t += milliseconds(300);
+        if (params) h.request(actor_rpc(pc, "ServerSelectDialogueChoice", *params), h.pc_ch);
+    };
+    const auto close_talk = [&](Harness& h) {
+        repl::DialogueResponse resp;
+        resp.response_type = static_cast<uint8_t>(repl::DialogueResponseType::SubDialogue);
+        resp.quest_response = static_cast<uint8_t>(repl::SubDialogueResponse::Close);
+        resp.node_type_id = repl::kDialogueNodeTypeId;
+        const schema::ClassSchema& pc = class_named("AoCPlayerControllerBP_C");
+        const schema::RpcSchema* rpc = pc.rpc("ServerSelectDialogueChoice");
+        const auto params = rpc ? repl::dialogue_response_params(*rpc, resp) : std::nullopt;
+        h.t += milliseconds(300);
+        if (params) h.request(actor_rpc(pc, "ServerSelectDialogueChoice", *params), h.pc_ch);
+    };
+    const auto has_choice_10 = [&](const Harness& h) -> bool {
+        for (const auto& ln : h.s->talk().state().lines) {
+            if (ln.node == kAdminLines && ln.index == 10) return true;
+        }
+        return false;
+    };
+    const auto count_purse_toasts = [&](const Harness& h, size_t from) -> size_t {
+        size_t n = 0;
+        const schema::ClassSchema& pc = class_named("AoCPlayerControllerBP_C");
+        const auto layout = repl::fast_array_layout(pc, "CalloutQueueReplication");
+        for (size_t i = from; layout && i < h.got.size(); ++i) {
+            if (h.got[i].channel != h.pc_ch || h.got[i].open || h.got[i].close) continue;
+            const auto blocks = repl::read_content_blocks(h.got[i].content.data(), h.got[i].content.bit_pos(), 0);
+            if (!blocks) continue;
+            for (const auto& b : *blocks) {
+                if (!b.header.is_actor || b.header.has_rep_layout) continue;
+                size_t pos = b.payload_pos;
+                const auto fields = repl::read_fast_array_fields(pc, h.got[i].content.data(), b.payload_pos + b.payload_bits, pos);
+                if (!fields) continue;
+                for (const repl::FastArrayField& f : *fields) {
+                    if (f.field != layout->field) continue;
+                    for (const auto& ch : f.delta.changed) {
+                        const auto msg = ch.values.values.find(2);
+                        if (msg != ch.values.values.end() && msg->second.get_if<std::string>() && *msg->second.get_if<std::string>() == "Your purse is full.") ++n;
+                    }
+                }
+            }
+        }
+        return n;
+    };
+
+    destiny_task_rig::Api api;
+    const svc::SavedQuestLog initial_log = chi::taken_log(book, {kCitizenQuest}, 0);
+    api.store(kCyb, initial_log);
+    svc::Citizenship saved_citizenship;
+
+    // Phase 1: Join citizenship via real Node Administrator flow -> FirstTimeCitizen unlocks Choice 10 -> real on_exit at kNodeCurrencyCap - 10 rolls back cleanly
+    {
+        svc::Character who = tc::level5(api, false, {make_item(Bag, 0, kVoucher, 701, 2)});
+        who.level = 10;
+        who.has_position = true;
+        who.position = {kJoevaX, kJoevaY, kJoevaZ, 0};
+        who.wallet.push_back({items::kNodeCurrency, items::kNodeCurrencyCap - 10});
+        who.quest_log = initial_log;
+        rw::Session session(api, *loaded, std::move(who));
+        Harness& h = *session.h;
+        CHECK(h.s != nullptr && h.s->quests_on(), "(joined at Joeva Lv10 with unmodified SoYouWantToBeACitizen)");
+        if (!h.s || !h.s->quests_on()) return;
+        const uint64_t comp = spawn_admin(h);
+        CHECK(comp != 0, "(spawned real Node Administrator NPC at Joeva)");
+        if (comp == 0) return;
+        ws_phase_in(h);
+        ws_run(h, 1500);
+
+        // Open Node Administrator before citizenship: Choice 10 ("paperwork") is NOT unlocked yet
+        h.t += milliseconds(300);
+        h.request(ws_interact(comp), h.pawn_ch);
+        CHECK(h.s->talk().open() && h.s->talk().state().shown_node == kAdminLines && !has_choice_10(h),
+              "before joining citizenship, Node Administrator opens normally and Choice 10 is hidden");
+
+        // Join citizenship through the real Node Administrator dialogue + ServerSendCitizenshipApplication
+        send_choice(h, kAdminLines, 7);
+        send_choice(h, 6064634349883573201ll, 1);
+        send_choice(h, 6064634349883573206ll, 0);
+        {
+            const schema::ClassSchema& pc = class_named("AoCPlayerControllerBP_C");
+            const schema::RpcSchema* rpc = pc.rpc("ServerSendCitizenshipApplication");
+            repl::RpcParams params;
+            if (rpc) {
+                repl::set_rpc_param(*rpc, params, "NodeGuid", repl::Value::i64(kJoeva));
+                repl::set_rpc_param(*rpc, params, "NumDuesToFulfill", repl::Value::i64(1));
+                h.t += milliseconds(300);
+                h.request(actor_rpc(pc, "ServerSendCitizenshipApplication", params), h.pc_ch);
+            }
+        }
+        const qq::QuestInstance* q_joined = h.s->quest_log().find(kCitizenQuest);
+        CHECK(h.s->citizenship().node_guid == kJoeva &&
+                  q_joined != nullptr && q_joined->status == qq::Status::Active && q_joined->objectives.size() >= 3 &&
+                  q_joined->objectives[0].completed && q_joined->objectives[0].succeeded &&
+                  q_joined->objectives[1].active && !q_joined->objectives[1].hidden && !q_joined->objectives[1].completed,
+              "joining citizenship fires FirstTimeCitizen, completes BecomeCitizen (obj 0), and reveals/activates TalkToAdmin (obj 1)");
+        saved_citizenship = h.s->citizenship();
+        close_talk(h);
+
+        // Re-open Node Administrator: Choice 10 is NOW visible; walk Choice 10 -> 6064634349883573211 -> Choice 0 -> Choice 1 (triggers real on_exit)
+        const size_t got_before = h.got.size();
+        const size_t callouts_before = h.mirror.currency_callouts.size();
+        h.t += milliseconds(300);
+        h.request(ws_interact(comp), h.pawn_ch);
+        CHECK(h.s->talk().open() && h.s->talk().state().shown_node == kAdminLines && has_choice_10(h),
+              "after FirstTimeCitizen completes BecomeCitizen, Choice 10 unlocks on Node Administrator");
+        send_choice(h, kAdminLines, 10);
+        CHECK(h.s->talk().open() && h.s->talk().state().shown_node == kAdminPaperwork,
+              "(Choice 10 lands on real zLegacy_DD_ServiceNPC_NodeAdministrator_131)");
+        send_choice(h, kAdminPaperwork, 0);
+        CHECK(h.s->talk().open() && h.s->talk().state().shown_node == kAdminAfter,
+              "(leaving zLegacy_DD_ServiceNPC_NodeAdministrator_131 queues both on_exit CompleteDialogueObjective actions)");
+        send_choice(h, kAdminAfter, 1);   // next=0: closes dialogue and flushes both real on_exit actions into quest_engine
+        for (int i = 0; i < 10; ++i) h.step();
+
+        const qq::QuestInstance* q_now = h.s->quest_log().find(kCitizenQuest);
+        const size_t toasts_now = count_purse_toasts(h, got_before);
+        size_t nc_callouts = 0;
+        for (size_t i = callouts_before; i < h.mirror.currency_callouts.size(); ++i) {
+            if (h.mirror.currency_callouts[i].tier == items::kNodeCurrencyTier) ++nc_callouts;
+        }
+        CHECK(q_now != nullptr && q_now->status == qq::Status::Active && q_now->objectives.size() >= 3 &&
+                  q_now->objectives[0].completed &&
+                  q_now->objectives[1].active && !q_now->objectives[1].completed && q_now->objectives[1].count == 0 &&
+                  q_now->objectives[2].active && !q_now->objectives[2].completed && q_now->objectives[2].count == 0 &&
+                  h.s->wallet().balance(items::kNodeCurrency) == items::kNodeCurrencyCap - 10 &&
+                  toasts_now == 1 && nc_callouts == 0,
+              "real Node Administrator turn-in overflowing kNodeCurrencyCap rolls back obj 1 and obj 2 to count 0, keeps quest Active, and sends Your purse is full. immediately");
+
+        ws_run(h, 2500);   // 2+ 1 Hz ticks: must NOT trigger background retries from leaked objective counts
+        const qq::QuestInstance* q_later = h.s->quest_log().find(kCitizenQuest);
+        CHECK(q_later != nullptr && q_later->status == qq::Status::Active && q_later->objectives.size() >= 3 &&
+                  q_later->objectives[1].count == 0 && q_later->objectives[2].count == 0 &&
+                  h.s->wallet().balance(items::kNodeCurrency) == items::kNodeCurrencyCap - 10 &&
+                  count_purse_toasts(h, got_before) == 1,
+              "after refused real dialogue turn-in, subsequent 1 Hz ticks leave obj 1 and obj 2 at count 0 with zero extra toasts");
+        session.flush();
+    }
+
+    // Phase 2: Relog carrying the persisted quest log + citizenship with NC freed below cap; real Node Administrator turn-in completes unmodified quest for +45 NC
+    {
+        svc::Character who = tc::level5(api, true);
+        who.level = 10;
+        who.has_position = true;
+        who.position = {kJoevaX, kJoevaY, kJoevaZ, 0};
+        who.citizenship = saved_citizenship;
+        who.wallet.push_back({items::kNodeCurrency, items::kNodeCurrencyCap - 100});
+        rw::Session session(api, *loaded, std::move(who));
+        Harness& h = *session.h;
+        CHECK(h.s != nullptr && h.s->quests_on(), "(relogged with persisted citizenship quest log and NC below cap)");
+        if (!h.s || !h.s->quests_on()) return;
+        const uint64_t comp = spawn_admin(h);
+        CHECK(comp != 0, "(spawned real Node Administrator NPC after relog)");
+        if (comp == 0) return;
+        ws_phase_in(h);
+        ws_run(h, 1500);
+
+        const qq::QuestInstance* q_before = h.s->quest_log().find(kCitizenQuest);
+        CHECK(q_before != nullptr && q_before->status == qq::Status::Active && q_before->objectives.size() >= 3 &&
+                  q_before->objectives[0].completed && q_before->objectives[1].active && !q_before->objectives[1].hidden &&
+                  q_before->objectives[1].count == 0 && q_before->objectives[2].count == 0 &&
+                  h.s->wallet().balance(items::kNodeCurrency) == items::kNodeCurrencyCap - 100,
+              "after relog with NC room, rolled-back citizenship quest stays Active at obj 1/2 count 0 until player talks again");
+
+        const size_t got_before = h.got.size();
+        const size_t callouts_before = h.mirror.currency_callouts.size();
+        const size_t saves_before = h.sink.inventories.size();
+        h.t += milliseconds(300);
+        h.request(ws_interact(comp), h.pawn_ch);
+        CHECK(h.s->talk().open() && h.s->talk().state().shown_node == kAdminLines && has_choice_10(h),
+              "(Choice 10 remains visible after relog)");
+        send_choice(h, kAdminLines, 10);
+        send_choice(h, kAdminPaperwork, 0);
+        send_choice(h, kAdminAfter, 1);
+        for (int i = 0; i < 10; ++i) h.step();
+
+        const qq::QuestInstance* q_after = h.s->quest_log().find(kCitizenQuest);
+        size_t nc_callouts = 0;
+        int64_t nc_delta = 0;
+        for (size_t i = callouts_before; i < h.mirror.currency_callouts.size(); ++i) {
+            if (h.mirror.currency_callouts[i].tier == items::kNodeCurrencyTier) {
+                ++nc_callouts;
+                nc_delta += h.mirror.currency_callouts[i].delta;
+            }
+        }
+        int64_t saved_nc = -1;
+        if (!h.sink.inventories.empty()) {
+            for (const svc::WalletEntry& w : h.sink.inventories.back().wallet) {
+                if (w.currency_guid == items::kNodeCurrency) saved_nc = w.amount;
+            }
+        }
+        const int64_t want_nc = items::kNodeCurrencyCap - 55;
+        const auto mirrored_nc = h.mirror.currencies.find(items::kNodeCurrency);
+        CHECK(q_after != nullptr && q_after->status == qq::Status::Completed &&
+                  h.s->wallet().balance(items::kNodeCurrency) == want_nc &&
+                  mirrored_nc != h.mirror.currencies.end() && mirrored_nc->second == want_nc &&
+                  nc_callouts == 1 && nc_delta == 45 &&
+                  h.sink.inventories.size() > saves_before && saved_nc == want_nc &&
+                  count_purse_toasts(h, got_before) == 0,
+              "re-talking on unmodified content.db completes SoYouWantToBeACitizen, pays +45 NC to wallet, OwnerInfo.Currencies, callout, and Postgres save with zero purse-full toast");
+        session.flush();
+    }
+}
+AOC_REGISTER_TEST(test_quest_dialogue_completion_purse_cap_rollback_real);

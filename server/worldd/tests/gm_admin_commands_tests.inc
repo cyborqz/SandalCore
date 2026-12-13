@@ -418,8 +418,8 @@ static void test_gm_admin_give_node_currency() {
     const int64_t copper = h.s->wallet().copper();
     const gma::AdminCommand* def = gma::find_command("give-node-currency");
     CHECK(def != nullptr && def->acts_on_character && def->group == "items" && def->fields.size() == 2 && def->fields[0].name == "character" && def->fields[1].name == "amount" &&
-              def->fields[1].required && def->fields[1].has_minimum && def->fields[1].minimum == 1 && def->fields[1].has_maximum && def->fields[1].maximum == 1e13,
-          "the command is in the list beside give-money: a character and an amount from 1 to 10,000,000,000,000");
+              def->fields[1].required && def->fields[1].has_minimum && def->fields[1].minimum == 1 && def->fields[1].has_maximum && def->fields[1].maximum == 15000,
+          "the command is in the list beside give-money: a character and an amount from 1 to 15,000");
     CHECK(h.s->wallet().balance(node) == 0, "(the character holds no node currency)");
     const size_t from = h.got.size();
     const GmRunResult r = run("give-node-currency", {{"character", "cyb"}, {"amount", "5000"}});
@@ -435,7 +435,7 @@ static void test_gm_admin_give_node_currency() {
     CHECK(run("give-node-currency", {{"character", "cyb"}, {"amount", "0"}}).status == GmStatus::InvalidArgument, "an amount of 0 is outside the list's range");
     CHECK(run("give-node-currency", {{"character", "cyb"}, {"amount", "-5"}}).status == GmStatus::InvalidArgument, "a negative amount is outside the list's range");
     CHECK(run("give-node-currency", {{"character", "cyb"}, {"amount", "lots"}}).status == GmStatus::InvalidArgument, "an amount that is no number is refused");
-    CHECK(run("give-node-currency", {{"character", "cyb"}, {"amount", "10000000000001"}}).status == GmStatus::InvalidArgument, "an amount over 10,000,000,000,000 is outside the list's range");
+    CHECK(run("give-node-currency", {{"character", "cyb"}, {"amount", "15001"}}).status == GmStatus::InvalidArgument, "an amount over 15,000 is outside the list's range");
     CHECK(run("give-node-currency", {{"character", "cyb"}}).message.find("required") != std::string::npos, "a missing amount is refused, and the answer says so");
     CHECK(run("give-node-currency", {{"character", "nobody"}, {"amount", "10"}}).status == GmStatus::NotFound, "a character that is not in the world is NotFound");
     CHECK(h.s->wallet().balance(node) == 5250 && h.s->wallet().copper() == copper, "(the refusals changed nothing)");

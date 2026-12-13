@@ -312,7 +312,7 @@ void PlayerSession::on_citizenship_application(Connection& conn, const repl::Cli
     plan->kind = "join";
     plan_snapshot(*plan);
     if (!take_tax_receipts(cost, paid, why)) return refuse(why);
-    set_citizenship(conn, now, c, "the citizenship", plan, [this, cost, paid, c](Connection& cc) {
+    set_citizenship(conn, now, c, "the citizenship", plan, [this, cost, paid, c, now](Connection& cc) {
         send_tax_receipt_events(cc, cost, paid);
         citizenship_offer_.reset();
         ++citizenship_joins_;
@@ -324,6 +324,7 @@ void PlayerSession::on_citizenship_application(Connection& conn, const repl::Cli
         send_citizenship_call(cc, "ClientShowCitizenshipToast", [joined](const schema::RpcSchema& s, repl::RpcParams& p) {
             return repl::set_rpc_param(s, p, "NodeGuid", repl::Value::i64(joined)) && repl::set_rpc_param(s, p, "bRenouncing", repl::Value::boolean(false));
         });
+        quest_notified(cc, "FirstTimeCitizen", 1, last_now_ == Clock::time_point{} ? now : last_now_);
     }, [this](Connection& cc) {
         ++citizenship_refused_;
         send_citizenship_call(cc, "ClientCitizenshipApplicationRejection", [](const schema::RpcSchema&, repl::RpcParams&) { return true; });

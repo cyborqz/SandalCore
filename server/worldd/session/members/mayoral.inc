@@ -56,14 +56,14 @@ private:
         svc::QuestSaveExtra   extra;                // the reputation row and the count, for the one call
         std::string           why_not;              // set when the pay cannot be made now (the hand-in is refused for the moment)
     };
-    /// Works out the mayor's pay of the commission quest `q` (held, done): the node reputation row and the node currency, the purse changed.  `applies` false: no mayor bought it.
+    /// Works out the mayor's pay of the commission quest `q` (held, done): the node reputation row and the asked node currency (without mutating the wallet; `pay_claim` pre-validates the combined purse cap and credits the wallet).  `applies` false: no mayor bought it.
     /// false (with `why_not`): the pay cannot be made now (the node's commissions are being stored): nothing was changed.
     bool mayoral_pay_prepare(const quest::QuestInstance& q, const content::QuestRow& def, MayoralPay& pay);
     /// The base of the node currency (the ab_expr `expr`, run as the character at a quest of level `quest_level`); nullopt when the world has no reward book or the formula does not run
     /// (quest/session_quest_pay.cpp: it is the one that rolls reward tables).
     std::optional<double> mayoral_currency_base(int64_t expr, int64_t quest_level);
-    /// The hand-in is stored: the character is one of the commission's hand-ins in the world's node, the reputation and the node currency reach the client, and the line is logged.
-    void mayoral_pay_apply(Connection& conn, const MayoralPay& pay, Clock::time_point now);
+    /// The hand-in is stored: the character is one of the commission's hand-ins in the world's node, the reputation (and currency callout when `emit_currency`) reach the client, and the line is logged.
+    void mayoral_pay_apply(Connection& conn, const MayoralPay& pay, Clock::time_point now, bool emit_currency = false);
 
     /// The reward a commission of the mayor's pays as its box shows it, kept by the commission's guid (or the record's, for a hand's record): the roll is made once.
     protocol::repl::RewardInstance mayoral_box(const content::QuestRow& def, const quest::Guid128& seed);

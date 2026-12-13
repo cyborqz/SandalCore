@@ -478,14 +478,13 @@ bool PlayerSession::mayoral_pay_prepare(const quest::QuestInstance& q, const con
         pay.extra.set_reputation = true;
         pay.extra.reputation = svc::NodeReputation{q.node, rep.reputation, rep.last_decay_ms};
     }
-    // node currency: the base formula at the quest's level, times 1.5 for a Noble or an Aristocrat of the node
+    // node currency: the base formula at the quest's level, times 1.5 for a Noble or an Aristocrat of the node (credited by pay_claim after combined purse-cap validation)
     std::optional<double> base;
     if (rec->currency_expr != 0) base = world_->mayoral().currency_base ? world_->mayoral().currency_base(rec->currency_expr, def.level) : mayoral_currency_base(rec->currency_expr, def.level);
     if (base) {
         const int rank = reputation_rank_at(q.node);
         const double modifier = rank == 3 || rank == 4 ? 1.5 : 1.0;   // ENodeReputationRank::Noble and Aristocrat
         pay.currency_asked = combat::rolled_quantity(*base * modifier);
-        if (pay.currency_asked > 0) pay.currency = give_wallet_currency(items::kNodeCurrency, pay.currency_asked);
     }
     pay.extra.mayoral = true;
     pay.extra.node = q.node;
@@ -494,7 +493,7 @@ bool PlayerSession::mayoral_pay_prepare(const quest::QuestInstance& q, const con
     return true;
 }
 
-void PlayerSession::mayoral_pay_apply(Connection& conn, const MayoralPay& pay, Clock::time_point now) {
+void PlayerSession::mayoral_pay_apply(Connection& conn, const MayoralPay& pay, Clock::time_point now, bool emit_currency) {
     if (!pay.applies) return;
     (void)now;
     size_t hand_ins = 0;
@@ -506,7 +505,7 @@ void PlayerSession::mayoral_pay_apply(Connection& conn, const MayoralPay& pay, C
         });
         world_->save_elections();
     }
-    if (pay.currency > 0) {   // the purse is stored with the call: the client learns of it now
+    if (emit_currency && pay.currency > 0) {   // the purse is stored with the call: the client learns of it now
         pb_.set_currency(items::kNodeCurrency, wallet_.balance(items::kNodeCurrency));
         queue("ClientShowCurrencyCallout", [amount = pay.currency](bootstrap::PlayerBootstrap& pb) { return pb.currency_callout(items::kNodeCurrencyTier, amount); }, conn, /*must_build=*/true);
         queue("Currencies", [](bootstrap::PlayerBootstrap& pb) { return pb.currencies_update(); }, conn, /*must_build=*/true);

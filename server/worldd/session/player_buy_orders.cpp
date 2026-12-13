@@ -19,19 +19,22 @@
 //                    treasury); the feed gets NewBuyOrder (13); the answer is the node's data and stores again;
 //    delivering      ServerFulfillActiveBuyOrder(NodeGuid, RequestedBuyOrderGuid, FulfillmentCombo {ItemCombination [{FItemInstanceGuid, Quantity, InventoryLocated}],
 //                    OriginalNumToFulfill, AdjustedNumToFulfill, TransactionId}) while the panel is open at that node's Buy Order Manager: every named stack must be in
-//                    the bag it says and hold the item and the quantity, the stacks must hold at least each material's quantity per unit times the units, and the
-//                    character's limit must leave room; then the materials leave the bags, the units count (an order that has them all leaves the list, the feed
-//                    gets BuyOrderFulfilled, 14), each unit adds one of the commodity's item to the node's stores [modelled], the reward table is rolled
-//                    RewardQuantity times per unit (at most kMaxBuyOrderRewardRolls) [modelled], and ClientBuyOrderFulfilled(the order, the combo) answers.  A refusal
-//                    is ClientBuyOrderFulfillmentRejection(the guid, the combo) with nothing taken.
+//                    the bag it says and hold the item and the quantity, the stacks must hold at least each material's quantity per unit times the units, the character's
+//                    limit must leave room, and all rolled wallet currencies must fit below their purse caps; then the materials leave the bags, the rolled currencies and
+//                    citizen reputation are prepared into the same coupled save, the units count (an order that has them all leaves the list, the feed gets
+//                    BuyOrderFulfilled, 14), each unit adds one of the commodity's item to the node's stores [modelled], the reward table is rolled once with
+//                    GetRewardQuantity = RewardQuantity * units, and ClientBuyOrderFulfilled(the order, the combo) answers with currency callouts.  A refusal is
+//                    ClientBuyOrderFulfillmentRejection(the guid, the combo) with nothing taken.
 //  The game's server bodies of these calls are not in the client's exe (empty stubs), so what the server does is modelled on what the client sends and expects.
 // ============================================================================
 #include "session/player_session_util.h"
 
 #include "combat/rewards.h"
+#include "items/reward_currency.h"
 #include "world/buy_orders.h"
 #include "world/citizenship.h"
 #include "world/elections.h"
+#include "world/node_reputation.h"
 
 #include <algorithm>
 #include <climits>
@@ -49,9 +52,6 @@ namespace schema = ::aoc::protocol::schema;
 namespace bo = world::buy_orders;
 
 namespace {
-
-/// The most reward rolls one delivery makes.
-constexpr int64_t kMaxBuyOrderRewardRolls = 100;
 
 const repl::Value* bparam(const repl::ClientRpc& rpc, std::string_view path) {
     return rpc.call.decoded && rpc.call.rpc ? repl::rpcf::value_of(*rpc.call.rpc, rpc.call.params, path) : nullptr;
@@ -359,7 +359,7 @@ void PlayerSession::on_buy_order_fulfil(Connection& conn, const repl::ClientRpc&
         const GoodPosition at = checker_.good();
         if (!npc || std::hypot(npc->x - at.x, npc->y - at.y) > kDialogueRangeCm) return refuse("the player is not by the Buy Order Manager");
     }
-    if (!room_for(8)) return refuse("the replies are queued too deep");
+    if (!room_for(12)) return refuse("the replies are queued too deep");
     const int64_t wall = wall_ms();
     if (el->change_node(node, [&](world::NodeElection& e) { return bo::expire(e.buy_orders, wall) > 0; })) world_->save_elections();
     const world::NodeBuyOrders* orders = el->buy_orders(node);
@@ -419,15 +419,52 @@ void PlayerSession::on_buy_order_fulfil(Connection& conn, const repl::ClientRpc&
         result = bo::give(trial.buy_orders, g, character_id_, static_cast<int32_t>(units), wall, &completed);
     }
     if (result != bo::Give::Ok) return refuse(bo::give_name(result));
-    // the materials leave the bags now (held), the order's reward is rolled into them, and the bags, the order, the stores and the news are stored by ONE call of the character
-    // service: all of it or none (the materials come back, and the reward is taken out again, when the store did not take it)
+    // Roll rewards BEFORE mutating bags/wallet or submitting the DB write so a purse-cap overflow refuses cleanly with zero mutation.
+    const BuyOrderReward reward = roll_buy_order_rewards(node, order.reward, order.reward_quantity, units);
+    int64_t overflow_currency = 0;
+    if (!items::wallet_grants_fit(wallet_, reward.wallet, &overflow_currency)) {
+        say(conn, "Your purse is full.", now);
+        return refuse("the buy order's reward currency " + std::to_string(overflow_currency) + " would exceed the purse cap");
+    }
+    // the materials leave the bags now (held), the order's reward items and currencies enter the bags/wallet, and the bags, wallet, citizen reputation, order, stores and news are stored by ONE
+    // call of the character service: all of it or none (undo_plan reverts bags and wallet when the store does not take it)
     const auto plan = std::make_shared<CoupledPlan>();
     plan->kind = "deliver";
     plan_snapshot(*plan);
     take_quest_items(conn, leaving);
-    // the reward: its items are in the bags the call stores; its experience is not applied now, the call stores the level and the total it comes to and the session takes it when the store has it
-    int64_t reward_xp = 0;
-    roll_buy_order_rewards(conn, order.reward, static_cast<int64_t>(order.reward_quantity) * units, now, &reward_xp);
+    if (!reward.items.empty()) {
+        gather::Harvest harvest;
+        harvest.durability_loss = 0;
+        harvest.items = reward.items;
+        harvest.tables = reward.tables;
+        harvest.gated = reward.gated;
+        HarvestFrame frame;
+        frame.what = "a buy order's reward (table " + std::to_string(order.reward) + ")";
+        frame.harvest = &harvest;
+        frame.tag = "nodes";
+        frame.save = false;
+        deliver_harvest(conn, now, frame);
+    }
+    std::vector<std::pair<int64_t, items::WalletGrant>> wallet_grants;
+    for (const auto& [base_def, grant] : reward.wallet) {
+        if (grant.amount <= 0) continue;
+        const int64_t added = wallet_.give_currency(base_def, grant.amount);
+        if (added > 0) {
+            wallet_grants.emplace_back(base_def, items::WalletGrant{grant.tier_guid, added});
+            inventory_dirty_ = true;
+            inventory_changed_ = true;
+        }
+    }
+    const double reward_rep = reward.reputation > 0 ? static_cast<double>(reward.reputation) : 0.0;
+    if (reward_rep > 0.0) {
+        world::NodeRep rep = node_rep_.count(node) ? node_rep_.at(node) : world::NodeRep{};
+        const world::ReputationRules& rules = reputation_rules_of();
+        rules.decay(rep, wall);
+        rules.add(node, rep, reward_rep, wall);
+        plan->set_reputation = true;
+        plan->reputation = svc::NodeReputation{node, rep.reputation, rep.last_decay_ms};
+    }
+    const int64_t reward_xp = reward.adventuring_xp;
     plan->xp = reward_xp;
     const std::string mayor = name();
     const NodeJob job = node_job(conn, now, node, [&](world::Elections& sc) {
@@ -442,8 +479,18 @@ void PlayerSession::on_buy_order_fulfil(Connection& conn, const repl::ClientRpc&
         if (again != bo::Give::Ok) return false;
         if (finished) sc.add_news(node, world::NodeNews{14, wall, mayor});   // ENodeSystemNotificationType::BuyOrderFulfilled
         return true;
-    }, [this, order, units, node, g, now, wall, echo, completed, commodity, reward_xp](Connection& cc) {
+    }, [this, order, units, node, g, now, wall, echo, completed, commodity, reward_xp, reward_rep, wallet_grants](Connection& cc) {
         ++buy_order_deliveries_;
+        if (!wallet_grants.empty()) {
+            for (const auto& [base_def, grant] : wallet_grants) {
+                pb_.set_currency(base_def, wallet_.balance(base_def));
+                queue("ClientShowCurrencyCallout", [tier = grant.tier_guid, amount = grant.amount](bootstrap::PlayerBootstrap& pb) {
+                    return pb.currency_callout(tier, amount);
+                }, cc, /*must_build=*/true);
+            }
+            queue("Currencies", [](bootstrap::PlayerBootstrap& pb) { return pb.currencies_update(); }, cc, /*must_build=*/true);
+        }
+        if (reward_rep > 0.0) give_node_reputation(cc, node, reward_rep, "a buy order's reward");
         if (reward_xp > 0) grant_adventuring_xp(cc, reward_xp, now, "a buy order's reward");
         buy_order_units_ += units;
         quest_buy_order_delivered();   // (the store took the delivery: one for the Destiny task, whatever its units; a refused or undone one never gets here)
@@ -493,10 +540,10 @@ void PlayerSession::on_buy_order_fulfil(Connection& conn, const repl::ClientRpc&
     }
 }
 
-void PlayerSession::roll_buy_order_rewards(Connection& conn, int64_t table, int64_t rolls, Clock::time_point now, int64_t* experience) {
+PlayerSession::BuyOrderReward PlayerSession::roll_buy_order_rewards(int64_t node, int64_t table, int64_t reward_quantity, int64_t units) {
+    BuyOrderReward out;
     const content::ContentDb* db = world_ ? world_->content() : nullptr;
-    if (table == 0 || rolls <= 0 || !db) return;
-    rolls = std::min(rolls, kMaxBuyOrderRewardRolls);
+    if (table == 0 || reward_quantity <= 0 || units <= 0 || !db) return out;
     // the area's book of tables, or this table on its own (an order's table is no mob's or quest's), as a random coffer does (session/player_chests.cpp)
     const combat::RewardBook* book = world_->rewards();
     std::optional<combat::RewardBook> local_book;
@@ -505,58 +552,58 @@ void PlayerSession::roll_buy_order_rewards(Connection& conn, int64_t table, int6
         auto tables = db->loot_tables({table}, why);
         if (!tables) {
             spdlog::warn("[nodes] {}: the buy order's reward table {} does not read: {}", name(), table, why);
-            return;
+            return out;
         }
         local_book.emplace(*world_->ability_catalog(), std::move(*tables), 0);
         book = &*local_book;
     }
     if (!book || !book->table(table)) {
         spdlog::warn("[nodes] {}: the buy order's reward table {} cannot be rolled", name(), table);
-        return;
+        return out;
     }
     std::string error;
     auto run = gather_run(error);
     if (!run) {
         spdlog::warn("[nodes] {}: the buy order's reward is not rolled: no stat run ({})", name(), error);
-        return;
+        return out;
     }
     combat::RollContext ctx;
     ctx.npc = run.get();
     ctx.player_level = progress_.level;
     ctx.loot_max_level = progress_.level;
     ctx.rng = &chest_rng_;
-    const GoodPosition at = checker_.good();
+    ctx.reward_quantity = static_cast<double>(reward_quantity) * static_cast<double>(units);
+    ctx.citizen_node = citizenship_.node_guid;
+    ctx.target_node = node;
+    ctx.reputation_rank = reputation_rank_at(node);
     if (const world::CityNodes* nodes = world_->city_nodes()) {
-        const world::NodeSite site = nodes->node_at(at.x, at.y);
         ctx.nodes = nodes;
-        ctx.node = site.node_rank;
-        ctx.biome = site.biome;
-    }
-    gather::Harvest harvest;
-    harvest.durability_loss = 0;
-    for (int64_t i = 0; i < rolls; ++i) {
-        const combat::Rolled rolled = book->roll({table}, ctx);
-        harvest.items.insert(harvest.items.end(), rolled.loot.begin(), rolled.loot.end());
-        harvest.items.insert(harvest.items.end(), rolled.direct.begin(), rolled.direct.end());
-        for (const combat::RolledXp& x : rolled.xp) {
-            if (x.type == "Adventuring") harvest.adventuring_xp += x.amount;
+        if (const world::CityNodeInfo* info = nodes->by_guid(node)) {
+            ctx.node = info->rank;
+            ctx.biome = node_biome(node);
+        } else {
+            const GoodPosition at = checker_.good();
+            const world::NodeSite site = nodes->node_at(at.x, at.y);
+            ctx.node = site.node_rank;
+            ctx.biome = site.biome;
         }
-        harvest.tables += rolled.tables;
-        harvest.gated += rolled.gated;
     }
-    if (experience) {   // the caller stores the experience with the rest of its action and applies it then
-        *experience += harvest.adventuring_xp;
-        harvest.adventuring_xp = 0;
+    const combat::Rolled rolled = book->roll({table}, ctx);
+    out.items = rolled.loot;
+    out.items.insert(out.items.end(), rolled.direct.begin(), rolled.direct.end());
+    for (const combat::RolledXp& x : rolled.xp) {
+        if (x.type == "Adventuring") out.adventuring_xp += x.amount;
     }
-    if (harvest.items.empty() && harvest.adventuring_xp == 0) {
-        spdlog::info("[nodes] {}: the buy order's reward table {} rolled nothing in {} roll(s)", name(), table, rolls);
-        return;
+    const items::CurrencyPayout payout = items::classify_rolled_currencies(rolled.currencies, world_->currencies());
+    out.wallet = payout.wallet;
+    out.reputation = payout.reputation;
+    out.items.insert(out.items.end(), payout.carried_items.begin(), payout.carried_items.end());
+    out.tables = rolled.tables;
+    out.gated = rolled.gated;
+    if (out.items.empty() && out.adventuring_xp == 0 && out.wallet.empty() && out.reputation == 0) {
+        spdlog::info("[nodes] {}: the buy order's reward table {} rolled nothing (reward_quantity={}, units={})", name(), table, reward_quantity, units);
     }
-    HarvestFrame frame;
-    frame.what = "a buy order's reward (table " + std::to_string(table) + ", " + std::to_string(rolls) + " roll(s))";
-    frame.harvest = &harvest;
-    frame.tag = "nodes";
-    deliver_harvest(conn, now, frame);
+    return out;
 }
 
 /// The client calls of the buy orders (session/rpc_table.h).

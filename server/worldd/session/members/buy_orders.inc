@@ -21,9 +21,17 @@ private:
     int  buy_order_slots(int64_t node) const;
     /// The node's biome (EBiomeType; 0 for a node of no known biome).
     int  node_biome(int64_t node) const;
-    /// A delivery's reward: `rolls` rolls of the order's reward table into the bags (at most kMaxBuyOrderRewardRolls).
-    /// Rolls the order's reward table into the bags.  With `experience` its Adventuring experience is not applied: it is added to *experience for the caller to store and apply.
-    void roll_buy_order_rewards(Connection& conn, int64_t table, int64_t rolls, Clock::time_point now, int64_t* experience = nullptr);
+    /// A delivery's rolled reward (pure data, before mutating bags/wallet/reputation or submitting the coupled node_job).
+    struct BuyOrderReward {
+        std::vector<combat::RolledItem>       items;
+        int64_t                               adventuring_xp = 0;
+        std::map<int64_t, items::WalletGrant> wallet;
+        int64_t                               reputation = 0;
+        size_t                                tables = 0;
+        size_t                                gated = 0;
+    };
+    /// Rolls the order's reward table once with GetRewardQuantity = reward_quantity * units and the node/citizen/rank context (no mutation).
+    BuyOrderReward roll_buy_order_rewards(int64_t node, int64_t table, int64_t reward_quantity, int64_t units);
     /// A wall-clock time as the GameState's world seconds (the clock of the node projects' times on the wire).
     int64_t to_world_seconds(int64_t wall_at_ms, Clock::time_point now);
     RequestBudget      buy_order_budget_{6, std::chrono::milliseconds(1000)};

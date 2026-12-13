@@ -17,6 +17,8 @@
 #include "combat/npc_stats.h"
 #include "combat/rewards.h"
 #include "npc/motion_table.h"
+#include "world/city_nodes.h"
+#include "world/node_reputation.h"
 
 #include <cmath>
 #include <set>
@@ -735,6 +737,128 @@ void test_rolled_currency(Fixture& f) {
     }
 }
 
+void test_economy_s1_node_currency_tables(Fixture& f) {
+    std::printf("node currency reward tables: RewardTable_Commodity_Base, Reward_NodeCurrency_Kill, and Mayoral_Commission_*\n");
+    constexpr int64_t kNodeDef = 6064629879350493185ll;
+    constexpr int64_t kCommodityBase = 6064629297329602586ll;     // RewardTable_Commodity_Base (ab_expr 2123, 2124, 2125)
+    constexpr int64_t kKillNc = 6064633940311998472ll;            // Reward_NodeCurrency_Kill (ab_expr 2490)
+    constexpr int64_t kMayoralNc = 6064634092785238217ll;         // Mayoral_Commission_Node_Currency (ab_expr 2500)
+    constexpr int64_t kMayoralBounty = 6064632340743258123ll;     // Mayoral_Commission_Bounty (ab_expr 2278)
+    constexpr int64_t kMayoralGoTo = 6064632340743454732ll;       // Mayoral_Commission_GoTo (ab_expr 2279)
+
+    for (const int64_t expr_id : {2122ll, 2123ll, 2124ll, 2125ll, 2278ll, 2279ll, 2490ll, 2500ll}) {
+        CHECKF(f.catalog->program(expr_id) >= 0, "ab_expr %lld compiled to a live VM program", static_cast<long long>(expr_id));
+    }
+
+    std::string err;
+    auto real_tables = f.db->loot_tables({kCommodityBase, kKillNc, kMayoralNc, kMayoralBounty, kMayoralGoTo}, err);
+    CHECK(real_tables.has_value(), "(commodity and node-currency reward tables load from content.db)");
+    if (!real_tables) return;
+    combat::RewardBook book(*f.catalog, std::move(*real_tables), 0);
+
+    std::vector<world::CityNodeInfo> infos(2);
+    infos[0].rank = 0;
+    infos[0].guid = 108646121231993ll;   // Verra_RVR_Joeva
+    infos[0].name = "Verra_RVR_Joeva";
+    infos[1].rank = 1;
+    infos[1].guid = 108646121231994ll;
+    infos[1].name = "Verra_RVR_Other";
+    const world::CityNodes nodes(std::move(infos), {});
+
+    Kill k;
+    if (!k.make(f, "Rabid_C", 10, 42)) {
+        CHECK(false, "level 10 evaluation fixture");
+        return;
+    }
+    const auto amount_of = [](const combat::Rolled& r, int64_t def) -> int64_t {
+        for (const combat::RolledCurrency& rc : r.currencies) {
+            if (rc.currency == def) return rc.amount;
+        }
+        return 0;
+    };
+
+    // 1. RewardTable_Commodity_Base: linear reward_quantity * units, Noble/Aristocrat 1.5x, citizen-only reputation
+    const auto roll_commodity = [&](double rq, int64_t citizen_node, int rep_rank) {
+        stats::SplitMix rng{123};
+        combat::RollContext ctx = k.ctx;
+        ctx.rng = &rng;
+        ctx.nodes = &nodes;
+        ctx.node = 0;
+        ctx.target_node = 108646121231993ll;
+        ctx.citizen_node = citizen_node;
+        ctx.reputation_rank = rep_rank;
+        ctx.reward_quantity = rq;
+        return book.roll({kCommodityBase}, ctx);
+    };
+    {
+        const combat::Rolled non_cit = roll_commodity(20.0, 0, world::kNoReputationRank);
+        CHECKF(amount_of(non_cit, kNodeDef) == 20 && amount_of(non_cit, world::kNodeReputationCurrency) == 0 && non_cit.gated == 0,
+               "RewardTable_Commodity_Base non-citizen (rq=20): 20 NC, 0 rep (got nc=%lld rep=%lld gated=%zu)",
+               static_cast<long long>(amount_of(non_cit, kNodeDef)), static_cast<long long>(amount_of(non_cit, world::kNodeReputationCurrency)), non_cit.gated);
+
+        const combat::Rolled other_cit = roll_commodity(20.0, 108646121231994ll, world::kNoReputationRank);
+        CHECKF(amount_of(other_cit, kNodeDef) == 20 && amount_of(other_cit, world::kNodeReputationCurrency) == 0,
+               "RewardTable_Commodity_Base citizen of another node gets base NC (20) without target-node rep (nc=%lld rep=%lld)",
+               static_cast<long long>(amount_of(other_cit, kNodeDef)), static_cast<long long>(amount_of(other_cit, world::kNodeReputationCurrency)));
+
+        const combat::Rolled commoner = roll_commodity(20.0, 108646121231993ll, 1);
+        CHECKF(amount_of(commoner, kNodeDef) == 20 && amount_of(commoner, world::kNodeReputationCurrency) == 500,
+               "RewardTable_Commodity_Base citizen Commoner (rq=20): 20 NC, 500 rep (got nc=%lld rep=%lld)",
+               static_cast<long long>(amount_of(commoner, kNodeDef)), static_cast<long long>(amount_of(commoner, world::kNodeReputationCurrency)));
+
+        const combat::Rolled noble = roll_commodity(20.0, 108646121231993ll, 3);
+        CHECKF(amount_of(noble, kNodeDef) == 30 && amount_of(noble, world::kNodeReputationCurrency) == 500,
+               "RewardTable_Commodity_Base citizen Noble (rq=20): 30 NC (1.5x), 500 rep (got nc=%lld rep=%lld)",
+               static_cast<long long>(amount_of(noble, kNodeDef)), static_cast<long long>(amount_of(noble, world::kNodeReputationCurrency)));
+
+        const combat::Rolled aristocrat = roll_commodity(20.0, 108646121231993ll, 4);
+        CHECKF(amount_of(aristocrat, kNodeDef) == 30 && amount_of(aristocrat, world::kNodeReputationCurrency) == 500,
+               "RewardTable_Commodity_Base citizen Aristocrat (rq=20): 30 NC (1.5x), 500 rep (got nc=%lld rep=%lld)",
+               static_cast<long long>(amount_of(aristocrat, kNodeDef)), static_cast<long long>(amount_of(aristocrat, world::kNodeReputationCurrency)));
+
+        const combat::Rolled fallback = roll_commodity(0.0, 108646121231993ll, 0);
+        CHECKF(amount_of(fallback, kNodeDef) == 1 && amount_of(fallback, world::kNodeReputationCurrency) == 25,
+               "RewardTable_Commodity_Base fallback when reward_quantity==0 uses arg default 1 -> 1 NC, 25 rep (got nc=%lld rep=%lld)",
+               static_cast<long long>(amount_of(fallback, kNodeDef)), static_cast<long long>(amount_of(fallback, world::kNodeReputationCurrency)));
+    }
+
+    // 2. Reward_NodeCurrency_Kill (used by zLegacy_CSQ_0155_FTUE_SoYouWantToBeACitizen): exact 45 NC at quest level 10
+    {
+        stats::SplitMix rng{77};
+        combat::RollContext ctx = k.ctx;
+        ctx.rng = &rng;
+        ctx.narrative_level = 10;
+        const combat::Rolled kill_nc = book.roll({kKillNc}, ctx);
+        CHECKF(amount_of(kill_nc, kNodeDef) == 45 && kill_nc.gated == 0,
+               "Reward_NodeCurrency_Kill at narrative level 10 rolls exact 45 NC (got %lld, gated=%zu)",
+               static_cast<long long>(amount_of(kill_nc, kNodeDef)), kill_nc.gated);
+    }
+
+    // 3. Mayoral_Commission_Node_Currency / Bounty / GoTo: Noble & Aristocrat 1.5x over base
+    for (const auto& [table_guid, label] : std::vector<std::pair<int64_t, const char*>>{
+             {kMayoralNc, "Mayoral_Commission_Node_Currency"},
+             {kMayoralBounty, "Mayoral_Commission_Bounty"},
+             {kMayoralGoTo, "Mayoral_Commission_GoTo"}}) {
+        const auto roll_rank = [&](int rank) {
+            stats::SplitMix rng{99};
+            combat::RollContext ctx = k.ctx;
+            ctx.rng = &rng;
+            ctx.narrative_level = 10;
+            ctx.reputation_rank = rank;
+            return amount_of(book.roll({table_guid}, ctx), kNodeDef);
+        };
+        const int64_t none = roll_rank(world::kNoReputationRank);
+        const int64_t commoner = roll_rank(1);
+        const int64_t noble = roll_rank(3);
+        const int64_t aristocrat = roll_rank(4);
+        const int64_t want_noble = combat::rolled_currency(static_cast<double>(none) * 1.5);
+        CHECKF(none > 0 && commoner == none && noble == want_noble && aristocrat == want_noble,
+               "%s Lv10: non-citizen=%lld commoner=%lld noble=%lld aristocrat=%lld (want 1.5x=%lld)",
+               label, static_cast<long long>(none), static_cast<long long>(commoner),
+               static_cast<long long>(noble), static_cast<long long>(aristocrat), static_cast<long long>(want_noble));
+    }
+}
+
 /// A rolled quantity is a count that cannot grow without bound (a formula of bad data).
 void test_rolled_quantity() {
     std::printf("a rolled quantity and a rolled experience amount are bounded\n");
@@ -797,6 +921,7 @@ int main() {
     test_roll_cuts_a_huge_quantity(f);
     test_roll_cuts_a_huge_experience(f);
     test_rolled_currency(f);
+    test_economy_s1_node_currency_tables(f);
     test_single_pick_reader(f);
     test_single_pick_cleric(f);
     test_single_pick_named(f);

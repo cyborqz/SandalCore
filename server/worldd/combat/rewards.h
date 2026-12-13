@@ -35,6 +35,7 @@
 #include "stats/character_stats.h"
 #include "stats/gather_host.h"
 #include "world/city_nodes.h"
+#include "world/node_reputation.h"
 
 #include <cmath>
 #include <cstdint>
@@ -151,6 +152,10 @@ struct RollContext {
     double  avg_luck = 0;             // GetPlayerLootAvgLuck
     double  player_level = 1;         // GetPlayerLevel (the decay)
     double  narrative_level = 0;      // GetNarrativeContentLevel: the level of the quest whose reward is rolled (0: the reward belongs to no quest)
+    double  reward_quantity = 0;      // GetRewardQuantity([default]): explicit quantity override (<= 0 falls back to default arg or 1)
+    int     reputation_rank = world::kNoReputationRank;   // GetNodeToPlayerReputationRank(): ENodeReputationRank ordinal (0..4, 5=cCount for non-citizen)
+    int64_t citizen_node = 0;         // Node_IsPlayerCitizen / Node_IsPlayerCitizenOfNode: GUID of the player's citizen node (0: none)
+    int64_t target_node = 0;          // optional node GUID for citizen matching when `nodes` is null
     /// Multiplies the chance of every RollEachByPercent element (the draw is `rand < min(1, percent x chance_mult)`); never a quantity, a weight or a predicate.  1: the data's own odds
     /// (worldd --loot-chance-mult / AOC_LOOT_CHANCE_MULT; the user's test of 2026-10-10 found drops too rare).
     double  chance_mult = 1.0;

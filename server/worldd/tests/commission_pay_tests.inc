@@ -11,6 +11,7 @@
 //    the pay     the experience of each kind adds up, the node experience is what the NodeActivity lines give above 0, a currency line is counted
 // ============================================================================
 #include "items/currency.h"
+#include "items/reward_currency.h"
 #include "quest/commission_pay.h"
 
 namespace commission_pay_test {
@@ -142,5 +143,29 @@ static void test_commission_pay_seed_and_sums() {
     combat::Rolled none;
     none.xp = {{"NodeActivity", 0}, {"NodeActivity", -2}};
     CHECK(qs::commission_node_xp(none) == 0, "a table whose NodeActivity lines read 0 or less pays the node nothing (nearly every commission table of the data)");
+
+    // Rolled currency merging, QuestPay propagation, and classify_rolled_currencies (including partial CurrencyTable fallback)
+    combat::Rolled c1, c2;
+    c1.currencies = {{items::kNodeCurrency, 15}, {world::kNodeReputationCurrency, 100}};
+    c1.currency = 2;
+    c2.currencies = {{items::kNodeCurrency, 25}, {items::kCopperCurrency, 50}};
+    c2.currency = 2;
+    qs::merge_roll(c1, c2);
+    const qs::QuestPay cpay = qs::make_pay(c1, &table);
+    CHECK(cpay.currency_lines == 4 && cpay.currencies.size() == 3, "merge_roll and make_pay preserve and merge rolled currencies by def");
+    const items::CurrencyPayout classified = items::classify_rolled_currencies(cpay.currencies, &table);
+    CHECK(classified.reputation == 100 && classified.unsupported == 0 &&
+              classified.wallet.count(items::kNodeCurrency) == 1 && classified.wallet.at(items::kNodeCurrency).amount == 40 &&
+              classified.wallet.at(items::kNodeCurrency).tier_guid == items::kNodeCurrencyTier &&
+              classified.wallet.count(items::kCopperCurrency) == 1 && classified.wallet.at(items::kCopperCurrency).amount == 50 &&
+              classified.wallet.at(items::kCopperCurrency).tier_guid == items::kMoneyTier,
+          "classify_rolled_currencies falls back cleanly to built-in Copper/NodeCurrency when a partial CurrencyTable only holds Glint");
+    const items::Wallet w_over({{items::kNodeCurrency, items::kNodeCurrencyCap - 39}});
+    int64_t overflow_def = 0;
+    CHECK(!items::wallet_grants_fit(w_over, classified.wallet, &overflow_def) && overflow_def == items::kNodeCurrency,
+          "wallet_grants_fit rejects grants that would exceed kNodeCurrencyCap and reports overflowing currency");
+    const items::Wallet w_exact({{items::kNodeCurrency, items::kNodeCurrencyCap - 40}});
+    CHECK(items::wallet_grants_fit(w_exact, classified.wallet, &overflow_def),
+          "wallet_grants_fit accepts grants that land exactly at kNodeCurrencyCap");
 }
 AOC_REGISTER_TEST(test_commission_pay_seed_and_sums);

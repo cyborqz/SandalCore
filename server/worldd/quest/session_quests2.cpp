@@ -69,39 +69,207 @@ constexpr std::chrono::seconds kQuestTick{1};
 
 double PlayerSession::quest_clock(Clock::time_point now) { return pb_.setup().world_time + session_seconds(now); }
 
-void PlayerSession::quest_engine(Connection& conn, Clock::time_point now, const char* why, const std::function<void(quest::Engine&)>& fn) {
+bool PlayerSession::roll_quest_reward(const std::vector<int64_t>& tables, int64_t quest, stats::SplitMix& rng, RolledQuestReward& out, const char* why) {
+    out = RolledQuestReward{};
+    if (tables.empty()) return false;
+    const combat::RewardBook* book = world_ ? world_->rewards() : nullptr;
+    const auto holds_all = [&](const combat::RewardBook* b) {
+        return b != nullptr && std::all_of(tables.begin(), tables.end(), [&](int64_t t) { return b->table(t) != nullptr; });
+    };
+    std::optional<combat::RewardBook> local_book;
+    if (!holds_all(book) && world_) {
+        std::string why_not;
+        if (auto made = world_->reward_book_of(tables, why_not)) {
+            local_book.emplace(std::move(*made));
+            if (!book || holds_all(&*local_book) || local_book->tables() > 0) book = &*local_book;
+        }
+    }
+    if (!book) {
+        if (quest_told_.insert("no reward tables").second) spdlog::warn("[session] {}: the reward tables of {} are not given: this world has no reward tables", name(), why);
+        return false;
+    }
+    std::string err;
+    auto run = gather_run(err);
+    if (!run) {
+        spdlog::warn("[session] {}: the reward tables of {} are not given: no stat run for the rolls ({})", name(), why, err);
+        return false;
+    }
+    combat::RollContext ctx;
+    ctx.npc = run.get();   // the expressions run as the character
+    ctx.player_level = progress_.level;
+    ctx.loot_max_level = progress_.level;
+    if (const quest::QuestBook* qb = world_->quests()) {   // the experience and the Glint of a quest follow its level (GetNarrativeContentLevel)
+        if (const content::QuestRow* def = qb->quest(quest)) ctx.narrative_level = def->level;
+    }
+    ctx.rng = &rng;
+    const GoodPosition at = checker_.good();
+    const double gx = quest_giver_set_ ? quest_giver_x_ : at.x;
+    const double gy = quest_giver_set_ ? quest_giver_y_ : at.y;
+    const world::CityNodes* nodes = world_->city_nodes();
+    int64_t ctx_node_guid = 0;
+    if (nodes) {
+        const world::NodeSite site = nodes->node_at(gx, gy);
+        ctx.nodes = nodes;
+        ctx.node = site.node_rank;
+        ctx.biome = site.biome;
+        if (const world::CityNodeInfo* info = nodes->by_rank(site.node_rank)) ctx_node_guid = info->guid;
+    }
+    ctx.citizen_node = citizenship_.node_guid;
+    ctx.target_node = ctx_node_guid;
+    ctx.reputation_rank = reputation_rank_at(ctx_node_guid);
+    out.rolled = book->roll(tables, ctx);
+    out.payout = items::classify_rolled_currencies(out.rolled.currencies, world_->currencies());
+    out.node_guid = ctx_node_guid;
+    out.giver_set = quest_giver_set_;
+    out.giver_x = quest_giver_x_;
+    out.giver_y = quest_giver_y_;
+    for (const int64_t t : tables) out.held_tables += book->table(t) ? 1 : 0;
+    return true;
+}
+
+bool PlayerSession::precheck_quest_effects_purse(const std::vector<quest::Effect>& effects, std::vector<std::optional<RolledQuestReward>>& prerolled, stats::SplitMix& rng_after,
+                                                 int64_t* overflow_currency, bool* has_wallet_grant) {
+    prerolled.assign(effects.size(), std::nullopt);
+    rng_after = quest_rng_;
+    bool any_new_wallet = false;
+    std::map<int64_t, items::WalletGrant> total_wallet;
+    // Account for wallet currency already promised to completed quests queued in quest_rewards_waiting_.
+    for (const WaitingReward& w : quest_rewards_waiting_) {
+        if (!w.prerolled) continue;
+        for (const auto& [base_def, grant] : w.prerolled->payout.wallet) {
+            items::merge_wallet_grant(total_wallet, base_def, grant.tier_guid, grant.amount);
+        }
+    }
+    for (size_t i = 0; i < effects.size(); ++i) {
+        const quest::Effect& e = effects[i];
+        if ((e.kind != quest::Effect::Kind::GrantRewards && e.kind != quest::Effect::Kind::GrantTable) || e.tables.empty()) continue;
+        RolledQuestReward rr;
+        const char* why = e.kind == quest::Effect::Kind::GrantTable ? "a quest action" : "a finished quest";
+        if (!roll_quest_reward(e.tables, e.quest, rng_after, rr, why)) continue;
+        for (const auto& [base_def, grant] : rr.payout.wallet) {
+            if (grant.amount > 0) any_new_wallet = true;
+            items::merge_wallet_grant(total_wallet, base_def, grant.tier_guid, grant.amount);
+        }
+        prerolled[i] = std::move(rr);
+    }
+    if (has_wallet_grant) *has_wallet_grant = any_new_wallet;
+    if (!any_new_wallet) return true;
+    return items::wallet_grants_fit(wallet_, total_wallet, overflow_currency);
+}
+
+bool PlayerSession::quest_engine(Connection& conn, Clock::time_point now, const char* why, const std::function<void(quest::Engine&)>& fn, bool from_tick) {
     const quest::QuestBook* qb = world_ ? world_->quests() : nullptr;
     const dialogue::Book* book = world_ ? world_->dialogue() : nullptr;
-    if (!quests_on_ || !qb || !book) return;
+    if (!quests_on_ || !qb || !book) return false;
     quest_last_now_ = now;
+    const quest::QuestLog log_before = quest_log_;
     const auto facts = dialogue_facts(nullptr);
     dialogue::Evaluator ev(*book, *facts, [this](const std::string& what) {
         if (dialogue_told_.insert(what).second) spdlog::info("[session] {}: a condition of a quest could not be answered and does not hold: {} (told once)", name(), what);
     });
+    const auto run_pass = [&](const std::set<int64_t>& skip_settle, std::vector<quest::Effect>& effects,
+                              std::vector<std::optional<RolledQuestReward>>& prerolled, stats::SplitMix& rng_after,
+                              int64_t& overflow_currency, bool& has_wallet_grant,
+                              std::set<int64_t>* direct_quests = nullptr) -> bool {
+        effects.clear();
+        prerolled.clear();
+        rng_after = quest_rng_;
+        overflow_currency = 0;
+        has_wallet_grant = false;
+        quest::Engine engine(quest_log_, *qb, ev, *facts, effects, quest_clock(now));
+        engine.set_sub_quests(world_->destiny_tracks());   // (the SubQuest objectives start their quests in a world that gives the Destiny tracks)
+        if (!skip_settle.empty()) engine.set_skip_settle(skip_settle);
+        fn(engine);
+        if (direct_quests) *direct_quests = engine.direct_quests();
+        return precheck_quest_effects_purse(effects, prerolled, rng_after, &overflow_currency, &has_wallet_grant);
+    };
+    const auto maybe_tick_purse_toast = [&]() {
+        if (phase_in_done_ && (quest_purse_toast_at_ == Clock::time_point{} || now - quest_purse_toast_at_ >= std::chrono::seconds(10))) {
+            quest_purse_toast_at_ = now;
+            quest_toast(conn, "Your purse is full.", now);
+        }
+    };
     std::vector<quest::Effect> effects;
-    quest::Engine engine(quest_log_, *qb, ev, *facts, effects, quest_clock(now));
-    engine.set_sub_quests(world_->destiny_tracks());   // (the SubQuest objectives start their quests in a world that gives the Destiny tracks)
-    fn(engine);
-    apply_quest_effects(conn, effects, now);
+    std::vector<std::optional<RolledQuestReward>> prerolled;
+    stats::SplitMix rng_after = quest_rng_;
+    int64_t overflow_currency = 0;
+    bool has_wallet_grant = false;
+    std::set<int64_t> direct_quests;
+    const bool fits = run_pass({}, effects, prerolled, rng_after, overflow_currency, has_wallet_grant, &direct_quests);
+    const bool deferred_commit = has_wallet_grant && bags_commit_pending();
+    if (deferred_commit || !fits) {
+        // An unrelated background auto-completing quest held at the purse cap (or waiting on an in-flight bag commit) must not block unrelated quest starts, Destiny seeding, or other
+        // quests during settle(). Skip ONLY quests NOT directly targeted by the current event: directly targeted completions (dialogue, kill, interact, turn-in, GM complete, etc.)
+        // always fail closed, roll back quest_log_, and notify the player immediately.
+        std::set<int64_t> skip;
+        for (size_t i = 0; i < effects.size() && i < prerolled.size(); ++i) {
+            if (!prerolled[i] || effects[i].quest == 0 || direct_quests.count(effects[i].quest) != 0) continue;
+            bool pays = false;
+            for (const auto& [base_def, grant] : prerolled[i]->payout.wallet) {
+                if (grant.amount > 0) pays = true;
+            }
+            if (pays) skip.insert(effects[i].quest);
+        }
+        bool recovered = false;
+        if (!skip.empty()) {
+            quest_log_ = log_before;
+            std::vector<quest::Effect> retry_effects;
+            std::vector<std::optional<RolledQuestReward>> retry_prerolled;
+            stats::SplitMix retry_rng = quest_rng_;
+            int64_t retry_overflow = 0;
+            bool retry_wallet = false;
+            const bool retry_fits = run_pass(skip, retry_effects, retry_prerolled, retry_rng, retry_overflow, retry_wallet);
+            if (retry_fits && !(retry_wallet && bags_commit_pending())) {
+                effects = std::move(retry_effects);
+                prerolled = std::move(retry_prerolled);
+                rng_after = retry_rng;
+                recovered = true;
+            }
+        }
+        if (!recovered) {
+            quest_log_ = log_before;
+            if (deferred_commit) {
+                spdlog::info("[session] {}: quest completion/reward deferred ({}): {}", name(), why, bags_committing_reason());
+            } else {
+                if (!from_tick) quest_toast(conn, "Your purse is full.", now);
+                else maybe_tick_purse_toast();
+                spdlog::info("[session] {}: quest completion/reward refused ({}): currency {} would exceed the purse cap", name(), why, overflow_currency);
+            }
+            return false;
+        }
+        if (deferred_commit) {
+            spdlog::info("[session] {}: background quest completion deferred ({}): {}", name(), why, bags_committing_reason());
+        } else if (from_tick) {
+            maybe_tick_purse_toast();
+            spdlog::info("[session] {}: quest completion/reward refused ({}): currency {} would exceed the purse cap", name(), why, overflow_currency);
+        } else {
+            spdlog::info("[session] {}: background quest completion held back ({}): currency {} would exceed the purse cap", name(), why, overflow_currency);
+        }
+    }
+    quest_rng_ = rng_after;
+    apply_quest_effects(conn, effects, now, &prerolled);
     if (quest_log_.wire_pending()) quest_sync(conn, why);
     push_destiny(conn);
     push_destiny_milestones(conn);
+    return true;
 }
 
-void PlayerSession::apply_quest_effects(Connection& conn, std::vector<quest::Effect>& effects, Clock::time_point now) {
+void PlayerSession::apply_quest_effects(Connection& conn, std::vector<quest::Effect>& effects, Clock::time_point now, const std::vector<std::optional<RolledQuestReward>>* prerolled) {
     const quest::QuestBook* qb = world_ ? world_->quests() : nullptr;
     const auto quest_name = [&](int64_t record) {
         const content::QuestRow* d = qb ? qb->quest(record) : nullptr;
         return d ? d->name : std::to_string(record);
     };
-    for (const quest::Effect& e : effects) {
+    for (size_t i = 0; i < effects.size(); ++i) {
+        const quest::Effect& e = effects[i];
+        const RolledQuestReward* pre = (prerolled && i < prerolled->size() && (*prerolled)[i].has_value()) ? &*(*prerolled)[i] : nullptr;
         switch (e.kind) {
             case quest::Effect::Kind::GrantTable:
                 if (quest_grants_.size() < 64) quest_grants_.insert(quest_grants_.end(), e.tables.begin(), e.tables.end());
-                grant_quest_rewards(conn, e.tables, "a quest action", now, e.quest);
+                grant_quest_rewards(conn, e.tables, "a quest action", now, e.quest, pre);
                 break;
             case quest::Effect::Kind::GrantRewards:
-                grant_quest_rewards(conn, e.tables, "a finished quest", now, e.quest);
+                grant_quest_rewards(conn, e.tables, "a finished quest", now, e.quest, pre);
                 break;
             case quest::Effect::Kind::RemoveItems:
                 take_quest_items(conn, e.items);
@@ -148,55 +316,57 @@ void PlayerSession::apply_quest_effects(Connection& conn, std::vector<quest::Eff
 
 // ---- rewards ---------------------------------------------------------------------------------------------------------------------------------------------------
 
-void PlayerSession::grant_quest_rewards(Connection& conn, const std::vector<int64_t>& tables, const char* why, Clock::time_point now, int64_t quest) {
+void PlayerSession::grant_quest_rewards(Connection& conn, const std::vector<int64_t>& tables, const char* why, Clock::time_point now, int64_t quest,
+                                        const RolledQuestReward* prerolled) {
     if (tables.empty()) return;
     // behind rewards that wait already (they are given in order)
-    if (!quest_rewards_waiting_.empty() || !deliver_quest_rewards(conn, tables, why, now, quest)) quest_rewards_waiting_.push_back({tables, why, quest});
+    if (!quest_rewards_waiting_.empty() || !deliver_quest_rewards(conn, tables, why, now, quest, prerolled)) {
+        WaitingReward w;
+        w.tables = tables;
+        w.why = why ? why : "";
+        w.quest = quest;
+        if (prerolled) {
+            w.prerolled = *prerolled;
+        } else {
+            RolledQuestReward rolled_now;
+            if (roll_quest_reward(tables, quest, quest_rng_, rolled_now, why)) w.prerolled = std::move(rolled_now);
+        }
+        quest_rewards_waiting_.push_back(std::move(w));
+    }
 }
 
-bool PlayerSession::deliver_quest_rewards(Connection& conn, const std::vector<int64_t>& tables, const char* why, Clock::time_point now, int64_t quest) {
+bool PlayerSession::deliver_quest_rewards(Connection& conn, const std::vector<int64_t>& tables, const char* why, Clock::time_point now, int64_t quest,
+                                          const RolledQuestReward* prerolled, bool* purse_full_told) {
     if (bags_commit_pending()) return false;   // defer quest reward delivery until the in-flight trade/crate commit settles
-    const combat::RewardBook* book = world_ ? world_->rewards() : nullptr;
-    std::optional<combat::RewardBook> local_book;   // a world that made no book of its own (run with no combat, a test) rolls these tables from content.db, as a chest does
-    if (!book && world_) {
-        std::string why_not;
-        if (auto made = world_->reward_book_of(tables, why_not)) {
-            local_book.emplace(std::move(*made));
-            book = &*local_book;
+    if (!world_) return true;
+    if (!room_for(16 + world_->auto_grants().size() + 6)) return false;   // (the frames of the reward wait for room in the reply queue)
+    RolledQuestReward fresh;
+    const RolledQuestReward* rr = prerolled;
+    if (!rr) {
+        if (!roll_quest_reward(tables, quest, quest_rng_, fresh, why)) return true;
+        rr = &fresh;
+    }
+    int64_t overflow_currency = 0;
+    if (!items::wallet_grants_fit(wallet_, rr->payout.wallet, &overflow_currency)) {
+        if (purse_full_told) {
+            // Deferred reward in quest_rewards_waiting_: NEVER drop it; hold safely in queue until purse has room, toasting once.
+            if (!*purse_full_told) {
+                *purse_full_told = true;
+                quest_toast(conn, "Your purse is full.", now);
+                spdlog::info("[session] {}: deferred quest reward waiting ({}): currency {} would exceed the purse cap", name(), why, overflow_currency);
+            }
+            return false;
         }
-    }
-    if (!book) {
-        if (quest_told_.insert("no reward tables").second) spdlog::warn("[session] {}: the reward tables of {} are not given: this world has no reward tables", name(), why);
+        quest_toast(conn, "Your purse is full.", now);
+        spdlog::info("[session] {}: quest rewards refused ({}): currency {} would exceed the purse cap", name(), why, overflow_currency);
         return true;
     }
-    if (!room_for(16 + world_->auto_grants().size())) return false;   // (the frames of the reward wait for room in the reply queue)
-    std::string err;
-    auto run = gather_run(err);
-    if (!run) {
-        spdlog::warn("[session] {}: the reward tables of {} are not given: no stat run for the rolls ({})", name(), why, err);
-        return true;
-    }
-    combat::RollContext ctx;
-    ctx.npc = run.get();   // the expressions run as the character
-    ctx.player_level = progress_.level;
-    ctx.loot_max_level = progress_.level;
-    if (const quest::QuestBook* qb = world_->quests()) {   // the experience and the Glint of a quest follow its level (GetNarrativeContentLevel)
-        if (const content::QuestRow* def = qb->quest(quest)) ctx.narrative_level = def->level;
-    }
-    ctx.rng = &quest_rng_;
-    const GoodPosition at = checker_.good();
-    const world::CityNodes* nodes = world_->city_nodes();
-    if (nodes) {
-        const world::NodeSite site = nodes->node_at(at.x, at.y);
-        ctx.nodes = nodes;
-        ctx.node = site.node_rank;
-        ctx.biome = site.biome;
-    }
-    const combat::Rolled rolled = book->roll(tables, ctx);
+    const combat::Rolled& rolled = rr->rolled;
     gather::Harvest h;
     h.durability_loss = 0;
     h.items = rolled.loot;
     h.items.insert(h.items.end(), rolled.direct.begin(), rolled.direct.end());
+    h.items.insert(h.items.end(), rr->payout.carried_items.begin(), rr->payout.carried_items.end());
     // a quest-bound crate is carried, not stored (ONE call places it)
     if (const quest::QuestBook* qb = world_->quests()) {
         for (auto it = h.items.begin(); it != h.items.end();) {
@@ -212,17 +382,46 @@ bool PlayerSession::deliver_quest_rewards(Connection& conn, const std::vector<in
     }
     h.tables = rolled.tables;
     h.gated = rolled.gated;
+    // Credit wallet currencies BEFORE deliver_harvest so items and wallet persist together in one hand_over_inventory call.
+    std::vector<std::pair<int64_t, items::WalletGrant>> wallet_grants;
+    for (const auto& [base_def, grant] : rr->payout.wallet) {
+        if (grant.amount <= 0) continue;
+        const int64_t added = wallet_.give_currency(base_def, grant.amount);
+        if (added > 0) {
+            pb_.set_currency(base_def, wallet_.balance(base_def));
+            wallet_grants.emplace_back(base_def, items::WalletGrant{grant.tier_guid, added});
+            inventory_dirty_ = true;
+            inventory_changed_ = true;
+        }
+    }
     HarvestFrame frame;
     frame.what = std::string("the rewards of ") + why;
     frame.harvest = &h;
     frame.tag = "quest";
     deliver_harvest(conn, now, frame);
+    if (!wallet_grants.empty()) {
+        for (const auto& [base_def, grant] : wallet_grants) {
+            (void)base_def;
+            queue("ClientShowCurrencyCallout", [tier = grant.tier_guid, amount = grant.amount](bootstrap::PlayerBootstrap& pb) {
+                return pb.currency_callout(tier, amount);
+            }, conn, /*must_build=*/true);
+        }
+        queue("Currencies", [](bootstrap::PlayerBootstrap& pb) { return pb.currencies_update(); }, conn, /*must_build=*/true);
+    }
+    if (rr->payout.reputation > 0 && rr->node_guid != 0) {
+        give_node_reputation(conn, rr->node_guid, static_cast<double>(rr->payout.reputation), "a quest reward");
+    }
     ++quest_rewards_given_;
     // the town: where the NPC stands that the character talks to (else where the character stands); only a real town (one of the nodes that grow) gets the experience
+    const GoodPosition at = checker_.good();
+    const world::CityNodes* nodes = world_->city_nodes();
     std::string node_note;
     if (node_xp > 0) {
         double gx = at.x, gy = at.y;
-        if (quest_giver_set_) {
+        if (rr->giver_set) {
+            gx = rr->giver_x;
+            gy = rr->giver_y;
+        } else if (quest_giver_set_) {
             gx = quest_giver_x_;
             gy = quest_giver_y_;
         }
@@ -237,10 +436,8 @@ bool PlayerSession::deliver_quest_rewards(Connection& conn, const std::vector<in
                         (!control ? "no node service" : town ? town->display_name + " is not a town that grows" : "the giver stands in no node") + ")";
         }
     }
-    size_t held = 0;   // the tables the reward book holds (a table it lacks gives nothing)
-    for (const int64_t t : tables) held += book->table(t) ? 1 : 0;
-    spdlog::log(level_for(quests_logged_, 200), "[session] {}: quest rewards ({}): {} table(s) named, {} in the reward book, {} rolled with their sub tables, {} item stack(s), Adventuring +{} XP{}{}{}", name(), why, tables.size(), held,
-                rolled.tables, h.items.size(), h.adventuring_xp, node_note, weapon_xp > 0 ? ", weapon experience " + std::to_string(weapon_xp) + " not modelled" : "",
+    spdlog::log(level_for(quests_logged_, 200), "[session] {}: quest rewards ({}): {} table(s) named, {} in the reward book, {} rolled with their sub tables, {} item stack(s), {} wallet currency grant(s), Adventuring +{} XP{}{}{}", name(), why, tables.size(), rr->held_tables,
+                rolled.tables, h.items.size(), wallet_grants.size(), h.adventuring_xp, node_note, weapon_xp > 0 ? ", weapon experience " + std::to_string(weapon_xp) + " not modelled" : "",
                 rolled.gated > 0 ? ", " + std::to_string(rolled.gated) + " formula(s) did not run" : "");
     return true;
 }
@@ -310,8 +507,10 @@ void PlayerSession::run_talk_actions(Connection& conn, const dialogue::Result& r
         for (const dialogue::Result::Run& run : r.actions) {
             const std::string& a = run.action.action;
             if (a == "CompleteDialogueObjective" || a == "IncrementDialogueObjective") {
-                eng.dialogue(instance, run.visited.empty() ? r.visited : run.visited, a == "CompleteDialogueObjective");
-                eng.dialogue_turn_in(run.action, a == "CompleteDialogueObjective");   // quests: a hand-in objective the talk names
+                const bool complete = a == "CompleteDialogueObjective";
+                if (!eng.dialogue_turn_in(run.action, complete)) {   // quests: a hand-in objective the talk names
+                    eng.dialogue(instance, run.visited.empty() ? r.visited : run.visited, complete, run.action.quest, run.action.objective);
+                }
             }
             else eng.dialogue_action(run.action);
         }
@@ -506,8 +705,9 @@ void PlayerSession::tick_quests(Connection& conn, Clock::time_point now) {
     }
     // rewards that waited for room in the reply queue
     while (!quest_rewards_waiting_.empty()) {
-        const WaitingReward& w = quest_rewards_waiting_.front();
-        if (!deliver_quest_rewards(conn, w.tables, w.why.c_str(), now, w.quest)) break;
+        WaitingReward& w = quest_rewards_waiting_.front();
+        const RolledQuestReward* pre = w.prerolled ? &*w.prerolled : nullptr;
+        if (!deliver_quest_rewards(conn, w.tables, w.why.c_str(), now, w.quest, pre, &w.purse_full_told)) break;
         quest_rewards_waiting_.pop_front();
     }
     if (quest_recheck_) {   // a certification changed or a group was joined: a Destiny task's rule is looked at now
@@ -524,7 +724,7 @@ void PlayerSession::tick_quests(Connection& conn, Clock::time_point now) {
             const GoodPosition at = checker_.good();
             eng.position(at.x, at.y, at.z);
         }
-    });
+    }, /*from_tick=*/true);
 }
 
 // ---- the Destiny window ----------------------------------------------------------------------------------------------------------------------------------------

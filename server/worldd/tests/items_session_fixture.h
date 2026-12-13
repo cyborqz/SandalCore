@@ -214,6 +214,7 @@ struct RecordingSink : PositionSink {
     struct QuestSave {
         std::string                     id;
         std::vector<svc::InventoryItem> items;
+        std::vector<svc::WalletEntry>   wallet;
         bool                            has_xp = false;
         svc::QuestXp                    xp;
         svc::SavedQuestLog              log;

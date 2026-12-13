@@ -81,7 +81,7 @@ func (g *Graph) NodeGuid(rank int) (int64, bool) {
 func (f *fnc) nodeCall(e aocexpr.Call, args []val) (v val, ok bool, err error) {
 	switch e.Name {
 	case "GetPlayer", "GetPlayerGuid", "GetNodeBiome", "GetNodeRecord", "GetCurrentNode", "Node_GetNodeType", "Node_GetLevel",
-		"Node_InLevelRangeInclusive", "Node_IsPlayerCitizen", "Node_IsPlayerCitizenOfNode", "Node_IsPlayerMayor", "EnumInt":
+		"Node_InLevelRangeInclusive", "Node_IsPlayerCitizen", "Node_IsPlayerCitizenOfNode", "Node_IsPlayerMayor", "GetNodeToPlayerReputationRank", "EnumInt":
 	default:
 		return val{}, false, nil
 	}
@@ -231,6 +231,12 @@ func (f *fnc) nodeRead(e aocexpr.Call, args []val) (val, error) {
 		}
 		v, err := f.hostCall(e, aocexpr.HostPlayerCitizenOfNode, "", tBool, n)
 		return answer(v, err, "", tBool)
+	case "GetNodeToPlayerReputationRank":
+		if err := count(0); err != nil {
+			return val{}, err
+		}
+		v, err := f.hostCall(e, aocexpr.HostNodeToPlayerReputationRank, "", tNum)
+		return answer(v, err, "ENodeReputationRank", tNum)
 	case "EnumInt":
 		if err := count(1); err != nil {
 			return val{}, err

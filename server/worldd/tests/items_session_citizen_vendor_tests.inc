@@ -488,7 +488,7 @@ void test_csv_the_purchase_is_not_a_call_to_the_nodes_store() {
     CHECK(saved_node_currency == 20000 - 720 && saved_recipe_items == 1, "the save holds the node currency that is left and the recipe item, together (the bags and the purse)");
 
     // a call of the node's store that is out: the dues, taken from the bags and stored in ONE call that nobody answers yet
-    Harness g(csv_character(*joeva, 20000, nsh::kJoeva, 8, -2), true, true, ws_real_db());
+    Harness g(csv_character(*joeva, 10000, nsh::kJoeva, 8, -2), true, true, ws_real_db());
     if (!g.s) return;
     aoc::worldd::tests::FakeNodeStore store2;
     const CsvKeeper keeper2 = csv_world(g, *d, nodes, nullptr, &store2, cfg);
@@ -504,11 +504,11 @@ void test_csv_the_purchase_is_not_a_call_to_the_nodes_store() {
     PlayerSession::GmMoneyResult grant = g.s->gm_give_node_currency(g.conn, 1000, g.t, "the test");
     CHECK(!grant.ok && grant.refusal.find("being saved") != std::string::npos && csv_node_currency(*g.s) == before.node_currency, "the game master's grant waits too: refused with a reason, nothing added");
     CHECK(nsh_pump(g, [&] { return !g.s->node_job_in_flight(); }), "the call is answered");
-    CHECK(nsh_vouchers(*g.s) == 3 && csv_node_currency(*g.s) == 20000, "the dues are paid and the node currency is as it was");
+    CHECK(nsh_vouchers(*g.s) == 3 && csv_node_currency(*g.s) == 10000, "the dues are paid and the node currency is as it was");
     const CsvBought later = csv_buy(g, csv_cart({{csv::kSecondChance[0], 1}}));
-    CHECK(later.applied && csv_node_currency(*g.s) == 20000 - 720, "when the call is answered the same purchase is applied");
+    CHECK(later.applied && csv_node_currency(*g.s) == 10000 - 720, "when the call is answered the same purchase is applied");
     grant = g.s->gm_give_node_currency(g.conn, 1000, g.t, "the test");
-    CHECK(grant.ok && csv_node_currency(*g.s) == 20000 - 720 + 1000, "and the grant too");
+    CHECK(grant.ok && csv_node_currency(*g.s) == 10000 - 720 + 1000, "and the grant too");
 }
 AOC_REGISTER_TEST(test_csv_the_purchase_is_not_a_call_to_the_nodes_store);
 
@@ -737,9 +737,9 @@ void test_csv_the_game_masters_grant() {
     CHECK(!zero.ok && !negative.ok && zero.refusal.find("at least 1") != std::string::npos && negative.refusal.find("at least 1") != std::string::npos && csv_node_currency(*h.s) == 5000,
           "an amount of 0 or a negative one is refused with the reason, and the balance stays");
 
-    // the cap: the tier's largest quantity, 10^13
+    // the cap: 15,000 node currency
     const int64_t cap = items::kNodeCurrencyCap;
-    CHECK(cap == 10'000'000'000'000ll, "(the cap is the node currency tier's largest quantity, 10,000,000,000,000)");
+    CHECK(cap == 15'000ll, "(the cap is 15,000 node currency)");
     const PlayerSession::GmMoneyResult near_cap = h.s->gm_give_node_currency(h.conn, cap - 5 - 5000, h.t, "the test");
     CHECK(near_cap.ok && csv_node_currency(*h.s) == cap - 5, "a grant up to 5 below the cap is given whole");
     const PlayerSession::GmMoneyResult over = h.s->gm_give_node_currency(h.conn, 100, h.t, "the test");

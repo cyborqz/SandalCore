@@ -520,6 +520,7 @@ void PlayerSession::undo_plan(const std::shared_ptr<CoupledPlan>& plan) {
     inventory_dirty_ = true;
     inventory_changed_ = true;
     pb_.set_currency(items::kCopperCurrency, wallet_.copper());
+    pb_.set_currency(items::kNodeCurrency, wallet_.balance(items::kNodeCurrency));
 }
 
 PlayerSession::NodeJob PlayerSession::node_job(Connection& conn, Clock::time_point now, int64_t node, const std::function<bool(world::Elections&)>& mutate,

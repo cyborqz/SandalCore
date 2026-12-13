@@ -88,8 +88,9 @@ struct Harness : QuestHarness {
     uint64_t                           board = 0, normal = 0;
     qs::CommissionBoards*              boards = nullptr;
 
-    static svc::Character citizen_record(bool citizen, double reputation) {
+    static svc::Character citizen_record(bool citizen, double reputation, int64_t start_nc = 0) {
         svc::Character c = cyb_record();
+        if (start_nc > 0) c.wallet.push_back({items::kNodeCurrency, start_nc});
         if (citizen) {
             svc::Citizenship z;
             z.node_guid = kNode;
@@ -102,8 +103,8 @@ struct Harness : QuestHarness {
         return c;
     }
 
-    Harness(FakeQuestApi& api_, bool citizen = true, double reputation = 60000, int64_t treasury = 400000)
-        : QuestHarness(api_, ct::quests(), log_after_start(), citizen_record(citizen, reputation)) {
+    Harness(FakeQuestApi& api_, bool citizen = true, double reputation = 60000, int64_t treasury = 400000, int64_t start_nc = 0)
+        : QuestHarness(api_, ct::quests(), log_after_start(), citizen_record(citizen, reputation, start_nc)) {
         std::string why;
         donors = spawns::BoardDonors::load(why);
         if (!donors) { std::printf("  [FAIL] the board donors do not load: %s\n", why.c_str()); std::exit(2); }
@@ -841,3 +842,55 @@ static void test_mayoral_clocks_in_the_session() {
     CHECK(my::find(h.node().mayoral, b)->ended_ms != 0 && my::find(h.node().mayoral, b)->completed && log.count("has all its hand-ins") == 1, "at 100 hand-ins the commission ends, completed");
 }
 AOC_REGISTER_TEST(test_mayoral_clocks_in_the_session);
+
+static void test_mayoral_handin_purse_cap_refusal() {
+    std::printf("mayoral commissions: a hand-in whose Node Currency would exceed kNodeCurrencyCap is refused whole with zero lost currency or premature completion\n");
+    namespace ms = mayoral_session_test;
+    // Case 1: 10 below cap with Noble +45 NC -> refused whole
+    {
+        FakeQuestApi api;
+        const int64_t near_cap = items::kNodeCurrencyCap - 10;   // 45 NC overflows by 35
+        ms::Harness h(api, /*citizen=*/true, /*reputation=*/60000, /*treasury=*/400000, near_cap);
+        h.play();
+        h.run(milliseconds(1500));
+        const world::MayorGuid g = ms::buy_first(h);
+        const auto instance = ms::take_and_finish(h, api, g);
+        CHECK(instance.has_value(), "(mayoral commission is taken and done)");
+        if (!instance) return;
+        CHECK(h.s->wallet().balance(items::kNodeCurrency) == near_cap, "(purse seeded 10 below kNodeCurrencyCap)");
+
+        const size_t from = h.got.size();
+        const size_t refused_before = h.s->destiny_claims_refused();
+        h.client_request(task_claim_request(*instance), h.pc_ch);
+        h.run(milliseconds(300));
+
+        CHECK(h.s->commission_hand_ins() == 0 && h.s->mayoral_paid() == 0 && h.s->destiny_claims_refused() == refused_before + 1 &&
+                  h.sink.quest_saves.empty() && h.s->wallet().balance(items::kNodeCurrency) == near_cap &&
+                  h.s->node_reputation(ms::kNode) > 59990 && h.s->node_reputation(ms::kNode) < 60001 &&
+                  my::find(h.node().mayoral, g)->done.empty(),
+              "mayoral hand-in overflowing kNodeCurrencyCap is refused whole: zero wallet change, zero rep change, zero completion, zero quest_saves");
+        size_t nc_callouts = 0;
+        for (const repl::RpcCall& c : pc_calls_since(h, from)) {
+            if (c.rpc && std::string(c.rpc->name) == "ClientShowCurrencyCallout" && number_of(c, "CurrencyTierDefGuid").value_or(0) == items::kNodeCurrencyTier) ++nc_callouts;
+        }
+        CHECK(nc_callouts == 0, "refused mayoral hand-in sends zero Node Currency callouts");
+    }
+    // Case 2: exactly 45 below cap with Noble +45 NC -> lands at kNodeCurrencyCap and succeeds cleanly
+    {
+        FakeQuestApi api;
+        const int64_t exact_fit = items::kNodeCurrencyCap - 45;
+        ms::Harness h(api, /*citizen=*/true, /*reputation=*/60000, /*treasury=*/400000, exact_fit);
+        h.play();
+        h.run(milliseconds(1500));
+        const world::MayorGuid g = ms::buy_first(h);
+        const auto instance = ms::take_and_finish(h, api, g);
+        CHECK(instance.has_value(), "(exact-fit mayoral commission is taken and done)");
+        if (!instance) return;
+        h.client_request(task_claim_request(*instance), h.pc_ch);
+        h.run(milliseconds(300));
+        CHECK(h.s->commission_hand_ins() == 1 && h.s->mayoral_paid() == 1 && h.sink.quest_saves.size() == 1 &&
+                  h.s->wallet().balance(items::kNodeCurrency) == items::kNodeCurrencyCap && my::find(h.node().mayoral, g)->done.size() == 1,
+              "mayoral hand-in landing exactly at kNodeCurrencyCap succeeds cleanly");
+    }
+}
+AOC_REGISTER_TEST(test_mayoral_handin_purse_cap_refusal);

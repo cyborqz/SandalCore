@@ -168,6 +168,8 @@ constexpr int kHostLootMaxLevel = 30;     // GetPlayerLootMaxLevel(): the highes
 constexpr int kHostLootAvgLuck = 31;      // GetPlayerLootAvgLuck(): their average luck
 constexpr int kHostPlayerLevel = 161;    // GetPlayerLevel(): the level of the player the reward or the experience is for
 constexpr int kHostNarrativeLevel = 162;  // GetNarrativeContentLevel(): the level of the quest the reward belongs to (0 for none)
+constexpr int kHostRewardQuantity = 163;  // GetRewardQuantity([default]): explicit reward quantity override (buy orders), else arg0 or 1
+constexpr int kHostNodeToPlayerReputationRank = 164;  // GetNodeToPlayerReputationRank(): ENodeReputationRank ordinal (0..4, 5=cCount for non-citizen)
 constexpr int kHostNpcTag = 160;          // DoesNPCContainTag(tag): name = the tag; 1 when the NPC (the owner) carries it
 // Nodes 1, stage 1 (aocexpr/hostfn.go HostNodeBiome ...): the city node reads.  A node is a number in a program, its RANK (the index of its
 // CityNodeRecord in the list sorted by guid, -1 for none), and an enum answer is the value's ordinal: world/city_nodes.h answers them.

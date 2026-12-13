@@ -8,8 +8,8 @@
 //  by its base def's Guid (Copper, Node currency); a price and a callout name the TIER (Money, the tier of Copper, Silver and Gold).  Pure logic: no sockets, no storage; the
 //  session saves it with the inventory (CharacterApi::save_inventory) and shows it through OwnerInfo.Currencies.
 //
-//    cap      money cannot pass 1,000 gold (10,000,000 copper, the Money tier's largest quantity): what a grant would add past it is not added; node currency cannot pass its
-//             tier's largest quantity (10^13) through give_node_currency (the game master's grant), which adds up to it the same way
+//    cap      money cannot pass 1,000 gold (10,000,000 copper, the Money tier's largest quantity): what a grant would add past it is not added; node currency cannot pass
+//             15,000 (the node currency purse cap) through give_node_currency (the game master's grant), which adds up to it the same way
 //    spend    refused, changing nothing, when the purse holds less than the price
 //    order    entries() lists Copper, then Node currency (0 when the character holds none: the client's own list has both), then any other currency in Guid order
 // ============================================================================
@@ -30,8 +30,8 @@ inline constexpr int64_t kMoneyTier = 6064629127873626112ll;
 inline constexpr int64_t kNodeCurrency = 6064629879350493185ll;
 /// ... and the tier a price and a callout in it name.
 inline constexpr int64_t kNodeCurrencyTier = 6064629879355080706ll;
-/// The most node currency a character can hold: the tier's largest quantity (10^13), which the character service's wallet takes as its most too.
-inline constexpr int64_t kNodeCurrencyCap = 10'000'000'000'000ll;
+/// The most node currency a character can hold (15,000; covers the highest Citizen Vendor price with 50% node tax while staying well inside the client's 32-bit purse display).
+inline constexpr int64_t kNodeCurrencyCap = 15'000ll;
 /// The most copper a character can hold (1,000 gold).
 inline constexpr int64_t kMoneyCap = 10'000'000;
 /// Glint is held as items, not in the purse: the tier a price and a callout name, the item that is one unit of it (Glint T1), and the most a price may come to.
@@ -96,6 +96,11 @@ public:
         if (currency == kCopperCurrency) return room();
         if (currency == kNodeCurrency) return node_currency_room();
         return 0;
+    }
+    /// Whether `amount` of `currency` fits below its cap with zero loss (false for negative amounts or unsupported currencies).
+    bool can_give_currency(int64_t currency, int64_t amount) const {
+        if (amount < 0 || !supports_currency(currency)) return false;
+        return amount <= currency_room(currency);
     }
     /// Adds up to `amount` of `currency` (never past its cap); returns what was added (0 for unsupported currencies without mutating balances).
     int64_t give_currency(int64_t currency, int64_t amount) {

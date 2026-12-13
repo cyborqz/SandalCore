@@ -438,6 +438,7 @@ var AbilityFloatFuncs = map[string]bool{
 	"CalculateDamageCritical":             true,
 	"CalculateDamagePenetration":          true,
 	"CalculateDamageDampening":            true,
+	"GetRewardQuantity":                   true,
 }
 
 // AbilityFuncNames lists the host functions AbilityEnv supplies besides StatFuncNames.
@@ -448,10 +449,10 @@ func AbilityFuncNames() []string {
 		"GetStatModEffectiveValue", "IsNeutral", "IsEnemy", "GetAngleBetween", "Now", "GetProgressDuration",
 		"GetDistanceBetween", "GetHealthPercentage", "HasAlignment", "GetEffectRemainingDuration", "GetRemainingAbilityCooldown", "IsClient", "RandIntRange",
 		"GetHitTriggerCount", "GetAbilityHitCount", "GetAbilityComboCount", "IsComboButtonPressed", "GetCurrentWeaponSkilltree", "DoesHitContainActor", "GetClosestTargetToActorInHit", "GetHitRecord", "GetHitSourceRecord", "GetRecordTypeId", "GetProjectileTypeId", "CalculateDamage", "CalculateDamageMultiplier", "CalculateDamageAdditiveMultiplier",
-		"CalculateDamageMitigation", "CalculateDamageCritical", "CalculateDamagePenetration", "CalculateDamageDampening", "Int", "GetPlayerLootMaxLevel", "GetPlayerLootAvgLuck", "DoesNPCContainTag", "GetPlayerLevel", "GetNarrativeContentLevel",
+		"CalculateDamageMitigation", "CalculateDamageCritical", "CalculateDamagePenetration", "CalculateDamageDampening", "Int", "GetPlayerLootMaxLevel", "GetPlayerLootAvgLuck", "DoesNPCContainTag", "GetPlayerLevel", "GetNarrativeContentLevel", "GetRewardQuantity",
 		// Nodes 1, stage 1: the city node reads
 		"GetPlayer", "GetPlayerGuid", "GetNodeBiome", "GetNodeRecord", "GetCurrentNode", "Node_GetNodeType", "Node_GetLevel", "Node_InLevelRangeInclusive",
-		"Node_IsPlayerCitizen", "Node_IsPlayerCitizenOfNode", "Node_IsPlayerMayor", "EnumInt",
+		"Node_IsPlayerCitizen", "Node_IsPlayerCitizenOfNode", "Node_IsPlayerMayor", "GetNodeToPlayerReputationRank", "EnumInt",
 		// Gathering stage 2: the gathering reads
 		"GetArtisanshipModifiedStat", "GetRolledItemQuality", "GetItemRarity", "GetSourceCertificationTier", "GetGatheringInteractionBaseDuration"}
 }
@@ -888,6 +889,19 @@ func AbilityEnv(ctx AbilityContext, curves CurveSource) *Env {
 			return ctx.HostFn(fn, "", nil), nil
 		}
 	}
+	env.Funcs["GetRewardQuantity"] = func(args []Value) (Value, error) {
+		if len(args) > 1 {
+			return nil, fmt.Errorf("takes 0 or 1 argument(s), got %d", len(args))
+		}
+		if len(args) == 1 {
+			x, ok := args[0].(float64)
+			if !ok {
+				return nil, fmt.Errorf("argument 1 is %s, not a number", describeValue(args[0]))
+			}
+			return ctx.HostFn(HostRewardQuantity, "", []float64{x}), nil
+		}
+		return ctx.HostFn(HostRewardQuantity, "", nil), nil
+	}
 	addNodeFuncs(env, ctx)
 	addGatherFuncs(env, ctx)
 	return env
@@ -1081,6 +1095,12 @@ func addNodeFuncs(env *Env, ctx AbilityContext) {
 			return nil, err
 		}
 		return ctx.HostFn(HostPlayerMayor, "", nil) != 0, nil
+	}
+	env.Funcs["GetNodeToPlayerReputationRank"] = func(args []Value) (Value, error) {
+		if err := argc(args, 0); err != nil {
+			return nil, err
+		}
+		return enumValue("ENodeReputationRank", ctx.HostFn(HostNodeToPlayerReputationRank, "", nil))
 	}
 	// EnumInt(e): the enum value as the number it is (the data compares levels with it: EnumInt(Node_GetLevel(n)) >= EnumInt(ENodeLevel::Village))
 	env.Funcs["EnumInt"] = func(args []Value) (Value, error) {

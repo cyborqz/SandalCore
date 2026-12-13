@@ -43,7 +43,7 @@ private:
     void pay_claim(Connection& conn, Clock::time_point now, int64_t record, ClaimKind kind);
     struct PayRoll;
     bool open_pay_roll(PayRoll& roll, const std::vector<int64_t>& tables);
-    combat::Rolled roll_pay(PayRoll& roll, const std::vector<int64_t>& tables, int64_t quest_level, uint64_t seed);
+    combat::Rolled roll_pay(PayRoll& roll, const std::vector<int64_t>& tables, int64_t quest_level, uint64_t seed, int64_t node_guid = 0);
     /// The reward a commission pays as its box shows it (its item's RewardInstance, its card's BaseQuestRewards): the same roll the hand-in makes, seeded from `seed_source` (the card's guid,
     /// or the quest instance's own).  Nullopt when the world has no tables to roll.
     std::optional<protocol::repl::RewardInstance> commission_reward_box(const content::QuestRow& def, const quest::Guid128& seed_source);

@@ -244,3 +244,83 @@ func TestNodeHostCasesRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+func TestRewardQuantityAndReputationRankCompiled(t *testing.T) {
+	// Invalid calls are refused at compile time.
+	for name, text := range map[string]string{
+		"reward qty two args":    `GetRewardQuantity(1, 2)`,
+		"reward qty non-number":  `GetRewardQuantity("one")`,
+		"rep rank with arg":      `GetNodeToPlayerReputationRank(1) == ENodeReputationRank::Noble`,
+		"rep rank wrong enum":    `GetNodeToPlayerReputationRank() == ENodeType::Divine`,
+		"rep rank unknown value": `GetNodeToPlayerReputationRank() == ENodeReputationRank::Emperor`,
+	} {
+		_, r := compileOne(t, ModeFloat32, text)
+		if r.Program != -1 || r.Err == "" {
+			t.Errorf("%s: %q compiled to program %d (%q), want compile error", name, text, r.Program, r.Err)
+		}
+	}
+
+	exprs := []Expr{
+		{What: "commodity_nc", Text: "var BaseReward = GetRewardQuantity(1);\nvar RankModifier = 1.0;\nif (GetNodeToPlayerReputationRank() == ENodeReputationRank::Noble) {\n set RankModifier = 1.5;\n} else {\n if (GetNodeToPlayerReputationRank() == ENodeReputationRank::Aristocrat) {\n set RankModifier = 1.5;\n }\n}\nreturn BaseReward * RankModifier;"},
+		{What: "commodity_rep", Text: "var BaseQuantity = GetRewardQuantity(1);\nvar BaseReward = 25;\nreturn BaseQuantity * BaseReward;"},
+		{What: "reward_qty_zero_arg", Text: "GetRewardQuantity() * 3"},
+		{What: "rep_rank_enum_int", Text: "EnumInt(GetNodeToPlayerReputationRank())"},
+	}
+	g := TinyGraph(false)
+	for _, mode := range []Mode{ModeFloat32, ModeDouble, ModeSingle} {
+		b, res, err := CompileExprs(g, Options{Mode: mode}, exprs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, r := range res {
+			if r.Program < 0 {
+				t.Fatalf("%v %s did not compile: %s", mode, exprs[i].What, r.Err)
+			}
+		}
+		in := tinyInputs(1, 10, false)
+		run, err := b.Run(in, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ev, err := b.NewEvaluator(run, in, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ref, err := NewRefEngine(g, in, nil, mode)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cases := []struct {
+			qty  float64
+			rank float64
+			want [4]float64
+		}{
+			{0, 0, [4]float64{1, 25, 3, 0}},     // fallback default 1, Peasant
+			{20, 1, [4]float64{20, 500, 60, 1}}, // Commoner
+			{20, 3, [4]float64{30, 500, 60, 3}}, // Noble (1.5x)
+			{20, 4, [4]float64{30, 500, 60, 4}}, // Aristocrat (1.5x)
+			{20, 5, [4]float64{20, 500, 60, 5}}, // cCount (non-citizen)
+		}
+		for _, tc := range cases {
+			fns := map[string]float64{
+				fmt.Sprintf("%d|", aocexpr.HostNodeToPlayerReputationRank): tc.rank,
+			}
+			if tc.qty > 0 {
+				fns[fmt.Sprintf("%d|", aocexpr.HostRewardQuantity)] = tc.qty
+			}
+			for i, ex := range exprs {
+				got, err := ev.Eval(res[i].Program, &TableHost{Fns: fns})
+				if err != nil {
+					t.Fatalf("%v %s: %v", mode, ex.What, err)
+				}
+				wantRef, err := ref.EvalExpr(ex.Text, nil, &TableHost{Fns: fns})
+				if err != nil {
+					t.Fatalf("%v %s ref: %v", mode, ex.What, err)
+				}
+				if got != tc.want[i] || math.Float64bits(got) != math.Float64bits(wantRef) {
+					t.Errorf("%v %s (qty=%v rank=%v): got %v, ref %v, want %v", mode, ex.What, tc.qty, tc.rank, got, wantRef, tc.want[i])
+				}
+			}
+		}
+	}
+}

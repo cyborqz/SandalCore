@@ -123,10 +123,11 @@ void PlayerSession::on_item_delivery(Connection& conn, const repl::ClientRpc& rp
     if (!quests_on_ || !book || !qb) return refuse("quests are off");
     if (dead_) return refuse("the player is dead");
     if (bags_commit_pending()) return refuse(bags_committing_reason());
+    if (!quest_rewards_waiting_.empty()) return refuse("earlier quest rewards are waiting to be delivered");
     if (!talk_.open() || !talk_.sub() || talk_.sub()->type != 3) return refuse("no hand-in panel is open");
     if (!rpc.call.decoded || !rpc.call.rpc) return refuse("its parameters do not decode");
     if (!within_budget(dialogue_budget_, "ServerRequestItemDelivery", now)) return;
-    if (!room_for(6)) return;
+    if (!room_for(16 + world_->auto_grants().size() + 12)) return;
     const dialogue::Talk::Sub sub = *talk_.sub();
     const int64_t quest = quest_int_value(quest_rpc_value(rpc, "QuestRecordId"));
     if (quest != sub.quest) return refuse("it names quest " + std::to_string(quest) + ", the panel is for quest " + std::to_string(sub.quest));
@@ -238,14 +239,62 @@ void PlayerSession::on_item_delivery(Connection& conn, const repl::ClientRpc& rp
             spdlog::info("[session] {}: a hand-in names the quest instance {} and the log holds {}: the quest record decides (told once)", name(), context.hex(), instance->guid.hex());
         }
     }
+    // Pre-flight purse-cap check BEFORE consuming items or advancing quest/dialogue state.
+    // Evaluate post-TurnIn `on_success` conditional branches against `trial_log` and post-`leaving` inventory so ObjectiveState/item-count branches match live execution.
+    quest_giver_x_ = npc->x;
+    quest_giver_y_ = npc->y;
+    quest_giver_set_ = true;
+    {
+        std::vector<svc::InventoryItem> trial_items = inventory_.items();
+        for (const auto& [guid, take_qty] : leaving) {
+            for (auto it = trial_items.begin(); it != trial_items.end(); ++it) {
+                if (it->instance_guid != guid) continue;
+                if (take_qty >= it->quantity) trial_items.erase(it);
+                else it->quantity -= take_qty;
+                break;
+            }
+        }
+        quest::QuestLog trial_log = quest_log_;
+        std::vector<quest::Effect> trial_effects;
+        const auto trial_facts = dialogue_facts(npc, &trial_log, &trial_items);
+        dialogue::Evaluator trial_ev(*book, *trial_facts);
+        quest::Engine trial_eng(trial_log, *qb, trial_ev, *trial_facts, trial_effects, quest_clock(now));
+        trial_eng.set_sub_quests(world_->destiny_tracks());
+        for (const HandInRow& row : rows) trial_eng.turn_in(sub.quest, row.objective, row.take);
+        dialogue::Talk trial_talk = talk_;
+        const dialogue::Result trial_r = trial_talk.finish_sub(*book, trial_ev, /*taken=*/true);
+        if (!trial_r.actions.empty()) {
+            for (const dialogue::Result::Run& run : trial_r.actions) {
+                const std::string& a = run.action.action;
+                if (a == "CompleteDialogueObjective" || a == "IncrementDialogueObjective") {
+                    const bool complete = a == "CompleteDialogueObjective";
+                    if (!trial_eng.dialogue_turn_in(run.action, complete)) {
+                        trial_eng.dialogue(npc->npc.instance_guid, run.visited.empty() ? trial_r.visited : run.visited, complete, run.action.quest, run.action.objective);
+                    }
+                } else {
+                    trial_eng.dialogue_action(run.action);
+                }
+            }
+        }
+        std::vector<std::optional<RolledQuestReward>> trial_prerolled;
+        stats::SplitMix trial_rng = quest_rng_;
+        int64_t overflow_currency = 0;
+        if (!precheck_quest_effects_purse(trial_effects, trial_prerolled, trial_rng, &overflow_currency)) {
+            quest_giver_set_ = false;
+            quest_toast(conn, "Your purse is full.", now);
+            return refuse("the quest's currency reward (" + std::to_string(overflow_currency) + ") would exceed the purse cap");
+        }
+    }
     ++hand_ins_;
     hand_in_items_ += static_cast<size_t>(total_take);
     spdlog::log(level_for(quests_logged_, 100), "[session] {}: hands {} item(s) in to {} for quest {} ({} objective(s))", name(), total_take, npc->npc.name, def->name, rows.size());
     take_item_stacks(conn, leaving);
     int64_t counted = 0;
     quest_engine(conn, now, "items were handed in", [&](quest::Engine& eng) {
+        counted = 0;
         for (const HandInRow& row : rows) counted += eng.turn_in(sub.quest, row.objective, row.take);
     });
+    quest_giver_set_ = false;
     if (counted != total_take) spdlog::warn("[session] {}: the hand-in for quest {} took {} item(s) out of the bags and the objectives counted {}", name(), def->name, total_take, counted);
     const auto facts = dialogue_facts(npc);
     dialogue::Evaluator ev(*book, *facts, [this](const std::string& what) {

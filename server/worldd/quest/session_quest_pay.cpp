@@ -23,12 +23,14 @@
 #include "combat/rewards.h"
 #include "content/content_db.h"
 #include "items/acquired.h"
+#include "items/reward_currency.h"
 #include "quest/commission_boards.h"
 #include "quest/commission_pay.h"
 #include "quest/destiny.h"
 #include "quest/engine.h"
 #include "quest/quest_book.h"
 #include "world/city_nodes.h"
+#include "world/node_reputation.h"
 
 #include <spdlog/spdlog.h>
 
@@ -108,7 +110,7 @@ bool PlayerSession::open_pay_roll(PayRoll& r, const std::vector<int64_t>& tables
     return r.run != nullptr;
 }
 
-combat::Rolled PlayerSession::roll_pay(PayRoll& r, const std::vector<int64_t>& tables, int64_t quest_level, uint64_t seed) {
+combat::Rolled PlayerSession::roll_pay(PayRoll& r, const std::vector<int64_t>& tables, int64_t quest_level, uint64_t seed, int64_t node_guid) {
     combat::RollContext ctx;
     ctx.npc = r.run.get();   // the formulas run as the character
     ctx.player_level = progress_.level;
@@ -116,13 +118,28 @@ combat::Rolled PlayerSession::roll_pay(PayRoll& r, const std::vector<int64_t>& t
     ctx.narrative_level = static_cast<double>(quest_level);   // the experience and the Glint of a quest follow ITS level (GetNarrativeContentLevel), not the character's
     stats::SplitMix rng{seed};
     ctx.rng = &rng;
+    int64_t ctx_node_guid = node_guid;
     if (const world::CityNodes* nodes = world_ ? world_->city_nodes() : nullptr) {
-        const GoodPosition at = checker_.good();
-        const world::NodeSite site = nodes->node_at(at.x, at.y);
         ctx.nodes = nodes;
-        ctx.node = site.node_rank;
-        ctx.biome = site.biome;
+        if (ctx_node_guid != 0) {
+            if (const world::CityNodeInfo* info = nodes->by_guid(ctx_node_guid)) {
+                ctx.node = info->rank;
+                ctx.biome = node_biome(ctx_node_guid);
+            }
+        }
+        if (ctx.node < 0) {
+            const GoodPosition at = checker_.good();
+            const world::NodeSite site = nodes->node_at(at.x, at.y);
+            ctx.node = site.node_rank;
+            ctx.biome = site.biome;
+            if (ctx_node_guid == 0) {
+                if (const world::CityNodeInfo* info = nodes->by_rank(site.node_rank)) ctx_node_guid = info->guid;
+            }
+        }
     }
+    ctx.citizen_node = citizenship_.node_guid;
+    ctx.target_node = ctx_node_guid;
+    ctx.reputation_rank = reputation_rank_at(ctx_node_guid);
     return r.book->roll(tables, ctx);   // (no test knob applies: not the loot chance, not the rarity boost)
 }
 
@@ -205,7 +222,7 @@ void PlayerSession::pay_claim(Connection& conn, Clock::time_point now, int64_t r
     };
 
     std::string blocked;
-    if (!def || !quest_rewards_waiting_.empty() || !room_for(16 + world_->auto_grants().size() + 4) || coupled_save_blocked(blocked)) {
+    if (!def || !quest_rewards_waiting_.empty() || !room_for(16 + world_->auto_grants().size() + 8) || coupled_save_blocked(blocked)) {
         refuse("cannot be paid now", std::string("the reward of the ") + noun + " " + quest_text + " cannot be given now (" + (blocked.empty() ? "no room in the reply queue, a reward waits, or the quest is not in the data" : blocked) + ")");
         return;
     }
@@ -261,10 +278,19 @@ void PlayerSession::pay_claim(Connection& conn, Clock::time_point now, int64_t r
             const content::QuestRow* quest_def = qb->quest(quest_record);
             const quest::QuestInstance* inst = quest_log_.find(quest_record);
             const uint64_t seed = inst ? quest::reward_seed(*inst) : quest::reward_seed(quest::Guid128{}, quest_record);
-            quest::merge_roll(rolled, roll_pay(roll, tables, quest_def ? quest_def->level : 0, seed));
+            quest::merge_roll(rolled, roll_pay(roll, tables, quest_def ? quest_def->level : 0, seed, inst ? inst->node : 0));
         }
     }
-    const quest::QuestPay pay = quest::make_pay(rolled, commission ? world_->currencies() : nullptr);
+    quest::QuestPay pay = quest::make_pay(rolled, commission ? world_->currencies() : nullptr);
+    const items::CurrencyPayout table_payout = items::classify_rolled_currencies(pay.currencies, world_->currencies());
+    if (!table_payout.carried_items.empty()) {
+        std::vector<combat::RolledItem> extra = commission ? quest::pay_in_kinds(world_->currencies(), table_payout.carried_items) : table_payout.carried_items;
+        for (const combat::RolledItem& r : extra) {
+            const auto same = std::find_if(pay.items.begin(), pay.items.end(), [&](const combat::RolledItem& x) { return x.item == r.item && x.variation == r.variation && x.quality == r.quality; });
+            if (same != pay.items.end()) same->quantity += r.quantity;
+            else pay.items.push_back(r);
+        }
+    }
 
     // ---- 3: the items go into the bags (all of them, or none), the experience is worked out; both on the session's own state, given back when the call does not go through
     const items::Inventory bags_before = inventory_;   // (a copy)
@@ -321,13 +347,12 @@ void PlayerSession::pay_claim(Connection& conn, Clock::time_point now, int64_t r
     xp.before = xp.after = progress_;
     if (curve && pay.adventuring_xp > 0) xp = leveling::add_xp(*curve, world_->auto_grants(), progress_, pay.adventuring_xp);
 
-    // ---- 3b: a commission the node's mayor bought also pays the mayor's reward (quest/session_mayoral.cpp): the node currency goes into the purse now, and the reputation row and the count of the
-    // hand-in go in the same call below
+    // ---- 3b: combine reward-table currencies with any mayor's commission reward, pre-validate purse caps whole (zero lost currency), then credit wallet & reputation row
     const items::Wallet wallet_before = wallet_;
     MayoralPay mayoral;
+    const quest::QuestInstance* held_before = log_before.find(record);   // (the quest as it was held: it names its card and its node)
     if (commission) {
-        const quest::QuestInstance* held = log_before.find(record);   // (the quest as it was held: it names its card and its node)
-        if (held && !mayoral_pay_prepare(*held, *def, mayoral)) {
+        if (held_before && !mayoral_pay_prepare(*held_before, *def, mayoral)) {
             wallet_ = wallet_before;
             inventory_ = bags_before;
             give_back();
@@ -335,9 +360,57 @@ void PlayerSession::pay_claim(Connection& conn, Clock::time_point now, int64_t r
             return;
         }
     }
+    std::map<int64_t, items::WalletGrant> combined_wallet = table_payout.wallet;
+    if (mayoral.applies && mayoral.currency_asked > 0) {
+        items::merge_wallet_grant(combined_wallet, items::kNodeCurrency, items::kNodeCurrencyTier, mayoral.currency_asked);
+    }
+    int64_t overflow_currency = 0;
+    if (!items::wallet_grants_fit(wallet_, combined_wallet, &overflow_currency)) {
+        inventory_ = bags_before;
+        give_back();
+        quest_toast(conn, "Your purse is full.", now);
+        refuse("purse is full", std::string("the currency of the ") + noun + " " + quest_text + " (" + std::to_string(overflow_currency) + ") would exceed the purse cap: nothing is paid, the quest stays done");
+        return;
+    }
+    std::vector<std::pair<int64_t, items::WalletGrant>> wallet_grants;
+    for (const auto& [base_def, grant] : combined_wallet) {
+        if (grant.amount <= 0) continue;
+        const int64_t added = wallet_.give_currency(base_def, grant.amount);
+        if (added > 0) wallet_grants.emplace_back(base_def, items::WalletGrant{grant.tier_guid, added});
+    }
+    if (mayoral.applies && mayoral.currency_asked > 0) mayoral.currency = mayoral.currency_asked;
 
-    // ---- 4: ONE call writes the bags, the level and the experience and the quest log
-    const bool pays_something = !granted.events.empty() || xp.changed() || mayoral.applies;
+    int64_t table_rep_node = held_before ? held_before->node : 0;
+    if (table_rep_node == 0 && table_payout.reputation > 0) {
+        if (const world::CityNodes* nodes = world_->city_nodes()) {
+            const GoodPosition at = checker_.good();
+            if (const world::CityNodeInfo* info = nodes->by_rank(nodes->node_at(at.x, at.y).node_rank)) table_rep_node = info->guid;
+        }
+    }
+    const int64_t table_rep = (table_payout.reputation > 0 && table_rep_node != 0) ? table_payout.reputation : 0;
+    svc::QuestSaveExtra save_extra = mayoral.applies ? mayoral.extra : svc::QuestSaveExtra{};
+    bool has_save_extra = mayoral.applies;
+    if (table_rep > 0) {
+        const int64_t now_ms = wall_ms();
+        const world::ReputationRules& rules = reputation_rules_of();
+        if (mayoral.applies && mayoral.node == table_rep_node) {
+            world::NodeRep rep = node_rep_.count(mayoral.node) ? node_rep_.at(mayoral.node) : world::NodeRep{};
+            rules.decay(rep, now_ms);
+            rules.add(mayoral.node, rep, static_cast<double>(mayoral.reputation + table_rep), now_ms);
+            save_extra.set_reputation = true;
+            save_extra.reputation = svc::NodeReputation{mayoral.node, rep.reputation, rep.last_decay_ms};
+        } else if (!save_extra.set_reputation) {
+            world::NodeRep rep = node_rep_.count(table_rep_node) ? node_rep_.at(table_rep_node) : world::NodeRep{};
+            rules.decay(rep, now_ms);
+            rules.add(table_rep_node, rep, static_cast<double>(table_rep), now_ms);
+            save_extra.set_reputation = true;
+            save_extra.reputation = svc::NodeReputation{table_rep_node, rep.reputation, rep.last_decay_ms};
+            has_save_extra = true;
+        }
+    }
+
+    // ---- 4: ONE call writes the bags, the purse, the level and the experience and the quest log
+    const bool pays_something = !granted.events.empty() || xp.changed() || !wallet_grants.empty() || table_rep > 0 || mayoral.applies;
     bool stored_log = false, stored_bags = false;
     if (sink_ && pays_something) {
         quest_log_.mark_changed();   // (the log is saved by the call, or by the worker if the sink keeps nothing: it is due either way until the call says it stored it)
@@ -356,7 +429,7 @@ void PlayerSession::pay_claim(Connection& conn, Clock::time_point now, int64_t r
             qxp = &qx;
         }
         const svc::QuestSaveResult saved = sink_->save_inventory_and_quests_now(character_id_, inventory_.items(), wallet_.entries(), jobs_, taught_, wh_storage_.rows(), qxp, quest_log_.to_saved(),
-                                                                                mayoral.applies ? &mayoral.extra : nullptr);
+                                                                                has_save_extra ? &save_extra : nullptr);
         if (saved.status != svc::CallStatus::Ok) {
             // nothing was stored: the bags, the progress and the log are as they were, and the client was told nothing.  What the call claimed from the saver (the queued older writes) is due again.
             inventory_ = bags_before;
@@ -382,7 +455,7 @@ void PlayerSession::pay_claim(Connection& conn, Clock::time_point now, int64_t r
             ++inventories_handed_over_;
         }
     }
-    if (!stored_bags && (!granted.events.empty() || mayoral.currency > 0)) inventory_dirty_ = true;   // (a world with no character service, or a sink that keeps nothing: the bags go the usual way, below)
+    if (!stored_bags && (!granted.events.empty() || !wallet_grants.empty())) inventory_dirty_ = true;   // (a world with no character service, or a sink that keeps nothing: the bags go the usual way, below)
 
     // ---- 5: stored: the client is told, the node's experience is given
     if (!granted.events.empty()) {
@@ -436,9 +509,20 @@ void PlayerSession::pay_claim(Connection& conn, Clock::time_point now, int64_t r
     for (const repl::SkillOnActionbar& u : skill_updates) {
         queue("ClientUpdateSkillOnActionbar", [u](bootstrap::PlayerBootstrap& pb) { return pb.skill_on_actionbar(u); }, conn, /*must_build=*/true);
     }
+    if (!wallet_grants.empty()) {
+        inventory_changed_ = true;
+        for (const auto& [base_def, grant] : wallet_grants) {
+            pb_.set_currency(base_def, wallet_.balance(base_def));
+            queue("ClientShowCurrencyCallout", [tier = grant.tier_guid, amount = grant.amount](bootstrap::PlayerBootstrap& pb) {
+                return pb.currency_callout(tier, amount);
+            }, conn, /*must_build=*/true);
+        }
+        queue("Currencies", [](bootstrap::PlayerBootstrap& pb) { return pb.currencies_update(); }, conn, /*must_build=*/true);
+    }
     ++quest_rewards_given_;
     if (!stored_bags && inventory_dirty_) hand_over_inventory(commission ? "a commission was handed in" : "a claim was paid", /*periodic=*/false);
-    mayoral_pay_apply(conn, mayoral, now);   // (the mayor's reward of a commission the node's mayor bought: the count, the node currency's callout and the reputation)
+    mayoral_pay_apply(conn, mayoral, now, /*emit_currency=*/false);   // (the mayor's reward of a commission the node's mayor bought: the count and reputation; currency callout emitted above)
+    if (table_rep > 0) give_node_reputation(conn, table_rep_node, static_cast<double>(table_rep), commission ? "a commission's reward" : "a claim's reward");
 
     // the node's experience: separate from the call, as every node's is (it is kept in the node service and flushed to it)
     std::string node_note;
@@ -466,7 +550,11 @@ void PlayerSession::pay_claim(Connection& conn, Clock::time_point now, int64_t r
             }
         }
     }
-    if (pay.currency_lines > 0) node_note += "; " + std::to_string(pay.currency_lines) + " currency line(s) counted, not given";
+    for (const auto& [base_def, grant] : table_payout.wallet) {
+        if (grant.amount <= 0) continue;
+        node_note += std::string("; ") + (base_def == items::kNodeCurrency ? "node currency +" : base_def == items::kCopperCurrency ? "copper +" : "currency +") + std::to_string(grant.amount);
+    }
+    if (table_rep > 0) node_note += "; node reputation +" + std::to_string(table_rep);
     if (pay.profession_xp > 0) node_note += "; Profession +" + std::to_string(pay.profession_xp) + " XP not paid (a reward line names no profession)";
 
     // what the engine asked besides the pay (the finished quest's count, a toast, the quests it starts), then the quest's change and the Destiny window

@@ -301,3 +301,90 @@ func TestNestingIsBounded(t *testing.T) {
 		t.Errorf("a long sum: %v, %v", v, err)
 	}
 }
+
+type rewardAbilityCtx struct {
+	fakeCtx
+	rewardQty float64
+	repRank   float64
+}
+
+func (c *rewardAbilityCtx) AbilityProgress(string) float64          { return 0 }
+func (c *rewardAbilityCtx) EffectCountByInstigator(Ref) float64     { return 0 }
+func (c *rewardAbilityCtx) RandDouble() float64                     { return 0 }
+func (c *rewardAbilityCtx) HitHasTag(string) bool                   { return false }
+func (c *rewardAbilityCtx) HitHasFlag(string) bool                  { return false }
+func (c *rewardAbilityCtx) HitTargets() float64                     { return 0 }
+func (c *rewardAbilityCtx) XPDebtRatio() float64                    { return 0 }
+func (c *rewardAbilityCtx) HostFn(fn int, _ string, args []float64) float64 {
+	switch fn {
+	case HostRewardQuantity:
+		if c.rewardQty > 0 {
+			return c.rewardQty
+		}
+		if len(args) >= 1 {
+			return args[0]
+		}
+		return 1
+	case HostNodeToPlayerReputationRank:
+		return c.repRank
+	}
+	return 0
+}
+
+func TestRewardQuantityAndReputationRank(t *testing.T) {
+	// GetRewardQuantity: 0-arg default (1), 1-arg default fallback, and explicit context override.
+	ctx := &rewardAbilityCtx{}
+	env := AbilityEnv(ctx, nil)
+	if v, err := EvalFloat(`GetRewardQuantity()`, env); err != nil || v != 1 {
+		t.Errorf("GetRewardQuantity() = %v, %v; want 1", v, err)
+	}
+	if v, err := EvalFloat(`GetRewardQuantity(7)`, env); err != nil || v != 7 {
+		t.Errorf("GetRewardQuantity(7) with default ctx = %v, %v; want 7", v, err)
+	}
+	ctx.rewardQty = 20
+	if v, err := EvalFloat(`GetRewardQuantity(1)`, env); err != nil || v != 20 {
+		t.Errorf("GetRewardQuantity(1) with ctx=20 = %v, %v; want 20", v, err)
+	}
+	if v, err := EvalFloat(`GetRewardQuantity()`, env); err != nil || v != 20 {
+		t.Errorf("GetRewardQuantity() with ctx=20 = %v, %v; want 20", v, err)
+	}
+	if _, err := EvalFloat(`GetRewardQuantity(1, 2)`, env); err == nil {
+		t.Error("GetRewardQuantity(1, 2) should fail")
+	}
+	if _, err := EvalFloat(`GetRewardQuantity("x")`, env); err == nil {
+		t.Error("GetRewardQuantity(string) should fail")
+	}
+
+	// GetNodeToPlayerReputationRank across Peasant..Aristocrat + cCount (non-citizen).
+	src := `var BaseReward = GetRewardQuantity(1);
+var RankModifier = 1.0;
+if (GetNodeToPlayerReputationRank() == ENodeReputationRank::Noble) {
+   set RankModifier = 1.5;
+} else {
+   if (GetNodeToPlayerReputationRank() == ENodeReputationRank::Aristocrat) {
+      set RankModifier = 1.5;
+   }
+}
+return BaseReward * RankModifier;`
+	for _, tc := range []struct {
+		name string
+		rank float64
+		want float64
+	}{
+		{"Peasant", 0, 20},
+		{"Commoner", 1, 20},
+		{"Liege", 2, 20},
+		{"Noble", 3, 30},
+		{"Aristocrat", 4, 30},
+		{"cCount", 5, 20},
+	} {
+		ctx.repRank = tc.rank
+		got, err := EvalFloat(src, env)
+		if err != nil || got != tc.want {
+			t.Errorf("rank %s (%v): got %v, %v; want %v", tc.name, tc.rank, got, err, tc.want)
+		}
+	}
+	if _, err := EvalFloat(`EnumInt(GetNodeToPlayerReputationRank(1))`, env); err == nil {
+		t.Error("GetNodeToPlayerReputationRank(1) should fail")
+	}
+}

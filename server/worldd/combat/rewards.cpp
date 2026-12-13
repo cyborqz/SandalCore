@@ -60,6 +60,28 @@ public:
             case stats::kHostLootAvgLuck: return c_.avg_luck;
             case stats::kHostPlayerLevel: return c_.player_level;
             case stats::kHostNarrativeLevel: return c_.narrative_level;
+            case stats::kHostRewardQuantity:
+                return c_.reward_quantity > 0.0 ? c_.reward_quantity : (n >= 1 ? args[0] : 1.0);
+            case stats::kHostNodeToPlayerReputationRank:
+                return static_cast<double>(c_.reputation_rank);
+            case stats::kHostPlayerCitizen:
+                return c_.citizen_node != 0 ? 1.0 : 0.0;
+            case stats::kHostPlayerCitizenOfNode: {
+                if (c_.citizen_node == 0 || n < 1) return 0.0;
+                const double a = args[0];
+                if (c_.nodes) {
+                    const int64_t size = static_cast<int64_t>(c_.nodes->size());
+                    if (!(a >= 0.0 && a < static_cast<double>(size))) return 0.0;
+                    const int r = static_cast<int>(a);
+                    if (static_cast<double>(r) != a) return 0.0;
+                    const world::CityNodeInfo* info = c_.nodes->by_rank(r);
+                    return (info && info->guid == c_.citizen_node) ? 1.0 : 0.0;
+                }
+                if (c_.target_node != 0 && a == static_cast<double>(c_.node)) {
+                    return c_.citizen_node == c_.target_node ? 1.0 : 0.0;
+                }
+                return 0.0;
+            }
             case stats::kHostNpcTag: {
                 if (!c_.npc_tags) return 0;
                 for (const std::string& t : *c_.npc_tags) {

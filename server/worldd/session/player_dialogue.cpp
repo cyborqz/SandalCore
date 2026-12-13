@@ -172,9 +172,11 @@ private:
 
 }  // namespace
 
-std::unique_ptr<dialogue::Facts> PlayerSession::dialogue_facts(const world::WorldActor* npc) const {
+std::unique_ptr<dialogue::Facts> PlayerSession::dialogue_facts(const world::WorldActor* npc,
+                                                               const quest::QuestLog* quests_override,
+                                                               const std::vector<svc::InventoryItem>* items_override) const {
     auto f = std::make_unique<TalkFacts>();
-    f->items = inventory_.items();
+    f->items = items_override ? *items_override : inventory_.items();
     f->level = progress_.level;
     const GoodPosition at = checker_.good();
     f->player_x = at.x;
@@ -191,7 +193,7 @@ std::unique_ptr<dialogue::Facts> PlayerSession::dialogue_facts(const world::Worl
     f->account = account_id_;
     f->nodes = world_ ? world_->city_nodes() : nullptr;
     f->now_ms = wall_ms();
-    if (quests_on_) f->quests = &quest_log_;
+    if (quests_on_) f->quests = quests_override ? quests_override : &quest_log_;
     f->professions = professions_.valid() ? &professions_ : nullptr;
     return f;
 }

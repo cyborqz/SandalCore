@@ -172,7 +172,19 @@ func (h *TableHost) HostFn(fn int, name string, args []float64) float64 {
 		v, _ := h.Gather.HostFn(fn, name, args)
 		return v
 	}
+	if fn == aocexpr.HostRewardQuantity {
+		if v := h.Fns[strconv.Itoa(fn)+"|"+name]; v > 0 {
+			return v
+		}
+		if len(args) >= 1 {
+			return args[0]
+		}
+		return 1
+	}
 	v := h.Fns[strconv.Itoa(fn)+"|"+name]
+	if fn == aocexpr.HostNodeToPlayerReputationRank {
+		return v
+	}
 	if fn >= aocexpr.HostNodeBiome && fn <= aocexpr.HostNodeLast {
 		return v // a node read's answer is a rank or an ordinal: the numbers it is given are not added to it
 	}
