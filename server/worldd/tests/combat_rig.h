@@ -22,6 +22,8 @@
 #include "spawns/captured_spawns.h"
 
 #include <array>
+#include <cmath>
+#include <limits>
 #include <memory>
 #include <spdlog/sinks/ostream_sink.h>   // (the tests of the crowd control read the log lines the world writes)
 #include <spdlog/spdlog.h>
@@ -282,19 +284,20 @@ struct World {
     uint64_t                       next_id = 4096;
     std::string                    problem;
 
-    World() {
+    /// `nav`: the ground the NPCs stand on (null: the small test world of tests/nav_fixture.h)
+    explicit World(const nav::AreaNav* nav = nullptr) {
         std::string err;
         captured = spawns::CapturedData::load(err);
         if (!captured) problem = "the captured data: " + err;
-        npcs = std::make_unique<npc::NpcWorld>(registry, &navfix::shared_nav());
+        npcs = std::make_unique<npc::NpcWorld>(registry, nav ? nav : &navfix::shared_nav());
     }
 
     /// An NPC of the Blueprint (archetype path) standing at (x, y) of the plain, at `level`; its aggro radius and home as the data would say.  0 when it
     /// cannot be made.
     uint64_t spawn(const std::string& archetype_path, double x, double y, int level, double aggro_cm = 0, double half_height = 88.0, const spawns::OpenTemplate* made = nullptr,
-                   const npc::MotionStats* body = nullptr, npc::Ambient ambient = npc::Ambient::Stationary) {
+                   const npc::MotionStats* body = nullptr, npc::Ambient ambient = npc::Ambient::Stationary, double origin_z = std::numeric_limits<double>::quiet_NaN()) {
         if (!captured) return 0;
-        return spawn_npc(registry, npcs.get(), *captured, next_id, archetype_path, x, y, 1000.0 + half_height, level, aggro_cm, half_height, made, body, ambient);
+        return spawn_npc(registry, npcs.get(), *captured, next_id, archetype_path, x, y, std::isfinite(origin_z) ? origin_z : 1000.0 + half_height, level, aggro_cm, half_height, made, body, ambient);
     }
 };
 

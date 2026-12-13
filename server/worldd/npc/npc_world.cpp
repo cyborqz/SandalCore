@@ -243,6 +243,21 @@ bool NpcWorld::ground_npc(Npc& n, world::WorldActor& actor) {
             }
         }
     }
+    // a floor that is closed (a pocket under the ground, a roof) is not where a creature that is to fight and walk is put when the spot has an open one within 3 m (Mover::walking_floor).  A town's
+    // person whose height is the data's, a station and a flyer keep the floor they have.  The question is asked at the place it is made at, once for each grounding, so the same creature gets the same floor each time
+    n.floor_swapped = false;
+    if (found && !a->npc.ground_by_data && !a->npc.flies && a->kind == world::ActorKind::Npc) {
+        const auto began = std::chrono::steady_clock::now();
+        double open = 0;
+        if (Mover::walking_floor(*nav_, a->x, a->y, gz, &open)) {
+            n.floor_swapped = true;
+            n.swapped_from = gz;
+            n.swapped_to = open;
+            gz = open;
+            ++stats_.floor_swaps;
+        }
+        floor_ms_ += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count();
+    }
     n.grounded = found;
     n.data_feet = hint;
     n.ground_dz = found ? gz - hint : 0.0;
@@ -338,6 +353,7 @@ void NpcWorld::chunks_resident(const std::vector<nav::ChunkKey>& chunks) {
     for (const nav::ChunkKey& key : chunks) {
         const auto it = pending_by_chunk_.find(key);
         if (it == pending_by_chunk_.end()) continue;
+        floor_ms_ = 0;
         for (const uint64_t id : it->second) {
             const auto n = npcs_.find(id);
             if (n == npcs_.end() || !n->second.pending_ground) continue;   // killed and removed meanwhile
@@ -354,7 +370,16 @@ void NpcWorld::chunks_resident(const std::vector<nav::ChunkKey>& chunks) {
             if (std::fabs(a->z - z_before) > kRegroundReliableCm) registry_.touch(*a, world::Change::State);
         }
         pending_by_chunk_.erase(it);
+        stats_.max_chunk_ground_ms = std::max(stats_.max_chunk_ground_ms, floor_ms_);
     }
+}
+
+bool NpcWorld::floor_swap_of(uint64_t id, double* from, double* to) const {
+    const auto it = npcs_.find(id);
+    if (it == npcs_.end() || !it->second.floor_swapped) return false;
+    if (from) *from = it->second.swapped_from;
+    if (to) *to = it->second.swapped_to;
+    return true;
 }
 // CoA captures, C_Y_B code
 

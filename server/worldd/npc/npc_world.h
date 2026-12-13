@@ -129,6 +129,10 @@ public:
         /// The searches that found no path, by why (nav::PathResult::Fail, as an index): the start off the loaded navmesh, the end off it, the search out of expansions, no way, too long
         uint64_t wander_fail[6] = {}, patrol_fail[6] = {};
         uint64_t returns_home = 0;
+        /// The creatures put on another floor than the data's height pointed at because that one was closed (Mover::walking_floor), and the longest time one chunk's creatures took to ground, the
+        /// choice of floor included (ms, the world's thread: chunks_resident)
+        uint64_t floor_swaps = 0;
+        double   max_chunk_ground_ms = 0;
         uint64_t writes = 0;            // registry updates made
         double   max_step_ms = 0, max_refresh_ms = 0;   // the longest step of the world, and of its first part (who is awake)
         size_t   max_active = 0, max_pathfinds_in_step = 0;   // the most NPCs awake in a step, the most paths asked in one
@@ -318,6 +322,8 @@ public:
     /// Orders a walk home at the NPC's run speed; its behaviour takes over on arrival.  False when no path.
     bool order_return_home(uint64_t actor_id);
     const Mover* mover(uint64_t actor_id) const;
+    /// Whether the last grounding of the NPC put it on another floor than the data's height pointed at (its first floor was closed: Mover::walking_floor), and the heights of the two.
+    bool         floor_swap_of(uint64_t actor_id, double* from, double* to) const;
     /// True when the NPC has no life of its own: it stands where it is (a Stationary instance, no ground, no usable route) until the AI orders it.
     bool         stands(uint64_t actor_id) const;
     bool         is_ordered(uint64_t actor_id) const;
@@ -402,6 +408,8 @@ private:
         bool         grounded = false;        // the last grounding found a surface for it
         double       data_feet = 0;           // where the data put its feet at that grounding (the height the surface was searched around)
         double       ground_dz = 0;           // how far the surface it was stood on is from that (cm, over is positive)
+        bool         floor_swapped = false;   // the last grounding found its floor closed and took the open one beside it
+        double       swapped_from = 0, swapped_to = 0;
         std::optional<RootMotion> rm;         // the montage that carries it now
         struct Orbit {
             OrbitPlay play;
@@ -473,6 +481,7 @@ private:
     std::vector<uint64_t>         settling_;      // the NPCs a montage let go of lately: their place goes out again at each step (NpcWorldConfig::settle_seconds)
     std::map<nav::ChunkKey, std::vector<uint64_t>> pending_by_chunk_;   // NPCs waiting for a chunk of the ground's window
     size_t                        pending_count_ = 0;
+    double                        floor_ms_ = 0;   // the time the choice of floor took since the chunk's creatures began to be grounded (ms)
     uint32_t                      remove_listener_ = 0;
     double                        now_ = 0;
     double                        next_step_ = -1;

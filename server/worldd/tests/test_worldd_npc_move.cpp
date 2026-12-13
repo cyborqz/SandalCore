@@ -50,6 +50,8 @@ static int g_pass = 0, g_fail = 0;
     else { std::printf("  [FAIL] %s\n", msg); g_fail++; } \
 } while (0)
 
+#define CHECKF(cond, ...) do { char msg_[600]; std::snprintf(msg_, sizeof msg_, __VA_ARGS__); CHECK(cond, msg_); } while (0)
+
 static const schema::ClassSchema& schema_named(const char* name) {
     const schema::ClassSchema* s = schema::gen::find_class_schema(name);
     if (!s) { std::printf("  [FAIL] no schema %s\n", name); std::exit(2); }
@@ -943,6 +945,111 @@ static void test_walkers_do_not_cross_walls() {
 
 // Cyb with C.O.A
 
+// ---- closed floors -----------------------------------------------------------------------------------------------------------------------
+
+/// The test world with slabs 280 cm over the plain (floor 1,280; the plain is 1,000): a small one (4 x 4 m: a closed floor, a walk of 10 m from it has nowhere to go), a big one (30 x 30 m:
+/// open, its own top has room for 10 m), a 6 x 6 m one inside the pen (the plain under it is closed too, and the ring of 10 m is outside the pen), and a small one with a big open slab
+/// another 280 cm over it (floors 1,000, 1,280 closed, 1,560 open: the open floor is ABOVE the closed one).
+static std::unique_ptr<nav::AreaNav> closed_floor_map() {
+    nav::Geometry g = navfix::test_geometry();
+    navfix::place_box(g, 0, 12000, 12400, 0, 400, 1240, 1280);
+    navfix::place_box(g, 0, 13000, 16000, 3000, 6000, 1240, 1280);
+    navfix::place_box(g, 0, -8700, -8100, 6300, 6900, 1240, 1280);
+    navfix::place_box(g, 0, 12000, 12400, -5400, -5000, 1240, 1280);        // a small closed slab ...
+    navfix::place_box(g, 0, 11000, 14000, -6500, -3500, 1520, 1560);        // ... under a big open one
+    nav::BuildOptions opt;
+    opt.threads = 2;
+    opt.nav_margin_cm = 3000;
+    nav::NavFile file;
+    nav::BuildStats stats;
+    std::string err;
+    if (!nav::build_nav(g, 11, opt, &file, &stats, &err)) {
+        std::printf("  [FAIL] the closed floors' map: %s\n", err.c_str());
+        return nullptr;
+    }
+    return nav::AreaNav::from_file(std::move(file), &err);
+}
+
+static void test_closed_floors() {
+    std::printf("a creature put on a closed floor with an open floor ABOVE it within 3 m is put on the open one (a floor below is never taken, and nobody else moves)\n");
+    const auto map = closed_floor_map();
+    CHECK(map != nullptr, "(the map of three slabs is built)");
+    if (!map) return;
+    const nav::AreaNav& n = *map;
+    // the spots lie in the middle of a chunk of the ground, so that the question (asked in the creature's own chunk) is not cut by a border
+    bool inside = true;
+    for (const Vec3 c : {Vec3{12200, 200, 0}, Vec3{14500, 4500, 0}, Vec3{-8400, 6600, 0}, Vec3{12200, -5200, 0}}) {
+        for (int k = 0; k < 16; ++k) inside = inside && n.chunk_at(c.x + 1000 * std::cos(k * 0.39269908), c.y + 1000 * std::sin(k * 0.39269908)) == n.chunk_at(c.x, c.y);
+    }
+    CHECK(inside, "(the test's four spots have their whole 10 m circle in one chunk)");
+    const auto floors_of = [&](double x, double y) { return n.floors_at(x, y, 900, 1400); };
+    CHECK(floors_of(12200, 200).size() == 2 && floors_of(14500, 4500).size() == 2 && floors_of(-8400, 6600).size() == 2, "each of the three spots has two floors, the plain's and the slab's, 280 cm apart");
+    CHECK(!npc::Mover::can_walk_out(n, Vec3{12200, 200, 1280}), "the small slab cannot be walked out of (10 m from its centre is off it)");
+    CHECK(npc::Mover::can_walk_out(n, Vec3{12200, 200, 1000}), "the plain under it can");
+    CHECK(npc::Mover::can_walk_out(n, Vec3{14500, 4500, 1280}), "the big slab can (it is 30 m wide)");
+    CHECK(!npc::Mover::can_walk_out(n, Vec3{-8400, 6600, 1280}) && !npc::Mover::can_walk_out(n, Vec3{-8400, 6600, 1000}), "inside the pen, both the small slab and the plain are closed");
+    CHECK(n.floors_at(12200, -5200, 900, 1700).size() == 3 && !npc::Mover::can_walk_out(n, Vec3{12200, -5200, 1280}) && npc::Mover::can_walk_out(n, Vec3{12200, -5200, 1560}) && npc::Mover::can_walk_out(n, Vec3{12200, -5200, 1000}),
+          "under the big slab: three floors at the fourth spot, the small slab's (1,280) closed, the big slab's (1,560) and the plain's (1,000) open");
+    {   // the direction: an open floor below is not taken, an open floor above is
+        double z = 0;
+        CHECK(!npc::Mover::walking_floor(n, 12200, 200, 1280, &z), "walking_floor: the small slab with the open plain 280 cm BELOW it: no floor to take");
+        CHECK(npc::Mover::walking_floor(n, 12200, -5200, 1280, &z) && std::fabs(z - 1560) < 12.0, "walking_floor: the small slab with an open floor 280 cm ABOVE it (and one below): the one above");
+        CHECK(!npc::Mover::walking_floor(n, 12200, -5200, 1560, &z) && !npc::Mover::walking_floor(n, 12200, -5200, 1000, &z), "walking_floor: from an open floor nothing is asked");
+    }
+    struct Case {
+        uint64_t id;
+        double   x, y, origin_z;
+        world::ActorKind kind;
+        bool by_data, flies;
+        double expect_ground;   // the feet's height it stands at
+        bool   swaps;
+        const char* what;
+        double from = 1280, to = 1000;   // for a creature that swaps: the floor it was put on first and the one it stands on
+    };
+    const Case cases[] = {
+        {7000, 12200, 200, 1376, world::ActorKind::Npc, false, false, 1280, false, "on the small slab (hint at its floor) with the open plain BELOW it: it keeps the slab (the plain is usually the ground under a floor that holds it)"},
+        {7002, 14500, 4500, 1376, world::ActorKind::Npc, false, false, 1280, false, "on the big slab: it walks there, it stays"},
+        {7004, -8400, 6600, 1376, world::ActorKind::Npc, false, false, 1280, false, "on the slab inside the pen: both floors are closed, it keeps the one it has"},
+        {7006, 12200, 200, 1096, world::ActorKind::Npc, false, false, 1000, false, "its data height on the plain (open): it stays, nothing is asked beyond that"},
+        {7008, 12200, 200, 1376, world::ActorKind::Npc, true, false, 1280, false, "a town's person whose height is the data's: left alone on the slab"},
+        {7010, 12200, 200, 1376, world::ActorKind::Npc, false, true, 1280, false, "a flyer: left alone"},
+        {7012, 12200, 200, 1376, world::ActorKind::Station, false, false, 1280, false, "a station: left alone"},
+        {7014, 12200, -5200, 1376, world::ActorKind::Npc, false, false, 1560, true, "on the small slab with the open big slab 280 cm ABOVE it: put on the big slab", 1280, 1560},
+        {7016, 12200, -5200, 1376, world::ActorKind::Npc, true, false, 1280, false, "a town's person at the same place: left alone"},
+    };
+    std::vector<double> first_run;
+    for (int run_no = 0; run_no < 2; ++run_no) {   // twice: the same creature gets the same floor each time it is put on the ground
+        world::ActorRegistry reg;
+        for (const Case& c : cases) {
+            world::WorldActor a = make_npc(c.id, c.x, c.y, c.origin_z, c.kind);
+            a.npc.ground_by_data = c.by_data;
+            a.npc.flies = c.flies;
+            reg.add(std::move(a));
+        }
+        npc::NpcWorld w(reg, &n);
+        npc::NpcMotionSetup s = wander_setup();
+        std::vector<double> got;
+        for (const Case& c : cases) {
+            CHECKF(w.add(c.id, s), "(%s is added)", c.what);
+            const npc::Mover* m = w.mover(c.id);
+            const double z = m ? m->ground().z : -1;
+            got.push_back(z);
+            double from = 0, to = 0;
+            const bool swapped = w.floor_swap_of(c.id, &from, &to);
+            if (run_no == 0) {
+                CHECKF(std::fabs(z - c.expect_ground) < 12.0 && swapped == c.swaps, "%s (feet at %.1f, expected %.0f; swapped %d, expected %d)", c.what, z, c.expect_ground, swapped, c.swaps);
+                if (c.swaps) CHECKF(std::fabs(from - c.from) < 12.0 && std::fabs(to - c.to) < 12.0, "...it left the floor at %.1f for the one at %.1f", from, to);
+            }
+        }
+        if (run_no == 0) {
+            first_run = got;
+            CHECKF(w.stats().floor_swaps == 1, "one creature in all was moved (%llu)", static_cast<unsigned long long>(w.stats().floor_swaps));
+        } else {
+            CHECK(got == first_run, "the second world puts every creature at exactly the height the first did");
+        }
+    }
+}
+
 int main() {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     const auto t0 = std::chrono::steady_clock::now();
@@ -961,6 +1068,7 @@ int main() {
     test_near_walls_and_report();
     test_raised_people_before_and_after();
     test_walkers_do_not_cross_walls();
+    test_closed_floors();
     std::printf("test_worldd_npc_move: %d passed, %d failed (%.1f s)\n", g_pass, g_fail, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
     return g_fail == 0 ? 0 : 1;
 }

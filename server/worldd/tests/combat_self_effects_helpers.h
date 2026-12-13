@@ -74,9 +74,10 @@ struct Field {
     uint64_t               creature = 0;
     CastLog                log;
 
-    explicit Field(Fixture& fixture, const std::string& table = "", double px = 0, double py = 700)
-        : f(fixture), rig(4, 20, {}), book(*fixture.ctx->bundle, *fixture.ctx->gear),
-          world(w.registry, w.npcs.get(), &navfix::shared_nav(), *fixture.data, *fixture.catalog, book, fixture.motion, config()), player(rig, 77, {px, py, 1098}) {
+    /// `ground`: the ground the creatures stand on and the fight is on (null: the small test world), `pz`: the player's origin height
+    explicit Field(Fixture& fixture, const std::string& table = "", double px = 0, double py = 700, const nav::AreaNav* ground = nullptr, double pz = 1098)
+        : f(fixture), rig(4, 20, {}), w(ground), book(*fixture.ctx->bundle, *fixture.ctx->gear),
+          world(w.registry, w.npcs.get(), ground ? ground : &navfix::shared_nav(), *fixture.data, *fixture.catalog, book, fixture.motion, config()), player(rig, 77, {px, py, pz}) {
         std::string dir = NPC_MOTION_PATH;
         dir.erase(dir.find_last_of("/\\") + 1);
         std::string err;
@@ -90,12 +91,12 @@ struct Field {
         return c;
     }
     bool ok() const { return loaded && rig.ok() && w.problem.empty(); }
-    uint64_t spawn(const std::string& path, double x, double y, double aggro = 900) {
+    uint64_t spawn(const std::string& path, double x, double y, double aggro = 900, double origin_z = std::numeric_limits<double>::quiet_NaN(), double foot_offset = std::numeric_limits<double>::quiet_NaN()) {
         const auto bp = f.motion.find(path);
         if (!bp || !loaded) return 0;
         if (!made.open && !make_bandit_open(f, tables, path, made)) return 0;
         opened = made.open != nullptr;
-        creature = w.spawn(path, x, y, 7, aggro, bp->half_height, made.open, &*bp);
+        creature = w.spawn(path, x, y, 7, aggro, std::isfinite(foot_offset) ? foot_offset : bp->half_height, made.open, &*bp, npc::Ambient::Stationary, origin_z);
         return creature;
     }
     void tick(double now) {

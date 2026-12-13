@@ -91,6 +91,19 @@ public:
     /// The expansions a walk of `straight_cm` is allowed (review A I5): the base for a leg of a few hundred metres plus a share per metre of the straight line, so that a long patrol leg
     /// (a river, a lake in the way) is not given up at the cap that a short wander leg needs, and a leg that cannot be found still costs a bounded search.
     static int search_iterations(double straight_cm);
+
+    /// The closed floors (a pocket under the ground, a roof, a ledge): whether a creature standing with its feet at `feet` can walk out of where it is.  A walk to a navmesh point of a circle of
+    /// kWalkOutRingCm round it, in any of 16 directions, is asked the way move_to asks it (the same snap and search limit); the point must lie in the creature's own chunk of the ground and the
+    /// path may be at most kWalkOutPathCm long, so that the answer does not depend on which neighbouring chunks are loaded (a path that is that short cannot leave a chunk and come back when the
+    /// creature is farther than half of it from the border; one that is nearer is judged by the points of its own chunk alone).
+    static constexpr double kWalkOutRingCm = 1000.0, kWalkOutPathCm = 2200.0;
+    static bool can_walk_out(const nav::AreaNav& nav, const Vec3& feet);
+    /// The floor a creature that was put on `chosen_z` at (x, y) should stand on: when the spot has another floor ABOVE the chosen one (by 30 cm or more, within kFloorReachCm) and the chosen one
+    /// cannot walk out (can_walk_out) while the other can, the nearest such floor, as the ground there stores it (ground_height with a 40 cm window: the terrain wins where it is the surface).  False (and `z` untouched) when the chosen
+    /// floor walks, when there is no floor above, or when none of them walks either: the creature keeps the place it has.  (A floor below is never taken: it is usually the ground under a slab, a wall
+    /// or a rock that holds the creature's own floor.)
+    static constexpr double kFloorReachCm = 300.0;
+    static bool walking_floor(const nav::AreaNav& nav, double x, double y, double chosen_z, double* z);
 // built with C_Y_B and CoA
 
 private:

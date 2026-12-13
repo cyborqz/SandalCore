@@ -46,11 +46,14 @@ struct Arena {
     double                    now = kOrigin;
     std::string               caster_path = frost_path();   // the Blueprint of the caster (a test may make it the common Frost Spider)
 
-    explicit Arena(Fixture& fixture, double px = 0, double py = 700) : f(fixture), field(fixture, "", px, py) {}
+    double                    caster_z = std::numeric_limits<double>::quiet_NaN();   // the caster's origin height (NaN: one half height over the test world's plain)
+    double                    caster_foot = std::numeric_limits<double>::quiet_NaN();   // the caster's feet's offset (NaN: the Blueprint's half height; the world's is that times the actor's scale)
+
+    explicit Arena(Fixture& fixture, double px = 0, double py = 700, const nav::AreaNav* ground = nullptr, double pz = 1098) : f(fixture), field(fixture, "", px, py, ground, pz) {}
 
     bool start(bool with_death_hook = false, double cx = 0, double cy = 0) {
         if (!field.ok()) return false;
-        caster = field.spawn(caster_path, cx, cy, 900);
+        caster = field.spawn(caster_path, cx, cy, 900, caster_z, caster_foot);
         if (caster == 0 || !field.made.generic) return false;
         host.generic = &*field.made.generic;
         host.registry = &field.w.registry;

@@ -36,6 +36,43 @@ int Mover::search_iterations(double straight_cm) {
     return kSearchIterations + static_cast<int>(metres * kSearchPerMetre);
 }
 
+bool Mover::can_walk_out(const nav::AreaNav& nav, const Vec3& feet) {
+    const nav::ChunkKey own = nav.chunk_at(feet.x, feet.y);
+    for (int k = 0; k < 16; ++k) {
+        const double ang = k * kPi / 8.0;
+        const double x = feet.x + kWalkOutRingCm * std::cos(ang), y = feet.y + kWalkOutRingCm * std::sin(ang);
+        if (nav.chunk_at(x, y) != own) continue;
+        double z = 0;
+        if (!nav.ground_height(x, y, feet.z, &z, 600, 600)) continue;
+        Vec3 w;
+        if (!nav.nearest_point(Vec3{x, y, z}, 150, 300, &w) || std::hypot(w.x - x, w.y - y) > 60) continue;
+        const nav::PathResult p = nav.find_path(feet, w, 200, 400, search_iterations(dist2d(feet, w)));
+        if (p.complete && p.length <= kWalkOutPathCm) return true;
+    }
+    return false;
+}
+
+bool Mover::walking_floor(const nav::AreaNav& nav, double x, double y, double chosen_z, double* z) {
+    if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(chosen_z)) return false;
+    // Only a floor ABOVE the chosen one counts (by at least 30 cm: floors closer than that are one surface).  A closed floor with an open floor below it is a rock's or a wall's top, a floor slab, a
+    // tower's planks: the data put the creature there, and the ground below such a floor is usually covered by it (a first version took it and stood two goblins under a ruin's floor and a wolf
+    // inside a rock).  A closed pocket under the ground (the Ysshokk's) has the open ground ABOVE it.
+    std::vector<double> floors = nav.floors_at(x, y, chosen_z + 30.0, chosen_z + kFloorReachCm);
+    if (floors.empty() || can_walk_out(nav, Vec3{x, y, chosen_z})) return false;
+    std::sort(floors.begin(), floors.end());   // (the nearest above first)
+    for (const double f : floors) {
+        if (f < chosen_z + 30.0 || !can_walk_out(nav, Vec3{x, y, f})) continue;
+        double stored = f;
+        if (nav.ground_height(x, y, f, &stored, 40.0, 40.0) && stored >= chosen_z + 30.0 && can_walk_out(nav, Vec3{x, y, stored})) {
+            if (z) *z = stored;
+            return true;
+        }
+        if (z) *z = f;
+        return true;
+    }
+    return false;
+}
+
 void Mover::init(const nav::AreaNav* nav, double foot_offset_cm, double yaw_rate_degrees_per_second) {
     nav_ = nav;
     foot_offset_ = std::isfinite(foot_offset_cm) ? foot_offset_cm : 88.0;

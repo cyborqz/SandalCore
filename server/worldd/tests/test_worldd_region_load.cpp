@@ -143,6 +143,8 @@ static double best_window_kbps(const std::vector<size_t>& sec, size_t window) {
     return best;
 }
 
+#include "region_ground_reach.inc"
+
 int main() {
     spdlog::set_level(spdlog::level::warn);
     const char* env = std::getenv("AOC_CONTENT_DB");
@@ -438,6 +440,7 @@ int main() {
         CHECK(wc.max_pump_ms <= 15.0 && wc.max_ground_ms <= 15.0, "the ground window costs the world tick <= 5 ms at a time (checked at 15): a pump (one tile at most is added or removed past its 3 ms budget) and the standing of a chunk's NPCs");
         CHECK(broken == 0, "no actor was broken");
     }
+    ground_reach_checks(world, nav_path);   // (last: it moves the world's clock on and brings its own window of chunks)
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }
