@@ -446,6 +446,7 @@ void PlayerSession::on_buy_order_fulfil(Connection& conn, const repl::ClientRpc&
         ++buy_order_deliveries_;
         if (reward_xp > 0) grant_adventuring_xp(cc, reward_xp, now, "a buy order's reward");
         buy_order_units_ += units;
+        quest_buy_order_delivered();   // (the store took the delivery: one for the Destiny task, whatever its units; a refused or undone one never gets here)
         const bo::Recipe* r = bo::recipe(order.recipe);
         spdlog::info("[nodes] {}: gives {} unit(s) to the buy order {} of node {} ({} of {}{}); the stores gain {} of item {}", name(), units, r ? r->name : hex_of(g), node,
                      order.fulfilled + units, order.requested, completed ? ": it has all it asked for" : "", units, commodity ? commodity->item : 0);

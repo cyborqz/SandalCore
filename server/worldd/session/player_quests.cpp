@@ -92,6 +92,7 @@ void PlayerSession::init_quests(PlayerWorld& world, const svc::Character& charac
     log_quest_markers(markers);
     quest_worker_->watch(character_id_);
     destiny_seed_pending_ = true;   // the log is loaded: the first quest tick takes the Destiny tracks the character's level opens
+    if (citizenship_.node_guid != 0) quest_citizen();   // an account that is a citizen already (the join sets citizenship_ before the quests): the Destiny task for it is done at the first look
     spdlog::info("[session] {}: quest log: {} quest(s) taken, {} finished, {} variable(s){}", pb_.setup().name, quest_log_.instances().size(), quest_log_.completed().size(),
                  quest_log_.variables().size(), repaired ? " (" + std::to_string(repaired) + " repaired or dropped: the log is saved again)" : "");
 }

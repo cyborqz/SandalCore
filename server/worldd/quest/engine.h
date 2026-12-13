@@ -593,13 +593,16 @@ private:
         o.active = false;
         o.succeeded = true;
         o.completed = true;
+        const content::QuestRow* d = book_.quest(q.record);
+        if (d && i < d->objectives.size()) {   // a done Custom objective shows its full total, however it was done (its rule, a game master's complete, an action that succeeds it)
+            if (const int64_t total = custom_progress_total(d->objectives[i]); total > 0) o.count = static_cast<int32_t>(total);
+        }
         log_.touch(q);
         Effect e;
         e.kind = Effect::Kind::ObjectiveDone;
         e.quest = q.record;
         e.objective = o.record;
         fx_.push_back(std::move(e));
-        const content::QuestRow* d = book_.quest(q.record);
         if (!d) return true;
         const bool completes = i < d->objectives.size() && d->objectives[i].completes;
         if (i < d->objectives.size()) run_actions(d->objectives[i].on_success, q, static_cast<int>(i));
@@ -785,21 +788,28 @@ private:
 
     // ---- the tick -------------------------------------------------------------------------------------------------------------------------------------------------
 
-    /// The value a Custom objective's rule has: the quest variable it reads (a counter), else 1 when the rule holds and 0 when not.
-    int64_t custom_value(QuestInstance& q, const content::QuestObjectiveRow& r) {
-        if (r.rule.criteria.size() == 1 && r.rule.criteria[0].kind == "LocalQuestVariable") return std::max<int64_t>(0, facts_.quest_variable(q.record, r.rule.criteria[0].variable));
-        ev_.scope(q.record);
-        const bool ok = ev_.holds(r.rule);
-        ev_.scope(0);
-        return ok ? std::max<int64_t>(r.count, 1) : 0;
-    }
+    /// What a Custom objective's rule says, read in ONE evaluation: `holds` (the rule alone decides when the objective is done: the count never does) and `count`, the number the objective
+    /// shows (the client's ".Count" variable).
+    struct CustomRead {
+        bool    holds = false;
+        int64_t count = 0;
+    };
 
-    bool custom_holds(QuestInstance& q, const content::QuestObjectiveRow& r) {
-        if (r.rule.empty()) return false;
+    /// The count: for a rule of the shape custom_progress_criterion names (one criterion, GreaterThanOrEqual or GreaterThan a value above 1, a left side the evaluator reads as a number) it is
+    /// the real progress, the left side's value, at least 0 and below the value while the rule does not hold, and the full total (the value, never below CompletionCount) when it holds.  Every
+    /// other rule keeps its count: the quest variable a LocalQuestVariable rule reads, else 1 (CompletionCount) when it holds and 0 when not, never above CompletionCount (at least 1).
+    CustomRead read_custom(QuestInstance& q, const content::QuestObjectiveRow& r) {
+        std::optional<int64_t> left;
         ev_.scope(q.record);
-        const bool ok = ev_.holds(r.rule);
+        const bool ok = ev_.holds(r.rule, left);
         ev_.scope(0);
-        return ok;
+        CustomRead out;
+        out.holds = !r.rule.empty() && ok;
+        const int64_t top = std::max<int64_t>(r.count, 1);
+        const bool counter = r.rule.criteria.size() == 1 && r.rule.criteria[0].kind == "LocalQuestVariable";
+        out.count = std::min<int64_t>(counter ? std::max<int64_t>(0, facts_.quest_variable(q.record, r.rule.criteria[0].variable)) : (ok ? top : 0), top);
+        if (const content::DialogueCriterion* c = custom_progress_criterion(r); c && left) out.count = ok ? custom_progress_total(r) : std::clamp<int64_t>(*left, 0, c->value - 1);
+        return out;
     }
 
     /// A SubQuest objective that is active: it starts its quest (kind AutoGrant; the world does, through a StartQuest effect, which asks the quest's own rules again), and is done when
@@ -844,6 +854,13 @@ private:
             if (q.status != Status::Active) return true;
             ObjectiveState& o = q.objectives[i];
             const content::QuestObjectiveRow& r = d.objectives[i];
+            if (o.completed) {   // a done Custom objective shows its full total (one that was done and saved before the count was the real progress holds 1): set once, the log is touched only then
+                if (const int64_t total = custom_progress_total(r); total > 0 && o.count != total) {
+                    o.count = static_cast<int32_t>(total);
+                    log_.touch(q);
+                    any = true;
+                }
+            }
             if (!o.active) {
                 if (o.awake && !o.failed && !o.completed) {
                     ev_.scope(q.record);
@@ -864,13 +881,13 @@ private:
             }
             bool done;
             if (r.type == "Custom") {
-                const int64_t value = std::min<int64_t>(custom_value(q, r), std::max<int64_t>(r.count, 1));
-                if (value != o.count) {
-                    o.count = static_cast<int32_t>(value);
+                const CustomRead read = read_custom(q, r);
+                if (read.count != o.count) {
+                    o.count = static_cast<int32_t>(read.count);
                     log_.touch(q);
                     any = true;
                 }
-                done = custom_holds(q, r);
+                done = read.holds;
             } else if (sub_quests_ && r.type == "SubQuest" && r.sub_quest != 0) {
                 const int state = sub_quest(q, i, r);
                 if (state < 0) {

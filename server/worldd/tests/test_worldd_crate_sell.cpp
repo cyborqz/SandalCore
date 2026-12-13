@@ -41,6 +41,10 @@
 #include "protocol/repl/storage_rpc.h"
 #include "protocol/repl/vendor_rpc.h"
 #include "protocol/schema/generated/index.h"
+#include "quest/destiny.h"
+#include "quest/quest_book.h"
+#include "quest/quest_log.h"
+#include "quest/quest_service.h"
 #include "session/player_session.h"
 #include "session/player_world.h"
 #include "session/position_saver.h"
@@ -78,6 +82,7 @@ namespace emit = aoc::protocol::emit;
 namespace repl = aoc::protocol::repl;
 namespace schema = aoc::protocol::schema;
 namespace gen = aoc::protocol::schema::gen;
+namespace qs = aoc::worldd::quest;
 using emit::BunchWriter;
 using emit::FIntrepidNetworkGUID;
 using svc::ItemContainer;
@@ -1598,6 +1603,166 @@ void test_session_flows(const content::ContentDb& db, std::shared_ptr<const Worl
 }
 
 // ============================================================================
+//  3b. The Destiny task for a commodity crate (quests milestone, destiny-left): a sale to a commodity crate vendor finishes it
+// ============================================================================
+
+/// The quest service in memory: the log a character saved, and no game master's commands.
+struct MemoryQuestApi : svc::QuestApi {
+    std::mutex mu;
+    std::map<std::string, svc::SavedQuestLog> logs;
+    svc::QuestLogResult load_log(const std::string& id) override {
+        std::lock_guard<std::mutex> lk(mu);
+        svc::QuestLogResult r;
+        r.status = svc::CallStatus::Ok;
+        r.log = logs[id];
+        return r;
+    }
+    svc::CallStatus save_log(const std::string& id, const svc::SavedQuestLog& log) override {
+        std::lock_guard<std::mutex> lk(mu);
+        logs[id] = log;
+        return svc::CallStatus::Ok;
+    }
+    svc::CallStatus take_commands(const std::string&, std::vector<svc::QuestCommand>&) override { return svc::CallStatus::Ok; }
+};
+
+/// The Crafting track's Destiny task "Deliver a Commodity Crate" (the crate objective that names the three commodity crate types) is finished by a commodity crate sold to a commodity crate
+/// vendor, and only by that: a sale that is refused (the purse is full), a crate that cannot be sold at all (a construction crate) and the construction crate task of Initiate Adventuring
+/// (a TurnIn objective of its own, for the construction crate type) count nothing.
+void test_crate_sale_destiny_task(const content::ContentDb& db, std::shared_ptr<const WorldData> shared_data, world::CityNodes& nodes, const content::VendorData& vdata) {
+    std::printf("\n== 3b. The Destiny task for a commodity crate: a sale to a commodity crate vendor finishes it ==\n");
+    constexpr const char* kCommodityTask = "Destiny_Novice_Crafting_LearnApprentice_02";
+    constexpr const char* kConstructionTask = "Destiny_Novice_InitiateAdventuring_DeliverCrate_02";
+
+    std::string err;
+    auto dialogue_data = db.dialogue_data(err);
+    auto quest_data = db.quest_data(err);
+    CHECK(dialogue_data.has_value() && quest_data.has_value(), "ContentDb::dialogue_data and quest_data loaded");
+    if (!dialogue_data || !quest_data) return;
+    dialogue::Book book(std::move(*dialogue_data));
+    book.set_accepts(quest_data->accepts);
+    book.set_turn_ins(quest_data->turn_ins);
+    content::QuestData quests = std::move(*quest_data);
+    {   // the tasks' reward tables are left out: their claim is tested with the Destiny tasks
+        const qs::QuestBook whole(quests);
+        for (const qs::DestinyTaskRef& t : whole.destiny_tasks()) {
+            const auto it = quests.quests.find(t.child);
+            if (it != quests.quests.end()) it->second.rewards.clear();
+        }
+    }
+    CHECK(qs::QuestBook(quests).destiny_tracks().size() == 6, "(content.db has the six Destiny tracks)");
+
+    // the quest service and its worker outlive the world and its sessions
+    MemoryQuestApi quest_api;
+    qs::QuestWorker::Config worker_config;
+    worker_config.poll_interval = milliseconds(20);
+    qs::QuestWorker worker(quest_api, worker_config);
+
+    aoc::protocol::ServerGuidAllocator guids(kServerId, 0x51a7b3c9u);
+    PlayerWorld world(shared_data, {}, bs::GameStateMode::Tier3, kServerId, guids);
+    world.set_city_nodes(&nodes);
+    world.set_town_shops(vendor::TownShops(vdata));
+    world.set_dialogue(std::move(book));
+    world.set_quests(qs::QuestBook(quests));
+    world.set_quest_worker(&worker);
+    world.set_destiny_tracks(true);
+    int64_t wall_ms = 1'772'000'000'000ll;
+    world.set_wall_clock_for_test([&] { return wall_ms; });
+    world.set_crate_job_config(world::CrateJobsConfig{3, milliseconds(10), milliseconds(40)});
+    CrateSink sink;
+    world.set_position_sink(&sink);
+
+    const world::CityNodeInfo* wildport = nodes.by_guid(kNodeWildport);
+    CHECK(wildport != nullptr, "Wildport CityNodeInfo found");
+    if (!wildport) return;
+    const double base_x = wildport->x, base_y = wildport->y, base_z = wildport->z;
+    constexpr uint64_t kNpcMarketId = 0x40000010ull;
+    constexpr uint64_t kNpcMarketInteract = 0x40000012ull;
+    CHECK(world.registry().add(make_vendor_npc(kNpcMarketId, kNpcMarketInteract, base_x + 200.0, base_y, base_z, "Market Commodities", vendor::kVendorMarketCommodities, kStorageClerkDialogue,
+                                               6064633962143220779ll)),
+          "spawned Market Commodity vendor at Wildport");
+
+    const auto find = [&](TestClient& c, const char* name) -> const qs::QuestInstance* {
+        const qs::QuestBook* qb = world.quests();
+        const content::QuestRow* d = qb ? qb->by_name(name) : nullptr;
+        return d ? c.s->quest_log().find(d->guid) : nullptr;
+    };
+    const auto is_open = [&](TestClient& c, const char* name) {   // taken and not done
+        const qs::QuestInstance* q = find(c, name);
+        return q && q->status == qs::Status::Active && !qs::destiny_held(*world.quests(), *q);
+    };
+    const auto is_held = [&](TestClient& c, const char* name) {   // done, waiting for its Claim
+        const qs::QuestInstance* q = find(c, name);
+        return q && qs::destiny_held(*world.quests(), *q);
+    };
+    const auto run_for = [&](TestClient& c, Clock::time_point& now, milliseconds total) {
+        for (milliseconds done{0}; done < total; done += milliseconds(20)) {
+            now += milliseconds(20);
+            c.tick(now);
+        }
+    };
+    const auto join = [&](const std::string& name, const svc::InventoryItem& crate, int64_t copper, Clock::time_point& now, uint32_t salt) {
+        svc::Character rec = make_player(kSellerId, name, base_x, base_y, base_z, copper, {crate});
+        rec.quest_log = svc::SavedQuestLog{};   // (the character's quest log: the Destiny tracks open at its level)
+        auto c = std::make_unique<TestClient>(world, rec, now, 100.0 + salt, salt);
+        c->play(now);
+        run_for(*c, now, milliseconds(4000));   // (the tracks open, the tasks are taken, the replies are written)
+        return c;
+    };
+
+    // --- a sale that is refused: the purse cannot hold the payout, the crate stays on the back and the task is open ---
+    {
+        const svc::InventoryItem crate = make_item(ItemContainer::Equipment, items::equip::CargoHold, kCrateMarketDaffodil, 60, 1, kNodeKalTorhum);
+        Clock::time_point now = kT0 + seconds(200);
+        const auto c = join("RichHauler", crate, items::kMoneyCap - 5, now, 1);
+        CHECK(c->s->quests_on() && is_open(*c, kCommodityTask) && is_open(*c, kConstructionTask), "(the commodity crate task and the construction crate task are open)");
+        c->send_open_crate_window(FIntrepidNetworkGUID::from_u64(kNpcMarketId), now);
+        const uint64_t refused = c->s->vendor_refused();
+        c->send_sell(vendor::kVendorMarketCommodities, {crate.instance_guid}, now);
+        run_for(*c, now, milliseconds(2500));
+        CHECK(c->s->vendor_refused() == refused + 1 && c->s->inventory().at(ItemContainer::Equipment, items::equip::CargoHold) != nullptr && c->s->crate_sales() == 0,
+              "(the sale is refused: the purse is full, the crate stays on the back)");
+        CHECK(is_open(*c, kCommodityTask) && is_open(*c, kConstructionTask), "a refused crate sale finishes no Destiny task");
+    }
+
+    // --- a construction crate: no commodity vendor takes it, and no task is finished ---
+    {
+        const svc::InventoryItem crate = make_item(ItemContainer::Equipment, items::equip::CargoHold, kCrateConstructionMining, 61, 1, kNodeWildport);
+        Clock::time_point now = kT0 + seconds(220);
+        const auto c = join("Builder", crate, 100, now, 2);
+        CHECK(c->s->quests_on() && is_open(*c, kCommodityTask) && is_open(*c, kConstructionTask), "(the commodity crate task and the construction crate task are open)");
+        c->send_open_crate_window(FIntrepidNetworkGUID::from_u64(kNpcMarketId), now);
+        const uint64_t refused = c->s->vendor_refused();
+        c->send_sell(vendor::kVendorMarketCommodities, {crate.instance_guid}, now);
+        run_for(*c, now, milliseconds(2500));
+        CHECK(c->s->vendor_refused() == refused + 1 && c->s->inventory().at(ItemContainer::Equipment, items::equip::CargoHold) != nullptr && c->s->crate_sales() == 0,
+              "(a construction crate is not sold to a commodity vendor)");
+        CHECK(is_open(*c, kCommodityTask) && is_open(*c, kConstructionTask), "a construction crate at a commodity vendor finishes no Destiny task");
+    }
+
+    // --- a commodity crate sold to a commodity vendor: the commodity crate task is done, the construction crate task is not ---
+    {
+        const svc::InventoryItem crate = make_item(ItemContainer::Equipment, items::equip::CargoHold, kCrateMarketDaffodil, 62, 1, kNodeKalTorhum);
+        Clock::time_point now = kT0 + seconds(240);
+        const auto c = join("Hauler", crate, 100, now, 3);
+        CHECK(c->s->quests_on() && is_open(*c, kCommodityTask) && is_open(*c, kConstructionTask), "(the commodity crate task and the construction crate task are open)");
+        c->send_open_crate_window(FIntrepidNetworkGUID::from_u64(kNpcMarketId), now);
+        c->send_sell(vendor::kVendorMarketCommodities, {crate.instance_guid}, now);
+        run_for(*c, now, milliseconds(2500));
+        CHECK(c->s->crate_sales() == 1 && c->s->inventory().at(ItemContainer::Equipment, items::equip::CargoHold) == nullptr, "(the crate was sold to the Market Commodity vendor)");
+        CHECK(is_held(*c, kCommodityTask), "a commodity crate sold to a commodity crate vendor finishes the Crafting task: done, waiting for its Claim");
+        CHECK(is_open(*c, kConstructionTask), "... and not the construction crate task of Initiate Adventuring");
+
+        // the same crate again (it is gone): refused, nothing more is counted
+        const uint64_t refused = c->s->vendor_refused();
+        c->send_sell(vendor::kVendorMarketCommodities, {crate.instance_guid}, now);
+        run_for(*c, now, milliseconds(1000));
+        CHECK(c->s->vendor_refused() == refused + 1 && c->s->crate_sales() == 1 && is_held(*c, kCommodityTask) && is_open(*c, kConstructionTask), "(a second sale of the same crate is refused and changes nothing)");
+    }
+
+    world.set_position_sink(nullptr);
+}
+
+// ============================================================================
 //  4. CharacterSaver async commodity turn-in persistence test
 // ============================================================================
 
@@ -1702,6 +1867,7 @@ int main() {
     test_origin_node_wire_round_trip();
     test_spawned_vendor_interactables(*db);
     test_session_flows(*db, shared_data, *nodes, *vdata);
+    test_crate_sale_destiny_task(*db, shared_data, *nodes, *vdata);
     test_character_saver_turnin_persistence();
 
     if (g_fail > 0 && !g_log.str().empty()) std::printf("\n--- logs ---\n%s\n", g_log.str().c_str());

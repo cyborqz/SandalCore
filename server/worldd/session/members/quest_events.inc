@@ -24,5 +24,8 @@ private:
     void quest_ability(Connection& conn, int64_t ability, Clock::time_point now);
     /// The character got `count` of the item `item` the way `how` says (Equip, Sell): the Collect objectives of that kind count them.
     void quest_collected(Connection& conn, const char* how, int64_t item, int64_t count, Clock::time_point now);
+    /// The character sold the commodity crate `item` to a commodity crate vendor (the sale went through): the TurnIn crate objectives that take crates of the item's crate TYPE count it, once.
+    /// By the type only, never by the item: a construction crate objective, or an event's, that names a crate item or the construction type is not one of them.
+    void quest_crate_sold(Connection& conn, int64_t item, Clock::time_point now);
     /// The gameplay tags of the creature a kill names, in lower case with all their parents (always "character": every creature is one).
     std::set<std::string> creature_tags(const combat::KillReward& kill) const;

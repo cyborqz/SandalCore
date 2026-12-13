@@ -6,8 +6,11 @@
 //  engine and session suites
 // ============================================================================
 #include "area_session_quest_events_helpers.h"
+#include "area_session_node_coupled_helpers.h"
 
 using cert::item_used;
 
 #include "destiny_tasks_tests.inc"
 #include "destiny_tasks_session_tests.inc"
+#include "destiny_left_session_tests.inc"
+#include "custom_count_tests.inc"

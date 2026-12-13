@@ -21,6 +21,7 @@
 #include "dialogue/requirement.h"
 #include "svc/services.h"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <map>
@@ -38,6 +39,26 @@ uint64_t city_hash64(std::string_view bytes);
 /// "<quest>.<suffix>" and "<quest>.<objective>.<suffix>" with the records' guids in decimal.
 std::string quest_variable_name(int64_t quest, std::string_view suffix);
 std::string objective_variable_name(int64_t quest, int64_t objective, std::string_view suffix);
+
+/// The criterion of a Custom objective whose progress the client shows as "x of y": the rule is ONE criterion of a kind the evaluator reads as a number, compared with GreaterThanOrEqual or
+/// GreaterThan to a fixed value above 1 ("Reach Level 10", ten buy orders, a milestone's count of tasks).  The client's total is that value, not the objective's CompletionCount, and its
+/// current value is the objective's ".Count" variable (the number the server sends).  Null for every other rule: Equal and LessThan, a value of 1 or less, a value read from a variable, several
+/// criteria, and the kinds the evaluator cannot read as a number (ParticipantCount, PvP): their count stays what it was, 0 or CompletionCount (or the quest variable a LocalQuestVariable rule reads).
+inline const content::DialogueCriterion* custom_progress_criterion(const content::QuestObjectiveRow& r) {
+    if (r.type != "Custom" || r.rule.criteria.size() != 1) return nullptr;
+    const std::vector<int>& t = r.rule.tokens;
+    if (t.size() != 3 || (t[0] != 1 && t[0] != 3) || t[1] != 1 || t[2] != 0) return nullptr;   // (ALL or ANY over the one criterion)
+    const content::DialogueCriterion& c = r.rule.criteria[0];
+    if (c.op != "GreaterThanOrEqual" && c.op != "GreaterThan") return nullptr;
+    if (!c.right_variable.empty() || c.value <= 1 || !dialogue::Evaluator::reads_number(c.kind)) return nullptr;
+    return &c;
+}
+
+/// What such an objective shows when it is done, however it was done (its rule, a game master's complete, an action): the criterion's value, never below CompletionCount.  0: not such an objective.
+inline int64_t custom_progress_total(const content::QuestObjectiveRow& r) {
+    const content::DialogueCriterion* c = custom_progress_criterion(r);
+    return c ? std::min<int64_t>(std::max<int64_t>(c->value, r.count), INT32_MAX) : 0;
+}
 
 /// An FGuid: four 32-bit words.
 struct Guid128 {

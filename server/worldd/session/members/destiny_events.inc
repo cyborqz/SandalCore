@@ -14,6 +14,8 @@
 //    a player event           EventNotification objectives (a mount summoned, an item taken from a corpse, a recipe item used, a new node entered)
 //    an NPC opened            Interact objectives that name the NPC's interactable definition (the Storage Clerk)
 //    a group joined           the player variable HasJoinedGroup (a Custom objective reads it)
+//    a citizenship taken      the player variable HasBecomeCitizen (a Custom objective reads it); a citizen sets it at the login too
+//    a buy order delivery     the player variable ContributeToBuyOrder, one for each delivery the requisition agent accepted
 // ============================================================================
 public:
     /// Tests: the node the character was last in (-1: none), as the node look has it; false before the look at the login.
@@ -41,6 +43,11 @@ private:
     void quest_node_tick(Connection& conn, Clock::time_point now);
     /// The character is a member of a group (it accepted an invitation, or the one it invited accepted): the player variable HasJoinedGroup is set, and the quests look at their rules at once.
     void quest_group_joined();
+    /// The character is a citizen of a node (it took a citizenship, or the account is one at the login): the player variable HasBecomeCitizen is set to 1 and the quests look at their rules at once.
+    /// Leaving a node, or losing the citizenship, never clears it: the task asks for "become a citizen", not "be one".
+    void quest_citizen();
+    /// The requisition agent accepted a delivery to a buy order (the store took it): the player variable ContributeToBuyOrder rises by one, whatever the delivery's units.
+    void quest_buy_order_delivered();
     /// The rarity (Common 0 ... Artifact 6) of `quality` of the item `item`, as the client shows it.
     int quest_rarity(int64_t item, int quality) const;
 

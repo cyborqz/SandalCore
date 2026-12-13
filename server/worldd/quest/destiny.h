@@ -183,7 +183,7 @@ inline size_t destiny_reopen_tasks(const QuestBook& book, QuestLog& log, double 
             o.active = false;
             o.completed = o.succeeded = true;
             o.failed = false;
-            o.count = static_cast<int32_t>(std::clamp<int64_t>(def->objectives[i].count, 0, 1 << 30));
+            o.count = static_cast<int32_t>(std::clamp<int64_t>(std::max<int64_t>(def->objectives[i].count, custom_progress_total(def->objectives[i])), 0, 1 << 30));   // (a Custom task shows its full total: "10 of 10")
         }
         ++reopened;
     }

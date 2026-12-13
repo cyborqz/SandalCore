@@ -165,6 +165,7 @@ bool PlayerSession::take_tax_receipts(int32_t cost, items::Outcome& paid, std::s
 void PlayerSession::take_citizenship(Connection& conn, const svc::Citizenship& c, const char* why) {
     citizenship_ = c;
     citizenship_changed_ = true;
+    if (c.node_guid != 0) quest_citizen();   // (a join, a game master's grant or the dues of a citizen; a renouncement, a lapse or a game master's removal comes with node 0 and clears nothing)
     if (pb_.set_citizen_node(c.node_guid) && room_for(1)) queue("OwnerInfo", [](bootstrap::PlayerBootstrap& pb) { return pb.currencies_update(); }, conn);
     hand_over_progress(why);
 }
@@ -424,6 +425,7 @@ void PlayerSession::run_citizenship(Connection& conn) {
         citizenship_offer_.reset();
         ++citizenship_adopted_;
         spdlog::info("[nodes] {}: the account's citizenship changed in another of its sessions: node {}", name(), citizenship_.node_guid);
+        if (citizenship_.node_guid != 0) quest_citizen();   // (the account is a citizen now, as a login would find it)
         if (pb_.set_citizen_node(citizenship_.node_guid) && room_for(1)) queue("OwnerInfo", [](bootstrap::PlayerBootstrap& pb) { return pb.currencies_update(); }, conn);
     }
     run_elections(conn, now_ms);

@@ -448,6 +448,7 @@ void PlayerSession::sell_carried_crate(Connection& conn, const repl::VendorTrans
                 name(), crate_copy.item_record_id, crate_copy.origin_node_id, dest_node, quote.total, currency_tier, balance_before, balance_after);
 
     quest_collected(conn, "Sell", crate_copy.item_record_id, 1, now);
+    if (vendor::is_commodity_crate_vendor(vendor_def_)) quest_crate_sold(conn, crate_copy.item_record_id, now);   // (the Destiny task for a commodity crate handed to a vendor)
 }
 
 void PlayerSession::register_crate_sell_rpcs(RpcTable& t) {

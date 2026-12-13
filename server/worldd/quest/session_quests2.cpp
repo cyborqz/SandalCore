@@ -383,6 +383,22 @@ void PlayerSession::quest_collected(Connection& conn, const char* how, int64_t i
     quest_engine(conn, now, "an item was put on or sold", [&](quest::Engine& eng) { eng.collected(kind, item, count); });
 }
 
+void PlayerSession::quest_crate_sold(Connection& conn, int64_t item, Clock::time_point now) {
+    const quest::QuestBook* qb = world_ ? world_->quests() : nullptr;
+    if (!quests_on_ || !qb || item == 0 || quest_log_.instances().empty()) return;
+    const int64_t crate_type = qb->crate_of(item);
+    if (crate_type == 0) return;   // (the item is no crate of the data)
+    const bool listened = quest::listens(quest_log_, *qb, "TurnIn", [crate_type](const content::QuestObjectiveRow& r) {
+        return r.crate && std::find(r.crate_types.begin(), r.crate_types.end(), crate_type) != r.crate_types.end();
+    });
+    if (!listened) return;
+    int64_t taken = 0;
+    // the crate TYPE alone is given (item 0): an objective that lists crate items, as the construction supplies and an event's do, never takes a crate that was sold
+    quest_engine(conn, now, "a commodity crate was sold", [&](quest::Engine& eng) { taken = eng.deposit(0, crate_type, 1); });
+    spdlog::log(level_for(quests_logged_, 200), "[session] {}: the commodity crate {} (crate type {}) was sold{}", name(), item, crate_type,
+                taken > 0 ? "; it counted for a crate objective" : std::string());
+}
+
 void PlayerSession::kill_for_tests(Connection& conn, const combat::KillReward& kill, Clock::time_point now) {
     apply_kill(conn, kill, now);   // (the combat world gives a kill through the tick; the area test world has no combat world)
 }

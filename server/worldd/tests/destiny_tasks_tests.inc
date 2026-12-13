@@ -579,7 +579,7 @@ static void test_tasks_real_data() {
             CHECK(i < 4 ? !t.done("Destiny_Novice_FirstStep_CompleteQuest_02") : true, "(fewer than five quests finished: the task is open)");
         }
         CHECK(t.done("Destiny_Novice_FirstStep_CompleteQuest_02") && t.reward("Destiny_Novice_FirstStep_02") == before + 1, "five quests finished finish the task and raise First Steps' count by one");
-        CHECK(!t.done("Destiny_Novice_InitiateAdventuring_CompleteCommission_02"), "(the five commissions task of Initiate Adventuring stays open: no commission can be finished yet)");
+        CHECK(!t.done("Destiny_Novice_InitiateAdventuring_CompleteCommission_02"), "(the five commissions task of Initiate Adventuring counts commissions only: five finished quests of the other flavor leave it open)");
     }
 
     // ---- 6. the four player events, one task each
@@ -627,10 +627,137 @@ static void test_tasks_real_data() {
         w.settle();
         CHECK(t.done(party) && t.reward("Destiny_Novice_InitiateAdventuring_02") == before + 2, "HasJoinedGroup finishes it: with the star enemies, two more in Initiate Adventuring's count");
     }
-    // what stays open: the commissions, the citizen, the buy order and the two crate hand-ins
+    // the five tasks that none of the steps above is the event of: the commissions, the citizen, the buy order and the two crate hand-ins.  Each has its source (test_tasks_last_destiny_tasks
+    // and the session tests of destiny_left_session_tests.inc); here they are the control: nothing the steps did moves them
     for (const char* open : {"Destiny_Novice_InitiateAdventuring_CompleteCommission_02", "Destiny_Novice_InitiateAdventuring_Citizen_02", "Destiny_Novice_Processing_BuyOrder_02",
                              "Destiny_Novice_Crafting_LearnApprentice_02", "Destiny_Novice_InitiateAdventuring_DeliverCrate_02"}) {
-        CHECK(t.open(open), (std::string(open) + " stays open (no source for it yet)").c_str());
+        CHECK(t.open(open), (std::string(open) + " stays open: none of the steps above is its event").c_str());
+    }
+}
+
+/// The last five tasks of the older table, each finished by its own event on the game's own data, at the engine's entry points the session calls: the hand-in of a commission
+/// (PlayerSession::pay_claim), a crate put into a construction (construction_deposit), a crate sold to a commodity vendor (quest_crate_sold) and the two player variables the citizenship
+/// (quest_citizen) and a delivery to a buy order (quest_buy_order_delivered) set.
+static void test_tasks_last_destiny_tasks() {
+    std::printf("destiny tasks: the last five tasks count on the game's own data: five commissions, a citizenship, ten buy orders, a construction crate and a commodity crate\n");
+    namespace tt = tasks_test;
+    std::string why;
+    auto data = quest_test_data(why);
+    if (!data) { std::printf("  [skip] SKIP: %s\n", why.c_str()); return; }
+    // the twin quests of six commissions (the commission boards add them: "zLegacy_" quests of flavor Commission, done by their own objective and held for the hand-in)
+    constexpr int kTwins = 6;
+    const auto twin = [&](int i) { return tt::kBase + 900 + 10 * i; };
+    for (int i = 0; i < kTwins; ++i) {
+        content::QuestRow q = destiny_test::quest(twin(i), "zLegacy_LastTasks_" + std::to_string(i));
+        q.flavor = "Commission";
+        content::QuestObjectiveRow o = destiny_test::custom(twin(i) + 1, "Done_" + std::to_string(i), destiny_test::rule("PlayerVariable", "NeverSet", 1));
+        o.completes = true;
+        q.objectives.push_back(std::move(o));
+        data->quests.by_name[q.name] = q.guid;
+        data->quests.quests[q.guid] = std::move(q);
+    }
+    const qs::QuestBook book(data->quests);
+    if (book.destiny_tracks().size() != 6) { std::printf("  [FAIL] this content.db has %zu Destiny tracks, not 6 (rebuild it with this checkout's contentc)\n", book.destiny_tracks().size()); ++g_fail; return; }
+    constexpr const char* kCommissions = "Destiny_Novice_InitiateAdventuring_CompleteCommission_02";
+    constexpr const char* kCitizen = "Destiny_Novice_InitiateAdventuring_Citizen_02";
+    constexpr const char* kBuyOrder = "Destiny_Novice_Processing_BuyOrder_02";
+    constexpr const char* kConstruction = "Destiny_Novice_InitiateAdventuring_DeliverCrate_02";
+    constexpr const char* kCommodity = "Destiny_Novice_Crafting_LearnApprentice_02";
+    constexpr int64_t kMining = 6064633856324599808ll;      // Crate_Construction_Gathering_Mining
+    constexpr int64_t kDaffodil = 6064631958643671040ll;    // Crate_MarketCommodity_RVR_Joeva_T1_DaffodilBlooms
+    constexpr int64_t kSmallCommodity = 6064630928155803648ll, kSmallConstruction = 6064633967322660864ll, kSmallGeneric = 6064630243076079617ll;
+
+    // ---- five commissions handed in: the task counts the commissions finished while it is open, not the one handed in before the track opened, and not one that waits for its hand-in
+    {
+        qs::QuestLog log(61);
+        tt::World w(log, book, /*level=*/1);
+        w.seed();   // (First Steps only: the Initiate Adventuring track opens at level 5)
+        const auto finish = [&](int i) {
+            w.start(twin(i));
+            w.run([&](qs::Engine& e) { e.succeed(twin(i), twin(i) + 1); });
+        };
+        const auto hand_in = [&](int i) { w.run([&](qs::Engine& e) { e.hand_in_commission(twin(i)); }); };
+        finish(0);
+        hand_in(0);
+        w.level = 5;
+        w.seed();
+        RealTasks t{book, log, w};
+        const int64_t before = t.reward("Destiny_Novice_InitiateAdventuring_02");
+        const int64_t task = tt::guid_of(book, kCommissions);
+        CHECK(task != 0 && t.open(kCommissions) && w.objective_count(task) == 0, "(the five commissions task is open at 0 of 5: the commission handed in before the track opened is not counted, the task does not look back)");
+        for (int i = 1; i <= 4; ++i) {
+            finish(i);
+            const qs::QuestInstance* q = log.find(twin(i));
+            CHECK(q && qs::commission_held(book, *q) && w.objective_count(task) == i - 1, "(a commission that is done waits for its hand-in and counts nothing yet)");
+            hand_in(i);
+            char what[120];
+            std::snprintf(what, sizeof what, "%d commission(s) handed in count %d of 5", i, i);
+            CHECK(w.objective_count(task) == i && !t.done(kCommissions), what);
+        }
+        finish(5);
+        CHECK(w.objective_count(task) == 4 && !t.done(kCommissions), "(the fifth commission is done and waits for its hand-in: still 4 of 5)");
+        hand_in(5);
+        CHECK(t.done(kCommissions) && t.reward("Destiny_Novice_InitiateAdventuring_02") == before + 1, "the fifth commission handed in finishes the task and raises Initiate Adventuring's count by one");
+    }
+
+    // ---- a citizenship: the player variable the session sets
+    {
+        qs::QuestLog log(62);
+        tt::World w(log, book, /*level=*/5);
+        w.seed();
+        RealTasks t{book, log, w};
+        const int64_t before = t.reward("Destiny_Novice_InitiateAdventuring_02");
+        CHECK(t.open(kCitizen), "(the citizen task is open)");
+        w.settle();
+        CHECK(t.open(kCitizen), "no citizenship: the task stays open");
+        log.set_variable("HasBecomeCitizen", 1);
+        w.settle();
+        CHECK(t.done(kCitizen) && t.reward("Destiny_Novice_InitiateAdventuring_02") == before + 1, "HasBecomeCitizen at 1 finishes the task and raises Initiate Adventuring's count by one");
+    }
+
+    // ---- ten buy orders: the player variable the session raises by one for each delivery
+    {
+        qs::QuestLog log(63);
+        tt::World w(log, book, /*level=*/5);
+        w.seed();
+        RealTasks t{book, log, w};
+        const int64_t before = t.reward("Destiny_Novice_Processing_02");
+        CHECK(t.open(kBuyOrder), "(the buy order task is open)");
+        log.set_variable("ContributeToBuyOrder", 9);
+        w.settle();
+        CHECK(t.open(kBuyOrder), "nine deliveries: ContributeToBuyOrder at 9 leaves the task open");
+        log.set_variable("ContributeToBuyOrder", 10);
+        w.settle();
+        CHECK(t.done(kBuyOrder) && t.reward("Destiny_Novice_Processing_02") == before + 1, "the tenth: ContributeToBuyOrder at 10 finishes the task and raises Processing's count by one");
+    }
+
+    // ---- the crates: a commodity crate is told by its crate type, a construction crate by its own, and neither counts for the other task
+    CHECK(book.crate_of(kDaffodil) == kSmallCommodity && book.crate_of(kMining) == kSmallConstruction, "(the data: the Daffodil crate is a Small Commodity crate, the Mining supply a Small Construction crate)");
+    {   // a commodity crate sold first
+        qs::QuestLog log(64);
+        tt::World w(log, book, /*level=*/5);
+        w.seed();
+        RealTasks t{book, log, w};
+        const int64_t before = t.reward("Destiny_Novice_Crafting_02");
+        CHECK(t.open(kCommodity) && t.open(kConstruction), "(the commodity crate task and the construction crate task are open)");
+        w.run([&](qs::Engine& e) { e.deposit(0, kSmallGeneric, 1); });
+        CHECK(t.open(kCommodity) && t.open(kConstruction), "a crate of a type that is neither (Crate_Small) finishes neither task");
+        w.run([&](qs::Engine& e) { e.deposit(0, kSmallConstruction + 1, 1); });
+        CHECK(t.open(kCommodity) && t.open(kConstruction), "... nor a crate type the data does not list");
+        w.run([&](qs::Engine& e) { e.deposit(0, book.crate_of(kDaffodil), 1); });
+        CHECK(t.done(kCommodity) && t.reward("Destiny_Novice_Crafting_02") == before + 1, "a Small Commodity crate finishes the commodity crate task and raises Crafting's count by one");
+        CHECK(t.open(kConstruction), "... and not the construction crate task");
+    }
+    {   // a construction crate put into a building first
+        qs::QuestLog log(65);
+        tt::World w(log, book, /*level=*/5);
+        w.seed();
+        RealTasks t{book, log, w};
+        const int64_t before = t.reward("Destiny_Novice_InitiateAdventuring_02");
+        CHECK(t.open(kCommodity) && t.open(kConstruction), "(the commodity crate task and the construction crate task are open)");
+        w.run([&](qs::Engine& e) { e.deposit(kMining, book.crate_of(kMining), 1); });
+        CHECK(t.done(kConstruction) && t.reward("Destiny_Novice_InitiateAdventuring_02") == before + 1, "a Small Construction crate finishes the construction crate task and raises Initiate Adventuring's count by one");
+        CHECK(t.open(kCommodity), "... and not the commodity crate task");
     }
 }
 
@@ -641,3 +768,4 @@ AOC_REGISTER_TEST(test_tasks_complete_quest);
 AOC_REGISTER_TEST(test_tasks_events_and_interaction);
 AOC_REGISTER_TEST(test_tasks_certification_rule);
 AOC_REGISTER_TEST(test_tasks_real_data);
+AOC_REGISTER_TEST(test_tasks_last_destiny_tasks);

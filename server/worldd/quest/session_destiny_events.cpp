@@ -121,4 +121,16 @@ void PlayerSession::quest_group_joined() {
     quest_recheck_ = true;
 }
 
+void PlayerSession::quest_citizen() {
+    if (!quests_on_ || quest_log_.variable("HasBecomeCitizen") >= 1) return;
+    quest_log_.set_variable("HasBecomeCitizen", 1);   // (saved with the log, as HasJoinedGroup is; renouncing or losing the citizenship leaves it: nothing here ever clears it)
+    quest_recheck_ = true;
+}
+
+void PlayerSession::quest_buy_order_delivered() {
+    if (!quests_on_) return;
+    quest_log_.set_variable("ContributeToBuyOrder", quest_log_.variable("ContributeToBuyOrder") + 1);   // (a count, for the Custom objective that asks for ten: no cap, the rule is "at least")
+    quest_recheck_ = true;
+}
+
 }}  // namespace aoc::worldd

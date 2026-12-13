@@ -170,6 +170,22 @@ public:
     /// True when the condition holds; an empty condition always does.
     bool holds(const content::DialogueRequirement& r) { return r.empty() ? true : tree(r, 0); }
 
+    /// holds(), and in `left` the number the left side of the rule's ONE criterion measured in that same evaluation (nothing is evaluated twice).  `left` is empty for a rule that has no
+    /// criterion or several, and for one whose left side the evaluator cannot read as a number (a kind it does not know, an expression nobody provides).
+    bool holds(const content::DialogueRequirement& r, std::optional<int64_t>& left) {
+        last_left_.reset();
+        const bool ok = holds(r);
+        left.reset();
+        if (r.criteria.size() == 1) left = last_left_;
+        return ok;
+    }
+
+    /// Whether the evaluator reads the left side of a criterion of this kind as a number (see measure): the kinds that holds(r, left) can give a `left` for.
+    static bool reads_number(const std::string& kind) {
+        return kind == "LocalQuestVariable" || kind == "QuestState" || kind == "ObjectiveState" || kind == "Item" || kind == "Currency" || kind == "PlayerVariable" || kind == "WorldVariable" ||
+               kind == "Expression";
+    }
+
     /// Quests, slice 2: the quest the rules that follow belong to (a rule inside a quest or an objective says "this quest" with quest 0); 0: none.
     void scope(int64_t quest) { scope_ = quest; }
     int64_t scope() const { return scope_; }
@@ -243,6 +259,7 @@ private:
 
     bool criterion(const content::DialogueCriterion& c, int depth) {
         const auto left = measure(c, depth);
+        last_left_ = left;   // (after the measure: a nested evaluation inside it, a quest's activation rule, left its own numbers here)
         if (!left) return false;
         int64_t right = c.value;
         if (!c.right_variable.empty()) right = facts_.player_variable(c.right_variable);
@@ -300,6 +317,7 @@ private:
     std::set<std::string> told_;
     std::set<int64_t>    resolving_;
     int64_t              scope_ = 0;
+    std::optional<int64_t> last_left_;   // the left side the last criterion measured (holds(r, left))
 };
 
 }  // namespace aoc::worldd::dialogue

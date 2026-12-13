@@ -476,6 +476,8 @@ size_t QuestLog::load(const svc::SavedQuestLog& saved, const content::QuestData&
                 st.succeeded = so.succeeded;
                 st.failed = so.failed;
                 st.count = so.count;
+                // a done objective shows its full total: a log saved before the count was the real progress holds the count the objective had when it was done (CompletionCount, 1)
+                if (st.completed) st.count = static_cast<int32_t>(std::max<int64_t>(st.count, custom_progress_total(o)));
                 st.start_time = std::min(so.start_time, now);
                 found = true;
                 break;
