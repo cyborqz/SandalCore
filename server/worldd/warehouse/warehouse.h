@@ -797,6 +797,7 @@ struct Result {
     std::string       refusal;       // why not (for the log); empty when ok
     std::vector<Step> steps;         // empty when refused
     bool              bags_changed = false;       // a bag's items changed (the inventory is to be saved)
+    bool              equipment_changed = false;  // Equipment slot 53 (CargoHold) changed
 };
 
 /// What the window has open: the containers of the town it was opened for.
@@ -841,7 +842,8 @@ inline std::string why_not_here(const Spec& spec, int slot, const svc::Inventory
             if (!info->resource) return "only a material is put in a material tab";
             break;
         case Area::Cargo:
-            return "the cargo tab holds crates, and no crate exists yet";
+            if (!info->cargo_crate()) return "only a cargo crate is put in the cargo tab";
+            break;
     }
     if (slot < 0 || slot >= spec.slots) return "slot " + std::to_string(slot) + " is not a slot of the container";
     if (spec.grid()) {
@@ -872,12 +874,14 @@ inline Result transfer(items::Inventory& bags, Storage& wh, const items::ItemCat
     if (r.type != repl::StorageEventType::Move && r.type != repl::StorageEventType::Fill && r.type != repl::StorageEventType::Swap) {
         return refuse("an event of type " + std::to_string(static_cast<int>(r.type)) + " is not made in the warehouse");
     }
-    // the ends: a bag is the item bag or a material bag, a warehouse container is one the window has open
+    // the ends: a bag is the item bag, a material bag, or Equipment slot 53 (CargoHold); a warehouse container is one the window has open
     const auto check_end = [&](const End& e) -> std::string {
         if (e.in_warehouse) {
             if (!open.find(e.key)) return "that container is not open in the warehouse window";
+        } else if (e.bag == svc::ItemContainer::Equipment) {
+            if (e.slot != items::equip::CargoHold) return "only the cargo slot (Equipment 53) exchanges crates with the warehouse";
         } else if (!detail::is_bag(e.bag)) {
-            return "only the item bag and the material bags exchange items with the warehouse";
+            return "only the item bag, the material bags and the cargo slot exchange items with the warehouse";
         }
         return {};
     };
@@ -886,6 +890,15 @@ inline Result transfer(items::Inventory& bags, Storage& wh, const items::ItemCat
     if (!r.from.in_warehouse && !r.to.in_warehouse) return refuse("a move between two bags is the bags' own");
     if (r.from.in_warehouse == r.to.in_warehouse && r.from.in_warehouse && r.from.key == r.to.key && r.from.slot == r.to.slot) return refuse("the item is moved onto its own slot");
     if (r.from.in_warehouse && r.to.in_warehouse && r.from.key != r.to.key) return refuse("an item does not move from one warehouse container to another");
+    const bool from_equip = !r.from.in_warehouse && r.from.bag == svc::ItemContainer::Equipment;
+    const bool to_equip = !r.to.in_warehouse && r.to.bag == svc::ItemContainer::Equipment;
+    const bool from_cargo = r.from.in_warehouse && r.from.key.area == Area::Cargo;
+    const bool to_cargo = r.to.in_warehouse && r.to.key.area == Area::Cargo;
+    if (from_equip && !to_cargo) return refuse("a carried crate only moves to the warehouse cargo tab");
+    if (to_equip && !from_cargo) return refuse("only a crate from the warehouse cargo tab moves to the cargo slot");
+    if ((from_cargo && !r.to.in_warehouse && !to_equip) || (to_cargo && !r.from.in_warehouse && !from_equip)) {
+        return refuse("the cargo tab only exchanges crates with the cargo slot (Equipment 53)");
+    }
 
     // the stack that moves
     const svc::InventoryItem* source = r.from.in_warehouse ? wh.at(r.from.key, r.from.slot) : bags.at(r.from.bag, r.from.slot);
@@ -921,6 +934,11 @@ inline Result transfer(items::Inventory& bags, Storage& wh, const items::ItemCat
             }
             return {};
         }
+        if (e.bag == svc::ItemContainer::Equipment) {
+            if (e.slot != items::equip::CargoHold || count != item.quantity) return "only the whole carried crate leaves the cargo slot";
+            const items::Outcome removed = trial_bags.remove_cargo(item.instance_guid);
+            return removed.ok ? std::string() : removed.refusal;
+        }
         const items::Outcome removed = trial_bags.consume(e.bag, e.slot, item.instance_guid, count);
         return removed.ok ? std::string() : removed.refusal;
     };
@@ -929,6 +947,11 @@ inline Result transfer(items::Inventory& bags, Storage& wh, const items::ItemCat
         if (e.in_warehouse) {
             trial_wh.put(e.key, e.slot, item);
             return {};
+        }
+        if (e.bag == svc::ItemContainer::Equipment) {
+            if (e.slot != items::equip::CargoHold) return "only the cargo slot (Equipment 53) takes a crate from the warehouse";
+            const items::Outcome added = trial_bags.grant_cargo(item, catalog);
+            return added.ok ? std::string() : added.refusal;
         }
         item.container = e.bag;
         const items::Outcome added = trial_bags.add_at(e.bag, e.slot, item, catalog);
@@ -949,7 +972,8 @@ inline Result transfer(items::Inventory& bags, Storage& wh, const items::ItemCat
         if (!target) return refuse("no item in the target slot to swap with");
         if (!target_named || target->instance_guid != r.to_guid) return refuse("the item in the target slot is not the instance the client named");
         if (r.count != moving.quantity || r.to_count != target->quantity) return refuse("a swap names whole stacks only");
-        if (is_list(r.from) != is_list(r.to)) return refuse("only stacks of the item bag and the item chunks, or of two grids, are swapped");
+        const bool cargo_equip_swap = (from_equip && to_cargo) || (from_cargo && to_equip);
+        if (!cargo_equip_swap && is_list(r.from) != is_list(r.to)) return refuse("only stacks of the item bag and the item chunks, or of two grids, are swapped");
         {
             // a swap moves both stacks whole: one bigger than the container it goes to holds (a bag's 65 for a warehouse tab's 20) would be a stack above its container's most
             const auto target_info = catalog.info(target->item_record_id);
@@ -999,11 +1023,13 @@ inline Result transfer(items::Inventory& bags, Storage& wh, const items::ItemCat
         wh = std::move(trial_wh);
         out.steps = {ra, rb, ab, aa};
         out.bags_changed = !r.from.in_warehouse || !r.to.in_warehouse;
+        out.equipment_changed = from_equip || to_equip;
         out.ok = true;
         return out;
     }
 
     if (!r.targets.empty()) {
+        if (from_equip || to_equip || from_cargo || to_cargo) return refuse("a cargo crate moves one slot at a time");
         // a Fill that names more than one target slot: the existing stacks to top up, then the free slot for the rest (the client's quick-send)
         if (r.type != repl::StorageEventType::Fill) return refuse("a move that names more than one target slot is a Fill");
         if (!info) return refuse("the item's record is not one this server knows");
@@ -1125,11 +1151,13 @@ inline Result transfer(items::Inventory& bags, Storage& wh, const items::ItemCat
         wh = std::move(trial_wh);
         out.steps = {remove, add};
         out.bags_changed = !r.from.in_warehouse || !r.to.in_warehouse;
+        out.equipment_changed = from_equip || to_equip;
         out.ok = true;
         return out;
     }
 
     // onto a stack: it joins when the two stacks pass the rule, and the target keeps its own guid and quality
+    if (from_equip || to_equip || from_cargo || to_cargo) return refuse("cargo crates do not stack");
     if (!target_named || target->instance_guid != r.to_guid) return refuse("the target slot holds an item, and the client did not name it (a Move or a Fill to a free slot names no item)");
     if (!info) return refuse("the item's record is not one this server knows");
     if (!items::stacks_with(moving, *target, info->rarity)) return refuse("the target holds another stack (a move onto an item is a swap)");
@@ -1157,7 +1185,7 @@ inline Result transfer(items::Inventory& bags, Storage& wh, const items::ItemCat
 }
 
 /// The payload a container sends the client: its slots (one element for each, an empty one where nothing lies) and its shape.
-inline repl::StoragePayload payload_of(const Spec& spec, const Storage& wh) {
+inline repl::StoragePayload payload_of(const Spec& spec, const Storage& wh, const items::ItemCatalog* catalog = nullptr) {
     repl::StoragePayload p;
     p.maximum_items = spec.slots;
     p.dimension = repl::Vec2d{static_cast<double>(spec.columns), static_cast<double>(spec.rows)};
@@ -1165,7 +1193,7 @@ inline repl::StoragePayload payload_of(const Spec& spec, const Storage& wh) {
     for (const svc::InventoryItem& it : wh.items_of(spec.key)) {
         if (it.slot < 0 || it.slot >= spec.slots) continue;
         repl::StorageSlot& slot = p.storage[static_cast<size_t>(it.slot)];
-        slot.item = items::to_instance(it);
+        slot.item = items::to_instance(it, catalog);
         slot.slot = it.slot;
     }
     return p;

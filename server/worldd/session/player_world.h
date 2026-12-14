@@ -1010,7 +1010,8 @@ private:
     mutable world::ActorRegistry         registry_;   // (mutable: show_node_plots, which the buildings' tick calls on a const world, brings the nodes' stations to what the node runs)
     std::shared_ptr<world::DuelBook>     duel_book_ = std::make_shared<world::DuelBook>(&registry_, [this] { return guids_.next(); });   // PvP: the duels (after the registry it names)   // #23 (MrJambix)
     std::shared_ptr<trade::TradeBook>    trade_book_ = std::make_shared<trade::TradeBook>(&registry_);
-    std::shared_ptr<world::GroundCrates> ground_crates_ = std::make_shared<world::GroundCrates>(&registry_, [this] { return guids_.next(); });
+    std::shared_ptr<world::GroundCrates> ground_crates_ = std::make_shared<world::GroundCrates>(
+        &registry_, [this] { return guids_.next(); }, [this] { return item_catalog(); });
     mutable world::GuildWarBook          guild_wars_{world::GuildWarBook::NextGuid([this] { return (static_cast<uint64_t>(guids_.randomizer()) << 32) ^ guids_.next().ObjectId; })};
     spawns::AreaConfig                   area_;
     std::optional<spawns::CapturedData>  captured_;

@@ -74,7 +74,7 @@ void PlayerSession::on_activate_item_ignored() {
 //  items (plan B2)
 // ============================================================================================================================
 
-std::vector<bootstrap::ItemEvent> item_events_for(const items::Outcome& outcome) {
+std::vector<bootstrap::ItemEvent> item_events_for(const items::Outcome& outcome, const items::ItemCatalog* catalog) {
     std::vector<bootstrap::ItemEvent> out;
     out.reserve(outcome.events.size());
     for (const items::Event& e : outcome.events) {
@@ -82,7 +82,7 @@ std::vector<bootstrap::ItemEvent> item_events_for(const items::Outcome& outcome)
         ev.type = e.type;
         ev.storage = bootstrap::item_storage_of(e.container);
         ev.slot = e.slot;
-        ev.item = items::to_instance(e.item);
+        ev.item = items::to_instance(e.item, catalog);
         ev.instigated = e.instigated;
         ev.count = e.count;
         out.push_back(std::move(ev));
@@ -142,7 +142,7 @@ void PlayerSession::apply_outcome(Connection& conn, const items::Outcome& outcom
         }
     }
     if (outcome.equipment_changed) apply_gear_stats();   // before the replies are queued: they are built later, and carry the stats' deltas
-    std::vector<bootstrap::ItemEvent> events = item_events_for(outcome);
+    std::vector<bootstrap::ItemEvent> events = item_events_for(outcome, &item_catalog());
     if (with_toasts) add_item_toasts(events, /*removals=*/true);
     // the storage events go first (the PlayerController's chain), then the pawn's visible gear: the order and the packet of the retail answer
     queue("ClientReceiveStorageEvent", [events](bootstrap::PlayerBootstrap& pb) { return pb.item_events(events); }, conn, /*must_build=*/true);
@@ -480,7 +480,7 @@ void PlayerSession::on_tier_up(Connection& conn, const repl::ItemUse& use, svc::
     ++uses_applied_;
     ++items_applied_;
     // the whole stack goes with no toast of its own; the one new item is told as it arrives, with the "Acquired" toast of the item feed
-    std::vector<bootstrap::ItemEvent> events = item_events_for(outcome);
+    std::vector<bootstrap::ItemEvent> events = item_events_for(outcome, &item_catalog());
     add_item_toasts(events, /*removals=*/false);
     queue("ClientReceiveStorageEvent", [events](bootstrap::PlayerBootstrap& pb) { return pb.item_events(events); }, conn, /*must_build=*/true);
     const items::Event& arrival = outcome.events.back();
@@ -536,7 +536,7 @@ void PlayerSession::on_storage_event_request(Connection& conn, const repl::Clien
         inventory_changed_ = true;
         ++items_applied_;
         ++items_destroyed_;
-        std::vector<bootstrap::ItemEvent> events = item_events_for(outcome);
+        std::vector<bootstrap::ItemEvent> events = item_events_for(outcome, &item_catalog());
         add_item_toasts(events, /*removals=*/true);
         for (size_t at = 0; at < events.size(); at += bootstrap::kMaxEventsPerChain) {
             const std::vector<bootstrap::ItemEvent> part(events.begin() + static_cast<std::ptrdiff_t>(at),
@@ -722,7 +722,7 @@ PlayerSession::GmItemResult PlayerSession::gm_give_item(Connection& conn, int64_
     inventory_dirty_ = true;
     inventory_changed_ = true;
     ++items_applied_;
-    const std::vector<bootstrap::ItemEvent> events = item_events_for(outcome);
+    const std::vector<bootstrap::ItemEvent> events = item_events_for(outcome, &item_catalog());
     for (size_t at_event = 0; at_event < events.size(); at_event += bootstrap::kMaxEventsPerChain) {
         const std::vector<bootstrap::ItemEvent> part(events.begin() + static_cast<std::ptrdiff_t>(at_event),
                                                      events.begin() + static_cast<std::ptrdiff_t>(std::min(events.size(), at_event + bootstrap::kMaxEventsPerChain)));

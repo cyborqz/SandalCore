@@ -1665,6 +1665,52 @@ WorldCratePickupOutcome crate_pickup_outcome_of(characterv1::WorldCratePickupOut
     }
 }
 
+void fill_personal_crate_content(characterv1::PersonalCrateContent& dst, const PersonalCrateContent& src) {
+    dst.set_slot(src.slot);
+    dst.set_dest_x(src.dest_x);
+    dst.set_dest_y(src.dest_y);
+    dst.set_item_record_id(src.item_record_id);
+    dst.set_instance_guid(src.instance_guid);
+    dst.set_quantity(src.quantity);
+    dst.set_quality(src.quality);
+    dst.set_durability(src.durability);
+    dst.set_created_at_ms(src.created_at_ms);
+    dst.set_origin_node_id(src.origin_node_id);
+    for (const ItemCustomData& d : src.custom_data) {
+        auto* p = dst.add_custom_data();
+        p->set_type(d.type);
+        p->set_text(d.text);
+    }
+}
+
+PersonalCrateContent personal_crate_content_of(const characterv1::PersonalCrateContent& src) {
+    PersonalCrateContent c;
+    c.slot = src.slot();
+    c.dest_x = src.dest_x();
+    c.dest_y = src.dest_y();
+    c.item_record_id = src.item_record_id();
+    c.instance_guid = src.instance_guid();
+    c.quantity = src.quantity();
+    c.quality = src.quality();
+    c.durability = src.durability();
+    c.created_at_ms = src.created_at_ms();
+    c.origin_node_id = src.origin_node_id();
+    for (const auto& d : src.custom_data()) {
+        if (d.type() <= 255u) c.custom_data.push_back({static_cast<uint8_t>(d.type()), d.text()});
+    }
+    return c;
+}
+
+WorldCrateCrackOutcome crate_crack_outcome_of(characterv1::WorldCrateCrackOutcome o) {
+    switch (o) {
+    case characterv1::WORLD_CRATE_CRACK_OUTCOME_OK: return WorldCrateCrackOutcome::Ok;
+    case characterv1::WORLD_CRATE_CRACK_OUTCOME_NOT_FOUND: return WorldCrateCrackOutcome::NotFound;
+    case characterv1::WORLD_CRATE_CRACK_OUTCOME_LOCKED_TO_DROPPER: return WorldCrateCrackOutcome::LockedToDropper;
+    case characterv1::WORLD_CRATE_CRACK_OUTCOME_EXPIRED: return WorldCrateCrackOutcome::Expired;
+    default: return WorldCrateCrackOutcome::Unspecified;
+    }
+}
+
 }  // namespace
 
 DropWorldCrateResult GrpcServices::drop_world_crate(const DropWorldCrateRequest& request) {
@@ -1744,6 +1790,92 @@ ExpireWorldCratesResult GrpcServices::expire_world_crates(int64_t now_ms) {
     }
     r.expired_crate_guids.reserve(static_cast<size_t>(resp.expired_crate_guids_size()));
     for (const std::string& g : resp.expired_crate_guids()) r.expired_crate_guids.push_back(g);
+    return r;
+}
+
+FetchPersonalCrateResult GrpcServices::fetch_personal_crate(const std::string& crate_guid) {
+    grpc::ClientContext ctx;
+    prepare(ctx);
+    characterv1::FetchPersonalCrateRequest req;
+    req.set_crate_guid(crate_guid);
+    characterv1::FetchPersonalCrateResponse resp;
+    const grpc::Status s = stubs_->character->FetchPersonalCrate(&ctx, req, &resp);
+    FetchPersonalCrateResult r;
+    r.status = map_grpc_status(s);
+    if (r.status != CallStatus::Ok) {
+        r.reason = s.error_message();
+        return r;
+    }
+    r.contents.reserve(static_cast<size_t>(resp.contents_size()));
+    for (const auto& c : resp.contents()) r.contents.push_back(personal_crate_content_of(c));
+    return r;
+}
+
+PackPersonalCrateResult GrpcServices::pack_personal_crate(const PackPersonalCrateRequest& request) {
+    grpc::ClientContext ctx;
+    prepare(ctx, save_timeout_);
+    characterv1::PackPersonalCrateRequest req;
+    req.set_character_id(request.character_id);
+    req.set_crate_guid(request.crate_guid);
+    for (const PersonalCrateContent& c : request.contents) {
+        fill_personal_crate_content(*req.add_contents(), c);
+    }
+    fill_inventory_request(*req.mutable_inventory(), request.bags.items, request.bags.wallet, /*with_wallet=*/true,
+                           &request.bags.jobs, &request.bags.known_recipes, &request.bags.warehouse,
+                           request.bags.replace_effects ? &request.bags.effects : nullptr);
+    characterv1::PackPersonalCrateResponse resp;
+    const grpc::Status s = stubs_->character->PackPersonalCrate(&ctx, req, &resp);
+    PackPersonalCrateResult r;
+    r.status = map_grpc_status(s);
+    if (r.status != CallStatus::Ok) {
+        r.reason = s.error_message();
+        return r;
+    }
+    r.replayed = resp.replayed();
+    return r;
+}
+
+UnpackPersonalCrateResult GrpcServices::unpack_personal_crate(const UnpackPersonalCrateRequest& request) {
+    grpc::ClientContext ctx;
+    prepare(ctx, save_timeout_);
+    characterv1::UnpackPersonalCrateRequest req;
+    req.set_character_id(request.character_id);
+    req.set_crate_guid(request.crate_guid);
+    fill_inventory_request(*req.mutable_inventory(), request.bags.items, request.bags.wallet, /*with_wallet=*/true,
+                           &request.bags.jobs, &request.bags.known_recipes, &request.bags.warehouse,
+                           request.bags.replace_effects ? &request.bags.effects : nullptr);
+    characterv1::UnpackPersonalCrateResponse resp;
+    const grpc::Status s = stubs_->character->UnpackPersonalCrate(&ctx, req, &resp);
+    UnpackPersonalCrateResult r;
+    r.status = map_grpc_status(s);
+    if (r.status != CallStatus::Ok) {
+        r.reason = s.error_message();
+        return r;
+    }
+    r.replayed = resp.replayed();
+    r.contents.reserve(static_cast<size_t>(resp.contents_size()));
+    for (const auto& c : resp.contents()) r.contents.push_back(personal_crate_content_of(c));
+    return r;
+}
+
+CrackWorldCrateResult GrpcServices::crack_world_crate(const CrackWorldCrateRequest& request) {
+    grpc::ClientContext ctx;
+    prepare(ctx, save_timeout_);
+    characterv1::CrackWorldCrateRequest req;
+    req.set_crate_guid(request.crate_guid);
+    req.set_now_ms(request.now_ms);
+    characterv1::CrackWorldCrateResponse resp;
+    const grpc::Status s = stubs_->character->CrackWorldCrate(&ctx, req, &resp);
+    CrackWorldCrateResult r;
+    r.status = map_grpc_status(s);
+    if (r.status != CallStatus::Ok) {
+        r.reason = s.error_message();
+        return r;
+    }
+    r.outcome = crate_crack_outcome_of(resp.outcome());
+    if (resp.has_crate()) r.crate = world_crate_of(resp.crate());
+    r.contents.reserve(static_cast<size_t>(resp.contents_size()));
+    for (const auto& c : resp.contents()) r.contents.push_back(personal_crate_content_of(c));
     return r;
 }
 

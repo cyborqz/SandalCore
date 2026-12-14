@@ -51,6 +51,10 @@ const (
 	CharacterService_PickupWorldCrate_FullMethodName            = "/aoc.character.v1.CharacterService/PickupWorldCrate"
 	CharacterService_ListWorldCrates_FullMethodName             = "/aoc.character.v1.CharacterService/ListWorldCrates"
 	CharacterService_ExpireWorldCrates_FullMethodName           = "/aoc.character.v1.CharacterService/ExpireWorldCrates"
+	CharacterService_FetchPersonalCrate_FullMethodName          = "/aoc.character.v1.CharacterService/FetchPersonalCrate"
+	CharacterService_PackPersonalCrate_FullMethodName           = "/aoc.character.v1.CharacterService/PackPersonalCrate"
+	CharacterService_UnpackPersonalCrate_FullMethodName         = "/aoc.character.v1.CharacterService/UnpackPersonalCrate"
+	CharacterService_CrackWorldCrate_FullMethodName             = "/aoc.character.v1.CharacterService/CrackWorldCrate"
 	CharacterService_GetCommodityTurnIns_FullMethodName         = "/aoc.character.v1.CharacterService/GetCommodityTurnIns"
 	CharacterService_RecordCommodityTurnIn_FullMethodName       = "/aoc.character.v1.CharacterService/RecordCommodityTurnIn"
 	CharacterService_DeclareGuildWar_FullMethodName             = "/aoc.character.v1.CharacterService/DeclareGuildWar"
@@ -171,6 +175,11 @@ type CharacterServiceClient interface {
 	PickupWorldCrate(ctx context.Context, in *PickupWorldCrateRequest, opts ...grpc.CallOption) (*PickupWorldCrateResponse, error)
 	ListWorldCrates(ctx context.Context, in *ListWorldCratesRequest, opts ...grpc.CallOption) (*ListWorldCratesResponse, error)
 	ExpireWorldCrates(ctx context.Context, in *ExpireWorldCratesRequest, opts ...grpc.CallOption) (*ExpireWorldCratesResponse, error)
+	// Personal storage crates and crowbar break-open (migration 0049): atomic fetch, pack, unpack, and ground-crate crack.
+	FetchPersonalCrate(ctx context.Context, in *FetchPersonalCrateRequest, opts ...grpc.CallOption) (*FetchPersonalCrateResponse, error)
+	PackPersonalCrate(ctx context.Context, in *PackPersonalCrateRequest, opts ...grpc.CallOption) (*PackPersonalCrateResponse, error)
+	UnpackPersonalCrate(ctx context.Context, in *UnpackPersonalCrateRequest, opts ...grpc.CallOption) (*UnpackPersonalCrateResponse, error)
+	CrackWorldCrate(ctx context.Context, in *CrackWorldCrateRequest, opts ...grpc.CallOption) (*CrackWorldCrateResponse, error)
 	// Crates (migration 0044): recent per-node commodity crate turn-in counts summed over a rolling UTC day window.
 	GetCommodityTurnIns(ctx context.Context, in *GetCommodityTurnInsRequest, opts ...grpc.CallOption) (*GetCommodityTurnInsResponse, error)
 	// Crates (migration 0044): increments today's commodity crate turn-in count at a destination node and returns the updated rolling total.
@@ -475,6 +484,46 @@ func (c *characterServiceClient) ExpireWorldCrates(ctx context.Context, in *Expi
 	return out, nil
 }
 
+func (c *characterServiceClient) FetchPersonalCrate(ctx context.Context, in *FetchPersonalCrateRequest, opts ...grpc.CallOption) (*FetchPersonalCrateResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(FetchPersonalCrateResponse)
+	err := c.cc.Invoke(ctx, CharacterService_FetchPersonalCrate_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *characterServiceClient) PackPersonalCrate(ctx context.Context, in *PackPersonalCrateRequest, opts ...grpc.CallOption) (*PackPersonalCrateResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(PackPersonalCrateResponse)
+	err := c.cc.Invoke(ctx, CharacterService_PackPersonalCrate_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *characterServiceClient) UnpackPersonalCrate(ctx context.Context, in *UnpackPersonalCrateRequest, opts ...grpc.CallOption) (*UnpackPersonalCrateResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(UnpackPersonalCrateResponse)
+	err := c.cc.Invoke(ctx, CharacterService_UnpackPersonalCrate_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *characterServiceClient) CrackWorldCrate(ctx context.Context, in *CrackWorldCrateRequest, opts ...grpc.CallOption) (*CrackWorldCrateResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CrackWorldCrateResponse)
+	err := c.cc.Invoke(ctx, CharacterService_CrackWorldCrate_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *characterServiceClient) GetCommodityTurnIns(ctx context.Context, in *GetCommodityTurnInsRequest, opts ...grpc.CallOption) (*GetCommodityTurnInsResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(GetCommodityTurnInsResponse)
@@ -692,6 +741,11 @@ type CharacterServiceServer interface {
 	PickupWorldCrate(context.Context, *PickupWorldCrateRequest) (*PickupWorldCrateResponse, error)
 	ListWorldCrates(context.Context, *ListWorldCratesRequest) (*ListWorldCratesResponse, error)
 	ExpireWorldCrates(context.Context, *ExpireWorldCratesRequest) (*ExpireWorldCratesResponse, error)
+	// Personal storage crates and crowbar break-open (migration 0049): atomic fetch, pack, unpack, and ground-crate crack.
+	FetchPersonalCrate(context.Context, *FetchPersonalCrateRequest) (*FetchPersonalCrateResponse, error)
+	PackPersonalCrate(context.Context, *PackPersonalCrateRequest) (*PackPersonalCrateResponse, error)
+	UnpackPersonalCrate(context.Context, *UnpackPersonalCrateRequest) (*UnpackPersonalCrateResponse, error)
+	CrackWorldCrate(context.Context, *CrackWorldCrateRequest) (*CrackWorldCrateResponse, error)
 	// Crates (migration 0044): recent per-node commodity crate turn-in counts summed over a rolling UTC day window.
 	GetCommodityTurnIns(context.Context, *GetCommodityTurnInsRequest) (*GetCommodityTurnInsResponse, error)
 	// Crates (migration 0044): increments today's commodity crate turn-in count at a destination node and returns the updated rolling total.
@@ -799,6 +853,18 @@ func (UnimplementedCharacterServiceServer) ListWorldCrates(context.Context, *Lis
 }
 func (UnimplementedCharacterServiceServer) ExpireWorldCrates(context.Context, *ExpireWorldCratesRequest) (*ExpireWorldCratesResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ExpireWorldCrates not implemented")
+}
+func (UnimplementedCharacterServiceServer) FetchPersonalCrate(context.Context, *FetchPersonalCrateRequest) (*FetchPersonalCrateResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method FetchPersonalCrate not implemented")
+}
+func (UnimplementedCharacterServiceServer) PackPersonalCrate(context.Context, *PackPersonalCrateRequest) (*PackPersonalCrateResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method PackPersonalCrate not implemented")
+}
+func (UnimplementedCharacterServiceServer) UnpackPersonalCrate(context.Context, *UnpackPersonalCrateRequest) (*UnpackPersonalCrateResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method UnpackPersonalCrate not implemented")
+}
+func (UnimplementedCharacterServiceServer) CrackWorldCrate(context.Context, *CrackWorldCrateRequest) (*CrackWorldCrateResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method CrackWorldCrate not implemented")
 }
 func (UnimplementedCharacterServiceServer) GetCommodityTurnIns(context.Context, *GetCommodityTurnInsRequest) (*GetCommodityTurnInsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetCommodityTurnIns not implemented")
@@ -1358,6 +1424,78 @@ func _CharacterService_ExpireWorldCrates_Handler(srv interface{}, ctx context.Co
 	return interceptor(ctx, in, info, handler)
 }
 
+func _CharacterService_FetchPersonalCrate_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(FetchPersonalCrateRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CharacterServiceServer).FetchPersonalCrate(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: CharacterService_FetchPersonalCrate_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CharacterServiceServer).FetchPersonalCrate(ctx, req.(*FetchPersonalCrateRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _CharacterService_PackPersonalCrate_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(PackPersonalCrateRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CharacterServiceServer).PackPersonalCrate(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: CharacterService_PackPersonalCrate_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CharacterServiceServer).PackPersonalCrate(ctx, req.(*PackPersonalCrateRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _CharacterService_UnpackPersonalCrate_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(UnpackPersonalCrateRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CharacterServiceServer).UnpackPersonalCrate(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: CharacterService_UnpackPersonalCrate_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CharacterServiceServer).UnpackPersonalCrate(ctx, req.(*UnpackPersonalCrateRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _CharacterService_CrackWorldCrate_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CrackWorldCrateRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CharacterServiceServer).CrackWorldCrate(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: CharacterService_CrackWorldCrate_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CharacterServiceServer).CrackWorldCrate(ctx, req.(*CrackWorldCrateRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _CharacterService_GetCommodityTurnIns_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(GetCommodityTurnInsRequest)
 	if err := dec(in); err != nil {
@@ -1674,6 +1812,22 @@ var CharacterService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ExpireWorldCrates",
 			Handler:    _CharacterService_ExpireWorldCrates_Handler,
+		},
+		{
+			MethodName: "FetchPersonalCrate",
+			Handler:    _CharacterService_FetchPersonalCrate_Handler,
+		},
+		{
+			MethodName: "PackPersonalCrate",
+			Handler:    _CharacterService_PackPersonalCrate_Handler,
+		},
+		{
+			MethodName: "UnpackPersonalCrate",
+			Handler:    _CharacterService_UnpackPersonalCrate_Handler,
+		},
+		{
+			MethodName: "CrackWorldCrate",
+			Handler:    _CharacterService_CrackWorldCrate_Handler,
 		},
 		{
 			MethodName: "GetCommodityTurnIns",

@@ -122,8 +122,11 @@ int64_t ms_of_ticks(int64_t ticks);
 /// at its default, as the original server's starter items are (NodeGuid, CrateGuid, LockExpiration, stats ... all zero), except what a mount item
 /// persists (the mounts milestone): its Health and Mana as the two persisted stats (kPersistedHealthStat, kPersistedManaStat, in that order, as retail's
 /// login shows them) and its LockExpiration.
+class ItemCatalog;
+
 /// `item.instance_guid` must be 32 hex digits (Inventory only holds such items).
-repl::ItemInstance to_instance(const svc::InventoryItem& item);
+/// When `catalog` is provided and reports `packed_personal_crate`, `CrateGuid` is populated with `item.instance_guid`.
+repl::ItemInstance to_instance(const svc::InventoryItem& item, const ItemCatalog* catalog = nullptr);
 /// The item a decoded instance is, in `container` slot `slot`: nullopt for an empty instance or one the table cannot hold (a guid
 /// of zero words, a quantity or quality out of its range).
 std::optional<svc::InventoryItem> item_of(const repl::ItemInstance& instance, svc::ItemContainer container, int slot);
@@ -159,6 +162,8 @@ struct ItemInfo {
     ItemRarityFacts      rarity;
     /// The grid a resource bag gives its container, set for the items that are resource bags.
     std::optional<ResourceGrid> bag;
+    /// Packed personal storage crate (is_personal && crate_guid != 0): replicates FItemInstance::CrateGuid = Guid.
+    bool                 packed_personal_crate = false;
     bool wearable() const { return !equip_slots.empty(); }
     /// A crate you carry: the record lists the cargo slot and no other.
     bool cargo_crate() const { return equip_slots.size() == 1 && equip_slots[0] == equip::CargoHold; }

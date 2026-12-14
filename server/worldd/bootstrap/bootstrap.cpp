@@ -1393,6 +1393,42 @@ std::optional<Send> PlayerBootstrap::loot_payload(const emit::FIntrepidNetworkGU
     return rpcs(Role::PlayerController, "ClientReceiveLootStoragePayload", std::span<const repl::RpcRequest>(&call, 1));
 }
 
+std::optional<Send> PlayerBootstrap::crate_data(const repl::ClientCrateContent& content) {
+    if (!ok_ || !second_state_added_) return std::nullopt;
+    const schema::RpcSchema* rpc = pc_.obj.schema->rpc("ClientReceiveCrateData");
+    if (!rpc) return std::nullopt;
+    auto params = repl::receive_crate_data_params(*rpc, content);
+    if (!params) return std::nullopt;
+    repl::RpcRequest call;
+    call.rpc = "ClientReceiveCrateData";
+    call.params = std::move(*params);
+    return rpcs(Role::PlayerController, "ClientReceiveCrateData", std::span<const repl::RpcRequest>(&call, 1));
+}
+
+std::optional<Send> PlayerBootstrap::crate_packing_result(repl::CratePackResult result) {
+    if (!ok_ || !second_state_added_) return std::nullopt;
+    const schema::RpcSchema* rpc = pc_.obj.schema->rpc("ClientNotifyCratePackingResult");
+    if (!rpc) return std::nullopt;
+    auto params = repl::crate_packing_result_params(*rpc, result);
+    if (!params) return std::nullopt;
+    repl::RpcRequest call;
+    call.rpc = "ClientNotifyCratePackingResult";
+    call.params = std::move(*params);
+    return rpcs(Role::PlayerController, "ClientNotifyCratePackingResult", std::span<const repl::RpcRequest>(&call, 1));
+}
+
+std::optional<Send> PlayerBootstrap::crate_unpacking_result(repl::CrateUnpackResult result) {
+    if (!ok_ || !second_state_added_) return std::nullopt;
+    const schema::RpcSchema* rpc = pc_.obj.schema->rpc("ClientNotifyCrateUnpackingResult");
+    if (!rpc) return std::nullopt;
+    auto params = repl::crate_unpacking_result_params(*rpc, result);
+    if (!params) return std::nullopt;
+    repl::RpcRequest call;
+    call.rpc = "ClientNotifyCrateUnpackingResult";
+    call.params = std::move(*params);
+    return rpcs(Role::PlayerController, "ClientNotifyCrateUnpackingResult", std::span<const repl::RpcRequest>(&call, 1));
+}
+
 std::optional<Send> PlayerBootstrap::reward_selection(const repl::GuidValue& item, const repl::RewardInstance& reward, uint64_t source_table) {
     if (!ok_ || !second_state_added_) return std::nullopt;
     const schema::RpcSchema* rpc = pc_.obj.schema->rpc("ClientOpenRewardSelection");

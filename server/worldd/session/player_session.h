@@ -1957,7 +1957,7 @@ private:
 };
 
 /// The ItemEvents the bootstrap sends for an Outcome's events (Gathering stage 3: the one conversion, for the session and for a harvest).
-std::vector<bootstrap::ItemEvent> item_events_for(const items::Outcome& outcome);
+std::vector<bootstrap::ItemEvent> item_events_for(const items::Outcome& outcome, const items::ItemCatalog* catalog = nullptr);
 
 /// A joined player and its connection, as the Endpoint lists them (Endpoint::players) for the GM travel tools; both null for none.
 struct PlayerHandle {

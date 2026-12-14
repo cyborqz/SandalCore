@@ -2019,11 +2019,176 @@ static void test_stack_real() {
     sqlite3_close(raw);
 }
 
+static void test_warehouse_cargo_slot53() {
+    std::printf("  warehouse Area::Cargo <-> Equipment slot 53 (CargoHold)\n");
+    struct CargoCatalog final : items::ItemCatalog {
+        std::map<int64_t, items::ItemInfo> m;
+        std::optional<items::ItemInfo> info(int64_t r) const override {
+            const auto it = m.find(r);
+            return it == m.end() ? std::nullopt : std::optional<items::ItemInfo>(it->second);
+        }
+    } cat;
+    constexpr int64_t kCrateA = 900001, kCrateB = 900002, kHelmet = 900003, kPotion = 900004;
+    {
+        items::ItemInfo c;
+        c.equip_slots = {items::equip::CargoHold};
+        c.inv_w = 2;
+        c.inv_h = 2;
+        c.max_stack = 1;
+        cat.m[kCrateA] = c;
+        cat.m[kCrateB] = c;
+    }
+    {
+        items::ItemInfo h;
+        h.equip_slots = {items::equip::Helmet};
+        h.inv_w = 1;
+        h.inv_h = 1;
+        h.max_stack = 1;
+        cat.m[kHelmet] = h;
+    }
+    {
+        items::ItemInfo p;
+        p.inv_w = 1;
+        p.inv_h = 1;
+        p.max_stack = 20;
+        cat.m[kPotion] = p;
+    }
+
+    warehouse::Spec cargo;
+    cargo.key = {warehouse::Area::Cargo, 1001, 5001};
+    cargo.columns = 6;
+    cargo.rows = 8;
+    cargo.slots = 48;
+    warehouse::Spec chunk;
+    chunk.key = {warehouse::Area::Items, 0, 5002};
+    chunk.slots = 40;
+    warehouse::OpenWindow open;
+    open.node = 1001;
+    open.specs = {cargo, chunk};
+
+    const auto make_bags = [&](std::vector<svc::InventoryItem> v) {
+        std::string err;
+        auto inv = Inv::from_items(std::move(v), err, &cat);
+        CHECK(inv.has_value(), "cargo test inventory builds cleanly");
+        return inv;
+    };
+
+    // 1. Move carried crate from Equipment slot 53 -> Area::Cargo slot 0, then move inside Cargo, then back to slot 53.
+    {
+        auto bags = make_bags({make_item(Worn, items::equip::CargoHold, kCrateA, 901, 1)});
+        warehouse::Storage wh;
+        warehouse::Request r;
+        r.type = repl::StorageEventType::Move;
+        r.from.in_warehouse = false;
+        r.from.bag = Worn;
+        r.from.slot = items::equip::CargoHold;
+        r.to.in_warehouse = true;
+        r.to.key = cargo.key;
+        r.to.slot = 0;
+        r.count = 1;
+        r.guid = guid_n(901);
+        const warehouse::Result res = warehouse::transfer(*bags, wh, cat, open, r);
+        CHECK(res.ok && res.equipment_changed && res.bags_changed && res.steps.size() == 2 &&
+                  bags->at(Worn, items::equip::CargoHold) == nullptr &&
+                  wh.at(cargo.key, 0) && wh.at(cargo.key, 0)->instance_guid == guid_n(901),
+              "Move from Equipment slot 53 to Area::Cargo succeeds and sets equipment_changed");
+
+        // Move inside Cargo tab (0 -> 12).
+        warehouse::Request inside;
+        inside.type = repl::StorageEventType::Move;
+        inside.from.in_warehouse = true;
+        inside.from.key = cargo.key;
+        inside.from.slot = 0;
+        inside.to.in_warehouse = true;
+        inside.to.key = cargo.key;
+        inside.to.slot = 12;
+        inside.count = 1;
+        inside.guid = guid_n(901);
+        const warehouse::Result r_in = warehouse::transfer(*bags, wh, cat, open, inside);
+        CHECK(r_in.ok && !r_in.equipment_changed && !r_in.bags_changed &&
+                  wh.at(cargo.key, 0) == nullptr && wh.at(cargo.key, 12) && wh.at(cargo.key, 12)->instance_guid == guid_n(901),
+              "Move inside Area::Cargo tab relocates crate without equipment_changed");
+
+        // Move back to Equipment slot 53.
+        warehouse::Request back;
+        back.type = repl::StorageEventType::Move;
+        back.from.in_warehouse = true;
+        back.from.key = cargo.key;
+        back.from.slot = 12;
+        back.to.in_warehouse = false;
+        back.to.bag = Worn;
+        back.to.slot = items::equip::CargoHold;
+        back.count = 1;
+        back.guid = guid_n(901);
+        const warehouse::Result r_back = warehouse::transfer(*bags, wh, cat, open, back);
+        CHECK(r_back.ok && r_back.equipment_changed && r_back.bags_changed &&
+                  wh.at(cargo.key, 12) == nullptr &&
+                  bags->at(Worn, items::equip::CargoHold) &&
+                  bags->at(Worn, items::equip::CargoHold)->instance_guid == guid_n(901),
+              "Move from Area::Cargo back to Equipment slot 53 restores carried crate and sets equipment_changed");
+    }
+
+    // 2. Swap carried crate in slot 53 with a second crate stored in Area::Cargo.
+    {
+        auto bags = make_bags({make_item(Worn, items::equip::CargoHold, kCrateA, 902, 1)});
+        warehouse::Storage wh;
+        wh.put(cargo.key, 2, make_item(Bag, 0, kCrateB, 903, 1));
+        warehouse::Request sw;
+        sw.type = repl::StorageEventType::Swap;
+        sw.from.in_warehouse = false;
+        sw.from.bag = Worn;
+        sw.from.slot = items::equip::CargoHold;
+        sw.to.in_warehouse = true;
+        sw.to.key = cargo.key;
+        sw.to.slot = 2;
+        sw.count = 1;
+        sw.guid = guid_n(902);
+        sw.to_guid = guid_n(903);
+        sw.to_count = 1;
+        const warehouse::Result res = warehouse::transfer(*bags, wh, cat, open, sw);
+        CHECK(res.ok && res.equipment_changed && res.steps.size() == 4 &&
+                  bags->at(Worn, items::equip::CargoHold)->instance_guid == guid_n(903) &&
+                  wh.at(cargo.key, 2)->instance_guid == guid_n(902),
+              "Swap between Equipment slot 53 and Area::Cargo exchanges both crates atomically");
+    }
+
+    // 3. Refusals: non-cargo item, non-53 Equipment slot, Backpack <-> Cargo, slot 53 <-> Items chunk.
+    {
+        auto bags = make_bags({
+            make_item(Worn, items::equip::Helmet, kHelmet, 904, 1),
+            make_item(Worn, items::equip::CargoHold, kCrateA, 905, 1),
+            make_item(Bag, 0, kPotion, 906, 5),
+        });
+        warehouse::Storage wh;
+        warehouse::Request r;
+        r.type = repl::StorageEventType::Move;
+        r.from = {false, Worn, {}, items::equip::Helmet};
+        r.to = {true, Bag, cargo.key, 0};
+        r.count = 1;
+        r.guid = guid_n(904);
+        CHECK(!warehouse::transfer(*bags, wh, cat, open, r).ok, "non-53 Equipment slot refused from entering Area::Cargo");
+
+        r.from = {false, Bag, {}, 0};
+        r.count = 5;
+        r.guid = guid_n(906);
+        CHECK(!warehouse::transfer(*bags, wh, cat, open, r).ok, "Backpack item refused from entering Area::Cargo");
+
+        r.from = {false, Worn, {}, items::equip::CargoHold};
+        r.to = {true, Bag, chunk.key, 0};
+        r.count = 1;
+        r.guid = guid_n(905);
+        CHECK(!warehouse::transfer(*bags, wh, cat, open, r).ok, "carried crate refused from entering Warehouse Items chunk");
+        CHECK(bags->at(Worn, items::equip::CargoHold)->instance_guid == guid_n(905) && wh.size() == 0,
+              "all cargo refusals leave bags and warehouse untouched");
+    }
+}
+
 int main() {
     const fs::path dir = cf::make_temp_dir("worldd-resource-");
     std::printf("test_worldd_resource\n");
     test_grid();
     test_stack_rules();
+    test_warehouse_cargo_slot53();
     if (open_fixture(dir)) {
         test_catalog();
         test_from_items();

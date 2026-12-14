@@ -315,14 +315,33 @@ func (s *Store) Delete(ctx context.Context, accountID int64, id string) error {
 	if !idPattern.MatchString(id) {
 		return ErrNotFound // no character has such an id; keep NUL and bad UTF-8 away from PostgreSQL
 	}
-	tag, err := s.pool.Exec(ctx, "DELETE FROM characters WHERE id = $1 AND account_id = $2", id, accountID)
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	var lockedID string
+	if err := tx.QueryRow(ctx, `SELECT id FROM characters WHERE id = $1 AND account_id = $2 FOR UPDATE`, id, accountID).Scan(&lockedID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM personal_crate_contents WHERE crate_guid IN (
+		SELECT instance_guid FROM character_items WHERE character_id = $1
+		UNION
+		SELECT instance_guid FROM character_warehouse_items WHERE character_id = $1
+	)`, id); err != nil {
+		return err
+	}
+	tag, err := tx.Exec(ctx, "DELETE FROM characters WHERE id = $1 AND account_id = $2", id, accountID)
 	if err != nil {
 		return err
 	}
 	if tag.RowsAffected() == 0 {
 		return ErrNotFound
 	}
-	return nil
+	return tx.Commit(ctx)
 }
 
 func scan(row pgx.Row) (Character, error) {

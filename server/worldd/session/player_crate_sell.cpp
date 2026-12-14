@@ -414,7 +414,7 @@ void PlayerSession::sell_carried_crate(Connection& conn, const repl::VendorTrans
     apply_gear_stats("a crate was sold");
 
     // 1. Storage removal (+ any carried currency item additions) with toasts + currency callout.
-    std::vector<bootstrap::ItemEvent> events = item_events_for(all_events);
+    std::vector<bootstrap::ItemEvent> events = item_events_for(all_events, &item_catalog());
     add_item_toasts(events, /*removals=*/true);
     const int64_t total = quote.total;
     if (events.size() <= bootstrap::kMaxEventsPerChain) {

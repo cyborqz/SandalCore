@@ -113,6 +113,11 @@ service CharacterService {
   rpc PickupWorldCrate(PickupWorldCrateRequest) returns (PickupWorldCrateResponse);
   rpc ListWorldCrates(ListWorldCratesRequest) returns (ListWorldCratesResponse);
   rpc ExpireWorldCrates(ExpireWorldCratesRequest) returns (ExpireWorldCratesResponse);
+  // Personal storage crates and crowbar break-open (migration 0049): atomic fetch, pack, unpack, and ground-crate crack.
+  rpc FetchPersonalCrate(FetchPersonalCrateRequest) returns (FetchPersonalCrateResponse);
+  rpc PackPersonalCrate(PackPersonalCrateRequest) returns (PackPersonalCrateResponse);
+  rpc UnpackPersonalCrate(UnpackPersonalCrateRequest) returns (UnpackPersonalCrateResponse);
+  rpc CrackWorldCrate(CrackWorldCrateRequest) returns (CrackWorldCrateResponse);
   // Crates (migration 0044): recent per-node commodity crate turn-in counts summed over a rolling UTC day window.
   rpc GetCommodityTurnIns(GetCommodityTurnInsRequest) returns (GetCommodityTurnInsResponse);
   // Crates (migration 0044): increments today's commodity crate turn-in count at a destination node and returns the updated rolling total.
@@ -1271,4 +1276,76 @@ message RemoveGuildWarChargesRequest {
 message RemoveGuildWarChargesResponse {
   int32 removed_count = 1;
   repeated GuildWarCharge remaining_charges = 2;
+}
+
+// Personal storage crates and crowbar break-open (migration 0049).
+message PersonalCrateContent {
+  int32 slot = 1;                      // 0..119
+  int32 dest_x = 2;                    // >= 0
+  int32 dest_y = 3;                    // >= 0
+  int64 item_record_id = 4;            // > 0
+  string instance_guid = 5;            // 32 lowercase hex digits, not all zero
+  int32 quantity = 6;                  // 1..1000000
+  int32 quality = 7;                   // 1..200
+  float durability = 8;                // 0..1e9
+  int64 created_at_ms = 9;             // Unix milliseconds (>= 1000)
+  int64 origin_node_id = 10;           // >= 0
+  repeated ItemCustomData custom_data = 11;
+}
+
+message FetchPersonalCrateRequest {
+  string crate_guid = 1;               // 32 lowercase hex digits, not all zero
+}
+
+message FetchPersonalCrateResponse {
+  repeated PersonalCrateContent contents = 1;
+}
+
+// Atomically persists the character's post-pack inventory/warehouse snapshot (removing the unpacked
+// crate shell and source stacks, placing the packed crate into Equipment slot 53 or Warehouse Cargo)
+// and inserts all packed stacks into personal_crate_contents in ONE transaction.
+message PackPersonalCrateRequest {
+  string character_id = 1;
+  string crate_guid = 2;               // 32 lowercase hex digits of the created _Packed crate
+  repeated PersonalCrateContent contents = 3;
+  SaveInventoryRequest inventory = 4;  // id ignored: character_id names the character
+}
+
+message PackPersonalCrateResponse {
+  bool replayed = 1;
+}
+
+// Atomically removes the _Packed crate and its personal_crate_contents rows, and persists the
+// character's post-unpack inventory/warehouse snapshot with all unpacked stacks in ONE transaction.
+message UnpackPersonalCrateRequest {
+  string character_id = 1;
+  string crate_guid = 2;               // 32 lowercase hex digits of the _Packed crate being unpacked
+  SaveInventoryRequest inventory = 3;  // id ignored: character_id names the character
+}
+
+message UnpackPersonalCrateResponse {
+  bool replayed = 1;
+  repeated PersonalCrateContent contents = 2;
+}
+
+enum WorldCrateCrackOutcome {
+  WORLD_CRATE_CRACK_OUTCOME_UNSPECIFIED = 0;
+  WORLD_CRATE_CRACK_OUTCOME_OK = 1;
+  WORLD_CRATE_CRACK_OUTCOME_NOT_FOUND = 2;
+  WORLD_CRATE_CRACK_OUTCOME_LOCKED_TO_DROPPER = 3;
+  WORLD_CRATE_CRACK_OUTCOME_EXPIRED = 4;
+}
+
+// Atomically locks the world_crates row (FOR UPDATE), validates expiry and 10s dropper lock,
+// deletes the world_crates row and any personal_crate_contents rows for that crate_guid in ONE
+// transaction, and returns the crate metadata plus any packed contents.
+message CrackWorldCrateRequest {
+  string crate_guid = 1;
+  int64 now_ms = 2;
+}
+
+message CrackWorldCrateResponse {
+  WorldCrateCrackOutcome outcome = 1;
+  WorldCrate crate = 2;
+  repeated PersonalCrateContent contents = 3;
 }

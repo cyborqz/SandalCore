@@ -56,7 +56,8 @@ import (
 // 63 the effect-spawn export (ab_effect_spawn: the creatures an effect brings into the world, from its SpawnNPCsIds) so the Frost Spiders' Spawn Spiderlings can be played
 // 64 Added GetRewardQuantity and GetNodeToPlayerReputationRank expression host functions
 // 65 Compiled GetFishWeight fish crate BaseItemValue formulas into content.db
-const Version = "65"
+// 66 Exported crate_record and item_crate packed/cargo_loot metadata into content.db
+const Version = "66"
 
 // Options say what Build reads and writes.
 type Options struct {
@@ -316,6 +317,8 @@ var keep = map[string]bool{
 	"WarRecordV2":                 true,
 	"WarPhaseRecordV2":            true,
 	"VictoryPointTableRecordBase": true,
+	// Personal storage crates and crowbar break-open
+	"CrateRecordBase": true,
 }
 
 // -- C Y B x C.O.A --
@@ -544,6 +547,9 @@ func Build(ctx context.Context, opt Options) (*Summary, error) {
 		return nil, err
 	}
 	if err := buildWars(w, src, &opt, meta); err != nil {
+		return nil, err
+	}
+	if err := buildCrates(w, src, &opt, meta); err != nil {
 		return nil, err
 	}
 

@@ -260,6 +260,16 @@ type WorldCrateStore interface {
 
 var _ WorldCrateStore = (*character.Store)(nil)
 
+// PersonalCrateStore is the part of character.Store that persists personal storage crates and crowbar break-open (migration 0049).
+type PersonalCrateStore interface {
+	FetchPersonalCrate(ctx context.Context, crateGUID string) ([]character.PersonalCrateContent, error)
+	PackPersonalCrate(ctx context.Context, req character.PackPersonalCrateRequest) (character.PackPersonalCrateResult, error)
+	UnpackPersonalCrate(ctx context.Context, req character.UnpackPersonalCrateRequest) (character.UnpackPersonalCrateResult, error)
+	CrackWorldCrate(ctx context.Context, crateGUID string, nowMs int64) (character.CrackWorldCrateResult, error)
+}
+
+var _ PersonalCrateStore = (*character.Store)(nil)
+
 var _ NameStore = (*character.Store)(nil)
 
 // Checker judges a new character before it is stored (plan B1:
@@ -1414,7 +1424,7 @@ func toStatus(ctx context.Context, err error) error {
 	switch {
 	case errors.Is(err, character.ErrCharacterLimit):
 		return status.Error(codes.ResourceExhausted, err.Error())
-	case errors.Is(err, character.ErrNameTaken), errors.Is(err, character.ErrIDTaken), errors.Is(err, character.ErrGuildNameTaken), errors.Is(err, character.ErrListingSaved), errors.Is(err, character.ErrWorldCrateConflict), errors.Is(err, character.ErrWarAlreadyActive), errors.Is(err, character.ErrWarConflict):
+	case errors.Is(err, character.ErrNameTaken), errors.Is(err, character.ErrIDTaken), errors.Is(err, character.ErrGuildNameTaken), errors.Is(err, character.ErrListingSaved), errors.Is(err, character.ErrWorldCrateConflict), errors.Is(err, character.ErrPersonalCrateConflict), errors.Is(err, character.ErrWarAlreadyActive), errors.Is(err, character.ErrWarConflict):
 		return status.Error(codes.AlreadyExists, err.Error())
 	case errors.Is(err, character.ErrWarPermission):
 		return status.Error(codes.PermissionDenied, err.Error())

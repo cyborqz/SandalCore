@@ -549,6 +549,72 @@ svc::ExpireWorldCratesResult CharacterSaver::expire_world_crates_now(int64_t now
     }
 }
 
+svc::FetchPersonalCrateResult CharacterSaver::fetch_personal_crate_now(const std::string& crate_guid) {
+    try {
+        return api_.fetch_personal_crate(crate_guid);
+    } catch (const std::exception& e) {
+        spdlog::error("[saver] fetching personal crate {} threw {}", crate_guid, e.what());
+        svc::FetchPersonalCrateResult result;
+        result.status = svc::CallStatus::Unavailable;
+        result.reason = "the call threw";
+        return result;
+    }
+}
+
+svc::PackPersonalCrateResult CharacterSaver::pack_personal_crate_now(const svc::PackPersonalCrateRequest& request) {
+    svc::PackPersonalCrateResult result;
+    result.status = svc::CallStatus::Unavailable;
+    result.reason = "the saver is stopping";
+    if (!drain_the_inventory_write(request.character_id)) return result;
+    try {
+        result = api_.pack_personal_crate(request);
+        if (result.status == svc::CallStatus::Ok) {
+            std::lock_guard<std::mutex> lock(mu_);
+            ++inventories_saved_;
+        }
+        return result;
+    } catch (const std::exception& e) {
+        spdlog::error("[saver] personal crate pack {} ({}) threw {}", request.crate_guid, request.character_id, e.what());
+        result = {};
+        result.status = svc::CallStatus::Unavailable;
+        result.reason = "the call threw";
+        return result;
+    }
+}
+
+svc::UnpackPersonalCrateResult CharacterSaver::unpack_personal_crate_now(const svc::UnpackPersonalCrateRequest& request) {
+    svc::UnpackPersonalCrateResult result;
+    result.status = svc::CallStatus::Unavailable;
+    result.reason = "the saver is stopping";
+    if (!drain_the_inventory_write(request.character_id)) return result;
+    try {
+        result = api_.unpack_personal_crate(request);
+        if (result.status == svc::CallStatus::Ok) {
+            std::lock_guard<std::mutex> lock(mu_);
+            ++inventories_saved_;
+        }
+        return result;
+    } catch (const std::exception& e) {
+        spdlog::error("[saver] personal crate unpack {} ({}) threw {}", request.crate_guid, request.character_id, e.what());
+        result = {};
+        result.status = svc::CallStatus::Unavailable;
+        result.reason = "the call threw";
+        return result;
+    }
+}
+
+svc::CrackWorldCrateResult CharacterSaver::crack_world_crate_now(const svc::CrackWorldCrateRequest& request) {
+    try {
+        return api_.crack_world_crate(request);
+    } catch (const std::exception& e) {
+        spdlog::error("[saver] cracking world crate {} threw {}", request.crate_guid, e.what());
+        svc::CrackWorldCrateResult result;
+        result.status = svc::CallStatus::Unavailable;
+        result.reason = "the call threw";
+        return result;
+    }
+}
+
 svc::DeclareGuildWarResult CharacterSaver::declare_guild_war_now(const svc::DeclareGuildWarRequest& request) {
     svc::DeclareGuildWarResult result;
     result.status = svc::CallStatus::Unavailable;

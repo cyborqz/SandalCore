@@ -122,14 +122,21 @@ std::string guid_hex(const repl::GuidValue& g) {
 int64_t ticks_of_ms(int64_t unix_ms) { return unix_ms * kTicksPerMs + kTicksAtUnixEpoch; }
 int64_t ms_of_ticks(int64_t ticks) { return (ticks - kTicksAtUnixEpoch) / kTicksPerMs; }
 
-repl::ItemInstance to_instance(const svc::InventoryItem& item) {
+repl::ItemInstance to_instance(const svc::InventoryItem& item, const ItemCatalog* catalog) {
     repl::ItemInstance i;
     i.has_item = true;
     i.record_id = static_cast<uint64_t>(item.item_record_id);
     i.quantity = static_cast<uint32_t>(item.quantity);
     i.quality = static_cast<uint32_t>(item.quality);
     i.durability = item.durability;
-    if (const auto g = guid_of(item.instance_guid)) i.guid = *g;
+    if (const auto g = guid_of(item.instance_guid)) {
+        i.guid = *g;
+        if (catalog) {
+            if (const auto info = catalog->info(item.item_record_id); info && info->packed_personal_crate) {
+                i.crate_guid = *g;
+            }
+        }
+    }
     i.creation_time = ticks_of_ms(item.created_at_ms);
     // what a mount item persists, in the order retail's login has it (Health, then Mana)
     if (item.persisted_health) i.stats.push_back({kPersistedHealthStat, *item.persisted_health});
@@ -215,6 +222,12 @@ std::optional<ItemInfo> ContentItemCatalog::info(int64_t record) const {
     i.stack_stats = rec->stack_stats;
     i.tags = rec->tags;
     i.rarity = *rec;
+    if (i.cargo_crate()) {
+        std::string crate_error;
+        if (const auto meta = db_.item_crate_meta(record, crate_error)) {
+            i.packed_personal_crate = meta->is_packed_personal();
+        }
+    }
     // a resource bag gives its container a grid (only an item worn in a bag slot can be one)
     if (std::any_of(i.equip_slots.begin(), i.equip_slots.end(), [](uint8_t s) { return bag_container_of(s) >= 0; })) {
         std::string bag_error;

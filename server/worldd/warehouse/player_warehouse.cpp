@@ -341,7 +341,7 @@ void PlayerSession::resync_warehouse_window(Connection& conn, Clock::time_point 
     for (const warehouse::Spec& s : wh_window_.specs) {
         for (const WhComponent& w : wh_components_) {
             if (!(w.key == s.key)) continue;
-            repl::StoragePayload data = warehouse::payload_of(s, wh_storage_);
+            repl::StoragePayload data = warehouse::payload_of(s, wh_storage_, &item_catalog());
             data.target = w.comp.guid;
             queue("ClientReceiveStoragePayload", [data](bootstrap::PlayerBootstrap& pb) { return pb.container_payload(data); }, conn);
         }
@@ -420,7 +420,7 @@ void PlayerSession::complete_storage_purchase(Connection& conn, const char* what
         // The window draws a chunk's slots at the moment OwnerInfo's list names it, from the slot count that only the chunk's data carries (a new component has none).  So the chunk's data goes between
         // two pawn updates: the one that makes the component, not listed yet, then the data, then the one that lists it.  The client's own request for the data is answered as well.
         std::vector<bootstrap::WarehouseComponent> made = comps;
-        repl::StoragePayload data = warehouse::payload_of(deal.spec, wh_storage_);
+        repl::StoragePayload data = warehouse::payload_of(deal.spec, wh_storage_, &item_catalog());
         for (bootstrap::WarehouseComponent& c : made) {
             if (c.kind != bootstrap::WarehouseComponent::Kind::ItemChunk || c.record != deal.spec.key.record) continue;
             c.listed = false;
@@ -606,7 +606,7 @@ bool PlayerSession::warehouse_payload(Connection& conn, const FIntrepidNetworkGU
             return true;   // (it is a warehouse container: the bags' lookup has nothing to say about it)
         }
         if (!within_budget(storage_budget_, "ServerRequestStorageData", now) || !room_for(1)) return true;
-        repl::StoragePayload data = warehouse::payload_of(*spec, wh_storage_);
+        repl::StoragePayload data = warehouse::payload_of(*spec, wh_storage_, &item_catalog());
         data.target = container;
         queue("ClientReceiveStoragePayload", [data](bootstrap::PlayerBootstrap& pb) { return pb.container_payload(data); }, conn);
         return true;
@@ -629,7 +629,7 @@ void PlayerSession::refuse_warehouse_request(Connection& conn, const char* what,
     for (const warehouse::Spec& s : wh_window_.specs) {
         for (const WhComponent& w : wh_components_) {
             if (!(w.key == s.key)) continue;
-            repl::StoragePayload data = warehouse::payload_of(s, wh_storage_);
+            repl::StoragePayload data = warehouse::payload_of(s, wh_storage_, &item_catalog());
             data.target = w.comp.guid;
             queue("ClientReceiveStoragePayload", [data](bootstrap::PlayerBootstrap& pb) { return pb.container_payload(data); }, conn);
         }
@@ -669,6 +669,7 @@ bool PlayerSession::warehouse_event(Connection& conn, const repl::ItemStorageEve
     const bootstrap::SessionGuids& g = pb_.setup().guids;
     const auto bag_of = [&](const FIntrepidNetworkGUID& object) -> std::optional<svc::ItemContainer> {
         if (object == g.backpack) return svc::ItemContainer::Backpack;
+        if (object == g.equipment) return svc::ItemContainer::Equipment;
         for (int i = 0; i < items::kResourceContainers; ++i) {
             if (pb_.setup().resource_bags[static_cast<size_t>(i)].present && object == g.resource_storage[static_cast<size_t>(i)]) return items::resource_container(i);
         }
@@ -721,16 +722,24 @@ bool PlayerSession::warehouse_event(Connection& conn, const repl::ItemStorageEve
     const warehouse::Result res = warehouse::transfer(inventory_, wh_storage_, item_catalog(), wh_window_, req);
     if (!res.ok) {
         refuse_warehouse_request(conn, what, res.refusal, now);
+        if ((event.move_source.object == g.equipment || event.targets[0].object == g.equipment) && room_for(1)) {
+            queue("ClientReceiveStoragePayload", [](bootstrap::PlayerBootstrap& pb) { return pb.storage_payload(bootstrap::StorageKind::Equipment, Role::Pawn); }, conn);
+        }
         return true;
     }
     // what the client is told: the Remove from the place the stack left, then the Add where it arrived (a swap: both Removes, then both Adds); the bag's side carries the item toast
+    if (res.equipment_changed) apply_gear_stats("a crate moved in the warehouse");
     std::vector<bootstrap::ItemEvent> events;
     events.reserve(res.steps.size());
+    items::Outcome eq_outcome;
+    eq_outcome.ok = true;
+    eq_outcome.equipment_changed = res.equipment_changed;
+    size_t eq_marks = 0;
     for (const warehouse::Step& s : res.steps) {
         bootstrap::ItemEvent ev;
         ev.type = s.type;
         ev.slot = s.slot;
-        ev.item = items::to_instance(s.item);
+        ev.item = items::to_instance(s.item, &item_catalog());
         ev.count = s.count;
         ev.instigated = true;
         if (s.in_warehouse) {
@@ -739,6 +748,17 @@ bool PlayerSession::warehouse_event(Connection& conn, const repl::ItemStorageEve
             }
         } else {
             ev.storage = bootstrap::item_storage_of(s.bag);
+            if (s.bag == svc::ItemContainer::Equipment) {
+                ++eq_marks;
+                items::Event ie;
+                ie.type = s.type;
+                ie.container = s.bag;
+                ie.slot = s.slot;
+                ie.item = s.item;
+                ie.count = s.count;
+                ie.instigated = true;
+                eq_outcome.events.push_back(std::move(ie));
+            }
         }
         events.push_back(std::move(ev));
     }
@@ -754,6 +774,11 @@ bool PlayerSession::warehouse_event(Connection& conn, const repl::ItemStorageEve
     ++wh_moves_;
     queue("ClientReceiveStorageEvent", [events](bootstrap::PlayerBootstrap& pb) { return pb.item_events(events); }, conn, /*must_build=*/true);
     follow_linked_stack(conn, events);
+    if (res.equipment_changed) {
+        queue_worn_gear(conn, eq_marks);
+        note_cargo_crate(eq_outcome);
+        sync_cargo(conn, now);
+    }
     spdlog::log(level_for(wh_logged_), "[session] {}: a stack moves {} the warehouse ({} event(s))", name(), from_wh && to_wh ? "inside" : from_wh ? "out of" : "into", events.size());
     return true;
 }

@@ -289,6 +289,31 @@ public:
         result.status = svc::CallStatus::Unavailable;
         return result;
     }
+    /// Personal storage crates and crowbar break-open (migration 0049).
+    virtual svc::FetchPersonalCrateResult fetch_personal_crate_now(const std::string& crate_guid) {
+        (void)crate_guid;
+        svc::FetchPersonalCrateResult result;
+        result.status = svc::CallStatus::Unavailable;
+        return result;
+    }
+    virtual svc::PackPersonalCrateResult pack_personal_crate_now(const svc::PackPersonalCrateRequest& request) {
+        (void)request;
+        svc::PackPersonalCrateResult result;
+        result.status = svc::CallStatus::Unavailable;
+        return result;
+    }
+    virtual svc::UnpackPersonalCrateResult unpack_personal_crate_now(const svc::UnpackPersonalCrateRequest& request) {
+        (void)request;
+        svc::UnpackPersonalCrateResult result;
+        result.status = svc::CallStatus::Unavailable;
+        return result;
+    }
+    virtual svc::CrackWorldCrateResult crack_world_crate_now(const svc::CrackWorldCrateRequest& request) {
+        (void)request;
+        svc::CrackWorldCrateResult result;
+        result.status = svc::CallStatus::Unavailable;
+        return result;
+    }
     /// Social, step 6: the two lists of a progress hand-over the sink still holds for the character and has not written yet (the latest one), when that hand-over carries them.  A sink that
     /// keeps nothing (a test's) answers false.
     virtual bool pending_ignored_names(const std::string& character_id, std::vector<std::string>& players, std::vector<std::string>& guilds) {
@@ -479,6 +504,10 @@ public:
     svc::PickupWorldCrateResult pickup_world_crate_now(const svc::PickupWorldCrateRequest& request) override;
     svc::ListWorldCratesResult list_world_crates(int64_t now_ms) override;
     svc::ExpireWorldCratesResult expire_world_crates_now(int64_t now_ms) override;
+    svc::FetchPersonalCrateResult  fetch_personal_crate_now(const std::string& crate_guid) override;
+    svc::PackPersonalCrateResult   pack_personal_crate_now(const svc::PackPersonalCrateRequest& request) override;
+    svc::UnpackPersonalCrateResult unpack_personal_crate_now(const svc::UnpackPersonalCrateRequest& request) override;
+    svc::CrackWorldCrateResult     crack_world_crate_now(const svc::CrackWorldCrateRequest& request) override;
     svc::CharacterApi::CommodityTurnInsResult load_commodity_turnins(int32_t window_days = 7) override;
     void save_commodity_turnin(int64_t node_guid, int64_t item_record_id, int32_t delta = 1) override;
     bool keeps_guild_wars() const override { return true; }

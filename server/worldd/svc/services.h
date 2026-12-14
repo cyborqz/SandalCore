@@ -920,6 +920,69 @@ struct ExpireWorldCratesResult {
     std::string              reason;
 };
 
+/// Personal storage crates and crowbar break-open (migration 0049).
+struct PersonalCrateContent {
+    int32_t                     slot = 0;
+    int32_t                     dest_x = 0;
+    int32_t                     dest_y = 0;
+    int64_t                     item_record_id = 0;
+    std::string                 instance_guid;
+    int32_t                     quantity = 1;
+    int32_t                     quality = 1;
+    float                       durability = 0.0f;
+    int64_t                     created_at_ms = 0;
+    int64_t                     origin_node_id = 0;
+    std::vector<ItemCustomData> custom_data;
+    bool operator==(const PersonalCrateContent&) const = default;
+};
+
+struct FetchPersonalCrateResult {
+    CallStatus                        status = CallStatus::Failed;
+    std::vector<PersonalCrateContent> contents;
+    std::string                       reason;
+};
+
+struct PackPersonalCrateRequest {
+    std::string                       character_id;
+    std::string                       crate_guid;
+    std::vector<PersonalCrateContent> contents;
+    CrateBagsSnapshot                 bags;
+};
+
+struct PackPersonalCrateResult {
+    CallStatus  status = CallStatus::Failed;
+    bool        replayed = false;
+    std::string reason;
+};
+
+struct UnpackPersonalCrateRequest {
+    std::string       character_id;
+    std::string       crate_guid;
+    CrateBagsSnapshot bags;
+};
+
+struct UnpackPersonalCrateResult {
+    CallStatus                        status = CallStatus::Failed;
+    bool                              replayed = false;
+    std::vector<PersonalCrateContent> contents;
+    std::string                       reason;
+};
+
+enum class WorldCrateCrackOutcome : uint8_t { Unspecified, Ok, NotFound, LockedToDropper, Expired };
+
+struct CrackWorldCrateRequest {
+    std::string crate_guid;
+    int64_t     now_ms = 0;
+};
+
+struct CrackWorldCrateResult {
+    CallStatus                        status = CallStatus::Failed;
+    WorldCrateCrackOutcome            outcome = WorldCrateCrackOutcome::Unspecified;
+    WorldCrate                        crate;
+    std::vector<PersonalCrateContent> contents;
+    std::string                       reason;
+};
+
 struct RegisterResult {
     CallStatus status = CallStatus::Failed;
     uint32_t server_id = 0;
@@ -1343,6 +1406,23 @@ public:
     }
     virtual ExpireWorldCratesResult expire_world_crates(int64_t now_ms) {
         (void)now_ms;
+        return {};
+    }
+    /// Personal storage crates and crowbar break-open (migration 0049).
+    virtual FetchPersonalCrateResult fetch_personal_crate(const std::string& crate_guid) {
+        (void)crate_guid;
+        return {};
+    }
+    virtual PackPersonalCrateResult pack_personal_crate(const PackPersonalCrateRequest& request) {
+        (void)request;
+        return {};
+    }
+    virtual UnpackPersonalCrateResult unpack_personal_crate(const UnpackPersonalCrateRequest& request) {
+        (void)request;
+        return {};
+    }
+    virtual CrackWorldCrateResult crack_world_crate(const CrackWorldCrateRequest& request) {
+        (void)request;
         return {};
     }
     /// Crates (migration 0044): recent per-node commodity crate turn-in counts over a rolling UTC day window.

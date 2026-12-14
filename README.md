@@ -42,7 +42,7 @@ flowchart LR
 | | 🛠️ | **9 · Living world** | Mob damage checked against the game, flying mobs and the mob moves still held back (a few summons, blinks and dashes, and the attacks whose conditions the server does not read yet), mobs that come and go at dawn and dusk and with the seasons, wild mobs that change with the node's level, lava, weather, treasure hunts and the rest of the open world's camp props (the red goblin banners, Oakenbane Back and Front, caches and doors) |
 | | 🛠️ | **10 · City nodes** | Acquiring and releasing vassals, and the towns' doors and stairs |
 | | 🛠️ | **11 · Quests** | The quest givers that quests and events bring, the Harbinger quests, group quests and events, the boards' rerolls, the mayor's node buffs and war commissions, and NPC voices |
-| | 🛠️ | **12 · Economy** | Remaining crate types |
+| 🤝 **Playing together** | ✅ | **12 · Economy** | Fully implemented |
 | | 🛠️ | **13 · Social** | Guild levels and perks, guild storage, the guild board and calendar, the patron guild hall, loot rules for parties and raids, raid summons, raid and squad chat, ignoring a guild, node wars, suppression areas, guards and pets in PvP, and friends' last-online time and guild |
 | ⚔️ **Wars and world events** | ⬜ | **14 · Node sieges** | All of it: the siege teams and their invites, the siege weapons, and the war's phases |
 | | ⬜ | **15 · Caravans** | All of it: buying a caravan, loading its cargo, and raiding it on the road |

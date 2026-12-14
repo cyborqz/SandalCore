@@ -74,18 +74,29 @@ repl::Value guid_list(const std::vector<repl::GuidValue>& guids) {
     return repl::Value(std::move(list));
 }
 
-repl::ArrayValue build_input_states(uint8_t state0, const std::vector<repl::GuidValue>& guids0) {
+repl::ArrayValue build_input_states(uint8_t state0, const std::vector<repl::GuidValue>& guids0, uint8_t state1 = kCrateInputBusy) {
     repl::ArrayValue arr;
     arr.elements.reserve(4);
     for (int i = 0; i < 4; ++i) {
         repl::ElementState e;
-        const uint8_t st = (i == 0) ? state0 : kCrateInputBusy;
+        const uint8_t st = (i == 0) ? state0 : (i == 1) ? state1 : kCrateInputBusy;
         const std::vector<repl::GuidValue> empty;
         const auto& g = (i == 0) ? guids0 : empty;
         e.values[1] = repl::Value::u64(st);
         e.values[2] = guid_list(g);
         e.values[3] = repl::Value::u64(st);
         e.values[4] = guid_list(g);
+        arr.elements.push_back(std::move(e));
+    }
+    return arr;
+}
+
+repl::ArrayValue build_can_activate(bool in0, bool in1) {
+    repl::ArrayValue arr;
+    arr.elements.reserve(4);
+    for (int i = 0; i < 4; ++i) {
+        repl::ElementState e;
+        e.values[1] = repl::Value::boolean((i == 0 && in0) || (i == 1 && in1));
         arr.elements.push_back(std::move(e));
     }
     return arr;
@@ -245,6 +256,104 @@ uint64_t CrateJobs::submit_reload(int64_t now_ms, PositionSink* sink) {
     return ticket;
 }
 
+uint64_t CrateJobs::submit_fetch_personal(std::string crate_guid, PositionSink* sink) {
+    if (!sink || crate_guid.empty()) return 0;
+    uint64_t ticket = 0;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        if (!stop_) {
+            start_if_needed_locked();
+            ticket = next_ticket_++;
+            PendingJob job;
+            job.ticket = ticket;
+            job.kind = CrateJobKind::FetchPersonal;
+            job.fetch_crate_guid = std::move(crate_guid);
+            job.sink = sink;
+            job.ready_at = std::chrono::steady_clock::now();
+            queue_.push_back(std::move(job));
+        }
+    }
+    if (ticket != 0) cv_.notify_one();
+    return ticket;
+}
+
+uint64_t CrateJobs::submit_pack_personal(svc::PackPersonalCrateRequest request, PositionSink* sink) {
+    if (!sink || request.character_id.empty()) return 0;
+    const std::string char_id = request.character_id;
+    if (!acquire_character(char_id)) return 0;
+
+    uint64_t ticket = 0;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        if (!stop_) {
+            start_if_needed_locked();
+            ticket = next_ticket_++;
+            PendingJob job;
+            job.ticket = ticket;
+            job.kind = CrateJobKind::PackPersonal;
+            job.pack_req = std::move(request);
+            job.sink = sink;
+            job.ready_at = std::chrono::steady_clock::now();
+            queue_.push_back(std::move(job));
+        }
+    }
+    if (ticket == 0) {
+        release(char_id);
+        return 0;
+    }
+    cv_.notify_one();
+    return ticket;
+}
+
+uint64_t CrateJobs::submit_unpack_personal(svc::UnpackPersonalCrateRequest request, PositionSink* sink) {
+    if (!sink || request.character_id.empty()) return 0;
+    const std::string char_id = request.character_id;
+    if (!acquire_character(char_id)) return 0;
+
+    uint64_t ticket = 0;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        if (!stop_) {
+            start_if_needed_locked();
+            ticket = next_ticket_++;
+            PendingJob job;
+            job.ticket = ticket;
+            job.kind = CrateJobKind::UnpackPersonal;
+            job.unpack_req = std::move(request);
+            job.sink = sink;
+            job.ready_at = std::chrono::steady_clock::now();
+            queue_.push_back(std::move(job));
+        }
+    }
+    if (ticket == 0) {
+        release(char_id);
+        return 0;
+    }
+    cv_.notify_one();
+    return ticket;
+}
+
+uint64_t CrateJobs::submit_crack(svc::CrackWorldCrateRequest request, PositionSink* sink) {
+    if (!sink || request.crate_guid.empty()) return 0;
+    uint64_t ticket = 0;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        if (!stop_) {
+            start_if_needed_locked();
+            ticket = next_ticket_++;
+            PendingJob job;
+            job.ticket = ticket;
+            job.kind = CrateJobKind::Crack;
+            job.crack_req = std::move(request);
+            job.sink = sink;
+            job.ready_at = std::chrono::steady_clock::now();
+            queue_.push_back(std::move(job));
+        }
+    }
+    if (ticket != 0) cv_.notify_one();
+    return ticket;
+}
+
 bool CrateJobs::take(uint64_t ticket, CrateJobAnswer& out) {
     std::lock_guard<std::mutex> lock(mu_);
     const auto it = done_.find(ticket);
@@ -354,6 +463,33 @@ void CrateJobs::run() {
             answer.expired_guids = std::move(res.expired_crate_guids);
             answer.reason = std::move(res.reason);
             retryable = (answer.status == svc::CallStatus::Unavailable || answer.status == svc::CallStatus::Failed);
+        } else if (job.kind == CrateJobKind::FetchPersonal) {
+            svc::FetchPersonalCrateResult res = job.sink->fetch_personal_crate_now(job.fetch_crate_guid);
+            answer.status = res.status;
+            answer.personal_contents = std::move(res.contents);
+            answer.reason = std::move(res.reason);
+        } else if (job.kind == CrateJobKind::PackPersonal) {
+            svc::PackPersonalCrateResult res = job.sink->pack_personal_crate_now(job.pack_req);
+            answer.status = res.status;
+            answer.replayed = res.replayed;
+            answer.reason = std::move(res.reason);
+            retryable = (answer.status == svc::CallStatus::Unavailable || answer.status == svc::CallStatus::Failed);
+        } else if (job.kind == CrateJobKind::UnpackPersonal) {
+            svc::UnpackPersonalCrateResult res = job.sink->unpack_personal_crate_now(job.unpack_req);
+            answer.status = res.status;
+            answer.replayed = res.replayed;
+            answer.personal_contents = std::move(res.contents);
+            answer.reason = std::move(res.reason);
+            if (answer.status == svc::CallStatus::Unavailable || answer.status == svc::CallStatus::Failed) {
+                answer.undecided = true;
+            }
+        } else if (job.kind == CrateJobKind::Crack) {
+            svc::CrackWorldCrateResult res = job.sink->crack_world_crate_now(job.crack_req);
+            answer.status = res.status;
+            answer.crack_outcome = res.outcome;
+            if (!res.crate.crate_guid.empty()) answer.cracked_crate = std::move(res.crate);
+            answer.personal_contents = std::move(res.contents);
+            answer.reason = std::move(res.reason);
         } else {
             svc::ListWorldCratesResult res = job.sink->list_world_crates(job.expire_now_ms);
             answer.status = res.status;
@@ -369,6 +505,7 @@ void CrateJobs::run() {
             if (retryable && !stop_ && job.attempts < max_attempts) {
                 const auto delay = backoff_for(job.attempts);
                 const char* op_name = job.kind == CrateJobKind::Drop ? "drop"
+                                    : job.kind == CrateJobKind::PackPersonal ? "pack_personal"
                                     : job.kind == CrateJobKind::Reload ? "reload" : "expire";
                 spdlog::warn("[crates] {} attempt {}/{} unclear ({}: {}); retrying in {} ms",
                              op_name, job.attempts, max_attempts, svc::call_status_name(answer.status), answer.reason, delay.count());
@@ -377,10 +514,11 @@ void CrateJobs::run() {
                 cv_.notify_one();
                 continue;
             }
-            if (retryable && job.kind == CrateJobKind::Drop) {
+            if (retryable && (job.kind == CrateJobKind::Drop || job.kind == CrateJobKind::PackPersonal)) {
                 answer.undecided = true;
-                spdlog::critical("[crates] drop of {} for character {} exhausted {} attempt(s) ({}: {}); failing closed without overwriting database",
-                                 job.drop_req.crate.crate_guid, job.drop_req.character_id, job.attempts,
+                spdlog::critical("[crates] {} attempt(s) exhausted for {} ({}: {}); failing closed without overwriting database",
+                                 job.attempts,
+                                 job.kind == CrateJobKind::Drop ? job.drop_req.crate.crate_guid : job.pack_req.crate_guid,
                                  svc::call_status_name(answer.status), answer.reason);
             }
             done_[job.ticket] = std::move(answer);
@@ -408,10 +546,31 @@ svc::InventoryItem inventory_item_of_crate(const svc::WorldCrate& crate) {
     return item;
 }
 
+namespace {
+
+void populate_crowbar_input(repl::ElementState& in1) {
+    in1 = repl::ElementState{};
+    in1.values[1] = repl::Value(repl::NameValue::plain("/Game/UI/Icons/InteractPrompt/TUI_Icon_Interaction_BreakOpenCrate"));
+    in1.values[2] = repl::Value(repl::NameValue::plain("TUI_Icon_Interaction_BreakOpenCrate"));
+    in1.values[6] = repl::Value::i64(kPidBreakOpenCrate);
+    in1.values[9] = repl::Value(repl::NameValue::plain("/Game/Characters/Animations/00_BASE/All_M_Crate_Rummage_Montage"));
+    in1.values[10] = repl::Value(repl::NameValue::plain("All_M_Crate_Rummage_Montage"));
+    repl::TextValue fail_msg;
+    fail_msg.flags = 0;
+    fail_msg.history = 0xFF;
+    fail_msg.has_string = true;
+    fail_msg.source = kCrowbarRequiredCallout;
+    in1.values[25] = repl::Value(std::move(fail_msg));
+    in1.values[26] = repl::Value::boolean(true);   // InteractionInputData.bIsFlaggingAction
+}
+
+}  // namespace
+
 std::optional<WorldActor> build_cargo_actor(const svc::WorldCrate& crate,
                                             int64_t now_ms,
                                             const std::function<FIntrepidNetworkGUID()>& mint,
-                                            std::string& error) {
+                                            std::string& error,
+                                            const items::ItemCatalog* catalog) {
     error.clear();
     if (!mint) {
         error = "no GUID minter for ground crate";
@@ -493,19 +652,15 @@ std::optional<WorldActor> build_cargo_actor(const svc::WorldCrate& crate,
         return std::nullopt;
     }
 
-    // Subobject 4: InteractableComponent (UInteractableComponent) with ICD_CargoActor + Input 0 pickup only.
+    // Subobject 4: InteractableComponent (UInteractableComponent) with ICD_CargoActor + Input 0 pickup + Input 1 crowbar break-open.
     repl::Subobject inter_sub;
     inter_sub.guid = inter_guid;
     inter_sub.name = "InteractableComponent";
     inter_sub.checksum = kInteractableCompChecksum;
     inter_sub.obj.schema = inter_schema;
     {
-        repl::ArrayValue can_activate;
-        for (int i = 0; i < 4; ++i) {
-            repl::ElementState e;
-            e.values[1] = repl::Value::boolean(i == 0);
-            can_activate.elements.push_back(std::move(e));
-        }
+        const bool locked = (now_ms < crate.public_at_ms) && dropper_guid.has_value();
+        repl::ArrayValue can_activate = build_can_activate(/*in0=*/true, /*in1=*/!locked);
 
         repl::ArrayValue input_data;
         input_data.elements.resize(4);
@@ -523,11 +678,16 @@ std::optional<WorldActor> build_cargo_actor(const svc::WorldCrate& crate,
             fail_msg.source = kInteractFailMessage;
             in0.values[25] = repl::Value(std::move(fail_msg));
         }
+        // Leave Input 1 empty during the 10-second dropper lock so the UE5 client's loop over populated
+        // InteractionInputData entries does not overwrite Input 0's bCanInteract=true with Input 1's Busy=false.
+        if (!locked) {
+            populate_crowbar_input(input_data.elements[1]);
+        }
 
-        const bool locked = (now_ms < crate.public_at_ms) && dropper_guid.has_value();
         std::vector<repl::GuidValue> state_guids;
         if (locked) state_guids.push_back(*dropper_guid);
-        repl::ArrayValue states = build_input_states(locked ? kCrateInputIndividual : kCrateInputPublic, state_guids);
+        repl::ArrayValue states = build_input_states(locked ? kCrateInputIndividual : kCrateInputPublic, state_guids,
+                                                     locked ? kCrateInputBusy : kCrateInputPublic);
 
         const bool inter_ok =
             inter_sub.obj.state.set(*inter_schema, "ComponentDefId.Guid", repl::Value::i64(kIcdCargoActor)) &&
@@ -561,7 +721,7 @@ std::optional<WorldActor> build_cargo_actor(const svc::WorldCrate& crate,
     a.open.spawn.location = repl::quantize_vector(10, crate.x, crate.y, crate.z);
     a.open.spawn.rotation = repl::Rot{0, spawns::util::angle16(crate.yaw), 0};
 
-    const repl::ItemInstance crate_inst = items::to_instance(inventory_item_of_crate(crate));
+    const repl::ItemInstance crate_inst = items::to_instance(inventory_item_of_crate(crate), catalog);
 
     const bool actor_ok =
         a.obj.state.set(*cargo_schema, "AuthServerIDReplicated", repl::Value::u64(0)) &&
@@ -593,16 +753,74 @@ std::optional<WorldActor> build_cargo_actor(const svc::WorldCrate& crate,
 bool set_cargo_public(repl::Actor& actor) {
     repl::Subobject* inter = find_subobject(actor, "UInteractableComponent");
     if (!inter || !inter->obj.schema) return false;
-    repl::ArrayValue states = build_input_states(kCrateInputPublic, {});
-    return inter->obj.state.set(*inter->obj.schema, "CurrentInputStates", repl::Value(std::move(states)));
+    repl::ArrayValue can_activate = build_can_activate(/*in0=*/true, /*in1=*/true);
+    repl::ArrayValue states = build_input_states(kCrateInputPublic, {}, kCrateInputPublic);
+    bool ok = inter->obj.state.set(*inter->obj.schema, "CanInputActivate", repl::Value(std::move(can_activate))) &&
+              inter->obj.state.set(*inter->obj.schema, "CurrentInputStates", repl::Value(std::move(states)));
+    if (const repl::Value* v = inter->obj.state.get(*inter->obj.schema, "InteractionInputData")) {
+        if (const auto* arr = v->get_if<repl::ArrayValue>(); arr && arr->elements.size() >= 2) {
+            repl::ArrayValue copy = *arr;
+            populate_crowbar_input(copy.elements[1]);
+            ok = ok && inter->obj.state.set(*inter->obj.schema, "InteractionInputData", repl::Value(std::move(copy)));
+        }
+    }
+    return ok;
+}
+
+bool set_cargo_cracked(repl::Actor& actor, int top_rarity, bool has_equipment) {
+    if (!actor.obj.schema) return false;
+    if (!actor.obj.state.set(*actor.obj.schema, "bCracked", repl::Value::boolean(true))) return false;
+    repl::Subobject* loot = find_subobject(actor, "ULootComponent");
+    if (loot && loot->obj.schema) {
+        if (!loot->obj.state.set(*loot->obj.schema, "bPublicLoot", repl::Value::boolean(true)) ||
+            !loot->obj.state.set(*loot->obj.schema, "CosmeticData.TopRarity", repl::Value::u64(static_cast<uint64_t>(std::clamp(top_rarity, 0, 7)))) ||
+            !loot->obj.state.set(*loot->obj.schema, "CosmeticData.bHasEquipment", repl::Value::boolean(has_equipment))) {
+            return false;
+        }
+    }
+    repl::Subobject* inter = find_subobject(actor, "UInteractableComponent");
+    if (!inter || !inter->obj.schema) return false;
+    repl::ArrayValue can_activate = build_can_activate(/*in0=*/true, /*in1=*/false);
+    repl::ArrayValue states = build_input_states(kCrateInputPublic, {}, kCrateInputBusy);
+    bool ok = inter->obj.state.set(*inter->obj.schema, "CanInputActivate", repl::Value(std::move(can_activate))) &&
+              inter->obj.state.set(*inter->obj.schema, "CurrentInputStates", repl::Value(std::move(states)));
+    if (const repl::Value* v = inter->obj.state.get(*inter->obj.schema, "InteractionInputData")) {
+        if (const auto* arr = v->get_if<repl::ArrayValue>(); arr && !arr->elements.empty()) {
+            repl::ArrayValue copy = *arr;
+            repl::ElementState& in0 = copy.elements[0];
+            in0.values.erase(1);    // clear stale pickup DisplayIcon.PackageName
+            in0.values.erase(2);    // clear stale pickup DisplayIcon.AssetName
+            in0.values[6] = repl::Value::i64(kPidCrateLootPile);
+            in0.values.erase(9);    // clear stale pickup PointSpecificChannelAnimation.PackageName
+            in0.values.erase(10);   // clear stale pickup PointSpecificChannelAnimation.AssetName
+            in0.values[25] = repl::Value(repl::TextValue{});   // clear stale pickup FailMessage to FText::GetEmpty()
+            // Clear Input 1 (crowbar break-open) so the UE5 interact loop keeps Input 0 loot prompt active when reopened.
+            if (copy.elements.size() >= 2) {
+                const bool had_in1_fail = copy.elements[1].values.count(25) != 0;
+                copy.elements[1] = repl::ElementState{};
+                if (had_in1_fail) {
+                    copy.elements[1].values[25] = repl::Value(repl::TextValue{});   // FText::GetEmpty() for clean text delta
+                }
+            }
+            ok = ok && inter->obj.state.set(*inter->obj.schema, "InteractionInputData", repl::Value(std::move(copy)));
+        }
+    }
+    return ok;
+}
+
+bool update_cargo_loot_light(repl::Actor& actor, int top_rarity, bool has_equipment) {
+    repl::Subobject* loot = find_subobject(actor, "ULootComponent");
+    if (!loot || !loot->obj.schema) return false;
+    return loot->obj.state.set(*loot->obj.schema, "CosmeticData.TopRarity", repl::Value::u64(static_cast<uint64_t>(std::clamp(top_rarity, 0, 7)))) &&
+           loot->obj.state.set(*loot->obj.schema, "CosmeticData.bHasEquipment", repl::Value::boolean(has_equipment));
 }
 
 // ============================================================================
 //  GroundCrates
 // ============================================================================
 
-GroundCrates::GroundCrates(ActorRegistry* registry, Minter mint)
-    : registry_(registry), mint_(std::move(mint)) {}
+GroundCrates::GroundCrates(ActorRegistry* registry, Minter mint, CatalogLookup catalog)
+    : registry_(registry), mint_(std::move(mint)), catalog_(std::move(catalog)) {}
 
 void GroundCrates::attach(CrateJobs* jobs, PositionSink* sink) {
     jobs_ = jobs;
@@ -660,10 +878,14 @@ uint64_t GroundCrates::spawn(const svc::WorldCrate& crate, int64_t now_ms, std::
         error = "crate_guid is already spawned";
         return 0;
     }
-    auto actor = build_cargo_actor(crate, now_ms, mint_, error);
+    auto actor = build_cargo_actor(crate, now_ms, mint_, error, catalog_ ? catalog_() : nullptr);
     if (!actor) return 0;
     const uint64_t actor_id = actor->id;
     const uint64_t inter_id = actor->npc.interact_component;
+    FIntrepidNetworkGUID loot_storage_guid;
+    if (const repl::Subobject* stor = find_subobject(actor->actor, "UItemStorageComponent")) {
+        loot_storage_guid = stor->guid;
+    }
     if (!registry_->add(std::move(*actor))) {
         error = "actor registry refused AAoCCargoActor";
         return 0;
@@ -672,6 +894,7 @@ uint64_t GroundCrates::spawn(const svc::WorldCrate& crate, int64_t now_ms, std::
     entry.crate = crate;
     entry.actor_id = actor_id;
     entry.interactable_id = inter_id;
+    entry.loot_storage_guid = loot_storage_guid;
     entry.public_flipped = (now_ms >= crate.public_at_ms) || !items::guid_of(crate.dropper_guid).has_value();
     by_guid_.emplace(crate.crate_guid, std::move(entry));
     by_actor_.emplace(actor_id, crate.crate_guid);
@@ -701,7 +924,7 @@ const GroundCrateEntry* GroundCrates::find_by_guid(const std::string& crate_guid
 
 bool GroundCrates::try_begin_claim(const std::string& crate_guid, const std::string& character_id) {
     const auto it = by_guid_.find(crate_guid);
-    if (it == by_guid_.end() || it->second.claiming) return false;
+    if (it == by_guid_.end() || it->second.claiming || it->second.cracked) return false;
     it->second.claiming = true;
     it->second.claiming_character_id = character_id;
     return true;
@@ -713,6 +936,72 @@ void GroundCrates::end_claim(const std::string& crate_guid, const std::string& c
     if (!character_id.empty() && it->second.claiming_character_id != character_id) return;
     it->second.claiming = false;
     it->second.claiming_character_id.clear();
+}
+
+bool GroundCrates::crack(const std::string& crate_guid, std::vector<CrackedLootStack> loot,
+                         int top_rarity, bool has_equipment, int64_t loot_expires_at_ms) {
+    const auto it = by_guid_.find(crate_guid);
+    if (it == by_guid_.end() || it->second.cracked) return false;
+    it->second.cracked = true;
+    it->second.claiming = false;
+    it->second.claiming_character_id.clear();
+    it->second.public_flipped = true;
+    it->second.loot = std::move(loot);
+    it->second.loot_expires_at_ms = loot_expires_at_ms;
+    if (registry_) {
+        registry_->modify(it->second.actor_id, Change::State, [&](WorldActor& a) {
+            a.npc.interact_def = kPidCrateLootPile;
+            set_cargo_cracked(a.actor, top_rarity, has_equipment);
+        });
+    }
+    return true;
+}
+
+const CrackedLootStack* GroundCrates::take_cracked_loot(uint64_t actor_id, size_t slot) {
+    const auto ait = by_actor_.find(actor_id);
+    if (ait == by_actor_.end()) return nullptr;
+    const auto it = by_guid_.find(ait->second);
+    if (it == by_guid_.end() || !it->second.cracked || slot >= it->second.loot.size()) return nullptr;
+    CrackedLootStack& s = it->second.loot[slot];
+    if (s.taken) return nullptr;
+    s.taken = true;
+    return &s;
+}
+
+bool GroundCrates::put_back_cracked_loot(uint64_t actor_id, size_t slot) {
+    const auto ait = by_actor_.find(actor_id);
+    if (ait == by_actor_.end()) return false;
+    const auto it = by_guid_.find(ait->second);
+    if (it == by_guid_.end() || !it->second.cracked || slot >= it->second.loot.size()) return false;
+    it->second.loot[slot].taken = false;
+    return true;
+}
+
+void GroundCrates::update_cracked_light(uint64_t actor_id, int top_rarity, bool has_equipment) {
+    const auto ait = by_actor_.find(actor_id);
+    if (ait == by_actor_.end() || !registry_) return;
+    const auto it = by_guid_.find(ait->second);
+    if (it == by_guid_.end() || !it->second.cracked) return;
+    registry_->modify(actor_id, Change::State, [&](WorldActor& a) {
+        update_cargo_loot_light(a.actor, top_rarity, has_equipment);
+    });
+}
+
+void GroundCrates::local_set_personal_contents(const std::string& crate_guid, std::vector<svc::PersonalCrateContent> contents) {
+    local_personal_crates_[crate_guid] = std::move(contents);
+}
+
+std::vector<svc::PersonalCrateContent> GroundCrates::local_get_personal_contents(const std::string& crate_guid) const {
+    const auto it = local_personal_crates_.find(crate_guid);
+    return it == local_personal_crates_.end() ? std::vector<svc::PersonalCrateContent>{} : it->second;
+}
+
+std::vector<svc::PersonalCrateContent> GroundCrates::local_take_personal_contents(const std::string& crate_guid) {
+    const auto it = local_personal_crates_.find(crate_guid);
+    if (it == local_personal_crates_.end()) return {};
+    std::vector<svc::PersonalCrateContent> out = std::move(it->second);
+    local_personal_crates_.erase(it);
+    return out;
 }
 
 void GroundCrates::adopt_orphan(OrphanCrateOp op) {
@@ -752,6 +1041,32 @@ void GroundCrates::settle_orphans(int64_t now_ms) {
                                  op.crate.crate_guid, op.character_id);
             }
             jobs_->release(op.character_id);
+            continue;
+        }
+
+        if (op.kind == CrateJobKind::PackPersonal || op.kind == CrateJobKind::UnpackPersonal) {
+            if (answer.status != svc::CallStatus::Ok && !answer.undecided && op.save_before_on_refusal && sink_) {
+                sink_->save_inventory(op.character_id, std::move(op.before_bags.items), std::move(op.before_bags.wallet),
+                                      std::move(op.before_bags.jobs), std::move(op.before_bags.known_recipes),
+                                      std::move(op.before_bags.warehouse), std::move(op.before_bags.effects));
+            }
+            jobs_->release(op.character_id);
+            continue;
+        }
+        if (op.kind == CrateJobKind::Crack) {
+            if (answer.status == svc::CallStatus::Ok && answer.crack_outcome == svc::WorldCrateCrackOutcome::Ok) {
+                despawn(op.crate.crate_guid);
+            } else {
+                end_claim(op.crate.crate_guid, op.character_id);
+                if (answer.status == svc::CallStatus::Ok &&
+                    (answer.crack_outcome == svc::WorldCrateCrackOutcome::NotFound ||
+                     answer.crack_outcome == svc::WorldCrateCrackOutcome::Expired)) {
+                    despawn(op.crate.crate_guid);
+                }
+            }
+            continue;
+        }
+        if (op.kind == CrateJobKind::FetchPersonal) {
             continue;
         }
 
@@ -840,7 +1155,14 @@ void GroundCrates::tick(int64_t now_ms) {
     settle_expire_job();
 
     std::vector<std::string> to_expire;
+    std::vector<std::string> cracked_to_expire;
     for (auto& [guid, entry] : by_guid_) {
+        if (entry.cracked) {
+            if (entry.loot_expires_at_ms > 0 && now_ms >= entry.loot_expires_at_ms) {
+                cracked_to_expire.push_back(guid);
+            }
+            continue;
+        }
         if (!entry.public_flipped && now_ms >= entry.crate.public_at_ms) {
             if (registry_) {
                 bool changed = false;
@@ -858,6 +1180,13 @@ void GroundCrates::tick(int64_t now_ms) {
         }
         if (!entry.claiming && now_ms >= entry.crate.expires_at_ms) {
             to_expire.push_back(guid);
+        }
+    }
+
+    for (const std::string& guid : cracked_to_expire) {
+        if (despawn(guid)) {
+            ++expired_count_;
+            spdlog::info("[crates] cracked crate {} loot pile expired and despawned", guid);
         }
     }
 

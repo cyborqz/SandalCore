@@ -909,7 +909,7 @@ CharacterSetupResult build_player_setup(const svc::Character& ch, const content:
         StoredItem stored;
         stored.storage = item_storage_of(it.container);
         stored.slot = it.slot;
-        stored.item = items::to_instance(it);
+        stored.item = items::to_instance(it, &item_catalog);
         s.items.push_back(std::move(stored));
     }
     // the containers of the worn resource bags (a character with no bag in slot 23 keeps the starter's empty 6 x 4 container the client always had: nothing can be placed in it)

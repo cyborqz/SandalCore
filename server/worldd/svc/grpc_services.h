@@ -92,6 +92,10 @@ public:
     PickupWorldCrateResult pickup_world_crate(const PickupWorldCrateRequest& request) override;
     ListWorldCratesResult list_world_crates(int64_t now_ms) override;
     ExpireWorldCratesResult expire_world_crates(int64_t now_ms) override;
+    FetchPersonalCrateResult  fetch_personal_crate(const std::string& crate_guid) override;
+    PackPersonalCrateResult   pack_personal_crate(const PackPersonalCrateRequest& request) override;
+    UnpackPersonalCrateResult unpack_personal_crate(const UnpackPersonalCrateRequest& request) override;
+    CrackWorldCrateResult     crack_world_crate(const CrackWorldCrateRequest& request) override;
     /// Crates (migration 0044): GetCommodityTurnIns and RecordCommodityTurnIn.
     CommodityTurnInsResult get_commodity_turnins(int32_t window_days = 7, int64_t node_guid = 0) override;
     RecordCommodityTurnInResult record_commodity_turnin(int64_t node_guid, int64_t item_record_id, int32_t delta = 1, int64_t recorded_at_ms = 0, int32_t window_days = 7) override;

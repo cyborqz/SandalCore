@@ -286,24 +286,19 @@ void read_item_stack_stats(sqlite3* db, int64_t guid, ItemRecord& rec) {
     }
 }
 
-/// Reads ItemRecordBase.Tradeable from content.db's `record` table (gzip-inflated JSON, capped at 1 MB).
-/// Leaves `out_tradeable` unchanged (default true) if the table/row is absent or unreadable.
-void read_item_tradeable(sqlite3* db, int64_t guid, bool& out_tradeable) {
+/// Inflates a `record.data` blob (raw JSON or gzip-compressed JSON, capped at 1 MB) into a parsed JSON object.
+std::optional<nlohmann::json> decode_record_json(sqlite3_stmt* stmt, int col) {
     constexpr size_t kMaxInflatedBytes = 1024 * 1024;
-    Stmt q(db, kItemRecordDataSql);
-    if (!q.ok()) return;
-    sqlite3_bind_int64(q.get(), 1, guid);
-    if (sqlite3_step(q.get()) != SQLITE_ROW) return;
-    const void* blob = sqlite3_column_blob(q.get(), 0);
-    const int n = sqlite3_column_bytes(q.get(), 0);
-    if (!blob || n <= 0) return;
+    const void* blob = sqlite3_column_blob(stmt, col);
+    const int n = sqlite3_column_bytes(stmt, col);
+    if (!blob || n <= 0) return std::nullopt;
     const auto* bytes = static_cast<const uint8_t*>(blob);
     std::string payload;
     if (n >= 2 && bytes[0] == 0x1fu && bytes[1] == 0x8bu) {
         z_stream zs{};
         zs.next_in = const_cast<Bytef*>(reinterpret_cast<const Bytef*>(bytes));
         zs.avail_in = static_cast<uInt>(n);
-        if (inflateInit2(&zs, 16 + MAX_WBITS) != Z_OK) return;
+        if (inflateInit2(&zs, 16 + MAX_WBITS) != Z_OK) return std::nullopt;
         uint8_t chunk[16384];
         int rc = Z_OK;
         while (rc == Z_OK) {
@@ -313,20 +308,32 @@ void read_item_tradeable(sqlite3* db, int64_t guid, bool& out_tradeable) {
             const size_t produced = sizeof(chunk) - zs.avail_out;
             if (payload.size() + produced > kMaxInflatedBytes) {
                 inflateEnd(&zs);
-                return;
+                return std::nullopt;
             }
             if (produced > 0) payload.append(reinterpret_cast<const char*>(chunk), produced);
             if (rc == Z_OK && zs.avail_in == 0 && produced == 0) break;
         }
         inflateEnd(&zs);
-        if (rc != Z_STREAM_END) return;
+        if (rc != Z_STREAM_END) return std::nullopt;
     } else {
-        if (static_cast<size_t>(n) > kMaxInflatedBytes) return;
+        if (static_cast<size_t>(n) > kMaxInflatedBytes) return std::nullopt;
         payload.assign(reinterpret_cast<const char*>(bytes), static_cast<size_t>(n));
     }
-    const nlohmann::json j = nlohmann::json::parse(payload, nullptr, false);
-    if (j.is_discarded() || !j.is_object()) return;
-    if (const auto it = j.find("Tradeable"); it != j.end() && it->is_boolean()) {
+    nlohmann::json j = nlohmann::json::parse(payload, nullptr, false);
+    if (j.is_discarded() || !j.is_object()) return std::nullopt;
+    return j;
+}
+
+/// Reads ItemRecordBase.Tradeable from content.db's `record` table (gzip-inflated JSON, capped at 1 MB).
+/// Leaves `out_tradeable` unchanged (default true) if the table/row is absent or unreadable.
+void read_item_tradeable(sqlite3* db, int64_t guid, bool& out_tradeable) {
+    Stmt q(db, kItemRecordDataSql);
+    if (!q.ok()) return;
+    sqlite3_bind_int64(q.get(), 1, guid);
+    if (sqlite3_step(q.get()) != SQLITE_ROW) return;
+    const auto j = decode_record_json(q.get(), 0);
+    if (!j) return;
+    if (const auto it = j->find("Tradeable"); it != j->end() && it->is_boolean()) {
         out_tradeable = it->get<bool>();
     }
 }
@@ -3804,6 +3811,234 @@ std::optional<int64_t> ContentDb::item_crate_record(int64_t item_guid, std::stri
     }
     if (step != SQLITE_DONE) error = "content.db item_crate query failed: " + db_message(db_);
     return std::nullopt;
+}
+
+namespace {
+
+int64_t json_id_guid(const nlohmann::json& obj, const char* key) {
+    const auto it = obj.find(key);
+    if (it == obj.end() || !it->is_object()) return 0;
+    const auto g = it->find("Guid");
+    if (g == it->end() || !g->is_number_integer()) return 0;
+    return g->get<int64_t>();
+}
+
+std::string to_lower_ascii(std::string_view s) {
+    std::string out;
+    out.reserve(s.size());
+    for (unsigned char c : s) out.push_back(static_cast<char>(std::tolower(c)));
+    return out;
+}
+
+std::string trim_ascii(std::string_view s) {
+    size_t b = 0, e = s.size();
+    while (b < e && std::isspace(static_cast<unsigned char>(s[b]))) ++b;
+    while (e > b && std::isspace(static_cast<unsigned char>(s[e - 1]))) --e;
+    return std::string(s.substr(b, e - b));
+}
+
+std::string format_record_material_filter(const nlohmann::json& obj) {
+    const auto it = obj.find("MaterialFilter");
+    if (it == obj.end() || !it->is_object()) return {};
+    std::string auto_desc;
+    if (const auto d = it->find("AutoDescription"); d != it->end() && d->is_string()) {
+        auto_desc = trim_ascii(d->get<std::string>());
+    }
+    std::vector<std::string> tags;
+    if (const auto td = it->find("TagDictionary"); td != it->end() && td->is_array()) {
+        for (const auto& entry : *td) {
+            if (entry.is_object()) {
+                if (const auto tn = entry.find("TagName"); tn != entry.end() && tn->is_string() && !tn->get<std::string>().empty()) {
+                    tags.push_back(tn->get<std::string>());
+                }
+            } else if (entry.is_string() && !entry.get<std::string>().empty()) {
+                tags.push_back(entry.get<std::string>());
+            }
+        }
+    }
+    if (!tags.empty()) {
+        const std::string lower = to_lower_ascii(auto_desc);
+        if (auto_desc.empty() || (lower.rfind("any(", 0) == 0 && !lower.empty() && lower.back() == ')')) {
+            std::string joined = "ANY(";
+            for (size_t i = 0; i < tags.size(); ++i) {
+                if (i > 0) joined += ", ";
+                joined += tags[i];
+            }
+            joined += ")";
+            return joined;
+        }
+    }
+    return auto_desc;
+}
+
+bool tag_matches_prefix(const std::string& item_tag_lower, const std::string& filter_tag_lower) {
+    if (filter_tag_lower.empty()) return false;
+    if (item_tag_lower == filter_tag_lower) return true;
+    return item_tag_lower.size() > filter_tag_lower.size() &&
+           item_tag_lower.compare(0, filter_tag_lower.size(), filter_tag_lower) == 0 &&
+           item_tag_lower[filter_tag_lower.size()] == '.';
+}
+
+}  // namespace
+
+std::optional<ContentDb::CrateRecordDef> ContentDb::crate_record(int64_t crate_guid, std::string& error) const {
+    error.clear();
+    if (!db_ || crate_guid <= 0) return std::nullopt;
+    bool has_table = false;
+    {
+        Stmt check(db_, "SELECT 1 FROM sqlite_master WHERE type='table' AND name='crate_record'");
+        if (!check.ok()) {
+            error = "content.db crate_record check failed: " + db_message(db_);
+            return std::nullopt;
+        }
+        has_table = (sqlite3_step(check.get()) == SQLITE_ROW);
+    }
+    if (has_table) {
+        Stmt q(db_, "SELECT name, width, height, material_filter FROM crate_record WHERE guid = ?1");
+        if (!q.ok()) {
+            error = "content.db crate_record query failed: " + db_message(db_);
+            return std::nullopt;
+        }
+        sqlite3_bind_int64(q.get(), 1, crate_guid);
+        const int step = sqlite3_step(q.get());
+        if (step == SQLITE_ROW) {
+            if (!column_is_int(q.get(), 1) || !column_is_int(q.get(), 2)) {
+                error = "content.db crate_record dimensions are not integers";
+                return std::nullopt;
+            }
+            CrateRecordDef def;
+            def.guid = crate_guid;
+            def.name = column_text(q.get(), 0);
+            def.width = static_cast<int32_t>(sqlite3_column_int64(q.get(), 1));
+            def.height = static_cast<int32_t>(sqlite3_column_int64(q.get(), 2));
+            def.material_filter = column_text(q.get(), 3);
+            return def;
+        }
+        if (step != SQLITE_DONE) error = "content.db crate_record query failed: " + db_message(db_);
+        return std::nullopt;
+    }
+    // Fallback for pre-rebuild content.db files: decode CrateRecordBase directly from `record`.
+    Stmt q(db_, "SELECT name, data FROM record WHERE schema = 'CrateRecordBase' AND guid = ?1");
+    if (!q.ok()) return std::nullopt;
+    sqlite3_bind_int64(q.get(), 1, crate_guid);
+    if (sqlite3_step(q.get()) != SQLITE_ROW) return std::nullopt;
+    const auto j = decode_record_json(q.get(), 1);
+    if (!j) return std::nullopt;
+    const auto w = j->find("InventoryWidth");
+    const auto h = j->find("InventoryHeight");
+    if (w == j->end() || h == j->end() || !w->is_number_integer() || !h->is_number_integer()) return std::nullopt;
+    CrateRecordDef def;
+    def.guid = crate_guid;
+    def.name = column_text(q.get(), 0);
+    def.width = static_cast<int32_t>(w->get<int64_t>());
+    def.height = static_cast<int32_t>(h->get<int64_t>());
+    def.material_filter = format_record_material_filter(*j);
+    return def;
+}
+
+std::optional<ContentDb::ItemCrateMeta> ContentDb::item_crate_meta(int64_t item_guid, std::string& error) const {
+    error.clear();
+    if (!db_ || item_guid <= 0) return std::nullopt;
+    bool has_table = false;
+    {
+        Stmt check(db_, "SELECT 1 FROM sqlite_master WHERE type='table' AND name='item_crate_meta'");
+        if (!check.ok()) {
+            error = "content.db item_crate_meta check failed: " + db_message(db_);
+            return std::nullopt;
+        }
+        has_table = (sqlite3_step(check.get()) == SQLITE_ROW);
+    }
+    if (has_table) {
+        Stmt q(db_, "SELECT crate_guid, packed_crate_guid, cargo_loot_table_guid, is_personal FROM item_crate_meta WHERE item_guid = ?1");
+        if (!q.ok()) {
+            error = "content.db item_crate_meta query failed: " + db_message(db_);
+            return std::nullopt;
+        }
+        sqlite3_bind_int64(q.get(), 1, item_guid);
+        const int step = sqlite3_step(q.get());
+        if (step == SQLITE_ROW) {
+            if (!column_is_int(q.get(), 0) || !column_is_int(q.get(), 1) || !column_is_int(q.get(), 2) || !column_is_int(q.get(), 3)) {
+                error = "content.db item_crate_meta columns are not integers";
+                return std::nullopt;
+            }
+            ItemCrateMeta m;
+            m.item_guid = item_guid;
+            m.crate_guid = sqlite3_column_int64(q.get(), 0);
+            m.packed_crate_guid = sqlite3_column_int64(q.get(), 1);
+            m.cargo_loot_table_guid = sqlite3_column_int64(q.get(), 2);
+            m.is_personal = sqlite3_column_int64(q.get(), 3) != 0;
+            return m;
+        }
+        if (step != SQLITE_DONE) error = "content.db item_crate_meta query failed: " + db_message(db_);
+        return std::nullopt;
+    }
+    // Fallback for pre-rebuild content.db files: decode ItemRecordBase directly from `record`.
+    Stmt q(db_, kItemRecordDataSql);
+    if (!q.ok()) return std::nullopt;
+    sqlite3_bind_int64(q.get(), 1, item_guid);
+    if (sqlite3_step(q.get()) != SQLITE_ROW) return std::nullopt;
+    const auto j = decode_record_json(q.get(), 0);
+    if (!j) return std::nullopt;
+    const int64_t crate_guid = json_id_guid(*j, "CrateId");
+    const int64_t packed_crate_guid = json_id_guid(*j, "PackedCrateId");
+    const int64_t cargo_loot_guid = json_id_guid(*j, "CargoLootTableId");
+    bool has_personal_tag = false;
+    if (const auto gt = j->find("GameplayTags"); gt != j->end() && gt->is_array()) {
+        for (const auto& t : *gt) {
+            if (t.is_string() && to_lower_ascii(t.get<std::string>()) == "item.crate.personal") {
+                has_personal_tag = true;
+                break;
+            }
+        }
+    }
+    if (crate_guid == 0 && packed_crate_guid == 0 && cargo_loot_guid == 0 && !has_personal_tag) return std::nullopt;
+    ItemCrateMeta m;
+    m.item_guid = item_guid;
+    m.crate_guid = crate_guid;
+    m.packed_crate_guid = packed_crate_guid;
+    m.cargo_loot_table_guid = cargo_loot_guid;
+    m.is_personal = has_personal_tag || (crate_guid == 0 && packed_crate_guid != 0);
+    return m;
+}
+
+bool ContentDb::item_matches_material_filter(int64_t item_guid, const std::string& material_filter, std::string& error) const {
+    error.clear();
+    if (!db_ || item_guid <= 0) return false;
+    const std::string trimmed = trim_ascii(material_filter);
+    if (trimmed.empty()) return true;
+
+    std::string inner = trimmed;
+    const std::string lower = to_lower_ascii(trimmed);
+    if (lower.rfind("any(", 0) == 0 && lower.back() == ')') {
+        inner = trimmed.substr(4, trimmed.size() - 5);
+    }
+    std::vector<std::string> allowed;
+    size_t pos = 0;
+    while (pos <= inner.size()) {
+        const size_t comma = inner.find(',', pos);
+        const std::string tok = to_lower_ascii(trim_ascii(
+            comma == std::string::npos ? std::string_view(inner).substr(pos) : std::string_view(inner).substr(pos, comma - pos)));
+        if (!tok.empty()) allowed.push_back(tok);
+        if (comma == std::string::npos) break;
+        pos = comma + 1;
+    }
+    if (allowed.empty()) return true;
+
+    Stmt q(db_, kItemTagSql);
+    if (!q.ok()) {
+        error = "content.db item_tag query failed: " + db_message(db_);
+        return false;
+    }
+    sqlite3_bind_int64(q.get(), 1, item_guid);
+    int step;
+    while ((step = sqlite3_step(q.get())) == SQLITE_ROW) {
+        const std::string tag_lower = to_lower_ascii(column_text(q.get(), 0));
+        for (const std::string& f : allowed) {
+            if (tag_matches_prefix(tag_lower, f)) return true;
+        }
+    }
+    if (step != SQLITE_DONE) error = "content.db item_tag query failed: " + db_message(db_);
+    return false;
 }
 
 namespace {

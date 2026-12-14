@@ -133,11 +133,21 @@ void PlayerSession::take_hit(Connection& conn, const combat::IncomingHit& in, Cl
     if (const stats::StatValue* hp = stats_ ? stats_->find(content::kGuidHealth) : nullptr) hp_after = hp->value;
     war_on_harmful_hit(h, std::max<int64_t>(0, static_cast<int64_t>(std::llround(hp_before - hp_after))), now);
     if (duel_lost && duel_book_) duel_book_->defeated(pb_.setup().character_guid, pvp_world_now(now));   // #23 (MrJambix)
-    if (mounts_ && (h.flags & stats::kHitMiss) == 0) {
+    if ((h.flags & stats::kHitMiss) == 0 && (!h.from_player || h.hostile)) {
         for (const combat::ResolvedMod& m : h.mods) {
             if (m.stat_guid == content::kGuidHealth && m.value < 0) {
-                mount_damaged(now);
+                if (mounts_) mount_damaged(now);
+                if (crate_channel_.active && crate_channel_.cracking) cancel_crate_pickup(&conn, "took damage");
                 break;
+            }
+        }
+        if (crate_channel_.active && crate_channel_.cracking) {
+            constexpr int64_t kInterruptCc = content::kCcNoAbilities | content::kCcNoTurn | content::kCcEmplace | content::kCcDisplace;
+            for (const effects::Applied& a : h.effects) {
+                if (a.def && a.def->cc && (a.def->cc->applied_status & kInterruptCc) != 0) {
+                    cancel_crate_pickup(&conn, "hit by crowd control");
+                    break;
+                }
             }
         }
     }
@@ -205,7 +215,10 @@ double PlayerSession::take_damage(Connection& conn, double amount, Clock::time_p
         }
         return 0;
     }
-    if (amount > 0) mount_damaged(now);
+    if (amount > 0) {
+        mount_damaged(now);
+        if (crate_channel_.active && crate_channel_.cracking) cancel_crate_pickup(&conn, "took damage");
+    }
     const double through = pipeline_->take_damage(amount, ability_seconds(now));
     take_ability_events();
     flush_abilities(conn);
@@ -537,24 +550,26 @@ void PlayerSession::open_loot(Connection& conn, const combat::Corpse& corpse, co
 }
 
 void PlayerSession::on_loot_request(Connection& conn, const repl::ClientRpc& rpc, Clock::time_point now) {
+    const char* rpc_name = (rpc.call.rpc && rpc.call.rpc->name) ? rpc.call.rpc->name : "ServerRequestLootStorageEvents";
     const auto events = repl::parse_loot_events(rpc.call);
     if (!events) {
         if (!vendor_unreadable_logged_) {
             vendor_unreadable_logged_ = true;
-            spdlog::warn("[session] {}: a ServerRequestLootStorageEvents does not read ({} parameter bits): ignored (further ones are not logged)", name(), rpc.call.param_bits);
+            spdlog::warn("[session] {}: a {} does not read ({} parameter bits): ignored (further ones are not logged)", name(), rpc_name, rpc.call.param_bits);
         }
         return;
     }
-    if (!within_budget(loot_budget_, "ServerRequestLootStorageEvents", now)) return;
+    if (!within_budget(loot_budget_, rpc_name, now)) return;
     const auto refuse = [&](const std::string& why) {
         ++loot_refused_;
         spdlog::log(level_for(loot_logged_), "[session] {}: a loot request is refused: {}", name(), why);
     };
     if (bags_commit_pending()) return refuse(bags_committing_reason());
+    if (loot_actor_ == 0) return refuse("no loot window is open");
+    if (on_cracked_crate_loot_request(conn, *events, now)) return;
     combat::Aftermath* after = npc_world_ ? npc_world_->aftermath() : nullptr;
     const content::ContentDb* db = world_ ? world_->content() : nullptr;
     if (!after || !db || !registry_) return refuse("the world has no loot");
-    if (loot_actor_ == 0) return refuse("no loot window is open");
     const combat::Corpse* corpse = after->corpse_of(loot_actor_);
     const world::WorldActor* actor = registry_->find(loot_actor_);
     if (!corpse || !corpse->parts || !actor) {
@@ -702,6 +717,7 @@ void PlayerSession::on_loot_request(Connection& conn, const repl::ClientRpc& rpc
 
 /// The client calls of the loot window (session/rpc_table.h).
 void PlayerSession::register_combat_rpcs(RpcTable& t) {
+    t.add(RpcScope::PlayerController, "ServerRequestLootStorageEvent", [](PlayerSession& s, const RpcContext& c) { s.on_loot_request(c.conn, c.rpc, c.now); });
     t.add(RpcScope::PlayerController, "ServerRequestLootStorageEvents", [](PlayerSession& s, const RpcContext& c) { s.on_loot_request(c.conn, c.rpc, c.now); });
 }
 

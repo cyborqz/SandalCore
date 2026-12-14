@@ -330,6 +330,9 @@ func (s *Store) PickupWorldCrate(ctx context.Context, req PickupWorldCrateReques
 	}
 
 	if row.ExpiresAtMs <= req.NowMs {
+		if _, err := tx.Exec(ctx, `DELETE FROM personal_crate_contents WHERE crate_guid = $1`, req.CrateGUID); err != nil {
+			return PickupWorldCrateResult{}, err
+		}
 		if _, err := tx.Exec(ctx, `DELETE FROM world_crates WHERE crate_guid = $1`, req.CrateGUID); err != nil {
 			return PickupWorldCrateResult{}, err
 		}
@@ -392,7 +395,9 @@ func (s *Store) ListWorldCrates(ctx context.Context, nowMs int64) ([]WorldCrate,
 	}
 	defer tx.Rollback(ctx)
 
-	if _, err := tx.Exec(ctx, `DELETE FROM world_crates WHERE expires_at_ms <= $1`, nowMs); err != nil {
+	if _, err := tx.Exec(ctx, `WITH expired AS (
+		DELETE FROM world_crates WHERE expires_at_ms <= $1 RETURNING crate_guid
+	) DELETE FROM personal_crate_contents WHERE crate_guid IN (SELECT crate_guid FROM expired)`, nowMs); err != nil {
 		return nil, err
 	}
 	rows, err := tx.Query(ctx, `SELECT crate_guid, item_record_id, crate_record_id, quality, durability, created_at_ms, origin_node_id,
@@ -426,26 +431,42 @@ func (s *Store) ListWorldCrates(ctx context.Context, nowMs int64) ([]WorldCrate,
 	return out, nil
 }
 
-// ExpireWorldCrates deletes all ground crates whose expires_at_ms <= nowMs and returns their
+// ExpireWorldCrates deletes all ground crates whose expires_at_ms <= nowMs (and any packed
+// personal_crate_contents rows for those crates in ONE transaction) and returns their
 // crate_guids in sorted order.
 func (s *Store) ExpireWorldCrates(ctx context.Context, nowMs int64) ([]string, error) {
 	if nowMs <= 0 {
 		return nil, fmt.Errorf("%w: now_ms %d must be positive", ErrInvalid, nowMs)
 	}
-	rows, err := s.pool.Query(ctx, `DELETE FROM world_crates WHERE expires_at_ms <= $1 RETURNING crate_guid`, nowMs)
+	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer tx.Rollback(ctx)
+
+	rows, err := tx.Query(ctx, `DELETE FROM world_crates WHERE expires_at_ms <= $1 RETURNING crate_guid`, nowMs)
+	if err != nil {
+		return nil, err
+	}
 	var expired []string
 	for rows.Next() {
 		var guid string
 		if err := rows.Scan(&guid); err != nil {
+			rows.Close()
 			return nil, err
 		}
 		expired = append(expired, guid)
 	}
+	rows.Close()
 	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(expired) > 0 {
+		if _, err := tx.Exec(ctx, `DELETE FROM personal_crate_contents WHERE crate_guid = ANY($1)`, expired); err != nil {
+			return nil, err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
 	sort.Strings(expired)

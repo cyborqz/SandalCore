@@ -25,10 +25,14 @@
 #include "cyb_appearance.h"
 #include "fake_client.h"
 #include "bootstrap/bootstrap.h"
+#include "combat/combat_world.h"
 #include "content/content_db.h"
+#include "dialogue/talk.h"
 #include "items/inventory.h"
 #include "net/connection.h"
 #include "protocol/repl/ability_rpc.h"
+#include "protocol/repl/crate_rpc.h"
+#include "protocol/repl/dialogue_rpc.h"
 #include "protocol/repl/fast_array.h"
 #include "protocol/repl/item_rpc.h"
 #include "protocol/repl/move_packed.h"
@@ -36,10 +40,14 @@
 #include "protocol/repl/replicator.h"
 #include "protocol/repl/rpc.h"
 #include "protocol/repl/storage_rpc.h"
+#include "protocol/repl/vendor_rpc.h"
 #include "protocol/schema/generated/index.h"
 #include "session/player_session.h"
 #include "session/player_world.h"
 #include "session/position_saver.h"
+#include "vendor/crate_pricing.h"
+#include "warehouse/warehouse.h"
+#include "world/city_nodes.h"
 #include "world/ground_crates.h"
 
 #include <spdlog/sinks/ostream_sink.h>
@@ -54,6 +62,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -61,6 +70,7 @@
 #include <sstream>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 using namespace aoc::worldd;
@@ -97,6 +107,21 @@ static constexpr int64_t kCrateCargoRecord = 6064630928155803648ll;
 static constexpr int64_t kCrateEffectGuid = 6064633985677983758ll;
 static constexpr int64_t kMoveSpeedMultStat = 109228544644729ll;
 static constexpr int64_t kRecWearable = 109229507958392ll;
+// Personal storage crates, resource certs, resource bag, crowbars, and T2 commodity crate:
+static constexpr int64_t kPersonalUnpackedSmall = 6064630417663197382ll;      // Crate_S_Ash (unpacked)
+static constexpr int64_t kPersonalPackedSmall = 6064630673976590351ll;        // Crate_S_Ash_Packed
+static constexpr int64_t kCrateRecordSmall = 6064630243076079617ll;           // Crate_Small (3x3, ANY(item.resource.cert))
+static constexpr int64_t kDualFieldPackedCrate = 6064632219669495833ll;       // Crate_L_Copper_Packed (CrateId!=0 && PackedCrateId!=0)
+static constexpr int64_t kCommodityCrateT2 = 6064630197854797830ll;           // Crate_CitizenCommodity_RVR_Winstead_T1_EverburnScentedCandles (Stolen_Commodity_T2 -> 40)
+static constexpr int64_t kCrowbarT1 = 6064630651208597505ll;                  // Gear_Crowbar_T1 (0.25)
+static constexpr int64_t kCrowbarT2 = 6064632230749953811ll;                  // Gear_Crowbar_T2 (0.50)
+static constexpr int64_t kCrowbarT3 = 6064632230750084884ll;                  // Gear_Crowbar_T3 (0.75)
+static constexpr int64_t kCertGlintT1 = 6064628753953390592ll;                // Certificate_T1_Glint (1x1, max_stack=10)
+static constexpr int64_t kCertGlintT5 = 6064630320951263377ll;                // Certificate_T5_Glint (2x2, max_stack=10)
+static constexpr int64_t kResourceBagSanctus = 6064629382556287782ll;         // 6x4 resource bag
+static constexpr int64_t kJoevaNode = 108646121231993ll;
+static constexpr int64_t kClerkRoot = 6064634349883575708ll;
+static constexpr int64_t kClerkGreeting = 6064634349883575709ll;
 
 static const schema::ClassSchema& class_named(const char* name) {
     const schema::ClassSchema* c = gen::find_class_schema(name);
@@ -159,14 +184,21 @@ static svc::Character make_player(const std::string& id, const std::string& name
 struct CrateDbSink : PositionSink {
     mutable std::mutex                             mu;
     std::map<std::string, svc::WorldCrate>         crates;
+    std::map<std::string, std::vector<svc::PersonalCrateContent>> personal_contents;
     std::map<std::string, std::vector<svc::InventoryItem>> inventories;
+    std::map<std::string, std::vector<svc::WarehouseItem>> warehouses;
     size_t                                         save_inventory_calls = 0;
     size_t                                         drop_calls = 0;
     size_t                                         pickup_calls = 0;
     size_t                                         list_calls = 0;
     size_t                                         expire_calls = 0;
+    size_t                                         fetch_personal_calls = 0;
+    size_t                                         pack_personal_calls = 0;
+    size_t                                         unpack_personal_calls = 0;
+    size_t                                         crack_calls = 0;
     std::function<svc::DropWorldCrateResult(const svc::DropWorldCrateRequest&)>     on_drop;
     std::function<svc::PickupWorldCrateResult(const svc::PickupWorldCrateRequest&)> on_pickup;
+    std::function<svc::CrackWorldCrateResult(const svc::CrackWorldCrateRequest&)>   on_crack;
 
     void save(const std::string&, const svc::Position&) override {}
 
@@ -174,6 +206,16 @@ struct CrateDbSink : PositionSink {
         std::lock_guard<std::mutex> lk(mu);
         ++save_inventory_calls;
         inventories[id] = std::move(items);
+    }
+
+    void save_inventory(const std::string& id, std::vector<svc::InventoryItem> items,
+                        std::vector<svc::WalletEntry>, std::vector<svc::ProcessingJob>,
+                        std::vector<int64_t>, std::vector<svc::WarehouseItem> warehouse,
+                        std::vector<svc::SavedEffect>) override {
+        std::lock_guard<std::mutex> lk(mu);
+        ++save_inventory_calls;
+        inventories[id] = std::move(items);
+        warehouses[id] = std::move(warehouse);
     }
 
     svc::DropWorldCrateResult drop_world_crate_now(const svc::DropWorldCrateRequest& request) override {
@@ -195,6 +237,7 @@ struct CrateDbSink : PositionSink {
         }
         crates[request.crate.crate_guid] = request.crate;
         inventories[request.character_id] = request.bags.items;
+        warehouses[request.character_id] = request.bags.warehouse;
         return svc::DropWorldCrateResult{svc::CallStatus::Ok, false, {}};
     }
 
@@ -213,6 +256,7 @@ struct CrateDbSink : PositionSink {
             return svc::PickupWorldCrateResult{svc::CallStatus::Ok, svc::WorldCratePickupOutcome::NotFound, {}, {}};
         }
         if (request.now_ms >= it->second.expires_at_ms) {
+            personal_contents.erase(it->first);
             crates.erase(it);
             return svc::PickupWorldCrateResult{svc::CallStatus::Ok, svc::WorldCratePickupOutcome::Expired, {}, {}};
         }
@@ -222,7 +266,79 @@ struct CrateDbSink : PositionSink {
         svc::WorldCrate picked = it->second;
         crates.erase(it);
         inventories[request.character_id] = request.bags.items;
+        warehouses[request.character_id] = request.bags.warehouse;
         return svc::PickupWorldCrateResult{svc::CallStatus::Ok, svc::WorldCratePickupOutcome::Ok, std::move(picked), {}};
+    }
+
+    svc::FetchPersonalCrateResult fetch_personal_crate_now(const std::string& crate_guid) override {
+        std::lock_guard<std::mutex> lk(mu);
+        ++fetch_personal_calls;
+        svc::FetchPersonalCrateResult out;
+        out.status = svc::CallStatus::Ok;
+        if (const auto it = personal_contents.find(crate_guid); it != personal_contents.end()) {
+            out.contents = it->second;
+        }
+        return out;
+    }
+
+    svc::PackPersonalCrateResult pack_personal_crate_now(const svc::PackPersonalCrateRequest& request) override {
+        std::lock_guard<std::mutex> lk(mu);
+        ++pack_personal_calls;
+        if (personal_contents.count(request.crate_guid) != 0) {
+            return svc::PackPersonalCrateResult{svc::CallStatus::Ok, /*replayed=*/true, {}};
+        }
+        personal_contents[request.crate_guid] = request.contents;
+        inventories[request.character_id] = request.bags.items;
+        warehouses[request.character_id] = request.bags.warehouse;
+        return svc::PackPersonalCrateResult{svc::CallStatus::Ok, false, {}};
+    }
+
+    svc::UnpackPersonalCrateResult unpack_personal_crate_now(const svc::UnpackPersonalCrateRequest& request) override {
+        std::lock_guard<std::mutex> lk(mu);
+        ++unpack_personal_calls;
+        svc::UnpackPersonalCrateResult out;
+        out.status = svc::CallStatus::Ok;
+        if (const auto it = personal_contents.find(request.crate_guid); it != personal_contents.end()) {
+            out.contents = std::move(it->second);
+            personal_contents.erase(it);
+        }
+        inventories[request.character_id] = request.bags.items;
+        warehouses[request.character_id] = request.bags.warehouse;
+        return out;
+    }
+
+    svc::CrackWorldCrateResult crack_world_crate_now(const svc::CrackWorldCrateRequest& request) override {
+        std::function<svc::CrackWorldCrateResult(const svc::CrackWorldCrateRequest&)> hook;
+        {
+            std::lock_guard<std::mutex> lk(mu);
+            ++crack_calls;
+            hook = on_crack;
+        }
+        if (hook) return hook(request);
+
+        std::lock_guard<std::mutex> lk(mu);
+        const auto it = crates.find(request.crate_guid);
+        if (it == crates.end()) {
+            return svc::CrackWorldCrateResult{svc::CallStatus::Ok, svc::WorldCrateCrackOutcome::NotFound, {}, {}, {}};
+        }
+        if (request.now_ms >= it->second.expires_at_ms) {
+            personal_contents.erase(it->first);
+            crates.erase(it);
+            return svc::CrackWorldCrateResult{svc::CallStatus::Ok, svc::WorldCrateCrackOutcome::Expired, {}, {}, {}};
+        }
+        if (request.now_ms < it->second.public_at_ms) {
+            return svc::CrackWorldCrateResult{svc::CallStatus::Ok, svc::WorldCrateCrackOutcome::LockedToDropper, {}, {}, {}};
+        }
+        svc::CrackWorldCrateResult out;
+        out.status = svc::CallStatus::Ok;
+        out.outcome = svc::WorldCrateCrackOutcome::Ok;
+        out.crate = it->second;
+        if (const auto pit = personal_contents.find(request.crate_guid); pit != personal_contents.end()) {
+            out.contents = std::move(pit->second);
+            personal_contents.erase(pit);
+        }
+        crates.erase(it);
+        return out;
     }
 
     svc::ListWorldCratesResult list_world_crates(int64_t now_ms) override {
@@ -232,6 +348,7 @@ struct CrateDbSink : PositionSink {
         out.status = svc::CallStatus::Ok;
         for (auto it = crates.begin(); it != crates.end();) {
             if (now_ms >= it->second.expires_at_ms) {
+                personal_contents.erase(it->first);
                 it = crates.erase(it);
             } else {
                 out.crates.push_back(it->second);
@@ -249,6 +366,7 @@ struct CrateDbSink : PositionSink {
         for (auto it = crates.begin(); it != crates.end();) {
             if (now_ms >= it->second.expires_at_ms) {
                 out.expired_crate_guids.push_back(it->first);
+                personal_contents.erase(it->first);
                 it = crates.erase(it);
             } else {
                 ++it;
@@ -306,11 +424,96 @@ static BunchWriter ability_trigger_bunch(const emit::FIntrepidNetworkGUID& abili
     return out;
 }
 
-static BunchWriter interact_bunch(const emit::FIntrepidNetworkGUID& interactable_guid) {
+static BunchWriter interact_bunch(const emit::FIntrepidNetworkGUID& interactable_guid, uint16_t zone = 0) {
     const schema::ClassSchema& pawn = class_named("PlayerPawn_C");
-    repl::RpcParams params;
-    params.values[1] = repl::Value(interactable_guid);
-    return client_actor_rpc(pawn, "ServerInteractWithInteractableComponent", params);
+    const schema::RpcSchema* rpc = pawn.rpc("ServerInteractWithInteractableComponent");
+    if (!rpc) return BunchWriter();
+    auto params = repl::interact_params(*rpc, repl::InteractRequest{interactable_guid, 0, zone});
+    if (!params) return BunchWriter();
+    return client_actor_rpc(pawn, "ServerInteractWithInteractableComponent", *params);
+}
+
+static BunchWriter fetch_crate_data_bunch(const repl::FetchCrateDataRequest& req) {
+    const schema::ClassSchema& pc = class_named("AoCPlayerControllerBP_C");
+    const schema::RpcSchema* rpc = pc.rpc("ServerFetchCrateData");
+    if (!rpc) return BunchWriter();
+    auto params = repl::fetch_crate_data_params(*rpc, req);
+    if (!params) return BunchWriter();
+    return client_actor_rpc(pc, "ServerFetchCrateData", *params);
+}
+
+static BunchWriter pack_crate_bunch(const repl::PackCrateRequest& req) {
+    const schema::ClassSchema& pc = class_named("AoCPlayerControllerBP_C");
+    const schema::RpcSchema* rpc = pc.rpc("ServerPackCrate");
+    if (!rpc) return BunchWriter();
+    auto params = repl::pack_crate_params(*rpc, req);
+    if (!params) return BunchWriter();
+    return client_actor_rpc(pc, "ServerPackCrate", *params);
+}
+
+static BunchWriter unpack_crate_bunch(const repl::UnpackCrateRequest& req) {
+    const schema::ClassSchema& pc = class_named("AoCPlayerControllerBP_C");
+    const schema::RpcSchema* rpc = pc.rpc("ServerUnpackCrate");
+    if (!rpc) return BunchWriter();
+    auto params = repl::unpack_crate_params(*rpc, req);
+    if (!params) return BunchWriter();
+    return client_actor_rpc(pc, "ServerUnpackCrate", *params);
+}
+
+static BunchWriter loot_event_singular_bunch(const repl::ItemStorageEvent& ev) {
+    const schema::ClassSchema& pc = class_named("AoCPlayerControllerBP_C");
+    const schema::RpcSchema* rpc = pc.rpc("ServerRequestLootStorageEvent");
+    if (!rpc) return BunchWriter();
+    auto params = repl::storage_event_params(*rpc, ev);
+    if (!params) return BunchWriter();
+    return client_actor_rpc(pc, "ServerRequestLootStorageEvent", *params);
+}
+
+static BunchWriter loot_events_bunch(const std::vector<repl::ItemStorageEvent>& events) {
+    const schema::ClassSchema& pc = class_named("AoCPlayerControllerBP_C");
+    const schema::RpcSchema* rpc = pc.rpc("ServerRequestLootStorageEvents");
+    if (!rpc) return BunchWriter();
+    repl::RpcParams p;
+    repl::ArrayValue arr;
+    for (const repl::ItemStorageEvent& e : events) {
+        repl::ElementState es;
+        es.values[1] = repl::Value(e);
+        arr.elements.push_back(std::move(es));
+    }
+    if (!repl::set_rpc_param(*rpc, p, "ItemEvents", repl::Value(std::move(arr)))) return BunchWriter();
+    return client_actor_rpc(pc, "ServerRequestLootStorageEvents", p);
+}
+
+static BunchWriter close_loot_bunch(const emit::FIntrepidNetworkGUID& container) {
+    const schema::ClassSchema& pc = class_named("AoCPlayerControllerBP_C");
+    const schema::RpcSchema* rpc = pc.rpc("ServerCloseLoot");
+    if (!rpc) return BunchWriter();
+    repl::RpcParams p;
+    if (!repl::set_rpc_param(*rpc, p, "LootContainer", repl::Value(container))) return BunchWriter();
+    return client_actor_rpc(pc, "ServerCloseLoot", p);
+}
+
+static BunchWriter storage_event_bunch(const repl::ItemStorageEvent& ev) {
+    const schema::ClassSchema& pc = class_named("AoCPlayerControllerBP_C");
+    const schema::RpcSchema* rpc = pc.rpc("ServerRequestStorageEvent");
+    if (!rpc) return BunchWriter();
+    auto params = repl::storage_event_params(*rpc, ev);
+    if (!params) return BunchWriter();
+    return client_actor_rpc(pc, "ServerRequestStorageEvent", *params);
+}
+
+static BunchWriter dialogue_choice_bunch(int64_t node, int32_t choice_index) {
+    const schema::ClassSchema& pc = class_named("AoCPlayerControllerBP_C");
+    const schema::RpcSchema* rpc = pc.rpc("ServerSelectDialogueChoice");
+    if (!rpc) return BunchWriter();
+    repl::DialogueResponse r;
+    r.response_type = static_cast<uint8_t>(repl::DialogueResponseType::Choice);
+    r.node = node;
+    r.node_type_id = repl::kDialogueNodeTypeId;
+    r.choice_index = choice_index;
+    auto params = repl::dialogue_response_params(*rpc, r);
+    if (!params) return BunchWriter();
+    return client_actor_rpc(pc, "ServerSelectDialogueChoice", *params);
 }
 
 static BunchWriter interrupt_channel_bunch() {
@@ -364,22 +567,34 @@ struct CrateMirror {
     const schema::ClassSchema* cargo_class = nullptr;
     const schema::ClassSchema* inter_class = nullptr;
 
-    std::vector<repl::ItemStorageEvent> events;
-    std::vector<std::string>            callouts;
-    std::vector<repl::ActionbarPayload> bar_payloads;
-    std::vector<repl::ChannelingData>   channeling;
-    std::map<int32_t, int64_t>          active_effects;
-    std::map<int64_t, float>            stats;
-    std::set<uint32_t>                  opened_channels;
-    std::set<uint32_t>                  closed_channels;
-    std::map<uint32_t, int>             channel_updates;
-    size_t                              interact_done_rpcs = 0;
+    std::vector<repl::ItemStorageEvent>   events;
+    std::vector<repl::StoragePayload>     storage_payloads;
+    std::vector<std::string>              callouts;
+    std::vector<repl::ActionbarPayload>   bar_payloads;
+    std::vector<repl::ChannelingData>     channeling;
+    std::vector<repl::ClientCrateContent> crate_data;
+    std::vector<repl::CratePackResult>    pack_results;
+    std::vector<repl::CrateUnpackResult>  unpack_results;
+    std::vector<repl::LootPayload>        loot_payloads;
+    size_t                                loot_listener_removals = 0;
+    std::map<int32_t, int64_t>            active_effects;
+    std::map<int64_t, float>              stats;
+    std::set<uint32_t>                    opened_channels;
+    std::set<uint32_t>                    closed_channels;
+    std::map<uint32_t, int>               channel_updates;
+    size_t                                interact_done_rpcs = 0;
 
     void clear_events() {
         events.clear();
+        storage_payloads.clear();
         callouts.clear();
         bar_payloads.clear();
         channeling.clear();
+        crate_data.clear();
+        pack_results.clear();
+        unpack_results.clear();
+        loot_payloads.clear();
+        loot_listener_removals = 0;
         interact_done_rpcs = 0;
     }
 
@@ -420,8 +635,20 @@ struct CrateMirror {
                         const std::string_view n(c.rpc->name);
                         if (n == "ClientReceiveStorageEvent") {
                             if (const auto ev = repl::parse_storage_event(c)) events.push_back(*ev);
+                        } else if (n == "ClientReceiveStoragePayload") {
+                            if (const auto sp = repl::parse_storage_payload(c)) storage_payloads.push_back(*sp);
                         } else if (n == "ClientReceiveActionbarSlotPayload") {
                             if (const auto bp = repl::parse_actionbar_payload(c)) bar_payloads.push_back(*bp);
+                        } else if (n == "ClientReceiveCrateData") {
+                            if (const auto cd = repl::parse_receive_crate_data(c)) crate_data.push_back(*cd);
+                        } else if (n == "ClientNotifyCratePackingResult") {
+                            if (const auto pr = repl::parse_crate_packing_result(c)) pack_results.push_back(*pr);
+                        } else if (n == "ClientNotifyCrateUnpackingResult") {
+                            if (const auto ur = repl::parse_crate_unpacking_result(c)) unpack_results.push_back(*ur);
+                        } else if (n == "ClientReceiveLootStoragePayload") {
+                            if (const auto lp = repl::parse_loot_payload(c)) loot_payloads.push_back(*lp);
+                        } else if (n == "ClientRemoveListenerFromStorage") {
+                            ++loot_listener_removals;
                         } else if (n == "ClientOnDoInteract") {
                             ++interact_done_rpcs;
                         }
@@ -448,7 +675,12 @@ struct CrateMirror {
                 if (calls) {
                     for (const repl::RpcCall& c : *calls) {
                         if (!c.decoded || !c.rpc) continue;
-                        if (std::string_view(c.rpc->name) == "ClientOnDoInteract") ++interact_done_rpcs;
+                        const std::string_view n(c.rpc->name);
+                        if (n == "ClientOnDoInteract") {
+                            ++interact_done_rpcs;
+                        } else if (n == "ClientReceiveStoragePayload") {
+                            if (const auto sp = repl::parse_storage_payload(c)) storage_payloads.push_back(*sp);
+                        }
                     }
                 }
             } else if (d.channel == pawn_ch && !v.header.is_actor && v.header.object == guids.stats && stats_class) {
@@ -745,17 +977,73 @@ static void test_cargo_actor_schema_and_flip() {
         }
     }
 
+    // During the 10-second dropper lock, InteractionInputData[1] must stay empty so the UE5 interact loop does not overwrite Input 0's prompt.
+    {
+        const repl::Value* in_locked = inter.obj.state.get(inter_cls, "InteractionInputData");
+        const auto* locked_arr = in_locked ? in_locked->get_if<repl::ArrayValue>() : nullptr;
+        const auto* pid0_locked = (locked_arr && !locked_arr->elements.empty() && locked_arr->elements[0].values.count(6))
+                                      ? locked_arr->elements[0].values.at(6).get_if<int64_t>()
+                                      : nullptr;
+        CHECK(locked_arr && locked_arr->elements.size() >= 2 && pid0_locked && *pid0_locked == world::kPidPickupCrate &&
+                  locked_arr->elements[1].values.empty(),
+              "locked ground crate leaves InteractionInputData[1] empty so dropper keeps [F] pickup prompt");
+    }
+
     // Flip to public and verify update_actor delta encodes cleanly
-    CHECK(world::set_cargo_public(built->actor), "set_cargo_public flips CurrentInputStates[0]");
+    CHECK(world::set_cargo_public(built->actor), "set_cargo_public flips CurrentInputStates[0] and populates Input 1");
     auto upd = repl::update_actor(built->actor, shadow, repl::ExportAcks{}, &failed);
     CHECK(upd.has_value() && !failed && upd->payload.bit_pos() > 0,
           "repl::update_actor emits reliable delta for lock -> public transition");
     const repl::Value* states_after = inter.obj.state.get(inter_cls, "CurrentInputStates");
     const auto* arr_after = states_after ? states_after->get_if<repl::ArrayValue>() : nullptr;
     const auto* st0_after = arr_after && !arr_after->elements.empty() ? arr_after->elements[0].values.at(1).get_if<uint64_t>() : nullptr;
+    const auto* st1_after = arr_after && arr_after->elements.size() >= 2 ? arr_after->elements[1].values.at(1).get_if<uint64_t>() : nullptr;
     const auto* guids0_after = arr_after && !arr_after->elements.empty() ? arr_after->elements[0].values.at(2).get_if<repl::ArrayValue>() : nullptr;
-    CHECK(st0_after && *st0_after == world::kCrateInputPublic && guids0_after && guids0_after->elements.empty(),
-          "CurrentInputStates[0] flipped to PublicInteraction (1) with empty StateGuids");
+    CHECK(st0_after && *st0_after == world::kCrateInputPublic && st1_after && *st1_after == world::kCrateInputPublic &&
+              guids0_after && guids0_after->elements.empty(),
+          "CurrentInputStates[0] and [1] flipped to PublicInteraction (1) with empty StateGuids");
+
+    // Verify set_cargo_public populated Input 1 (kPidBreakOpenCrate + bIsFlaggingAction), and set_cargo_cracked clears Input 0 stale pickup data + Input 1 cleanly.
+    {
+        const repl::Value* in_before = inter.obj.state.get(inter_cls, "InteractionInputData");
+        const auto* in_arr = in_before ? in_before->get_if<repl::ArrayValue>() : nullptr;
+        const auto* pid1 = (in_arr && in_arr->elements.size() >= 2 && in_arr->elements[1].values.count(6))
+                               ? in_arr->elements[1].values.at(6).get_if<int64_t>()
+                               : nullptr;
+        const bool* flag1 = (in_arr && in_arr->elements.size() >= 2 && in_arr->elements[1].values.count(26))
+                                ? in_arr->elements[1].values.at(26).get_if<bool>()
+                                : nullptr;
+        CHECK(pid1 && *pid1 == world::kPidBreakOpenCrate && flag1 && *flag1,
+              "set_cargo_public populates InteractionInputData[1] with kPidBreakOpenCrate and bIsFlaggingAction = true");
+
+        CHECK(world::set_cargo_cracked(built->actor, 2, false), "set_cargo_cracked updates actor and interactable state");
+        bool crack_failed = false;
+        auto crack_upd = repl::update_actor(built->actor, shadow, repl::ExportAcks{}, &crack_failed);
+        CHECK(crack_upd.has_value() && !crack_failed && crack_upd->payload.bit_pos() > 0,
+              "repl::update_actor emits clean delta for set_cargo_cracked including cleared Input 0 and Input 1");
+        const repl::Value* in_after = inter.obj.state.get(inter_cls, "InteractionInputData");
+        const auto* after_arr = in_after ? in_after->get_if<repl::ArrayValue>() : nullptr;
+        const auto* pid0 = (after_arr && !after_arr->elements.empty() && after_arr->elements[0].values.count(6))
+                               ? after_arr->elements[0].values.at(6).get_if<int64_t>()
+                               : nullptr;
+        const auto* fm0 = (after_arr && !after_arr->elements.empty() && after_arr->elements[0].values.count(25))
+                              ? after_arr->elements[0].values.at(25).get_if<repl::TextValue>()
+                              : nullptr;
+        const auto* fm1 = (after_arr && after_arr->elements.size() >= 2 && after_arr->elements[1].values.count(25))
+                              ? after_arr->elements[1].values.at(25).get_if<repl::TextValue>()
+                              : nullptr;
+        CHECK(pid0 && *pid0 == world::kPidCrateLootPile &&
+                  after_arr->elements[0].values.count(1) == 0 && after_arr->elements[0].values.count(2) == 0 &&
+                  after_arr->elements[0].values.count(9) == 0 && after_arr->elements[0].values.count(10) == 0 &&
+                  fm0 && !fm0->has_string && fm0->source.empty(),
+              "set_cargo_cracked switches Input 0 to loot pile and clears stale pickup DisplayIcon, montage, and FailMessage");
+        CHECK(after_arr && after_arr->elements.size() >= 2 &&
+                  after_arr->elements[1].values.count(1) == 0 && after_arr->elements[1].values.count(2) == 0 &&
+                  after_arr->elements[1].values.count(6) == 0 && after_arr->elements[1].values.count(9) == 0 &&
+                  after_arr->elements[1].values.count(10) == 0 && after_arr->elements[1].values.count(26) == 0 &&
+                  (!fm1 || (!fm1->has_string && fm1->source.empty())),
+              "set_cargo_cracked clears InteractionInputData[1] so cracked loot pile stays reopenable with [F]");
+    }
 }
 
 // ============================================================================
@@ -1776,7 +2064,1140 @@ static void test_unequip_cargo_hold_refused() {
           "Player_CrateEquipped_Effect remains active after refused CargoHold unequip");
 }
 
+// ---- Helpers for Storage Clerk, Crate Packing Station, and CityNode setup in Scenarios 12-16 ---------------------------------
+
+static uint64_t add_test_clerk(PlayerWorld& world, double x, double y, double z, emit::FIntrepidNetworkGUID& out_interact_guid) {
+    world::WorldActor w;
+    const emit::FIntrepidNetworkGUID actor_guid = world.mint_guid();
+    out_interact_guid = world.mint_guid();
+    w.id = actor_guid.ObjectId;
+    w.kind = world::ActorKind::Npc;
+    w.x = x;
+    w.y = y;
+    w.z = z;
+    w.never_dormant = true;
+    w.npc.name = "Storage Clerk";
+    w.npc.interactable_def = vendor::kIcdStorageClerk;
+    w.npc.dialogue_root = kClerkRoot;
+    w.npc.interact_component = out_interact_guid.ObjectId;
+
+    repl::Actor& a = w.actor;
+    a.guid = actor_guid;
+    a.obj.schema = &class_named("ANPCCharacter");
+    const auto set = [&](const char* prop, repl::Value v) {
+        a.obj.state.set(*a.obj.schema, prop, std::move(v));
+    };
+    set("AuthServerIDReplicated", repl::Value::u64(kServerId));
+    repl::RepMovement m;
+    m.location = repl::QuantVec{repl::QuantVec::Mode::Scaled, static_cast<int64_t>(x * 100.0), static_cast<int64_t>(y * 100.0), static_cast<int64_t>(z * 100.0)};
+    m.rotation = repl::Rot{0, 64, 0};
+    m.linear_velocity = repl::QuantVec{repl::QuantVec::Mode::Scaled, 0, 0, 0};
+    set("ReplicatedMovement", repl::Value(m));
+    set("RemoteRole", repl::Value::u64(1));
+    set("Role", repl::Value::u64(4));
+    set("ReplicatedMovementMode", repl::Value::u64(10));
+    set("CurrentMovementInput", repl::Value(repl::PlayerMovementInput{0}));
+
+    repl::ExportLink obj;
+    obj.guid = emit::FIntrepidNetworkGUID::from_u64(0xC001ull + (w.id % 17) * 2);
+    obj.name = "Default__Node_Warehouse_StorageClerk_KAE_C";
+    obj.has_checksum = true;
+    obj.checksum = 0x1234;
+    repl::ExportLink pkg;
+    pkg.guid = emit::FIntrepidNetworkGUID::from_u64(0xD001ull + (w.id % 17) * 2);
+    pkg.name = "/Game/Characters/NPCs/Kaelar/Node_Warehouse_StorageClerk_KAE";
+    pkg.has_checksum = true;
+    pkg.checksum = 0;
+    a.open.archetype = {obj, pkg};
+    a.open.level = bs::persistent_level_export();
+    a.open.spawn.location = repl::quantize_vector(10, x, y, z);
+    a.open.spawn.rotation = repl::Rot{0, 0, 0};
+    world.registry().add(std::move(w));
+    return actor_guid.ObjectId;
+}
+
+static uint64_t add_test_packing_station(PlayerWorld& world, double x, double y, double z) {
+    svc::WorldCrate dummy;
+    dummy.crate_guid = guid_n(9999);
+    dummy.item_record_id = kCrateItemRecord;
+    dummy.crate_record_id = kCrateCargoRecord;
+    dummy.x = x;
+    dummy.y = y;
+    dummy.z = z;
+    dummy.public_at_ms = 0;
+    dummy.expires_at_ms = 9'000'000'000'000ll;
+    std::string err;
+    auto w = world::build_cargo_actor(dummy, 1'000'000ll, [&] { return world.mint_guid(); }, err);
+    if (!w) {
+        std::printf("  [FAIL] add_test_packing_station: %s\n", err.c_str());
+        return 0;
+    }
+    const uint64_t id = w->id;
+    w->kind = world::ActorKind::Station;
+    w->never_dormant = true;
+    w->npc.interact_component = 0;
+    w->station.name = "ProcessingStation_CratePacking_T1";
+    world.registry().add(std::move(*w));
+    return id;
+}
+
+static svc::InventoryItem make_inv_item(ItemContainer container, int slot, int64_t record, uint32_t guid_seed, int32_t qty = 1, int32_t quality = 1) {
+    svc::InventoryItem it;
+    it.container = container;
+    it.slot = slot;
+    it.item_record_id = record;
+    it.instance_guid = guid_n(guid_seed);
+    it.quantity = qty;
+    it.quality = quality;
+    it.created_at_ms = 1'771'299'474'000ll;
+    return it;
+}
+
+// ============================================================================
+//  Scenario 12: Personal Crate Wire RPC Round-Trip & ContentDb Metadata Trap
+// ============================================================================
+static void test_personal_crate_wire_and_content_db() {
+    std::printf("12. Personal crate wire RPC round-trip (#506/#220/#729/#184/#1001/#185) & ContentDb dual-field _Packed trap\n");
+    const schema::ClassSchema& pc = class_named("AoCPlayerControllerBP_C");
+    repl::CodecOptions opts;
+    opts.inline_objects = true;
+
+    const auto roundtrip_rpc = [&](const char* name, const repl::RpcParams& params) -> std::optional<repl::RpcCall> {
+        const schema::RpcSchema* rpc = pc.rpc(name);
+        if (!rpc) return std::nullopt;
+        BunchWriter w;
+        bool failed = false;
+        if (repl::write_rpc_field(pc, *rpc, params, w, opts, &failed) == 0 || failed) return std::nullopt;
+        size_t pos = 0;
+        auto calls = repl::read_rpc_fields(pc, w.data(), w.bit_pos(), pos);
+        if (!calls || calls->size() != 1) return std::nullopt;
+        return (*calls)[0];
+    };
+
+    // 1. ServerFetchCrateData (#506)
+    {
+        repl::FetchCrateDataRequest in;
+        in.crate_guid = repl::GuidValue{0x11223344u, 0x55667788u, 0x99aabbccu, 0xddeeff01u};
+        in.node = kJoevaNode;
+        const auto params = repl::fetch_crate_data_params(*pc.rpc("ServerFetchCrateData"), in);
+        const auto call = params ? roundtrip_rpc("ServerFetchCrateData", *params) : std::nullopt;
+        const auto out = call ? repl::parse_fetch_crate_data(*call) : std::nullopt;
+        CHECK(out && *out == in, "ServerFetchCrateData (#506) wire round-trip matches exactly");
+    }
+    // 2. ClientReceiveCrateData (#220)
+    {
+        repl::ClientCrateContent in;
+        in.crate_id = repl::GuidValue{0x21223344u, 0x55667788u, 0x99aabbccu, 0xddeeff02u};
+        in.crate_type = kCrateRecordSmall;
+        in.item = kPersonalPackedSmall;
+        repl::CrateContentEntry e;
+        e.item = items::to_instance(make_inv_item(ItemContainer::Backpack, 0, kCertGlintT1, 1201, 5, 25));
+        e.index_x = 1;
+        e.index_y = 2;
+        in.contents.push_back(e);
+        const auto params = repl::receive_crate_data_params(*pc.rpc("ClientReceiveCrateData"), in);
+        const auto call = params ? roundtrip_rpc("ClientReceiveCrateData", *params) : std::nullopt;
+        const auto out = call ? repl::parse_receive_crate_data(*call) : std::nullopt;
+        CHECK(out && out->crate_id == in.crate_id && out->crate_type == in.crate_type &&
+                  out->item == in.item && out->contents.size() == 1 &&
+                  out->contents[0].index_x == 1 && out->contents[0].index_y == 2 &&
+                  out->contents[0].item.record_id == static_cast<uint64_t>(kCertGlintT1) &&
+                  out->contents[0].item.quantity == 5 && out->contents[0].item.quality == 25,
+              "ClientReceiveCrateData (#220) wire round-trip matches CrateId/CrateType/Item/Contents");
+    }
+    // 3. ServerPackCrate (#729)
+    {
+        repl::PackCrateRequest in;
+        in.crate_item = repl::GuidValue{0x31223344u, 0x55667788u, 0x99aabbccu, 0xddeeff03u};
+        in.crate_item_storage = emit::FIntrepidNetworkGUID{42, 0};
+        repl::CratePackItem pi;
+        pi.stack = repl::GuidValue{0x41223344u, 0x55667788u, 0x99aabbccu, 0xddeeff04u};
+        pi.source = emit::FIntrepidNetworkGUID{44, 0};
+        pi.quantity = 8;
+        pi.dest_x = 2;
+        pi.dest_y = 1;
+        in.items.push_back(pi);
+        in.cargo_storage_dest = emit::FIntrepidNetworkGUID{46, 0};
+        in.cargo_storage_dest_slot = 6;
+        const auto params = repl::pack_crate_params(*pc.rpc("ServerPackCrate"), in);
+        const auto call = params ? roundtrip_rpc("ServerPackCrate", *params) : std::nullopt;
+        const auto out = call ? repl::parse_pack_crate(*call) : std::nullopt;
+        CHECK(out && *out == in, "ServerPackCrate (#729) wire round-trip matches exactly");
+
+        // Null CargoStorageDest ({0, 0}) must still encode all 8 Description commands for slot 53 packing.
+        repl::PackCrateRequest in_null = in;
+        in_null.cargo_storage_dest = emit::FIntrepidNetworkGUID{};
+        in_null.cargo_storage_dest_slot = 0;
+        const auto p_null = repl::pack_crate_params(*pc.rpc("ServerPackCrate"), in_null);
+        const auto c_null = p_null ? roundtrip_rpc("ServerPackCrate", *p_null) : std::nullopt;
+        const auto o_null = c_null ? repl::parse_pack_crate(*c_null) : std::nullopt;
+        CHECK(o_null && *o_null == in_null, "ServerPackCrate (#729) wire round-trip with null CargoStorageDest succeeds");
+    }
+    // 4. ClientNotifyCratePackingResult (#184) & ClientNotifyCrateUnpackingResult (#185) & ServerUnpackCrate (#1001)
+    {
+        const auto p1 = repl::crate_packing_result_params(*pc.rpc("ClientNotifyCratePackingResult"), repl::CratePackResult::Failure);
+        const auto c1 = p1 ? roundtrip_rpc("ClientNotifyCratePackingResult", *p1) : std::nullopt;
+        const auto o1 = c1 ? repl::parse_crate_packing_result(*c1) : std::nullopt;
+        CHECK(o1 && *o1 == repl::CratePackResult::Failure, "ClientNotifyCratePackingResult (#184) round-trips Failure (2)");
+
+        repl::UnpackCrateRequest uin{repl::GuidValue{0x51u, 0x52u, 0x53u, 0x54u}, true};
+        const auto p2 = repl::unpack_crate_params(*pc.rpc("ServerUnpackCrate"), uin);
+        const auto c2 = p2 ? roundtrip_rpc("ServerUnpackCrate", *p2) : std::nullopt;
+        const auto o2 = c2 ? repl::parse_unpack_crate(*c2) : std::nullopt;
+        CHECK(o2 && *o2 == uin, "ServerUnpackCrate (#1001) round-trips CrateItemId + bInCaravan=true");
+
+        const auto p3 = repl::crate_unpacking_result_params(*pc.rpc("ClientNotifyCrateUnpackingResult"), repl::CrateUnpackResult::Success);
+        const auto c3 = p3 ? roundtrip_rpc("ClientNotifyCrateUnpackingResult", *p3) : std::nullopt;
+        const auto o3 = c3 ? repl::parse_crate_unpacking_result(*c3) : std::nullopt;
+        CHECK(o3 && *o3 == repl::CrateUnpackResult::Success, "ClientNotifyCrateUnpackingResult (#185) round-trips Success (0)");
+
+        // Singular ServerRequestLootStorageEvent (#796) round-trips through parse_loot_events as a 1-element vector.
+        repl::ItemStorageEvent sing_ev;
+        sing_ev.type = static_cast<uint8_t>(repl::StorageEventType::Fill);
+        sing_ev.move_source.object = emit::FIntrepidNetworkGUID{901, 0};
+        sing_ev.item = items::to_instance(make_inv_item(ItemContainer::Backpack, 0, kCertGlintT1, 1299, 4, 25));
+        sing_ev.move_source.slots.push_back({0, 4, sing_ev.item.guid});
+        repl::StorageEventContainer sing_dst;
+        sing_dst.object = emit::FIntrepidNetworkGUID{902, 0};
+        sing_ev.targets.push_back(sing_dst);
+        const auto psing = repl::storage_event_params(*pc.rpc("ServerRequestLootStorageEvent"), sing_ev);
+        const auto csing = psing ? roundtrip_rpc("ServerRequestLootStorageEvent", *psing) : std::nullopt;
+        const auto osing = csing ? repl::parse_loot_events(*csing) : std::nullopt;
+        CHECK(osing && osing->size() == 1 && (*osing)[0].item.guid == sing_ev.item.guid &&
+                  (*osing)[0].move_source.object == sing_ev.move_source.object,
+              "ServerRequestLootStorageEvent (#796 singular) round-trips via parse_loot_events as a 1-element vector");
+    }
+
+    // 5. Real ContentDb classification (including 21-item dual-field _Packed retail trap) & FItemInstance::CrateGuid population.
+    {
+        WorldFixture f(false);
+        const content::ContentDb* db = f.world->content();
+        const items::ItemCatalog* cat = f.world->item_catalog();
+        std::string err;
+        const auto unpacked = db->item_crate_meta(kPersonalUnpackedSmall, err);
+        const auto packed = db->item_crate_meta(kPersonalPackedSmall, err);
+        const auto dual = db->item_crate_meta(kDualFieldPackedCrate, err);
+        const auto comm = db->item_crate_meta(kCommodityCrateT2, err);
+        const auto cdef = db->crate_record(kCrateRecordSmall, err);
+        CHECK(unpacked && unpacked->is_unpacked_personal() && !unpacked->is_packed_personal() &&
+                  unpacked->packed_crate_guid == kPersonalPackedSmall,
+              "ContentDb classifies Crate_S_Ash as unpacked personal targeting Crate_S_Ash_Packed");
+        CHECK(packed && packed->is_packed_personal() && !packed->is_unpacked_personal() &&
+                  packed->crate_guid == kCrateRecordSmall,
+              "ContentDb classifies Crate_S_Ash_Packed as packed personal with Crate_Small");
+        CHECK(dual && dual->is_packed_personal() && !dual->is_unpacked_personal() &&
+                  dual->crate_guid != 0 && dual->packed_crate_guid != 0,
+              "ContentDb classifies dual-field Crate_L_Copper_Packed as PACKED (never unpacked!)");
+        CHECK(comm && comm->cargo_loot_table_guid != 0 && !comm->is_personal,
+              "ContentDb exposes T2 market commodity CargoLootTableId");
+        CHECK(cdef && cdef->width == 3 && cdef->height == 3 && !cdef->material_filter.empty(),
+              "ContentDb exposes Crate_Small as 3x3 with material filter");
+        CHECK(db->item_matches_material_filter(kCertGlintT1, cdef->material_filter, err) &&
+                  !db->item_matches_material_filter(kRecWearable, cdef->material_filter, err),
+              "item_matches_material_filter accepts resource cert and rejects wearable gear");
+
+        const repl::ItemInstance inst_packed =
+            items::to_instance(make_inv_item(ItemContainer::Equipment, items::equip::CargoHold, kPersonalPackedSmall, 1210, 1, 1), cat);
+        const repl::ItemInstance inst_unpacked =
+            items::to_instance(make_inv_item(ItemContainer::Backpack, 0, kPersonalUnpackedSmall, 1211, 1, 1), cat);
+        const repl::ItemInstance inst_comm =
+            items::to_instance(make_inv_item(ItemContainer::Equipment, items::equip::CargoHold, kCommodityCrateT2, 1212, 1, 1), cat);
+        const repl::ItemInstance inst_reg =
+            items::to_instance(make_inv_item(ItemContainer::Backpack, 1, kRecWearable, 1213, 1, 1), cat);
+        CHECK(inst_packed.crate_guid == inst_packed.guid &&
+                  (inst_packed.crate_guid.a | inst_packed.crate_guid.b | inst_packed.crate_guid.c | inst_packed.crate_guid.d) != 0u &&
+                  inst_unpacked.crate_guid == repl::GuidValue{} &&
+                  inst_comm.crate_guid == repl::GuidValue{} &&
+                  inst_reg.crate_guid == repl::GuidValue{},
+              "items::to_instance sets CrateGuid = Guid strictly for packed personal crates and zero for shells/commodities/regular items");
+    }
+}
+
+// ============================================================================
+//  Scenario 13: Warehouse Area::Cargo <-> Equipment Slot 53 Live Transfer & Relog
+// ============================================================================
+static void test_warehouse_cargo_session_transfer() {
+    std::printf("13. Warehouse Area::Cargo <-> Equipment slot 53 live session transfer, MoveSpeedMult/effect sync, and relog\n");
+    WorldFixture f;
+    std::string err;
+    const auto wh_data = f.world->content()->warehouse_data(err);
+    const auto dlg_data = f.world->content()->dialogue_data(err);
+    auto nodes = world::CityNodes::load(real_content_db_path(), err);
+    CHECK(wh_data && dlg_data && nodes, "loaded real warehouse_data, dialogue_data, and city_nodes");
+    if (!wh_data || !dlg_data || !nodes) return;
+
+    nodes->apply_change({kJoevaNode, 4, 0, 0});   // Town level -> unlocks 6x8 Area::Cargo tab
+    f.world->set_warehouses(warehouse::Book(*wh_data));
+    f.world->set_dialogue(dialogue::Book(*dlg_data));
+    f.world->set_city_nodes(nodes.get());
+    const world::CityNodeInfo* joeva = nodes->by_guid(kJoevaNode);
+    CHECK(joeva != nullptr, "Joeva city node present");
+    if (!joeva) return;
+
+    emit::FIntrepidNetworkGUID clerk_inter;
+    add_test_clerk(*f.world, joeva->x + 300.0, joeva->y, joeva->z, clerk_inter);
+
+    svc::InventoryItem crate = make_crate_item(1301, 1);
+    svc::InventoryItem wearable = make_inv_item(ItemContainer::Backpack, 0, kRecWearable, 1302, 1, 1);
+    TestClient alice(*f.world, make_player(kAliceId, "Alice", joeva->x, joeva->y, joeva->z, {crate, wearable}), f.now, f.world_s, 1);
+    alice.phase_in(f.now);
+    f.step({&alice}, 8);
+
+    // Open Storage Clerk warehouse window via live wire dialogue RPCs.
+    alice.send_to_server(alice.client.actor(alice.pawn_ch, interact_bunch(clerk_inter, 0), true), f.now);
+    f.step({&alice}, 6);
+    alice.send_to_server(alice.client.actor(alice.pc_ch, dialogue_choice_bunch(kClerkGreeting, 1), true), f.now);
+    f.step({&alice}, 20);
+    const emit::FIntrepidNetworkGUID cargo_tab = alice.s->warehouse_guid(warehouse::Area::Cargo);
+    CHECK(alice.s->warehouse_open() && cargo_tab.ObjectId != 0, "Storage Clerk opened warehouse window with Village Area::Cargo tab");
+
+    // Verify Alice starts slowed (MoveSpeedMult ~0.5) with Player_CrateEquipped_Effect.
+    const auto stats0 = alice.s->bootstrap().current_stats();
+    const auto spd0 = stats0.find(kMoveSpeedMultStat);
+    CHECK(spd0 != stats0.end() && std::fabs(spd0->second - 0.5f) < 0.02f &&
+              alice.mirror.has_effect(kCrateEffectGuid),
+          "Alice begins slowed (~0.5) with Player_CrateEquipped_Effect before storing crate");
+
+    // 1. Move carried crate from Equipment slot 53 -> Warehouse Area::Cargo slot 0.
+    {
+        repl::ItemStorageEvent ev;
+        ev.type = static_cast<uint8_t>(repl::StorageEventType::Move);
+        ev.item = items::to_instance(crate);
+        ev.move_source.object = alice.s->bootstrap().setup().guids.equipment;
+        ev.move_source.slots.push_back({items::equip::CargoHold, 1, ev.item.guid});
+        repl::StorageEventContainer dst;
+        dst.object = cargo_tab;
+        dst.slots.push_back({0, 1, {}});
+        ev.targets.push_back(dst);
+        alice.send_to_server(alice.client.actor(alice.pc_ch, storage_event_bunch(ev), true), f.now);
+        f.step({&alice}, 8);
+    }
+    const auto stats1 = alice.s->bootstrap().current_stats();
+    const auto spd1 = stats1.find(kMoveSpeedMultStat);
+    CHECK(alice.s->inventory().at(ItemContainer::Equipment, items::equip::CargoHold) == nullptr &&
+              alice.s->warehouse_moves() == 1 && alice.s->warehouse_storage().size() == 1,
+          "carried crate moved from Equipment slot 53 into Warehouse Area::Cargo tab");
+    CHECK(spd1 != stats1.end() && std::fabs(spd1->second - 1.0f) < 0.02f &&
+              !alice.mirror.has_effect(kCrateEffectGuid),
+          "MoveSpeedMult returned to 1.0 and Player_CrateEquipped_Effect removed when crate moved to Cargo tab");
+
+    // 2. Non-cargo item from Backpack into Area::Cargo is refused cleanly.
+    const size_t wh_ref_before = alice.s->warehouse_refused();
+    {
+        repl::ItemStorageEvent ev;
+        ev.type = static_cast<uint8_t>(repl::StorageEventType::Move);
+        ev.item = items::to_instance(wearable);
+        ev.move_source.object = alice.s->bootstrap().setup().guids.backpack;
+        ev.move_source.slots.push_back({0, 1, ev.item.guid});
+        repl::StorageEventContainer dst;
+        dst.object = cargo_tab;
+        dst.slots.push_back({10, 1, {}});
+        ev.targets.push_back(dst);
+        alice.send_to_server(alice.client.actor(alice.pc_ch, storage_event_bunch(ev), true), f.now);
+        f.step({&alice}, 6);
+    }
+    CHECK(alice.s->warehouse_refused() == wh_ref_before + 1 && alice.s->warehouse_storage().size() == 1,
+          "non-cargo Backpack item refused from entering Area::Cargo tab");
+
+    // 3. Relog while crate is in Area::Cargo, then move back to Equipment slot 53.
+    alice.s->finish("relog");
+    f.step({}, 4);
+    std::vector<svc::InventoryItem> saved_items;
+    std::vector<svc::WarehouseItem> saved_wh;
+    {
+        std::lock_guard<std::mutex> lk(f.sink.mu);
+        saved_items = f.sink.inventories[kAliceId];
+        saved_wh = f.sink.warehouses[kAliceId];
+    }
+    svc::Character relog_rec = make_player(kAliceId, "Alice", joeva->x, joeva->y, joeva->z, saved_items);
+    relog_rec.warehouse_items = saved_wh;
+    TestClient alice2(*f.world, relog_rec, f.now, f.world_s, 2);
+    alice2.phase_in(f.now);
+    f.step({&alice2}, 6);
+    CHECK(alice2.s->warehouse_storage().size() == 1 &&
+              alice2.s->inventory().at(ItemContainer::Equipment, items::equip::CargoHold) == nullptr,
+          "crate stored in Warehouse Area::Cargo survives relog intact");
+
+    alice2.send_to_server(alice2.client.actor(alice2.pawn_ch, interact_bunch(clerk_inter, 0), true), f.now);
+    f.step({&alice2}, 6);
+    alice2.send_to_server(alice2.client.actor(alice2.pc_ch, dialogue_choice_bunch(kClerkGreeting, 1), true), f.now);
+    f.step({&alice2}, 20);
+    const emit::FIntrepidNetworkGUID cargo_tab2 = alice2.s->warehouse_guid(warehouse::Area::Cargo);
+    if (cargo_tab2.ObjectId != 0) {
+        repl::ItemStorageEvent ev;
+        ev.type = static_cast<uint8_t>(repl::StorageEventType::Move);
+        ev.item = items::to_instance(crate);
+        ev.move_source.object = cargo_tab2;
+        ev.move_source.slots.push_back({0, 1, ev.item.guid});
+        repl::StorageEventContainer dst;
+        dst.object = alice2.s->bootstrap().setup().guids.equipment;
+        dst.slots.push_back({items::equip::CargoHold, 1, {}});
+        ev.targets.push_back(dst);
+        alice2.send_to_server(alice2.client.actor(alice2.pc_ch, storage_event_bunch(ev), true), f.now);
+        f.step({&alice2}, 8);
+    }
+    const auto stats2 = alice2.s->bootstrap().current_stats();
+    const auto spd2 = stats2.find(kMoveSpeedMultStat);
+    CHECK(alice2.s->inventory().at(ItemContainer::Equipment, items::equip::CargoHold) != nullptr &&
+              alice2.s->warehouse_storage().size() == 0 &&
+              spd2 != stats2.end() && std::fabs(spd2->second - 0.5f) < 0.02f &&
+              alice2.mirror.has_effect(kCrateEffectGuid),
+          "moving crate back from Area::Cargo -> slot 53 restores carried crate, MoveSpeedMult ~0.5, and effect");
+    alice2.s->finish("done");
+    f.world->set_city_nodes(nullptr);
+}
+
+// ============================================================================
+//  Scenario 14: Personal Storage Crates Lifecycle (Pack / Fetch / Relog / Unpack / Refusals)
+// ============================================================================
+static void test_personal_crates_lifecycle_and_refusals() {
+    std::printf("14. Personal storage crate lifecycle (Crate Packing station + Storage Clerk) & full refusal matrix\n");
+    WorldFixture f;
+    std::string err;
+    const auto wh_data = f.world->content()->warehouse_data(err);
+    const auto dlg_data = f.world->content()->dialogue_data(err);
+    auto nodes = world::CityNodes::load(real_content_db_path(), err);
+    if (!wh_data || !dlg_data || !nodes) {
+        CHECK(false, "warehouse/dialogue/city_nodes loaded");
+        return;
+    }
+    nodes->apply_change({kJoevaNode, 4, 0, 0});
+    f.world->set_warehouses(warehouse::Book(*wh_data));
+    f.world->set_dialogue(dialogue::Book(*dlg_data));
+    f.world->set_city_nodes(nodes.get());
+    const world::CityNodeInfo* joeva = nodes->by_guid(kJoevaNode);
+    if (!joeva) {
+        CHECK(false, "Joeva city node present");
+        f.world->set_city_nodes(nullptr);
+        return;
+    }
+
+    // Place a Crate Packing station at (0, 0) and a Storage Clerk at Joeva.
+    add_test_packing_station(*f.world, 200.0, 0.0, 100.0);
+    emit::FIntrepidNetworkGUID clerk_inter;
+    add_test_clerk(*f.world, joeva->x + 300.0, joeva->y, joeva->z, clerk_inter);
+
+    // Part A: Pack at Crate Packing station into slot 53 -> FetchCrateData -> Relog -> Unpack into bags.
+    {
+        std::vector<svc::InventoryItem> start_items = {
+            make_inv_item(ItemContainer::Equipment, items::equip::ResourceBag0, kResourceBagSanctus, 1400, 1, 1),
+            make_inv_item(ItemContainer::Backpack, 0, kPersonalUnpackedSmall, 1401, 1, 15),
+            make_inv_item(ItemContainer::Resource0, 0, kCertGlintT1, 1402, 7, 25),
+            make_inv_item(ItemContainer::Resource0, 1, kCertGlintT5, 1403, 3, 10),
+            make_inv_item(ItemContainer::Backpack, 1, kRecWearable, 1404, 1, 1),
+            make_inv_item(ItemContainer::Backpack, 2, kDualFieldPackedCrate, 1405, 1, 1),
+        };
+        TestClient alice(*f.world, make_player(kAliceId, "Alice", 0.0, 0.0, 100.0, start_items), f.now, f.world_s, 1);
+        alice.phase_in(f.now);
+        f.step({&alice}, 8);
+
+        const auto& g = alice.s->bootstrap().setup().guids;
+
+        // Refusal 1: Non-cert item (kRecWearable) refused by MaterialFilter.
+        {
+            alice.mirror.clear_events();
+            repl::PackCrateRequest req;
+            req.crate_item = *items::guid_of(guid_n(1401));
+            req.crate_item_storage = g.backpack;
+            req.items.push_back({*items::guid_of(guid_n(1404)), g.backpack, 1, 0, 0});
+            alice.send_to_server(alice.client.actor(alice.pc_ch, pack_crate_bunch(req), true), f.now);
+            f.wait_idle({&alice});
+            CHECK(!alice.mirror.pack_results.empty() && alice.mirror.pack_results.back() == repl::CratePackResult::Failure,
+                  "ServerPackCrate refuses non-cert wearable item via MaterialFilter");
+        }
+        // Refusal 2: Dual-field _Packed crate refused as an unpacked pack shell.
+        {
+            alice.mirror.clear_events();
+            repl::PackCrateRequest req;
+            req.crate_item = *items::guid_of(guid_n(1405));
+            req.crate_item_storage = g.backpack;
+            req.items.push_back({*items::guid_of(guid_n(1402)), g.resource_storage[0], 2, 0, 0});
+            alice.send_to_server(alice.client.actor(alice.pc_ch, pack_crate_bunch(req), true), f.now);
+            f.wait_idle({&alice});
+            CHECK(!alice.mirror.pack_results.empty() && alice.mirror.pack_results.back() == repl::CratePackResult::Failure,
+                  "ServerPackCrate refuses dual-field _Packed crate as pack shell");
+        }
+        // Refusal 3: Out-of-bounds 2x2 cert at (2, 2) inside 3x3 Small Crate.
+        {
+            alice.mirror.clear_events();
+            repl::PackCrateRequest req;
+            req.crate_item = *items::guid_of(guid_n(1401));
+            req.crate_item_storage = g.backpack;
+            req.items.push_back({*items::guid_of(guid_n(1403)), g.resource_storage[0], 1, 2, 2});
+            alice.send_to_server(alice.client.actor(alice.pc_ch, pack_crate_bunch(req), true), f.now);
+            f.wait_idle({&alice});
+            CHECK(!alice.mirror.pack_results.empty() && alice.mirror.pack_results.back() == repl::CratePackResult::Failure,
+                  "ServerPackCrate refuses out-of-bounds 2x2 footprint at (2,2) in 3x3 crate");
+        }
+        // Refusal 3b: Signed int32_t overflow (INT32_MAX for dest_x and dest_y) refused with zero crash and zero item loss.
+        for (const auto& [bx, by, label] : std::vector<std::tuple<int32_t, int32_t, const char*>>{
+                 {std::numeric_limits<int32_t>::max(), 0, "ServerPackCrate refuses INT32_MAX dest_x without signed overflow or item loss"},
+                 {0, std::numeric_limits<int32_t>::max(), "ServerPackCrate refuses INT32_MAX dest_y without signed overflow or item loss"}}) {
+            alice.mirror.clear_events();
+            repl::PackCrateRequest req;
+            req.crate_item = *items::guid_of(guid_n(1401));
+            req.crate_item_storage = g.backpack;
+            req.items.push_back({*items::guid_of(guid_n(1403)), g.resource_storage[0], 1, bx, by});
+            alice.send_to_server(alice.client.actor(alice.pc_ch, pack_crate_bunch(req), true), f.now);
+            f.wait_idle({&alice});
+            CHECK(!alice.mirror.pack_results.empty() && alice.mirror.pack_results.back() == repl::CratePackResult::Failure &&
+                      alice.s->inventory().at(ItemContainer::Backpack, 0) != nullptr &&
+                      alice.s->inventory().count_of(kCertGlintT5) == 3,
+                  label);
+        }
+        // Refusal 4: Overlapping footprints (2x2 at (0,0) + 1x1 at (1,1)).
+        {
+            alice.mirror.clear_events();
+            repl::PackCrateRequest req;
+            req.crate_item = *items::guid_of(guid_n(1401));
+            req.crate_item_storage = g.backpack;
+            req.items.push_back({*items::guid_of(guid_n(1403)), g.resource_storage[0], 1, 0, 0});
+            req.items.push_back({*items::guid_of(guid_n(1402)), g.resource_storage[0], 2, 1, 1});
+            alice.send_to_server(alice.client.actor(alice.pc_ch, pack_crate_bunch(req), true), f.now);
+            f.wait_idle({&alice});
+            CHECK(!alice.mirror.pack_results.empty() && alice.mirror.pack_results.back() == repl::CratePackResult::Failure,
+                  "ServerPackCrate refuses overlapping item footprints inside crate grid");
+        }
+
+        // Refusal 4b: In combat refused for ServerPackCrate (Decision A3).
+        {
+            alice.mirror.clear_events();
+            alice.s->set_combat_flag_for_test(true);
+            repl::PackCrateRequest req;
+            req.crate_item = *items::guid_of(guid_n(1401));
+            req.crate_item_storage = g.backpack;
+            req.items.push_back({*items::guid_of(guid_n(1402)), g.resource_storage[0], 2, 0, 0});
+            alice.send_to_server(alice.client.actor(alice.pc_ch, pack_crate_bunch(req), true), f.now);
+            f.wait_idle({&alice});
+            alice.s->set_combat_flag_for_test(false);
+            CHECK(!alice.mirror.pack_results.empty() && alice.mirror.pack_results.back() == repl::CratePackResult::Failure,
+                  "ServerPackCrate refused while character is in combat");
+        }
+
+        // Valid pack: 2x2 cert (qty 3) at (0,0) + 1x1 cert (qty 5 of 7) at (2,0) into Equipment slot 53 (null dest).
+        alice.mirror.clear_events();
+        {
+            repl::PackCrateRequest req;
+            req.crate_item = *items::guid_of(guid_n(1401));
+            req.crate_item_storage = g.backpack;
+            req.items.push_back({*items::guid_of(guid_n(1403)), g.resource_storage[0], 3, 0, 0});
+            req.items.push_back({*items::guid_of(guid_n(1402)), g.resource_storage[0], 5, 2, 0});
+            alice.send_to_server(alice.client.actor(alice.pc_ch, pack_crate_bunch(req), true), f.now);
+            f.wait_idle({&alice});
+            f.step({&alice}, 4, milliseconds(50));
+        }
+        const svc::InventoryItem* packed = alice.s->inventory().at(ItemContainer::Equipment, items::equip::CargoHold);
+        CHECK(!alice.mirror.pack_results.empty() && alice.mirror.pack_results.back() == repl::CratePackResult::Success &&
+                  packed != nullptr && packed->item_record_id == kPersonalPackedSmall &&
+                  alice.s->inventory().at(ItemContainer::Backpack, 0) == nullptr &&
+                  alice.s->inventory().count_of(kCertGlintT1) == 2 &&
+                  alice.s->inventory().count_of(kCertGlintT5) == 0 &&
+                  f.sink.pack_personal_calls == 1,
+              "ServerPackCrate at Crate Packing station commits atomically into slot 53, removes shell + certs, leaves partial stack of 2");
+        if (!packed) {
+            alice.s->finish("done");
+            f.world->set_city_nodes(nullptr);
+            return;
+        }
+
+        // Verify replicated ClientReceiveStorageEvent for packed personal crate sets FItemInstance::CrateGuid = Guid.
+        repl::GuidValue replicated_crate_guid{};
+        for (const repl::ItemStorageEvent& ev : alice.mirror.events) {
+            if (ev.type == static_cast<uint8_t>(repl::StorageEventType::Add) &&
+                ev.item.record_id == static_cast<uint64_t>(kPersonalPackedSmall)) {
+                replicated_crate_guid = ev.item.crate_guid;
+                CHECK(ev.item.crate_guid == ev.item.guid &&
+                          (ev.item.crate_guid.a | ev.item.crate_guid.b | ev.item.crate_guid.c | ev.item.crate_guid.d) != 0u,
+                      "replicated Pack storage event populates FItemInstance::CrateGuid == Guid for packed personal crate");
+                break;
+            }
+        }
+        CHECK((replicated_crate_guid.a | replicated_crate_guid.b | replicated_crate_guid.c | replicated_crate_guid.d) != 0u,
+              "observed replicated Add storage event carrying non-zero CrateGuid");
+
+        // FetchCrateData driven with the REPLICATED FItemInstance::CrateGuid returns matching CrateId + exact rows.
+        const std::string packed_guid = packed->instance_guid;
+        alice.mirror.clear_events();
+        {
+            repl::FetchCrateDataRequest req{replicated_crate_guid, 0};
+            alice.send_to_server(alice.client.actor(alice.pc_ch, fetch_crate_data_bunch(req), true), f.now);
+            f.wait_idle({&alice});
+            f.step({&alice}, 4, milliseconds(50));
+        }
+        CHECK(alice.mirror.crate_data.size() == 1 &&
+                  alice.mirror.crate_data[0].crate_id == replicated_crate_guid &&
+                  alice.mirror.crate_data[0].crate_type == kCrateRecordSmall &&
+                  alice.mirror.crate_data[0].item == kPersonalPackedSmall &&
+                  alice.mirror.crate_data[0].contents.size() == 2 &&
+                  alice.mirror.crate_data[0].contents[0].index_x == 0 && alice.mirror.crate_data[0].contents[0].index_y == 0 &&
+                  alice.mirror.crate_data[0].contents[0].item.quantity == 3 &&
+                  alice.mirror.crate_data[0].contents[1].index_x == 2 && alice.mirror.crate_data[0].contents[1].index_y == 0 &&
+                  alice.mirror.crate_data[0].contents[1].item.quantity == 5 && alice.mirror.crate_data[0].contents[1].item.quality == 25,
+              "ServerFetchCrateData driven with replicated CrateGuid returns matching CrateId and exact packed certs/coords");
+
+        // All-zero CrateGuid (sent by UE5 client when inspecting unpacked shells) is a quiet no-op with zero refusal/reply.
+        {
+            const size_t refused_before = alice.s->personal_crates_refused();
+            alice.mirror.clear_events();
+            repl::FetchCrateDataRequest zero_req{repl::GuidValue{}, 0};
+            alice.send_to_server(alice.client.actor(alice.pc_ch, fetch_crate_data_bunch(zero_req), true), f.now);
+            f.wait_idle({&alice});
+            f.step({&alice}, 2, milliseconds(50));
+            CHECK(alice.s->personal_crates_refused() == refused_before && alice.mirror.crate_data.empty(),
+                  "ServerFetchCrateData with all-zero CrateGuid is a quiet no-op (zero refusals, zero replies)");
+        }
+
+        // Refusal 5: bInCaravan == true refused (Decision A3).
+        {
+            repl::UnpackCrateRequest req{*items::guid_of(packed_guid), /*in_caravan=*/true};
+            alice.send_to_server(alice.client.actor(alice.pc_ch, unpack_crate_bunch(req), true), f.now);
+            f.wait_idle({&alice});
+            CHECK(!alice.mirror.unpack_results.empty() && alice.mirror.unpack_results.back() == repl::CrateUnpackResult::Failure &&
+                      alice.s->inventory().at(ItemContainer::Equipment, items::equip::CargoHold) != nullptr,
+                  "ServerUnpackCrate refuses bInCaravan == true leaving packed crate untouched");
+        }
+
+        // Relog Alice with persisted inventory & personal_crate_contents, then test insufficient-space refusal & real unpack.
+        alice.s->finish("relog");
+        f.step({}, 4);
+        std::vector<svc::InventoryItem> saved_items;
+        {
+            std::lock_guard<std::mutex> lk(f.sink.mu);
+            saved_items = f.sink.inventories[kAliceId];
+        }
+        // Refusal 6: Insufficient bag space (remove ResourceBag0 so 0 resource slots exist!) -> refused with ZERO loss!
+        {
+            std::vector<svc::InventoryItem> no_bag;
+            for (const svc::InventoryItem& it : saved_items) {
+                if (it.container == ItemContainer::Equipment && it.slot == items::equip::CargoHold) no_bag.push_back(it);
+            }
+            TestClient full_alice(*f.world, make_player(kAliceId, "AliceFull", 0.0, 0.0, 100.0, no_bag), f.now, f.world_s, 3);
+            full_alice.phase_in(f.now);
+            f.step({&full_alice}, 6);
+            repl::UnpackCrateRequest req{*items::guid_of(packed_guid), false};
+            full_alice.send_to_server(full_alice.client.actor(full_alice.pc_ch, unpack_crate_bunch(req), true), f.now);
+            f.wait_idle({&full_alice});
+            CHECK(!full_alice.mirror.unpack_results.empty() && full_alice.mirror.unpack_results.back() == repl::CrateUnpackResult::Failure &&
+                      full_alice.s->inventory().at(ItemContainer::Equipment, items::equip::CargoHold) != nullptr &&
+                      f.sink.fetch_personal_crate_now(packed_guid).contents.size() == 2,
+                  "ServerUnpackCrate refuses when destination lacks capacity with zero item loss");
+            full_alice.s->finish("done");
+        }
+        // Refusal 7: Out of range (far from both station and clerk) refused cleanly.
+        {
+            TestClient far_alice(*f.world, make_player(kAliceId, "AliceFar", 50000.0, 50000.0, 100.0, saved_items), f.now, f.world_s, 4);
+            far_alice.phase_in(f.now);
+            f.step({&far_alice}, 6);
+            repl::UnpackCrateRequest req{*items::guid_of(packed_guid), false};
+            far_alice.send_to_server(far_alice.client.actor(far_alice.pc_ch, unpack_crate_bunch(req), true), f.now);
+            f.wait_idle({&far_alice});
+            CHECK(!far_alice.mirror.unpack_results.empty() && far_alice.mirror.unpack_results.back() == repl::CrateUnpackResult::Failure,
+                  "ServerUnpackCrate refused when out of range of Storage Clerk and Crate Packing station");
+            far_alice.s->finish("done");
+        }
+        // Valid unpack after relog at Crate Packing station (first verify login Equipment payload carries CrateGuid == Guid).
+        {
+            TestClient alice2(*f.world, make_player(kAliceId, "Alice", 0.0, 0.0, 100.0, saved_items), f.now, f.world_s, 5);
+            alice2.phase_in(f.now);
+            f.step({&alice2}, 6);
+            bool login_crate_guid_ok = false;
+            const emit::FIntrepidNetworkGUID eq_guid = alice2.s->bootstrap().setup().guids.equipment;
+            for (const repl::StoragePayload& sp : alice2.mirror.storage_payloads) {
+                if (!(sp.target == eq_guid)) continue;
+                for (const repl::StorageSlot& sl : sp.storage) {
+                    if (sl.item.has_item && sl.item.record_id == static_cast<uint64_t>(kPersonalPackedSmall)) {
+                        login_crate_guid_ok = (sl.item.crate_guid == sl.item.guid) &&
+                                              ((sl.item.crate_guid.a | sl.item.crate_guid.b | sl.item.crate_guid.c | sl.item.crate_guid.d) != 0u);
+                    }
+                }
+            }
+            CHECK(login_crate_guid_ok, "relog login Equipment StoragePayload replicates CrateGuid == Guid for packed personal crate");
+            repl::UnpackCrateRequest req{*items::guid_of(packed_guid), false};
+            alice2.send_to_server(alice2.client.actor(alice2.pc_ch, unpack_crate_bunch(req), true), f.now);
+            f.wait_idle({&alice2});
+            f.step({&alice2}, 4, milliseconds(50));
+            const auto stats_after = alice2.s->bootstrap().current_stats();
+            const auto spd = stats_after.find(kMoveSpeedMultStat);
+            CHECK(!alice2.mirror.unpack_results.empty() && alice2.mirror.unpack_results.back() == repl::CrateUnpackResult::Success &&
+                      alice2.s->inventory().at(ItemContainer::Equipment, items::equip::CargoHold) == nullptr &&
+                      alice2.s->inventory().count_of(kCertGlintT1) == 7 &&
+                      alice2.s->inventory().count_of(kCertGlintT5) == 3 &&
+                      f.sink.fetch_personal_crate_now(packed_guid).contents.empty() &&
+                      spd != stats_after.end() && std::fabs(spd->second - 1.0f) < 0.02f,
+                  "ServerUnpackCrate after relog restores all certs to Resource0, removes crate, cleans DB, restores speed");
+            alice2.s->finish("done");
+        }
+    }
+
+    // Part B: Pack at Storage Clerk directly into Warehouse Area::Cargo -> Unpack into Warehouse Area::Materials.
+    {
+        std::vector<svc::InventoryItem> bob_items = {
+            make_inv_item(ItemContainer::Equipment, items::equip::ResourceBag0, kResourceBagSanctus, 1450, 1, 1),
+            make_inv_item(ItemContainer::Backpack, 0, kPersonalUnpackedSmall, 1451, 1, 1),
+            make_inv_item(ItemContainer::Resource0, 0, kCertGlintT1, 1452, 6, 15),
+        };
+        TestClient bob(*f.world, make_player(kBobId, "Bob", joeva->x, joeva->y, joeva->z, bob_items), f.now, f.world_s, 6);
+        bob.phase_in(f.now);
+        f.step({&bob}, 6);
+        bob.send_to_server(bob.client.actor(bob.pawn_ch, interact_bunch(clerk_inter, 0), true), f.now);
+        f.step({&bob}, 6);
+        bob.send_to_server(bob.client.actor(bob.pc_ch, dialogue_choice_bunch(kClerkGreeting, 1), true), f.now);
+        f.step({&bob}, 20);
+        const emit::FIntrepidNetworkGUID cargo_tab = bob.s->warehouse_guid(warehouse::Area::Cargo);
+        const auto& g = bob.s->bootstrap().setup().guids;
+
+        bob.mirror.clear_events();
+        repl::PackCrateRequest preq;
+        preq.crate_item = *items::guid_of(guid_n(1451));
+        preq.crate_item_storage = g.backpack;
+        preq.items.push_back({*items::guid_of(guid_n(1452)), g.resource_storage[0], 6, 0, 0});
+        preq.cargo_storage_dest = cargo_tab;
+        preq.cargo_storage_dest_slot = 0;
+        bob.send_to_server(bob.client.actor(bob.pc_ch, pack_crate_bunch(preq), true), f.now);
+        f.wait_idle({&bob});
+        f.step({&bob}, 4, milliseconds(50));
+
+        std::string wh_crate_guid;
+        for (const svc::WarehouseItem& w : bob.s->warehouse_storage().rows()) {
+            if (!w.container_only && w.area == "Cargo") wh_crate_guid = w.item.instance_guid;
+        }
+        bool wh_add_crate_guid_ok = false;
+        for (const repl::ItemStorageEvent& ev : bob.mirror.events) {
+            if (ev.type == static_cast<uint8_t>(repl::StorageEventType::Add) &&
+                ev.item.record_id == static_cast<uint64_t>(kPersonalPackedSmall)) {
+                wh_add_crate_guid_ok = (ev.item.crate_guid == ev.item.guid) &&
+                                       ((ev.item.crate_guid.a | ev.item.crate_guid.b | ev.item.crate_guid.c | ev.item.crate_guid.d) != 0u);
+            }
+        }
+        CHECK(!bob.mirror.pack_results.empty() && bob.mirror.pack_results.back() == repl::CratePackResult::Success &&
+                  !wh_crate_guid.empty() && wh_add_crate_guid_ok &&
+                  bob.s->inventory().at(ItemContainer::Equipment, items::equip::CargoHold) == nullptr,
+              "ServerPackCrate at Storage Clerk places packed crate into Warehouse Area::Cargo with replicated CrateGuid == Guid");
+
+        // Live ServerRetrieveStoragePayload on Warehouse Area::Cargo also replicates CrateGuid == Guid.
+        {
+            bob.mirror.clear_events();
+            repl::RpcParams rp;
+            rp.values[1] = repl::Value(cargo_tab);
+            bob.send_to_server(bob.client.actor(bob.pc_ch, client_actor_rpc(class_named("AoCPlayerControllerBP_C"), "ServerRetrieveStoragePayload", rp), true), f.now);
+            f.step({&bob}, 6);
+            bool wh_payload_crate_guid_ok = false;
+            for (const repl::StoragePayload& sp : bob.mirror.storage_payloads) {
+                if (!(sp.target == cargo_tab)) continue;
+                for (const repl::StorageSlot& sl : sp.storage) {
+                    if (sl.item.has_item && sl.item.record_id == static_cast<uint64_t>(kPersonalPackedSmall)) {
+                        wh_payload_crate_guid_ok = (sl.item.crate_guid == sl.item.guid) &&
+                                                   ((sl.item.crate_guid.a | sl.item.crate_guid.b | sl.item.crate_guid.c | sl.item.crate_guid.d) != 0u);
+                    }
+                }
+            }
+            CHECK(wh_payload_crate_guid_ok, "Warehouse Area::Cargo ClientReceiveStoragePayload replicates CrateGuid == Guid");
+        }
+
+        if (!wh_crate_guid.empty()) {
+            repl::UnpackCrateRequest ureq{*items::guid_of(wh_crate_guid), false};
+            bob.send_to_server(bob.client.actor(bob.pc_ch, unpack_crate_bunch(ureq), true), f.now);
+            f.wait_idle({&bob});
+        }
+        int32_t wh_mat_qty = 0;
+        bool wh_cargo_left = false;
+        for (const svc::WarehouseItem& w : bob.s->warehouse_storage().rows()) {
+            if (w.container_only) continue;
+            if (w.area == "Cargo") wh_cargo_left = true;
+            if (w.area == "Materials" && w.item.item_record_id == kCertGlintT1) wh_mat_qty += w.item.quantity;
+        }
+        CHECK(!bob.mirror.unpack_results.empty() && bob.mirror.unpack_results.back() == repl::CrateUnpackResult::Success &&
+                  !wh_cargo_left && wh_mat_qty == 6,
+              "ServerUnpackCrate on Warehouse Cargo crate unpacks certs into open Warehouse Materials tab");
+        bob.s->finish("done");
+    }
+
+    f.world->set_city_nodes(nullptr);
+}
+
+// ============================================================================
+//  Scenario 15: Crowbar Break-Open on Commodity Crate (T1/T2/T3, 10s Lock, Flag, Loot & Despawn)
+// ============================================================================
+static void test_crowbar_break_open_commodity() {
+    std::printf("15. Crowbar break-open on commodity crate: 10s lock, slot 41 check, cancel on move/damage, T1/T2/T3 scaling, Combatant flag, LootStorage\n");
+    WorldFixture f;
+
+    svc::InventoryItem t2_crate = make_inv_item(ItemContainer::Equipment, items::equip::CargoHold, kCommodityCrateT2, 1501, 1, 1);
+    std::vector<svc::InventoryItem> bob_items = {
+        make_inv_item(ItemContainer::Equipment, items::equip::ResourceBag0, kResourceBagSanctus, 1502, 1, 1),
+    };
+    TestClient alice(*f.world, make_player(kAliceId, "Alice", 0.0, 0.0, 100.0, {t2_crate}), f.now, f.world_s, 1);
+    TestClient bob(*f.world, make_player(kBobId, "Bob", 60.0, 0.0, 100.0, bob_items), f.now, f.world_s, 2);
+    alice.phase_in(f.now);
+    bob.phase_in(f.now);
+    f.step({&alice, &bob}, 6);
+
+    // Alice drops T2 commodity crate.
+    alice.send_to_server(
+        alice.client.actor(alice.pawn_ch, ability_trigger_bunch(alice.s->bootstrap().setup().guids.ability, content::kGuidDropCrate, 1), true),
+        f.now);
+    f.step({&alice, &bob}, 20, milliseconds(50));
+    f.wait_idle({&alice, &bob});
+    f.step({&alice, &bob}, 6, milliseconds(50));
+    const world::GroundCrateEntry* entry = f.world->ground_crates()->find_by_guid(t2_crate.instance_guid);
+    CHECK(entry != nullptr && !entry->cracked, "Alice dropped T2 commodity crate on ground");
+    if (!entry) return;
+    const emit::FIntrepidNetworkGUID inter_guid{entry->interactable_id, 0};
+    const emit::FIntrepidNetworkGUID loot_storage_guid = entry->loot_storage_guid;
+    const uint64_t crate_actor_id = entry->actor_id;
+
+    // 1. Before 10s lock expires, Input 1 (zone == 1) is refused.
+    bob.mirror.clear_events();
+    bob.send_to_server(bob.client.actor(bob.pawn_ch, interact_bunch(inter_guid, 1), true), f.now);
+    f.step({&alice, &bob}, 4);
+    CHECK(!bob.s->crate_crack_active() && bob.mirror.has_callout(world::kCargoLockedCallout),
+          "Input 1 (crowbar break-open) refused during 10s dropper lock");
+
+    // 2. Advance past 10s lock -> Bob without Crowbar in slot 41 refused with crowbar callout.
+    f.wall_ms += world::kDropperLockMs + 500;
+    f.step({&alice, &bob}, 4);
+    bob.mirror.clear_events();
+    bob.send_to_server(bob.client.actor(bob.pawn_ch, interact_bunch(inter_guid, 1), true), f.now);
+    f.step({&alice, &bob}, 4);
+    CHECK(!bob.s->crate_crack_active() && bob.mirror.has_callout(world::kCrowbarRequiredCallout),
+          "Input 1 without Crowbar in Equipment slot 41 refused with crowbar required callout");
+
+    // 3. Give Carol Gear_Crowbar_T1 (0.25): test cancel on damage, then complete 10s channel -> 10 stolen commodities!
+    std::vector<svc::InventoryItem> carol_items = {
+        make_inv_item(ItemContainer::Equipment, items::equip::ResourceBag0, kResourceBagSanctus, 1510, 1, 1),
+        make_inv_item(ItemContainer::Equipment, items::equip::Crowbar, kCrowbarT1, 1511, 1, 1),
+    };
+    TestClient carol(*f.world, make_player(kCarolId, "Carol", 80.0, 0.0, 100.0, carol_items), f.now, f.world_s, 3);
+    carol.phase_in(f.now);
+    f.step({&alice, &bob, &carol}, 6);
+
+    // Start 10s crack channel, then take damage -> must cancel cleanly!
+    carol.send_to_server(carol.client.actor(carol.pawn_ch, interact_bunch(inter_guid, 1), true), f.now);
+    f.step({&alice, &bob, &carol}, 2);
+    CHECK(carol.s->crate_crack_active() && carol.s->crate_cracks_started() == 1,
+          "Carol with Gear_Crowbar_T1 starts 10s crowbar break-open channel");
+    carol.s->take_damage(carol.conn, 10.0, f.now);
+    f.step({&alice, &bob, &carol}, 2);
+    CHECK(!carol.s->crate_crack_active() && carol.s->crate_cracks_cancelled() == 1,
+          "taking damage cancels active 10s crowbar break-open channel");
+
+    // Restart 10s crack channel, then apply 0-damage hostile CC (kCcNoAbilities stun, empty mods) -> must cancel cleanly!
+    carol.send_to_server(carol.client.actor(carol.pawn_ch, interact_bunch(inter_guid, 1), true), f.now);
+    f.step({&alice, &bob, &carol}, 2);
+    CHECK(carol.s->crate_crack_active() && carol.s->crate_cracks_started() == 2,
+          "Carol restarts 10s crowbar break-open channel for 0-damage CC cancel test");
+    {
+        static const abilities::EffectDef kZeroDmgStun = [] {
+            abilities::EffectDef d;
+            d.row.guid = 6064639990000000001ll;
+            d.row.name = "Test_ZeroDamage_Stun";
+            d.row.global_stack_limit = 1;
+            content::CrowdControlRow cc;
+            cc.guid = 6064639990000000002ll;
+            cc.name = "Test_Stun_CC";
+            cc.applied_status = content::kCcNoAbilities | content::kCcNoTurn | content::kCcRoot;
+            cc.animation_request = "Stunned";
+            d.cc = cc;
+            return d;
+        }();
+        combat::IncomingHit cc_hit;
+        cc_hit.instigator = bob.s->bootstrap().setup().guids.pawn.ObjectId;
+        cc_hit.from_player = true;
+        cc_hit.hostile = true;
+        cc_hit.harmful = true;
+        effects::Applied stun;
+        stun.def = &kZeroDmgStun;
+        stun.stacks = 1;
+        stun.duration = 0.05;
+        cc_hit.effects.push_back(std::move(stun));
+        carol.s->take_hit(carol.conn, cc_hit, f.now);
+    }
+    f.step({&alice, &bob, &carol}, 2);
+    const world::GroundCrateEntry* still_uncracked = f.world->ground_crates()->find_by_actor(crate_actor_id);
+    CHECK(!carol.s->crate_crack_active() && carol.s->crate_cracks_cancelled() == 2 &&
+              carol.s->crate_cracks_committed() == 0 && still_uncracked != nullptr && !still_uncracked->cracked,
+          "0-damage hostile CC (kCcNoAbilities stun) cancels active 10s crowbar break-open channel with crate uncracked");
+
+    // Restart 10s crack channel and complete it (advance 10.2s).
+    carol.mirror.clear_events();
+    carol.send_to_server(carol.client.actor(carol.pawn_ch, interact_bunch(inter_guid, 1), true), f.now);
+    f.step({&alice, &bob, &carol}, 2);
+    CHECK(carol.s->crate_crack_active(), "Carol restarts 10s crowbar channel");
+    for (int i = 0; i < 21; ++i) {
+        f.step({&alice, &bob, &carol}, 1, milliseconds(500));
+    }
+    f.wait_idle({&alice, &bob, &carol});
+    f.step({&alice, &bob, &carol}, 4, milliseconds(50));
+
+    const world::GroundCrateEntry* cracked = f.world->ground_crates()->find_by_actor(crate_actor_id);
+    CHECK(carol.s->crate_cracks_committed() == 1 && cracked != nullptr && cracked->cracked &&
+              f.sink.crate_count() == 0,
+          "10s crowbar channel commits atomic CrackWorldCrate, sets bCracked=true, deletes world_crates row");
+    CHECK(carol.s->pvp_flag_state() == combat::pvp::Flag::Combatant,
+          "cracking another player's crate flags cracker Combatant (Decision A4)");
+    CHECK(carol.mirror.loot_payloads.size() == 1 &&
+              carol.mirror.loot_payloads[0].data.storage.size() == 1 &&
+              carol.mirror.loot_payloads[0].data.storage[0].item.record_id == static_cast<uint64_t>(world::kItemStolenCommodity) &&
+              carol.mirror.loot_payloads[0].data.storage[0].item.quantity == 10,
+          "T1 Crowbar (0.25) x Stolen_Commodity_T2 (40) immediately delivers LootStorage payload with 10 stolen commodities");
+
+    // Subsequent zone == 0 interact on cracked crate opens loot (NOT pickup!).
+    bob.mirror.clear_events();
+    bob.send_to_server(bob.client.actor(bob.pawn_ch, interact_bunch(inter_guid, 0), true), f.now);
+    f.step({&alice, &bob, &carol}, 4);
+    CHECK(!bob.s->crate_channel_active() && bob.mirror.loot_payloads.size() == 1 &&
+              !bob.mirror.loot_payloads[0].data.storage.empty() &&
+              bob.mirror.loot_payloads[0].data.storage[0].item.quantity == 10,
+          "subsequent zone 0 interact on bCracked crate opens LootStorage instead of picking up crate");
+
+    // Carol takes the 10 stolen commodities via ServerRequestLootStorageEvents -> despawn + listener removed!
+    if (!carol.mirror.loot_payloads.empty() && !carol.mirror.loot_payloads[0].data.storage.empty()) {
+        repl::ItemStorageEvent take;
+        take.type = static_cast<uint8_t>(repl::StorageEventType::Fill);
+        take.move_source.object = loot_storage_guid;
+        take.item = carol.mirror.loot_payloads[0].data.storage[0].item;
+        take.move_source.slots.push_back({0, static_cast<int32_t>(take.item.quantity), take.item.guid});
+        repl::StorageEventContainer bag;
+        bag.object = carol.s->bootstrap().setup().guids.backpack;
+        take.targets.push_back(bag);
+        carol.send_to_server(carol.client.actor(carol.pc_ch, loot_events_bunch({take}), true), f.now);
+        f.step({&alice, &bob, &carol}, 6);
+    }
+    CHECK(carol.s->inventory().count_of(world::kItemStolenCommodity) == 10 &&
+              carol.mirror.loot_listener_removals >= 1 &&
+              f.world->ground_crates()->find_by_actor(crate_actor_id) == nullptr &&
+              f.world->registry().find(crate_actor_id) == nullptr,
+          "looting all items from cracked crate transfers 10 stolen commodities, sends ClientRemoveListenerFromStorage, and despawns actor");
+
+    alice.s->finish("done");
+    bob.s->finish("done");
+    carol.s->finish("done");
+
+    // 4. Verify T2 (0.50 -> 20) & T3 (0.75 -> 30) scaling AND cracking OWN crate does NOT flag Combatant!
+    for (const auto& [crowbar_rec, expected_qty, seed] : std::vector<std::tuple<int64_t, int32_t, uint32_t>>{
+             {kCrowbarT2, 20, 1520}, {kCrowbarT3, 30, 1530}}) {
+        svc::InventoryItem c = make_inv_item(ItemContainer::Equipment, items::equip::CargoHold, kCommodityCrateT2, seed, 1, 1);
+        svc::InventoryItem cb = make_inv_item(ItemContainer::Equipment, items::equip::Crowbar, crowbar_rec, seed + 1, 1, 1);
+        TestClient owner(*f.world, make_player(kAliceId, "Owner", 0.0, 0.0, 100.0, {c, cb}), f.now, f.world_s, seed - 1500);
+        owner.phase_in(f.now);
+        f.step({&owner}, 6);
+        owner.send_to_server(owner.client.actor(owner.pawn_ch, ability_trigger_bunch(owner.s->bootstrap().setup().guids.ability, content::kGuidDropCrate, 1), true), f.now);
+        f.step({&owner}, 20, milliseconds(50));
+        f.wait_idle({&owner});
+        f.step({&owner}, 6, milliseconds(50));
+        f.wall_ms += world::kDropperLockMs + 500;
+        f.step({&owner}, 4);
+        const world::GroundCrateEntry* e = f.world->ground_crates()->find_by_guid(c.instance_guid);
+        CHECK(e != nullptr, "owner dropped T2 commodity crate for tier scaling test");
+        if (!e) {
+            owner.s->finish("done");
+            continue;
+        }
+        owner.mirror.clear_events();
+        owner.send_to_server(owner.client.actor(owner.pawn_ch, interact_bunch({e->interactable_id, 0}, 1), true), f.now);
+        for (int i = 0; i < 22; ++i) f.step({&owner}, 1, milliseconds(500));
+        f.wait_idle({&owner});
+        f.step({&owner}, 4, milliseconds(50));
+        CHECK(owner.mirror.loot_payloads.size() == 1 &&
+                  !owner.mirror.loot_payloads[0].data.storage.empty() &&
+                  owner.mirror.loot_payloads[0].data.storage[0].item.quantity == static_cast<uint32_t>(expected_qty) &&
+                  owner.s->pvp_flag_state() == combat::pvp::Flag::NonCombatant,
+              expected_qty == 20
+                  ? "T2 Crowbar (0.50) yields 20 stolen commodities and cracking own crate does NOT flag Combatant"
+                  : "T3 Crowbar (0.75) yields 30 stolen commodities and cracking own crate does NOT flag Combatant");
+        f.world->ground_crates()->despawn(c.instance_guid);
+        owner.s->finish("done");
+    }
+}
+
+// ============================================================================
+//  Scenario 16: Crowbar Break-Open on Personal Crate & Concurrent Pickup-vs-Crack Race
+// ============================================================================
+static void test_crowbar_personal_crate_and_concurrent_race() {
+    std::printf("16. Crowbar break-open on personal crate (scaled packed certs) & concurrent pickup-vs-crack zero-dupe race\n");
+    WorldFixture f;
+    add_test_packing_station(*f.world, 200.0, 0.0, 100.0);
+
+    // 1. Alice packs 12x Certificate_T1_Glint (quality 25) across two stacks (10 + 2) into Crate_S_Ash_Packed, drops it.
+    std::vector<svc::InventoryItem> alice_items = {
+        make_inv_item(ItemContainer::Equipment, items::equip::ResourceBag0, kResourceBagSanctus, 1600, 1, 1),
+        make_inv_item(ItemContainer::Backpack, 0, kPersonalUnpackedSmall, 1601, 1, 1),
+        make_inv_item(ItemContainer::Resource0, 0, kCertGlintT1, 1602, 10, 25),
+        make_inv_item(ItemContainer::Resource0, 1, kCertGlintT1, 1603, 2, 25),
+    };
+    std::vector<svc::InventoryItem> bob_items = {
+        make_inv_item(ItemContainer::Equipment, items::equip::ResourceBag0, kResourceBagSanctus, 1610, 1, 1),
+        make_inv_item(ItemContainer::Equipment, items::equip::Crowbar, kCrowbarT2, 1611, 1, 1),
+    };
+    TestClient alice(*f.world, make_player(kAliceId, "Alice", 0.0, 0.0, 100.0, alice_items), f.now, f.world_s, 1);
+    TestClient bob(*f.world, make_player(kBobId, "Bob", 60.0, 0.0, 100.0, bob_items), f.now, f.world_s, 2);
+    alice.phase_in(f.now);
+    bob.phase_in(f.now);
+    f.step({&alice, &bob}, 6);
+
+    {
+        const auto& g = alice.s->bootstrap().setup().guids;
+        repl::PackCrateRequest preq;
+        preq.crate_item = *items::guid_of(guid_n(1601));
+        preq.crate_item_storage = g.backpack;
+        preq.items.push_back({*items::guid_of(guid_n(1602)), g.resource_storage[0], 10, 0, 0});
+        preq.items.push_back({*items::guid_of(guid_n(1603)), g.resource_storage[0], 2, 1, 0});
+        alice.send_to_server(alice.client.actor(alice.pc_ch, pack_crate_bunch(preq), true), f.now);
+        f.wait_idle({&alice, &bob});
+        f.step({&alice, &bob}, 4, milliseconds(50));
+    }
+    const svc::InventoryItem* packed = alice.s->inventory().at(ItemContainer::Equipment, items::equip::CargoHold);
+    CHECK(packed != nullptr && packed->item_record_id == kPersonalPackedSmall, "Alice packed personal crate into slot 53");
+    if (!packed) return;
+    const std::string packed_guid = packed->instance_guid;
+
+    // Alice drops personal crate, waits 10s lock.
+    alice.send_to_server(alice.client.actor(alice.pawn_ch, ability_trigger_bunch(alice.s->bootstrap().setup().guids.ability, content::kGuidDropCrate, 1), true), f.now);
+    f.step({&alice, &bob}, 20, milliseconds(50));
+    f.wait_idle({&alice, &bob});
+    f.step({&alice, &bob}, 6, milliseconds(50));
+    f.wall_ms += world::kDropperLockMs + 500;
+    f.step({&alice, &bob}, 4);
+
+    const world::GroundCrateEntry* pentry = f.world->ground_crates()->find_by_guid(packed_guid);
+    CHECK(pentry != nullptr, "dropped personal crate sits on ground");
+    if (!pentry) return;
+    {
+        const world::WorldActor* ga = f.world->registry().find(pentry->actor_id);
+        const repl::Value* ci = (ga && ga->actor.obj.schema) ? ga->actor.obj.state.get(*ga->actor.obj.schema, "CrateItem") : nullptr;
+        const auto* inst = ci ? ci->get_if<repl::ItemInstance>() : nullptr;
+        CHECK(inst && inst->crate_guid == inst->guid &&
+                  (inst->crate_guid.a | inst->crate_guid.b | inst->crate_guid.c | inst->crate_guid.d) != 0u,
+              "dropped personal AAoCCargoActor::CrateItem replicates CrateGuid == Guid");
+    }
+    const uint64_t pactor_id = pentry->actor_id;
+    const emit::FIntrepidNetworkGUID inter_guid{pentry->interactable_id, 0};
+    const emit::FIntrepidNetworkGUID ploot_storage_guid = pentry->loot_storage_guid;
+
+    // Bob (Gear_Crowbar_T2, 0.50) cracks Alice's personal crate -> drops 5 + 1 = 6 certs at quality 25!
+    bob.mirror.clear_events();
+    bob.send_to_server(bob.client.actor(bob.pawn_ch, interact_bunch(inter_guid, 1), true), f.now);
+    for (int i = 0; i < 22; ++i) f.step({&alice, &bob}, 1, milliseconds(500));
+    f.wait_idle({&alice, &bob});
+    f.step({&alice, &bob}, 4, milliseconds(50));
+
+    int32_t total_certs = 0;
+    bool all_q25 = true;
+    if (!bob.mirror.loot_payloads.empty()) {
+        for (const repl::StorageSlot& sl : bob.mirror.loot_payloads[0].data.storage) {
+            if (sl.item.has_item && sl.item.record_id == static_cast<uint64_t>(kCertGlintT1)) {
+                total_certs += static_cast<int32_t>(sl.item.quantity);
+                if (sl.item.quality != 25) all_q25 = false;
+            }
+        }
+    }
+    CHECK(bob.s->crate_cracks_committed() == 1 && total_certs == 6 && all_q25 &&
+              bob.mirror.loot_payloads.size() == 1 && bob.mirror.loot_payloads[0].data.storage.size() == 2 &&
+              bob.s->pvp_flag_state() == combat::pvp::Flag::Combatant &&
+              f.sink.fetch_personal_crate_now(packed_guid).contents.empty(),
+          "T2 Crowbar (0.50) on personal crate drops 5 + 1 = 6 quality-25 certs in 2 stacks, flags Combatant, and cleans personal_crate_contents");
+
+    // Singular ServerRequestLootStorageEvent (#796 single-item click) takes stack 0 -> close + reopen -> takes stack 1 -> despawns!
+    if (!bob.mirror.loot_payloads.empty() && bob.mirror.loot_payloads[0].data.storage.size() == 2) {
+        const repl::ItemInstance s0 = bob.mirror.loot_payloads[0].data.storage[0].item;
+        const repl::ItemInstance s1 = bob.mirror.loot_payloads[0].data.storage[1].item;
+        {
+            repl::ItemStorageEvent take0;
+            take0.type = static_cast<uint8_t>(repl::StorageEventType::Fill);
+            take0.move_source.object = ploot_storage_guid;
+            take0.item = s0;
+            take0.move_source.slots.push_back({0, static_cast<int32_t>(s0.quantity), s0.guid});
+            repl::StorageEventContainer bag;
+            bag.object = bob.s->bootstrap().setup().guids.backpack;
+            take0.targets.push_back(bag);
+            bob.send_to_server(bob.client.actor(bob.pc_ch, loot_event_singular_bunch(take0), true), f.now);
+            f.step({&alice, &bob}, 6);
+        }
+        const world::GroundCrateEntry* after_take0 = f.world->ground_crates()->find_by_actor(pactor_id);
+        CHECK(bob.s->inventory().count_of(kCertGlintT1) == static_cast<int32_t>(s0.quantity) &&
+                  after_take0 != nullptr && after_take0->loot_remaining() == 1 && bob.mirror.loot_listener_removals == 0,
+              "first singular ServerRequestLootStorageEvent takes stack 0 cleanly and keeps cracked crate alive with 1 stack remaining");
+
+        // Close loot panel and reopen via [F] (zone 0) to confirm reopened cracked crate still serves remaining stack.
+        bob.mirror.clear_events();
+        bob.send_to_server(bob.client.actor(bob.pc_ch, close_loot_bunch(ploot_storage_guid), true), f.now);
+        f.step({&alice, &bob}, 4);
+        bob.send_to_server(bob.client.actor(bob.pawn_ch, interact_bunch(inter_guid, 0), true), f.now);
+        f.step({&alice, &bob}, 4);
+        CHECK(bob.mirror.loot_payloads.size() == 1 && bob.mirror.loot_payloads[0].data.storage.size() == 2 &&
+                  !bob.mirror.loot_payloads[0].data.storage[0].item.has_item &&
+                  bob.mirror.loot_payloads[0].data.storage[1].item.has_item,
+              "closing and reopening cracked crate via zone 0 serves remaining stack 1 cleanly");
+
+        {
+            repl::ItemStorageEvent take1;
+            take1.type = static_cast<uint8_t>(repl::StorageEventType::Fill);
+            take1.move_source.object = ploot_storage_guid;
+            take1.item = s1;
+            take1.move_source.slots.push_back({1, static_cast<int32_t>(s1.quantity), s1.guid});
+            repl::StorageEventContainer bag;
+            bag.object = bob.s->bootstrap().setup().guids.backpack;
+            take1.targets.push_back(bag);
+            bob.send_to_server(bob.client.actor(bob.pc_ch, loot_event_singular_bunch(take1), true), f.now);
+            f.step({&alice, &bob}, 6);
+        }
+        CHECK(bob.s->inventory().count_of(kCertGlintT1) == 6 && bob.mirror.loot_listener_removals >= 1 &&
+                  f.world->ground_crates()->find_by_actor(pactor_id) == nullptr &&
+                  f.world->registry().find(pactor_id) == nullptr,
+              "second singular ServerRequestLootStorageEvent takes final stack 1, removes loot listener, and despawns cracked crate");
+    } else {
+        f.world->ground_crates()->despawn(packed_guid);
+    }
+    alice.s->finish("done");
+    bob.s->finish("done");
+
+    // 2. Concurrent pickup-vs-crack zero-dupe race: Bob starts pickup (1s) and Carol starts crack (10s) to finish at same tick.
+    {
+        svc::InventoryItem race_crate = make_inv_item(ItemContainer::Equipment, items::equip::CargoHold, kCommodityCrateT2, 1650, 1, 1);
+        std::vector<svc::InventoryItem> carol_items = {
+            make_inv_item(ItemContainer::Equipment, items::equip::ResourceBag0, kResourceBagSanctus, 1651, 1, 1),
+            make_inv_item(ItemContainer::Equipment, items::equip::Crowbar, kCrowbarT1, 1652, 1, 1),
+        };
+        TestClient dropper(*f.world, make_player(kAliceId, "Dropper", 0.0, 0.0, 100.0, {race_crate}), f.now, f.world_s, 10);
+        TestClient picker(*f.world, make_player(kBobId, "Picker", 50.0, 0.0, 100.0, {}), f.now, f.world_s, 11);
+        TestClient cracker(*f.world, make_player(kCarolId, "Cracker", -50.0, 0.0, 100.0, carol_items), f.now, f.world_s, 12);
+        dropper.phase_in(f.now);
+        picker.phase_in(f.now);
+        cracker.phase_in(f.now);
+        f.step({&dropper, &picker, &cracker}, 6);
+
+        dropper.send_to_server(dropper.client.actor(dropper.pawn_ch, ability_trigger_bunch(dropper.s->bootstrap().setup().guids.ability, content::kGuidDropCrate, 1), true), f.now);
+        f.step({&dropper, &picker, &cracker}, 20, milliseconds(50));
+        f.wait_idle({&dropper, &picker, &cracker});
+        f.step({&dropper, &picker, &cracker}, 6, milliseconds(50));
+        f.wall_ms += world::kDropperLockMs + 500;
+        f.step({&dropper, &picker, &cracker}, 4);
+
+        const world::GroundCrateEntry* re = f.world->ground_crates()->find_by_guid(race_crate.instance_guid);
+        CHECK(re != nullptr, "race crate spawned and public");
+        if (re) {
+            const emit::FIntrepidNetworkGUID r_inter{re->interactable_id, 0};
+            // Carol starts 10s crack at t=0; at t=9.0s Bob starts 1.0s pickup -> both complete at t=10.0s!
+            cracker.send_to_server(cracker.client.actor(cracker.pawn_ch, interact_bunch(r_inter, 1), true), f.now);
+            for (int i = 0; i < 18; ++i) f.step({&dropper, &picker, &cracker}, 1, milliseconds(500));
+            picker.send_to_server(picker.client.actor(picker.pawn_ch, interact_bunch(r_inter, 0), true), f.now);
+            for (int i = 0; i < 4; ++i) f.step({&dropper, &picker, &cracker}, 1, milliseconds(300));
+            f.wait_idle({&dropper, &picker, &cracker});
+            f.step({&dropper, &picker, &cracker}, 4, milliseconds(50));
+
+            const bool bob_won = picker.s->inventory().at(ItemContainer::Equipment, items::equip::CargoHold) != nullptr;
+            const bool carol_won = cracker.s->crate_cracks_committed() == 1;
+            CHECK((bob_won != carol_won) && f.sink.crate_count() == 0,
+                  "concurrent pickup-vs-crack race allows strictly ONE winner (zero dupes!)");
+        }
+        dropper.s->finish("done");
+        picker.s->finish("done");
+        cracker.s->finish("done");
+    }
+}
+
 int main() {
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
     auto sink = std::make_shared<spdlog::sinks::ostream_sink_mt>(g_log);
     spdlog::set_default_logger(std::make_shared<spdlog::logger>("test_ground_crates", sink));
     spdlog::set_level(spdlog::level::warn);
@@ -1792,7 +3213,15 @@ int main() {
     test_concurrent_bag_writers_and_death_blocked_during_crate_op();
     test_queued_save_flush_pickup_refusal_and_reload_retry();
     test_unequip_cargo_hold_refused();
+    test_personal_crate_wire_and_content_db();
+    test_warehouse_cargo_session_transfer();
+    test_personal_crates_lifecycle_and_refusals();
+    test_crowbar_break_open_commodity();
+    test_crowbar_personal_crate_and_concurrent_race();
 
+    if (g_fail > 0 && !g_log.str().empty()) {
+        std::printf("\n--- spdlog warnings/errors ---\n%s\n", g_log.str().c_str());
+    }
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

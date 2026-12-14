@@ -1823,6 +1823,33 @@ public:
     std::optional<QuestData> quest_data(std::string& error) const;
     /// Ground crates: the CrateRecordBase guid (`item_crate.crate_guid`) for a crate item record; nullopt with `error` empty if the table or row is absent.
     std::optional<int64_t> item_crate_record(int64_t item_guid, std::string& error) const;
+    /// Personal storage crates and crowbar break-open: CrateRecordBase dimensions and material filter.
+    struct CrateRecordDef {
+        int64_t     guid = 0;
+        std::string name;
+        int32_t     width = 0;
+        int32_t     height = 0;
+        std::string material_filter;
+    };
+    /// Personal storage crates and crowbar break-open: ItemRecordBase crate metadata.
+    /// Packed vs unpacked is classified strictly from crate_guid and packed_crate_guid, never by item name.
+    struct ItemCrateMeta {
+        int64_t item_guid = 0;
+        int64_t crate_guid = 0;
+        int64_t packed_crate_guid = 0;
+        int64_t cargo_loot_table_guid = 0;
+        bool    is_personal = false;
+
+        bool is_packed() const { return crate_guid != 0; }
+        bool is_unpacked_personal() const { return crate_guid == 0 && packed_crate_guid != 0 && is_personal; }
+        bool is_packed_personal() const { return crate_guid != 0 && is_personal; }
+    };
+    /// Reads CrateRecordBase metadata from `crate_record` (falling back to `record` on older content.db files).
+    std::optional<CrateRecordDef> crate_record(int64_t crate_guid, std::string& error) const;
+    /// Reads ItemRecordBase crate metadata from `item_crate_meta` (falling back to `record` on older content.db files).
+    std::optional<ItemCrateMeta> item_crate_meta(int64_t item_guid, std::string& error) const;
+    /// True when `item_guid` has a GameplayTag matching `material_filter` (e.g. "ANY(item.resource.cert)").
+    bool item_matches_material_filter(int64_t item_guid, const std::string& material_filter, std::string& error) const;
     /// Quests part 3, slice 1 (contentc version 36): the quest objects' definitions; nullopt, with `error`, from a content.db of an older version.
     std::optional<ObjectData> object_data(std::string& error) const;
     /// Chests (contentc version 43): which reward table an item opens when it is used.  A selector (item_reward_selection, Activation =

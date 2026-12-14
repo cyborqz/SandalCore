@@ -43,10 +43,16 @@ inline constexpr int64_t                   kExpireSweepIntervalMs = 60'000;
 inline constexpr double                    kPickupRangeCm = 210.0;
 inline constexpr double                    kPickupChannelDriftCm = 60.0;
 inline constexpr std::chrono::milliseconds kPickupChannelDuration{1000};
+inline constexpr std::chrono::milliseconds kCrackChannelDuration{10'000};
+inline constexpr int64_t                   kCrackedLootExpiryMs = 300'000;
 
 inline constexpr int64_t  kIcdCargoActor = 6064633945792250998LL;
 inline constexpr int64_t  kPidPickupCrate = 6064633770605478014LL;
+inline constexpr int64_t  kPidBreakOpenCrate = 6064632507900559360LL;
+inline constexpr int64_t  kPidCrateLootPile = 6064632235501551616LL;
 inline constexpr int64_t  kCargoMoveSpeedStat = 109228544644729LL;
+inline constexpr int64_t  kStatCrowbarCrateLootPercent = 6064630680113971204LL;
+inline constexpr int64_t  kItemStolenCommodity = 6064630842912800776LL;
 
 inline constexpr uint8_t  kCrateInputBusy = 0;
 inline constexpr uint8_t  kCrateInputPublic = 1;
@@ -54,6 +60,7 @@ inline constexpr uint8_t  kCrateInputIndividual = 2;
 
 inline constexpr const char* kCargoFullCallout = "Cannot pickup crate. Only one crate may be carried.";
 inline constexpr const char* kCargoLockedCallout = "This crate is temporarily reserved for the player who dropped it.";
+inline constexpr const char* kCrowbarRequiredCallout = "A crowbar is required to break open a crate.";
 
 struct CrateJobsConfig {
     int                       max_attempts = 6;
@@ -61,19 +68,22 @@ struct CrateJobsConfig {
     std::chrono::milliseconds retry_cap{4000};
 };
 
-enum class CrateJobKind : uint8_t { Drop, Pickup, Expire, Reload };
+enum class CrateJobKind : uint8_t { Drop, Pickup, Expire, Reload, FetchPersonal, PackPersonal, UnpackPersonal, Crack };
 
 struct CrateJobAnswer {
-    CrateJobKind                  kind = CrateJobKind::Drop;
-    svc::CallStatus               status = svc::CallStatus::Failed;
-    bool                          replayed = false;     // Drop
-    svc::WorldCratePickupOutcome  pickup_outcome = svc::WorldCratePickupOutcome::Unspecified;   // Pickup
-    std::optional<svc::WorldCrate> picked_crate;        // Pickup OK
-    std::vector<std::string>      expired_guids;        // Expire
-    std::vector<svc::WorldCrate>  reloaded_crates;      // Reload
-    bool                          undecided = false;    // unclear failure: fail closed without overwriting DB
-    int                           attempts = 0;
-    std::string                   reason;
+    CrateJobKind                             kind = CrateJobKind::Drop;
+    svc::CallStatus                          status = svc::CallStatus::Failed;
+    bool                                     replayed = false;     // Drop / PackPersonal / UnpackPersonal
+    svc::WorldCratePickupOutcome             pickup_outcome = svc::WorldCratePickupOutcome::Unspecified;   // Pickup
+    svc::WorldCrateCrackOutcome              crack_outcome = svc::WorldCrateCrackOutcome::Unspecified;     // Crack
+    std::optional<svc::WorldCrate>           picked_crate;         // Pickup OK
+    std::optional<svc::WorldCrate>           cracked_crate;        // Crack OK
+    std::vector<svc::PersonalCrateContent>   personal_contents;    // FetchPersonal / UnpackPersonal / Crack OK
+    std::vector<std::string>                 expired_guids;        // Expire
+    std::vector<svc::WorldCrate>             reloaded_crates;      // Reload
+    bool                                     undecided = false;    // unclear failure: fail closed without overwriting DB
+    int                                      attempts = 0;
+    std::string                              reason;
 };
 
 class CrateJobs {
@@ -103,6 +113,18 @@ public:
     /// Submits a non-blocking ListWorldCrates retry RPC after a transient boot reload failure; returns 0 if sink is null or worker stopped.
     uint64_t submit_reload(int64_t now_ms, PositionSink* sink);
 
+    /// Submits a read-only FetchPersonalCrate RPC (does not hold character write lock).
+    uint64_t submit_fetch_personal(std::string crate_guid, PositionSink* sink);
+
+    /// Submits an atomic PackPersonalCrate RPC; returns 0 if sink is null, worker stopped, or login is pending.
+    uint64_t submit_pack_personal(svc::PackPersonalCrateRequest request, PositionSink* sink);
+
+    /// Submits an atomic UnpackPersonalCrate RPC; returns 0 if sink is null, worker stopped, or login is pending.
+    uint64_t submit_unpack_personal(svc::UnpackPersonalCrateRequest request, PositionSink* sink);
+
+    /// Submits an atomic CrackWorldCrate RPC (does not write character bags; returns 0 if sink is null or worker stopped).
+    uint64_t submit_crack(svc::CrackWorldCrateRequest request, PositionSink* sink);
+
     /// Takes a finished answer by ticket; returns false if still queued or running.
     bool take(uint64_t ticket, CrateJobAnswer& out);
 
@@ -127,6 +149,10 @@ private:
         CrateJobKind                          kind = CrateJobKind::Drop;
         svc::DropWorldCrateRequest            drop_req;
         svc::PickupWorldCrateRequest          pickup_req;
+        std::string                           fetch_crate_guid;
+        svc::PackPersonalCrateRequest         pack_req;
+        svc::UnpackPersonalCrateRequest       unpack_req;
+        svc::CrackWorldCrateRequest           crack_req;
         int64_t                               expire_now_ms = 0;
         PositionSink*                         sink = nullptr;
         int                                   attempts = 0;
@@ -154,17 +180,41 @@ private:
     std::thread                         thread_;
 };
 
-/// One live crate resting on the ground in ActorRegistry.
-struct GroundCrateEntry {
-    svc::WorldCrate crate;
-    uint64_t        actor_id = 0;
-    uint64_t        interactable_id = 0;
-    bool            public_flipped = false;
-    bool            claiming = false;
-    std::string     claiming_character_id;
+/// One loot stack inside a cracked ground crate's LootStorage.
+struct CrackedLootStack {
+    int64_t                          item_record_id = 0;
+    int32_t                          quantity = 1;
+    int32_t                          quality = 1;
+    float                            durability = 0.0f;
+    int64_t                          created_at_ms = 0;
+    int64_t                          origin_node_id = 0;
+    std::vector<svc::ItemCustomData> custom_data;
+    bool                             taken = false;
 };
 
-/// An in-flight drop or pickup handed to GroundCrates when its owning session disconnects.
+/// One live crate resting on the ground in ActorRegistry.
+struct GroundCrateEntry {
+    svc::WorldCrate                      crate;
+    uint64_t                             actor_id = 0;
+    uint64_t                             interactable_id = 0;
+    protocol::emit::FIntrepidNetworkGUID loot_storage_guid;
+    bool                                 public_flipped = false;
+    bool                                 claiming = false;
+    std::string                          claiming_character_id;
+    bool                                 cracked = false;
+    int64_t                              loot_expires_at_ms = 0;
+    std::vector<CrackedLootStack>        loot;
+
+    size_t loot_remaining() const {
+        size_t n = 0;
+        for (const CrackedLootStack& s : loot) {
+            if (!s.taken) ++n;
+        }
+        return n;
+    }
+};
+
+/// An in-flight drop/pickup/pack/unpack/crack handed to GroundCrates when its owning session disconnects.
 struct OrphanCrateOp {
     uint64_t               ticket = 0;
     CrateJobKind           kind = CrateJobKind::Drop;
@@ -178,10 +228,17 @@ struct OrphanCrateOp {
 std::optional<WorldActor> build_cargo_actor(const svc::WorldCrate& crate,
                                             int64_t now_ms,
                                             const std::function<protocol::emit::FIntrepidNetworkGUID()>& mint,
-                                            std::string& error);
+                                            std::string& error,
+                                            const items::ItemCatalog* catalog = nullptr);
 
-/// Updates UInteractableComponent::CurrentInputStates[0] on an AAoCCargoActor to public (state 1, no StateGuids).
+/// Updates UInteractableComponent on an AAoCCargoActor to public (Input 0 public, Input 1 crowbar unlocked).
 bool set_cargo_public(protocol::repl::Actor& actor);
+
+/// Transitions an AAoCCargoActor to bCracked = true, disables Input 1, switches Input 0 to loot pile, and sets LootComp rarity light.
+bool set_cargo_cracked(protocol::repl::Actor& actor, int top_rarity, bool has_equipment);
+
+/// Updates LootComp CosmeticData.TopRarity and bHasEquipment on a cracked AAoCCargoActor.
+bool update_cargo_loot_light(protocol::repl::Actor& actor, int top_rarity, bool has_equipment);
 
 /// Converts a persisted WorldCrate back into the Equipment slot 53 InventoryItem.
 svc::InventoryItem inventory_item_of_crate(const svc::WorldCrate& crate);
@@ -189,8 +246,9 @@ svc::InventoryItem inventory_item_of_crate(const svc::WorldCrate& crate);
 class GroundCrates {
 public:
     using Minter = std::function<protocol::emit::FIntrepidNetworkGUID()>;
+    using CatalogLookup = std::function<const items::ItemCatalog*()>;
 
-    GroundCrates(ActorRegistry* registry, Minter mint);
+    GroundCrates(ActorRegistry* registry, Minter mint, CatalogLookup catalog = {});
 
     /// Attaches the async worker and persistence sink; pass nullptr to detach.
     void attach(CrateJobs* jobs, PositionSink* sink);
@@ -215,6 +273,22 @@ public:
     /// Clears the local claiming lock for a crate (only if held by character_id, or unconditionally if empty).
     void end_claim(const std::string& crate_guid, const std::string& character_id = {});
 
+    /// Transitions a ground crate to bCracked = true with populated loot stacks and loot expiry.
+    bool crack(const std::string& crate_guid, std::vector<CrackedLootStack> loot,
+               int top_rarity, bool has_equipment, int64_t loot_expires_at_ms);
+
+    /// Takes one stack from a cracked ground crate's loot pile (nullptr if missing/already taken).
+    const CrackedLootStack* take_cracked_loot(uint64_t actor_id, size_t slot);
+    /// Restores a taken stack when the looter's bags had no room.
+    bool put_back_cracked_loot(uint64_t actor_id, size_t slot);
+    /// Refreshes LootComp CosmeticData.TopRarity / bHasEquipment on a cracked ground crate.
+    void update_cracked_light(uint64_t actor_id, int top_rarity, bool has_equipment);
+
+    /// Fallback in-memory personal crate storage used only when no persistent PositionSink is attached.
+    void local_set_personal_contents(const std::string& crate_guid, std::vector<svc::PersonalCrateContent> contents);
+    std::vector<svc::PersonalCrateContent> local_get_personal_contents(const std::string& crate_guid) const;
+    std::vector<svc::PersonalCrateContent> local_take_personal_contents(const std::string& crate_guid);
+
     /// Adopts an in-flight drop/pickup ticket when a session disconnects before its RPC finishes.
     void adopt_orphan(OrphanCrateOp op);
 
@@ -238,10 +312,12 @@ private:
 
     ActorRegistry*                          registry_ = nullptr;
     Minter                                  mint_;
+    CatalogLookup                           catalog_;
     CrateJobs*                              jobs_ = nullptr;
     PositionSink*                           sink_ = nullptr;
-    std::map<std::string, GroundCrateEntry> by_guid_;
-    std::map<uint64_t, std::string>         by_actor_;
+    std::map<std::string, GroundCrateEntry>                  by_guid_;
+    std::map<uint64_t, std::string>                          by_actor_;
+    std::map<std::string, std::vector<svc::PersonalCrateContent>> local_personal_crates_;
     std::vector<OrphanCrateOp>              orphans_;
     uint64_t                                expire_ticket_ = 0;
     int64_t                                 last_expire_sweep_ms_ = 0;

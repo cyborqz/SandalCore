@@ -69,6 +69,7 @@
 #include "protocol/repl/skill_rpc.h"
 #include "protocol/repl/storage_rpc.h"
 #include "protocol/repl/warehouse_rpc.h"
+#include "protocol/repl/crate_rpc.h"
 #include "protocol/repl/craft_rpc.h"
 #include "protocol/repl/vendor_rpc.h"
 #include "protocol/repl/market_rpc.h"
@@ -565,6 +566,10 @@ public:
     std::optional<Send> loot_removed(const emit::FIntrepidNetworkGUID& container, std::span<const LootRemoval> removed);
     /// ClientRemoveListenerFromStorage(LootActor): the window closes (retail: when the corpse holds nothing more).
     std::optional<Send> loot_listener_removed(const emit::FIntrepidNetworkGUID& loot_actor);
+    /// Personal storage crates: ClientReceiveCrateData, ClientNotifyCratePackingResult, ClientNotifyCrateUnpackingResult.
+    std::optional<Send> crate_data(const repl::ClientCrateContent& content);
+    std::optional<Send> crate_packing_result(repl::CratePackResult result);
+    std::optional<Send> crate_unpacking_result(repl::CrateUnpackResult result);
 
     // ---- plan E1, stage 3, part 2: the player's death (research/combat 5)
     /// The pawn's own CombatInfo.bIsDead (sent with the next pawn update).

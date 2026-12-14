@@ -268,6 +268,7 @@ void PlayerSession::on_close_loot(Connection& conn, const repl::ClientRpc& rpc, 
     }
     if (!within_budget(quiet_budget_, "ServerCloseLoot", now)) return;
     if (loot_actor_ == 0) return;   // (the window is closed already: the corpse was emptied, left behind or looted out)
+    if (container && on_cracked_crate_close_loot(*container)) return;
     combat::Aftermath* after = npc_world_ ? npc_world_->aftermath() : nullptr;
     const combat::Corpse* corpse = after ? after->corpse_of(loot_actor_) : nullptr;
     // the call names the container the window shows (the game's server ignores a close that names another one)

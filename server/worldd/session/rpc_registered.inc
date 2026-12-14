@@ -57,3 +57,4 @@ AOC_RPC_FEATURE(crate_sell)    // construction and commodity crate selling
 AOC_RPC_FEATURE(mayoral)   // the mayor's commissions
 AOC_RPC_FEATURE(guild_wars)   // guild war history, stats and GM controls
 AOC_RPC_FEATURE(group_loot)   // the loot rules of a group: the vote on a change, the box, the master looter
+AOC_RPC_FEATURE(crates)   // personal storage crate fetch, pack and unpack
