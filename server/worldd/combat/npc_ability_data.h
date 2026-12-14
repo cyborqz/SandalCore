@@ -103,7 +103,7 @@ struct PickRule {
 /// One condition of a task, as the creature table says it (tools/npcabilities writes these as text; see its Conditions.cs for the grammar).
 struct CondAtom {
     enum class Kind : uint8_t {
-        True, False, In, Out, CentreIn, CentreOut, Angle, Cooldown, Random, HealthUnder, HealthNotUnder, FightTime, FightRoll, TreeTime, Sees, NotSees,
+        True, False, In, Out, CentreIn, CentreOut, Angle, AngleOver, TargetAngleOver, Cooldown, Random, HealthUnder, HealthNotUnder, FightTime, FightRoll, TreeTime, Sees, NotSees,
         HasEffect, NotHasEffect, TargetHasEffect, TargetNotHasEffect, Pick, MissingHealthChance
     };
     enum Op : int { Eq, Ne, Lt, Le, Gt, Ge };
@@ -132,6 +132,7 @@ struct CondContext {
     double surface_distance = 0;        // from the creature's surface to the target's
     double centre_distance = 0;         // between the two centres, in 3D
     double angle = 0;                   // between the way the creature faces and the way to the target, 0 to 180 degrees
+    double target_angle = 0;            // between the way the target faces and the way to the creature, 0 to 180 degrees (a target that keeps no facing reads as facing 0, as a backstab reads it)
     std::function<bool()> sees;         // whether the creature sees its target (asked only by a condition that needs it)
     double health_fraction = 1;         // the creature's own health over its maximum
     double fight_seconds = 0;           // since its fight began
@@ -183,6 +184,8 @@ inline bool eval_atom(const CondAtom& a, const CondContext& c) {
         case K::CentreIn: return !c.has_target || c.centre_distance < a.value;
         case K::CentreOut: return !c.has_target || !(c.centre_distance < a.value);
         case K::Angle: return !c.has_target || c.angle <= a.value;
+        case K::AngleOver: return c.has_target && c.angle > a.value;   // (unlike `ang`, false without a target)
+        case K::TargetAngleOver: return c.has_target && c.target_angle > a.value;   // the creature stands more than so many degrees off its target's front (false without a target)
         case K::Cooldown: return !c.cooldown_over || c.cooldown_over(a.name);
         case K::Random: return c.preview || !c.roll || c.roll() < a.value;
         case K::HealthUnder: return c.preview || c.health_fraction < a.value;
@@ -215,9 +218,9 @@ inline bool eval_atom(const CondAtom& a, const CondContext& c) {
     return false;
 }
 
-/// Whether a state's conditions hold, joined the way the tree joins them: each condition is merged into what came before with its operand, and a positive indent opens that many
+/// How a state's conditions join, given each condition's value in order: each condition is merged into what came before with its operand, and a positive indent opens that many
 /// brackets in front of it, a negative one closes that many behind it ("A and (B or C)" is A, B + 1 bracket with `and`, C - 1 with `or`).
-inline bool eval_group(const CondGroup& group, const CondContext& c) {
+inline bool join_group(const CondGroup& group, const std::vector<char>& values) {
     struct Frame {
         bool value = false;
         bool has = false;
@@ -232,7 +235,7 @@ inline bool eval_group(const CondGroup& group, const CondContext& c) {
             f.operand = k == 0 ? operand : 'c';
             stack.push_back(f);
         }
-        const bool v = eval_atom(t.atom, c);
+        const bool v = values[i] != 0;
         Frame& top = stack.back();
         const char use = t.delta > 0 ? 'c' : operand;
         if (!top.has || use == 'c') top.value = v;
@@ -259,6 +262,28 @@ inline bool eval_group(const CondGroup& group, const CondContext& c) {
         below.has = true;
     }
     return stack.front().has ? stack.front().value : true;
+}
+
+/// Whether a state's conditions hold (see join_group).  Every condition is asked once, in order.
+/// `by_angle_over` (optional): set to whether the group holds only because of its `nang` conditions, that is whether it holds and would not with every one of them false.
+inline bool eval_group(const CondGroup& group, const CondContext& c, bool* by_angle_over = nullptr) {
+    std::vector<char> values(group.size());
+    bool any_angle_over = false;
+    for (size_t i = 0; i < group.size(); ++i) {
+        values[i] = eval_atom(group[i].atom, c) ? 1 : 0;
+        any_angle_over = any_angle_over || group[i].atom.kind == CondAtom::Kind::AngleOver;
+    }
+    const bool holds = join_group(group, values);
+    if (by_angle_over) {
+        *by_angle_over = false;
+        if (holds && any_angle_over) {
+            for (size_t i = 0; i < group.size(); ++i) {
+                if (group[i].atom.kind == CondAtom::Kind::AngleOver) values[i] = 0;
+            }
+            *by_angle_over = !join_group(group, values);
+        }
+    }
+    return holds;
 }
 
 /// A cooldown a task starts when the creature takes it, `low` to `high` seconds long (the same: a fixed time; else the tree rolls a fresh number between them each time).
@@ -315,6 +340,16 @@ struct CreatureAbility {
     std::vector<CondGroup> groups; // the other conditions, one group per state of the task's way down: every group has to hold
     FormSteps   forms;             // the changes of form the tree makes with the ability: what it sets when the creature begins it and when it is over (combat/npc_form.h)
     std::string leash;             // "first" or "home": the tree plays the ability on a broken leash, before or after the walk home (the Animated Armor's normal mode, the Hoarder's closing); empty: none
+
+    /// Whether one of its conditions is a `nang`: the move is one the creature plays at a target behind it (it starts it as it stands, see CombatWorld::think).
+    bool asks_angle_over() const {
+        for (const CondGroup& group : groups) {
+            for (const CondToken& token : group) {
+                if (token.atom.kind == CondAtom::Kind::AngleOver) return true;
+            }
+        }
+        return false;
+    }
 
     /// Whether the row can never be chosen: one of its groups is a plain list of conditions (no `or`, no brackets) that holds a chance of 0 (the plain Magma Golem's Flame Blast: its tree rolls it at 0 in 100) or
     /// a condition that is false whatever happens.  A row like that is no move of the creature's: it is no shot, and it gives no stand-off.
@@ -1279,7 +1314,7 @@ private:
                         t.atom.kind = target ? (absent ? K::TargetNotHasEffect : K::TargetHasEffect) : (absent ? K::NotHasEffect : K::HasEffect);
                     } else {
                         static const std::map<std::string, K> by_name = {{"in", K::In},   {"out", K::Out},   {"cin", K::CentreIn},          {"cout", K::CentreOut},
-                                                                       {"ang", K::Angle}, {"rand", K::Random}, {"hp", K::HealthUnder}, {"nhp", K::HealthNotUnder}};
+                                                                       {"ang", K::Angle}, {"nang", K::AngleOver}, {"tnang", K::TargetAngleOver}, {"rand", K::Random}, {"hp", K::HealthUnder}, {"nhp", K::HealthNotUnder}};
                         const auto it = by_name.find(name);
                         if (it == by_name.end() || args.size() != 1 || !number(args[0], t.atom.value)) return false;
                         t.atom.kind = it->second;

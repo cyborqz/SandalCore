@@ -9,6 +9,7 @@
 #include "bootstrap/constants.h"
 #include "combat/alert_move.h"
 #include "combat/combat_world_npc.h"
+#include "combat/hit_context.h"
 #include "combat/knockback.h"
 #include "combat/npc_ability_replicator.h"
 #include "combat/npc_kits.h"
@@ -890,6 +891,7 @@ bool CombatWorld::tree_context(Npc& n, const Fighter* target, CondContext& ctx, 
         angle = angle_between_degrees(std::atan2(at.y - w->y, at.x - w->x) * 180.0 / 3.14159265358979323846, w->yaw_degrees);
         ctx.surface_distance = distance;
         ctx.angle = angle;
+        ctx.target_angle = angle_between_poses(HitPose{true, at.x, at.y, target->facing_degrees()}, HitPose{true, w->x, w->y, 0.0});
         ctx.centre_distance = std::sqrt((at.x - w->x) * (at.x - w->x) + (at.y - w->y) * (at.y - w->y) + (at.z - w->z) * (at.z - w->z));
         const Vec3 from{w->x, w->y, w->z};
         ctx.sees = [this, &n, from, at, who = target->id()]() { return sees_target(n, who, from, at); };
@@ -948,6 +950,9 @@ CombatWorld::Attack CombatWorld::choose_animated(Npc& n, const Fighter* target, 
         const abilities::AbilityDef* d = catalog_.ability(t.ability);
         if (!d || !animates(n, *d)) continue;
         if (summon_blocked(n, *d)) continue;   // (a caster whose creatures all stand fights on with its other attacks; one that cannot make them does not play the move)
+        // a move for a target behind the creature is none that it stands ready with, waits for or walks up to a target in front of it for: it counts only where its target stands behind it
+        const bool for_behind = t.asks_angle_over();
+        if (for_behind && !target) continue;
         // an attack, or an alert (a growl, a yawp, a rally: a move that hurts nobody, played as a show), or a state the creature enters (an empty hit and the ability's own effects on it: the
         // Skeletons' Block); a move that is neither is not the creature's to use
         const bool attack = is_attack(*d, catalog_, data_.ids().health);
@@ -960,7 +965,7 @@ CombatWorld::Attack CombatWorld::choose_animated(Npc& n, const Fighter* target, 
         // a state the tree only enters after another move (no timer of its own, gated on one another fight task starts) is not the move the creature stands ready with: it does not set
         // the reach the creature waits at (the Bear's Pound, whose follow-up lunge reaches 24 m, after its Rear Up)
         if (ctx.preview && t.follow_up) continue;
-        if (attack) {   // (an alert is no reason to wait: a creature whose attacks all wait on the clocks swings the single swing, whatever alerts it has)
+        if (attack && !for_behind) {   // (an alert is no reason to wait: a creature whose attacks all wait on the clocks swings the single swing, whatever alerts it has)
             ++playable;
             for (const CondGroup& g : t.groups) {
                 if (!eval_group(g, timers)) {
@@ -983,7 +988,7 @@ CombatWorld::Attack CombatWorld::choose_animated(Npc& n, const Fighter* target, 
                 const bool opened_by_rolled_clock = n.stand_off_cm > 0 && std::any_of(t.groups.begin(), t.groups.end(), [](const CondGroup& g) {
                     return std::any_of(g.begin(), g.end(), [](const CondToken& token) { return token.atom.kind == CondAtom::Kind::FightRoll; });
                 });
-                if (why && !opened_by_rolled_clock) {
+                if (why && !opened_by_rolled_clock && !for_behind) {
                     why->too_far = true;
                     if (t.min_distance <= 0 && (why->reach_cm < 0 || t.max_distance < why->reach_cm)) why->reach_cm = t.max_distance;
                 }
@@ -998,9 +1003,12 @@ CombatWorld::Attack CombatWorld::choose_animated(Npc& n, const Fighter* target, 
             continue;   // a task for a target far away is not the attack the creature stands ready with
         }
         // the tree's other conditions (a roll, its health, how long the fight has gone on, whether it sees its target ...), asked afresh at every try
-        bool holds = true;
+        bool holds = true, behind = false;
         for (const CondGroup& g : t.groups) {
-            if (!eval_group(g, ctx)) {
+            bool by_angle = false;
+            if (eval_group(g, ctx, &by_angle)) {
+                behind = behind || by_angle;
+            } else {
                 holds = false;
                 // A row whose one wait is its tree's centre-in distance to the target (the small spiders' Bite: 260 cm between the two centres) is a row the creature walks up to, as it walks up to a row's
                 // distance limit: the walk the tree makes ends where the condition holds, and the approach of a creature with no such row ends nearer than a small body can bite from.
@@ -1039,6 +1047,7 @@ CombatWorld::Attack CombatWorld::choose_animated(Npc& n, const Fighter* target, 
         }
         a.ability = d;
         a.task = &t;
+        a.off_front = behind;
         // the task's utility-score selectors picked their candidates while its conditions were asked: the winner is the move's target when its task reads the
         // selector's blackboard (StoredTarget from the GetBBCharacter task), and for a move that is not an attack (a heal, a shield) the picked ally always is
         bind_pick(a, n, t, ctx, attack);
@@ -3059,8 +3068,9 @@ void CombatWorld::think(Npc& n, double now) {
                     // a creature that shoots closes in on its target between two casts, up to the arrival distance of its tree's approach (it does not back away when it is nearer)
                     chase(o.target, n.ai.params().chase_speed_cm_s, n.stand_off_cm + n.radius_cm() + port->fighter().radius_cm());
                 }
-            } else if (port && have_pick && picked.task && picked.task->stop_movement && !picked.task->rotates && !faces(n, port->fighter().position(), 2.0)) {
-                // a task that stands for its montage and does not turn the creature during it begins with the creature facing its target: it turns first, at its rate, and begins at a later look
+            } else if (port && have_pick && picked.task && picked.task->stop_movement && !picked.task->rotates && !picked.off_front && !faces(n, port->fighter().position(), 2.0)) {
+                // a task that stands for its montage and does not turn the creature during it begins with the creature facing its target: it turns first, at its rate, and begins at a later look.
+                // A move that holds only because its target stands behind the creature (its tree asks for more than some degrees off its front) is played as the creature stands: turning it first would take that away
                 allowed = false;
                 const Vec3 at = port->fighter().position();
                 npcs_world_->turn_toward(n.actor_id, at.x, at.y);

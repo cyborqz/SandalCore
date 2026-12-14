@@ -710,6 +710,7 @@ private:
         const CreatureAbility* task = nullptr;   // the Blueprint's task that picked it (a creature with its own animation)
         uint64_t pick = 0;                       // the actor a utility-score selector of the task picked (0: none)
         bool     pick_casts = false;             // the ability casts at the pick (its task reads the selector's blackboard, or the move is not an attack)
+        bool     off_front = false;              // the move holds only because its target stands more than some degrees off the creature's front (a `nang` of its tree): it starts as the creature stands
     };
     /// A projectile an attack launches: when (seconds after the attack begins), the projectile record that flies and the hits it lands where it arrives.
     struct PlannedFire {

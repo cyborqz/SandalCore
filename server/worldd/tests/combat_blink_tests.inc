@@ -449,8 +449,8 @@ void test_a_blink_with_the_target_gone_does_not_go_to_the_place(Fixture& f) {
 
 AOC_REGISTER_TEST(test_a_blink_with_the_target_gone_does_not_go_to_the_place);
 
-// What the tables hold back: the real rows of the Ocular's tree.  The Far A the tree falls back to (no condition of its own) is played; the Close and the first Far A, B and C stay behind the conditions the
-// tables cannot say (the inverse angle check, the last-blink compare), and none of them waits for "creatures that blink" any longer.
+// What the tables hold back: the real rows of the Ocular's tree.  The Far A the tree falls back to (no condition of its own) is played, and so is the Close (its inverse angle check, measured from the target's
+// front, is said now); the first Far A, B and C stay behind the condition the tables cannot say (the last-blink compare), and none of them waits for "creatures that blink" any longer.
 void test_the_real_ocular_rows_play_the_far_a_and_hold_the_conditions_they_cannot_say(Fixture& f) {
     std::printf("the real Ocular table: one Far A row plays, the other blink rows say the condition they wait for, and none says it waits for a blink\n");
     combat::NpcAbilityData tables;
@@ -470,7 +470,7 @@ void test_the_real_ocular_rows_play_the_far_a_and_hold_the_conditions_they_canno
         else ++played;
         CHECKF(!a.unknown || !a.why.empty(), "a blink row that is held says what it waits for (order %d)", a.order);
     }
-    CHECKF(blinks == 5 && played == 1 && held == 4, "five blink rows: the plain Far A plays and four are held by a condition (%zu rows, %zu played, %zu held)", blinks, played, held);
+    CHECKF(blinks == 5 && played == 2 && held == 3, "five blink rows: the plain Far A and the Close play and three are held by a condition (%zu rows, %zu played, %zu held)", blinks, played, held);
 }
 
 AOC_REGISTER_TEST(test_the_real_ocular_rows_play_the_far_a_and_hold_the_conditions_they_cannot_say);
@@ -539,9 +539,9 @@ void test_an_ocular_blinks_far_a_on_the_servers_own_tick_grid(Fixture& f) {
     CHECK(!path.empty() && f.motion.find(path), "the Blueprint table has the Ocular");
     if (path.empty() || !f.motion.find(path)) return;
     ocular_blink::Fight fight;
-    // the player stands 3 m from the creature (made at the origin), facing +x
+    // the player stands 3 m from the creature (made at the origin) and looks at it (facing -x): a player with his back to it is blinked to by its Close blink, which takes the gaze's place
     const ocular_blink::WholeTicks live{ocular_blink::kLiveDt, ocular_blink::kLiveOrigin};
-    if (!ocular_blink::run_fight(f, path, nullptr, 300.0, 0.0, 0.0, 0.0, 0.0, 47.0, -1.0, fight, &live)) return;
+    if (!ocular_blink::run_fight(f, path, nullptr, 300.0, 0.0, 180.0, 0.0, 0.0, 47.0, -1.0, fight, &live)) return;
     std::printf("  casts (s after the fight began):");
     for (const combat_tests::self_effects::Cast& c : fight.every) {
         const char* name = c.ability == ocular_blink::kAttack ? "attack" : c.ability == ocular_blink::kGaze ? "gaze" : c.ability == ocular_blink::kFarA ? "FarA" : "other";

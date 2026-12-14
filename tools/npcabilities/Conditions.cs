@@ -22,6 +22,8 @@ namespace NpcAbilities;
 ///   in(D) / out(D)   the target is nearer than D / farther than D (cm, from surface to surface)
 ///   cin(D) / cout(D) the centres of the creature and its target are nearer than D / not (cm, in 3D)
 ///   ang(A)           the target is within A degrees of the creature's facing
+///   nang(A)          there is a target and it stands more than A degrees off the creature's facing (false without a target)
+///   tnang(A)         there is a target and the creature stands more than A degrees off the TARGET's facing (false without a target)
 ///   cd(NAME)         the cooldown of that name is over
 ///   rand(P)          a fresh roll under P
 ///   hp(V) / nhp(V)   the creature's own health is under V of its maximum / is not
@@ -372,6 +374,33 @@ public static partial class Reader
 
     static bool Compare(string op, double a, double b) => op switch { "eq" => Math.Abs(a - b) < 1e-9, "ne" => Math.Abs(a - b) >= 1e-9, "lt" => a < b, "le" => a <= b, "gt" => a > b, "ge" => a >= b, _ => false };
 
+    /// <summary>
+    /// The angle check of the creature and its target: within `value` degrees of the creature's front, or, inverted, there is a target and it stands more than `value` degrees off it (false without a target,
+    /// which the plain check is not: it holds without one).
+    /// </summary>
+    static Atom AngleAtom(double value, bool inverse) =>
+        inverse ? new Atom { Text = "nang(" + Num(value) + ")", Kind = "nang", Value = value } : new Atom { Text = "ang(" + Num(value) + ")", Kind = "ang", Value = value };
+
+    /// <summary>The inverse angle check the other way round: there is a target and the creature stands more than `value` degrees off the TARGET's front (false without a target).</summary>
+    static Atom TargetAngleAtom(double value) => new Atom { Text = "tnang(" + Num(value) + ")", Kind = "tnang", Value = value };
+
+    /// <summary>The checks of `npcabilities selftest` about conditions (no game files read): what the angle check is said as.  The failures, empty when all hold.</summary>
+    public static List<string> ConditionsSelfTest()
+    {
+        var failed = new List<string>();
+        void Check(string what, Atom got, string text, string kind)
+        {
+            if (got.Text != text || got.Kind != kind || got.Unknown) failed.Add(what + ": wanted " + text + " (" + kind + "), got " + got.Text + " (" + got.Kind + ")");
+        }
+        Check("the plain angle check", AngleAtom(90, false), "ang(90)", "ang");
+        Check("the inverse angle check", AngleAtom(90, true), "nang(90)", "nang");
+        Check("the inverse angle check of another angle", AngleAtom(120, true), "nang(120)", "nang");
+        Check("a fractional angle", AngleAtom(37.5, true), "nang(37.5)", "nang");
+        Check("the inverse angle check measured from the target's front", TargetAngleAtom(90), "tnang(90)", "tnang");
+        Check("the same with a fractional angle", TargetAngleAtom(37.5), "tnang(37.5)", "tnang");
+        return failed;
+    }
+
     /// <summary>One condition node of a state's enter conditions, said as an atom.</summary>
     static Atom Encode(TreeInfo t, FStructFallback node, HashSet<int> path, Dictionary<string, object> prm)
     {
@@ -412,8 +441,10 @@ public static partial class Reader
             {
                 var a = Setting(obj, str, binds, prm, "Angle");
                 if (a == null) return Unsaid(cls + "(angle)");
-                if (!Targeted("Agent", "Target", true) || Inv("bInverse")) return Unsaid(cls + (Inv("bInverse") ? "(inverse)" : "(other target)"));
-                return new Atom { Text = "ang(" + Num(a.Value) + ")", Kind = "ang", Value = a.Value };
+                if (Targeted("Agent", "Target", true)) return AngleAtom(a.Value, Inv("bInverse"));
+                // the pair the other way round (the Ocular's close blink): the creature's fought target is the one whose front is measured and the creature itself the one measured from it.  Only the inverse is said.
+                if (Inv("bInverse") && binds.TryGetValue("Agent", out var measured) && binds.TryGetValue("Target", out var from) && KnownTarget(measured) && IsSelf(from)) return TargetAngleAtom(a.Value);
+                return Unsaid(cls + "(other target)");
             }
             case "AoCSTC_CooldownCheck":
             {

@@ -53,8 +53,9 @@ if (cmd == "selftest")
 {
     // the rule that gives a fire notify its projectile key, on made-up notifies (no game files are read)
     var failures = FireKeys.SelfTest();
+    failures.AddRange(Reader.ConditionsSelfTest());
     foreach (var failure in failures) Console.Error.WriteLine("selftest FAIL: " + failure);
-    Console.WriteLine(failures.Count == 0 ? "npcabilities selftest: ok (the key of a fire notify: from the spawn notify, from its own, from neither, two spawned with each selection order, a fire that makes its own projectile)" : $"npcabilities selftest: {failures.Count} failed");
+    Console.WriteLine(failures.Count == 0 ? "npcabilities selftest: ok (the key of a fire notify: from the spawn notify, from its own, from neither, two spawned with each selection order, a fire that makes its own projectile; the angle check, its inverse and the inverse from the target's front)" : $"npcabilities selftest: {failures.Count} failed");
     return failures.Count == 0 ? 0 : 1;
 }
 var game = new Game(paks, usmap);
