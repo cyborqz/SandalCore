@@ -436,6 +436,7 @@ void Aftermath::on_death(const DeathEvent& d) {
                     for (const LootStack& s : stacks) facts.push_back({rarity_of(s.item, s.quality), currencies_ != nullptr && currencies_->kind_of(s.item) != nullptr});
                     allotment = side->allot(facts);
                     for (size_t i = 0; i < stacks.size() && i < allotment.claims.size(); ++i) stacks[i].claim = allotment.claims[i];
+                    for (size_t i = 0; i < stacks.size() && i < allotment.rolls.size(); ++i) stacks[i].roll = allotment.rolls[i];
                 }
                 // the corpse is offered to the one the allotment names first (the member whose turn it is), then the winners, then the takers who did not fight
                 std::vector<protocol::repl::GuidValue> guids;
@@ -456,6 +457,8 @@ void Aftermath::on_death(const DeathEvent& d) {
                     c.top_rarity = light.top_rarity;
                     c.has_equipment = light.has_equipment;
                     c.close_at = d.at + cfg_.loot_corpse_seconds;
+                    c.share.rules = allotment.rules;   // (the rules of the death and the members who share the corpse: a roll asks them, whatever the group does later)
+                    c.share.members.assign(allotment.sharers.begin(), allotment.sharers.end());
                     ++stats_.corpses_with_loot;
                     stats_.loot_stacks += c.loot.size();
                 } else {
@@ -557,9 +560,19 @@ bool Aftermath::despawn(uint64_t npc, double now, bool refill, double* seconds) 
 }
 
 void Aftermath::tick(double now) {
+    for (const loot::RollStack& gone : rolls_.expire(now)) {   // a roll that no player was there to end: its stack is free again
+        const auto at = corpses_.find(gone.corpse);
+        if (at == corpses_.end() || gone.slot >= at->second.loot.size()) continue;
+        LootStack& s = at->second.loot[gone.slot];
+        s.rolling = false;
+        s.roll = 0;
+        at->second.close_at = std::max(at->second.close_at, now + loot::kHolderSeconds);
+    }
     for (auto it = corpses_.begin(); it != corpses_.end();) {
         if (now >= it->second.close_at && it->second.living) {
             it = corpses_.erase(it);   // (a hunt nobody ended: the creature is alive, it stays; only its record goes)
+        } else if (now >= it->second.close_at && rolls_.open_on(it->first)) {
+            ++it;   // (a roll is open on a stack of it: the corpse waits for it)
         } else if (now >= it->second.close_at) {
             const uint64_t id = it->first;
             it = corpses_.erase(it);
@@ -713,6 +726,42 @@ bool Aftermath::hunt_done(uint64_t npc, double now) {
     c.hunted = true;
     c.close_at = std::min(c.close_at, now + cfg_.hunt_done_seconds);
     return true;
+}
+
+void Aftermath::keep_open(uint64_t npc, double until) {
+    const auto it = corpses_.find(npc);
+    if (it != corpses_.end()) it->second.close_at = std::max(it->second.close_at, until);
+}
+
+bool Aftermath::begin_roll(loot::Roll roll, double now) {
+    const loot::RollStack where = roll.stack();
+    const auto it = corpses_.find(where.corpse);
+    if (it == corpses_.end() || where.slot >= it->second.loot.size()) return false;
+    Corpse& c = it->second;
+    if (!c.to_roll(where.slot, now) || c.loot[where.slot].rolling || rolls_.find(where.corpse, where.slot) != nullptr) return false;
+    c.loot[where.slot].rolling = true;
+    c.close_at = std::max(c.close_at, roll.deadline());   // (the tick holds a corpse with an open roll back anyway; this keeps its time honest)
+    rolls_.add(std::move(roll));
+    return true;
+}
+
+void Aftermath::end_roll(uint64_t npc, size_t slot, RollEnd how, const std::array<uint32_t, 4>& winner, double now) {
+    rolls_.erase(npc, slot);
+    const auto it = corpses_.find(npc);
+    if (it == corpses_.end() || slot >= it->second.loot.size()) return;
+    Corpse& c = it->second;
+    LootStack& s = c.loot[slot];
+    s.rolling = false;
+    s.roll = 0;   // (a stack is rolled for once: whatever came of it, it is not rolled for again)
+    if (how == RollEnd::Won) return;   // (the winner's take of it was made by take(); nothing is left of it to hold)
+    if (how == RollEnd::Kept) {
+        s.claim.holder = winner;
+        s.claim.free_at = loot::kNever;
+        s.claim.kept = true;
+    } else {
+        s.claim = loot::Claim{};
+    }
+    c.close_at = std::max(c.close_at, now + loot::kHolderSeconds);   // (a stack that stays in the corpse keeps it at least 60 s from the roll's end)
 }
 
 void Aftermath::emptied(uint64_t npc, double now) {

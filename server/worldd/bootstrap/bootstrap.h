@@ -186,6 +186,27 @@ struct LootRemoval {
     repl::ItemInstance item;
 };
 
+/// The roll window a group's member is asked to answer for one stack of a corpse (ClientRequestRollOnGroupItem): the roll's transaction, the item as the loot window shows it, the group's default
+/// rule and the method for the item's rarity (the loot rules' numbers), the start on the client's synchronized clock and the seconds the window gives.
+struct LootRollRequest {
+    std::array<uint32_t, 4> transaction{};
+    repl::ItemInstance      item;
+    uint8_t                 default_rule = 0;
+    uint8_t                 method = 2;
+    double                  start_time = 0;
+    float                   lifetime = 0;
+};
+
+/// One line of a roll (ClientCalloutPlayerRollMessage): what a member chose and rolled, or (victory) who won, or (the zero GUID, a Pass) that everyone passed.  The client writes the words in its chat.
+struct LootRollLine {
+    std::array<uint32_t, 4> player{};
+    std::string             name;
+    uint8_t                 type = 2;     // ELootRollType: 0 Need, 1 Greed, 2 Pass
+    int32_t                 value = 0;
+    repl::ItemInstance      item;
+    bool                    victory = false;
+};
+
 /// One member of a party as ClientUpdateGroup draws it (social step 8), and as the SocialComponent's PlayerStatsReplication carries it: the name and the character
 /// GUID the frame shows, the class, and the stats the party window draws.  HealthPercent and ManaPercent are the current value as the share of its maximum (0 to 1);
 /// AliveStatus is 0 for a living member and 1 for a dead one (the game's 2-bit values beyond that are not in the read data); Location is the place in whole
@@ -557,7 +578,8 @@ public:
     /// nullopt for a slot that holds no item or an update the schema refuses.
     std::optional<Send> item_durability(ItemStorage storage, int32_t slot, float durability);
     /// Plan E1, stage 3, part 2: a corpse's loot window.  ClientReceiveLootStoragePayload(LootActor = the corpse, its stacks as the window shows them).
-    std::optional<Send> loot_payload(const emit::FIntrepidNetworkGUID& loot_actor, const repl::StoragePayload& data);
+    /// `allocation` is the rules the window carries: the defaults (Free for All, every rarity on Default) unless the corpse has a stack its group rolls for, whose rules are those of the death.
+    std::optional<Send> loot_payload(const emit::FIntrepidNetworkGUID& loot_actor, const repl::StoragePayload& data, const repl::LootAllocation& allocation = repl::LootAllocation{});
     /// Chests: ClientOpenRewardSelection(InData = {ActivatedItemGuid, RewardInstance}).  `item` is the used item's instance guid; `reward.items` are the
     /// options the window lists; `source_table` is the reward table that produced them (0: none).  The player answers with ServerSelectReward(Index).
     std::optional<Send> reward_selection(const repl::GuidValue& item, const repl::RewardInstance& reward, uint64_t source_table);
@@ -775,6 +797,10 @@ public:
     std::optional<Send> loot_vote_request(const std::string& requesting_player, const group_loot::Rules& rules);
     /// ClientUpdatePartyMasterLooter(MasterLooter): the master looter of the group is the character `guid`.
     std::optional<Send> master_looter_update(const std::array<uint32_t, 4>& guid);
+    /// ClientRequestRollOnGroupItem(ItemData): the roll window for one stack; the member answers with ServerRollForItem.  nullopt before the pawn's second state or when the RPC does not build.
+    std::optional<Send> loot_roll_request(const LootRollRequest& request);
+    /// ClientCalloutPlayerRollMessage(PlayerRoll, Item, bVictory): a line of the roll in the member's chat; a victory (or everyone passed) also takes the stack's row out of his roll window.
+    std::optional<Send> loot_roll_line(const LootRollLine& line);
     /// ClientPromptResurrect(InstigatorGuid): the dead player is asked whether `instigator` (the Cleric's character GUID) raises him.  Social, seeing other
     /// players: their death (the three calls are the generated schema's, AAoCPlayerController; no recording of the path exists).
     std::optional<Send> resurrect_prompt(const std::array<uint32_t, 4>& instigator);

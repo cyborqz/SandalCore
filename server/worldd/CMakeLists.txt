@@ -379,6 +379,8 @@ add_library(worldd_core STATIC
     world/ground_crates.h
     session/player_group_lines.cpp
     session/player_group_loot.cpp
+    session/player_loot_roll.cpp
+    session/loot_window.h
     session/group_loot_hook.h
     world/group_chat.cpp
     world/group_chat.h
@@ -387,6 +389,8 @@ add_library(worldd_core STATIC
     world/group_loot.cpp
     world/group_loot.h
     world/loot_claim.h
+    world/loot_roll.cpp
+    world/loot_roll.h
     world/loot_vote.cpp
     world/loot_vote.h
     world/guild_wars.cpp

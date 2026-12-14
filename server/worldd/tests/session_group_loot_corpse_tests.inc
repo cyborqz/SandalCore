@@ -356,23 +356,30 @@ std::string gl_db() { return party_real_db(); }
 
 /// `n` players (p1..pN) who enter the world at the spawn, each wearing the Sanctus resource bag in Equipment slot 23 (a resource has no home without one): a Glint certificate, copper
 /// and oak go into it.
-bool gl_enter(GlRig& rig, size_t n) {
+/// The character record of player `i` (p1 is 0): his name and GUID, and the Sanctus resource bag in Equipment slot 23 unless `with_bag` is false (a resource has no home without one).
+svc::Character gl_record(size_t i, bool with_bag = true) {
+    const std::string name = "p" + std::to_string(i + 1);
+    const std::array<uint32_t, 4> words{0x51a00000u + static_cast<uint32_t>(i), 0x1000u + static_cast<uint32_t>(i), 0x2000u + static_cast<uint32_t>(i), 0x3000u + static_cast<uint32_t>(i)};
+    svc::Character record = party_record(name.c_str(), words);
+    if (!with_bag) return record;
+    svc::InventoryItem bag;
+    bag.container = svc::ItemContainer::Equipment;
+    bag.slot = 23;
+    bag.item_record_id = 6064629382556287782ll;   // Bag_Resource_Sanctus
+    char guid[40];
+    std::snprintf(guid, sizeof guid, "%08x%08x%08x%08x", 0x7000u + static_cast<uint32_t>(i), 0x11u, 0x22u, 0x33u);
+    bag.instance_guid = guid;
+    bag.quantity = 1;
+    bag.quality = 1;
+    bag.created_at_ms = 1700000000000ll;
+    record.items.push_back(bag);
+    return record;
+}
+
+/// `bagless`: the one player (0 for p1) who wears no resource bag.
+bool gl_enter(GlRig& rig, size_t n, size_t bagless = SIZE_MAX) {
     for (size_t i = 0; i < n; ++i) {
-        const std::string name = "p" + std::to_string(i + 1);
-        const std::array<uint32_t, 4> words{0x51a00000u + static_cast<uint32_t>(i), 0x1000u + static_cast<uint32_t>(i), 0x2000u + static_cast<uint32_t>(i), 0x3000u + static_cast<uint32_t>(i)};
-        svc::Character record = party_record(name.c_str(), words);
-        svc::InventoryItem bag;
-        bag.container = svc::ItemContainer::Equipment;
-        bag.slot = 23;
-        bag.item_record_id = 6064629382556287782ll;   // Bag_Resource_Sanctus
-        char guid[40];
-        std::snprintf(guid, sizeof guid, "%08x%08x%08x%08x", 0x7000u + static_cast<uint32_t>(i), 0x11u, 0x22u, 0x33u);
-        bag.instance_guid = guid;
-        bag.quantity = 1;
-        bag.quality = 1;
-        bag.created_at_ms = 1700000000000ll;
-        record.items.push_back(bag);
-        if (!rig.w.enter(i, record, identity())) return false;
+        if (!rig.w.enter(i, gl_record(i, i != bagless), identity())) return false;
     }
     return true;
 }
@@ -485,9 +492,13 @@ static void test_group_loot_turn_window_and_take() {
     const std::array<uint32_t, 4> g0 = rig.w.guid_of(0), g1 = rig.w.guid_of(1);
     const uint64_t first = rig.next_wolf(rig.copper_oak_glint);
     rig.kill(first, 0);
-    const combat::Corpse* c1 = rig.corpse(first);
-    CHECK(c1 && c1->loot.size() == 3, "the first Wolf dies by p1's hand: copper, oak and Glint, all p1's");
-    if (!c1 || c1->loot.size() != 3) return;
+    // (the corpse is looked up again at every check: the world's tick closes an emptied corpse, and a regression must fail a check and not read a corpse that is gone)
+    const auto c1p = [&]() -> const combat::Corpse* { return rig.corpse(first); };
+    const auto left = [&]() { const combat::Corpse* k = c1p(); return k ? k->remaining() : SIZE_MAX; };
+    const auto taken0 = [&]() { const combat::Corpse* k = c1p(); return k && !k->loot.empty() && k->loot[0].taken; };
+    const auto qty0 = [&]() -> int64_t { const combat::Corpse* k = c1p(); return k && !k->loot.empty() ? k->loot[0].quantity : 0; };
+    CHECK(c1p() && c1p()->loot.size() == 3, "the first Wolf dies by p1's hand: copper, oak and Glint, all p1's");
+    if (!c1p() || c1p()->loot.size() != 3) return;
     rig.w.settle();
     // p2, who never hit it, presses F on it: every stack is p1's, so the game's window would list none and closes itself: nothing is sent, the server holds no window of his, he reads one line
     const std::string belongs = "124 Server: That loot belongs to another member of your group.";
@@ -511,7 +522,7 @@ static void test_group_loot_turn_window_and_take() {
     const int64_t copper_before = gl_held(*rig.w[1].s, kGlCopper);
     const GcMarks gc_forged(rig.w);
     CHECK(rig.take(1, first, {0}, /*window_of=*/0), "p2 sends the request all the same");
-    CHECK(c1->remaining() == 3 && !c1->loot[0].taken && gl_held(*rig.w[1].s, kGlCopper) == copper_before && rig.w[1].s->loot_taken() == 0 && rig.w[1].s->loot_refused() == refused3 + 1,
+    CHECK(left() == 3 && !taken0() && gl_held(*rig.w[1].s, kGlCopper) == copper_before && rig.w[1].s->loot_taken() == 0 && rig.w[1].s->loot_refused() == refused3 + 1,
           "the corpse and the bag are as they were and the request was refused");
     CHECK(gl_removed_slots_in(rig.w[0].got, pc_cls, 0).empty() && gl_removed_slots_in(rig.w[1].got, pc_cls, marks_p2).empty() && gc_since(rig.w, 1, gc_forged).empty(), "no window lost a stack, and p2 was told nothing");
     // 59 s on: still p1's, and F still gives the line; 61 s: free, and F opens it with every stack his
@@ -528,16 +539,16 @@ static void test_group_loot_turn_window_and_take() {
     CHECK(rig.w[0].s->loot_watchers_of(first) == 2, "two windows are open on the corpse");
     const size_t p1_marks = rig.w[0].got.size();
     CHECK(rig.take(1, first, {0}), "p2 asks for slot 0");
-    CHECK(c1->remaining() == 2 && c1->loot[0].taken && gl_held(*rig.w[1].s, kGlCopper) == copper_before + c1->loot[0].quantity && rig.w[1].s->loot_taken() == 1, "it works: the copper is in his bag");
+    CHECK(left() == 2 && taken0() && gl_held(*rig.w[1].s, kGlCopper) == copper_before + qty0() && rig.w[1].s->loot_taken() == 1, "it works: the copper is in his bag");
     CHECK(gl_removed_slots_in(rig.w[0].got, pc_cls, p1_marks) == std::vector<int32_t>({0}), "p1's open window lost slot 0 too: he was sent the removal event");
     // p3 who never opened it is told nothing; p1 takes a second, the last one closes both windows
     CHECK(gl_removed_slots_in(rig.w[2].got, pc_cls, 0).empty(), "p3 has no window open and is sent nothing");
     const size_t p2_marks = rig.w[1].got.size();
     CHECK(rig.take(0, first, {1}), "p1 takes the oak");
-    CHECK(c1->remaining() == 1 && gl_removed_slots_in(rig.w[1].got, pc_cls, p2_marks) == std::vector<int32_t>({1}) && rig.w[1].s->loot_actor() == first, "p2's window lost it and is still open");
+    CHECK(left() == 1 && gl_removed_slots_in(rig.w[1].got, pc_cls, p2_marks) == std::vector<int32_t>({1}) && rig.w[1].s->loot_actor() == first, "p2's window lost it and is still open");
     const size_t p1_marks2 = rig.w[0].got.size(), p2_marks2 = rig.w[1].got.size();
     CHECK(rig.take(1, first, {2}), "p2 takes the Glint: the last stack");
-    CHECK(c1->remaining() == 0 && gl_removed_slots_in(rig.w[0].got, pc_cls, p1_marks2) == std::vector<int32_t>({2}), "p1's window lost it");
+    CHECK(left() == 0 && gl_removed_slots_in(rig.w[0].got, pc_cls, p1_marks2) == std::vector<int32_t>({2}), "p1's window lost it");
     CHECK(gl_listeners_removed_in(rig.w[0].got, pc_cls, p1_marks2) == 1 && gl_listeners_removed_in(rig.w[1].got, pc_cls, p2_marks2) == 1 && rig.w[0].s->loot_actor() == 0 && rig.w[1].s->loot_actor() == 0,
           "the last take closed both windows, once each");
     CHECK(rig.w[0].s->loot_watchers_of(first) == 0, "nobody has the corpse open now");
@@ -551,7 +562,7 @@ static void test_group_loot_turn_window_and_take() {
     }
     CHECK(p2s, "the second corpse's stacks are p2's");
     rig.open(1, second);
-    CHECK(rig.take(1, second, {0, 1, 2}) && c2->remaining() == 0 && rig.w[1].s->loot_taken() == 5, "p2 opens it and takes all three at once");
+    CHECK(rig.take(1, second, {0, 1, 2}) && rig.corpse(second) && rig.corpse(second)->remaining() == 0 && rig.w[1].s->loot_taken() == 5, "p2 opens it and takes all three at once");
     // two takes in one request of the same stack: the first wins
     const uint64_t third = rig.next_wolf(rig.copper_only);
     rig.kill(third, 0);
@@ -565,7 +576,7 @@ static void test_group_loot_turn_window_and_take() {
     const int64_t held0 = gl_held(*rig.w[0].s, kGlCopper), held2 = gl_held(*rig.w[2].s, kGlCopper);
     rig.take(2, third, {0});
     rig.take(0, third, {0});
-    CHECK(c3->remaining() == 0 && gl_held(*rig.w[2].s, kGlCopper) == held2 + c3->loot[0].quantity && gl_held(*rig.w[0].s, kGlCopper) == held0, "p3 takes it, and p1, who has no window on it, takes nothing: no second helping");
+    CHECK(rig.corpse(third) && rig.corpse(third)->remaining() == 0 && gl_held(*rig.w[2].s, kGlCopper) == held2 + rig.corpse(third)->loot[0].quantity && gl_held(*rig.w[0].s, kGlCopper) == held0, "p3 takes it, and p1, who has no window on it, takes nothing: no second helping");
 }
 
 AOC_REGISTER_TEST(test_group_loot_turn_window_and_take);
@@ -601,6 +612,9 @@ static void test_group_loot_master_looter_takes() {
     CHECK(gl_windows_in(rig.w[2].got, pc_cls, 0).empty() && rig.w[2].s->loot_actor() == 0 && gc_all_hear(rig.w, {2}, {0, 1}, gc_a, "124 Server: That loot belongs to another member of your group.", &why),
           ("p3 presses F: the copper and the oak are the master looter's and the Glint is p1's, so nothing in it is his: no window, one line: " + why).c_str());
     rig.advance(100.0);   // (the corpse stays 120 s; the Glint, which goes by turn, is free after 60 s)
+    ca = rig.corpse(a);   // (read again after the world's tick: a corpse that closed early must fail a check, not end the test)
+    CHECK(ca != nullptr, "the corpse is still there 100 s on");
+    if (!ca) return;
     rig.open(2, a);
     const auto win = gl_windows_in(rig.w[2].got, pc_cls, 0);
     CHECK(win.size() == 1 && gl_perm(win[0], 0, g0, g1) == "second" && gl_perm(win[0], 2, g0, g1) == "other",
@@ -623,6 +637,9 @@ static void test_group_loot_master_looter_takes() {
     rig.take(2, c, {0});
     CHECK(cc->remaining() == 3 && gl_windows_in(rig.w[2].got, pc_cls, marks_c).empty(), "p2 has left, but it is not 60 s yet: p3 has no window on the corpse and cannot take his copper");
     rig.advance(61.0);
+    cc = rig.corpse(c);   // (read again after the world's tick)
+    CHECK(cc != nullptr, "the second corpse is still there 61 s on");
+    if (!cc) return;
     rig.open(2, c);
     const int64_t before = gl_held(*rig.w[2].s, kGlCopper);
     rig.take(2, c, {0, 1});
@@ -632,7 +649,7 @@ static void test_group_loot_master_looter_takes() {
 AOC_REGISTER_TEST(test_group_loot_master_looter_takes);
 
 static void test_group_loot_free_for_all_and_rolls_not_built() {
-    std::printf("Free for All and Need or Greed (no rolls yet) leave a stack free for every member who shares; Glint stays with the turn; the window never asks for a roll\n");
+    std::printf("Free for All and Need or Greed leave a stack free for every member who shares; Glint stays with the turn; the window asks for a roll only for the stacks the group rolls for\n");
     const std::string db = gl_db();
     if (!fs::exists(db)) return;
     GlRig rig(db);
@@ -659,11 +676,13 @@ static void test_group_loot_free_for_all_and_rolls_not_built() {
     const uint64_t b = rig.next_wolf(rig.copper_oak_glint);
     rig.kill(b, 0);
     const combat::Corpse* cb = rig.corpse(b);
-    CHECK(cb && cb->loot[0].claim.free() && cb->loot[1].claim.free() && !cb->loot[2].claim.free(), "Need or Greed: free until rolls are built; the Glint still goes with the turn");
+    CHECK(cb && cb->loot[0].claim.free() && cb->loot[1].claim.free() && !cb->loot[2].claim.free(), "Need or Greed: free for the members who share (and rolled for: see session_loot_roll_tests.inc); the Glint still goes with the turn");
     rig.open(1, b);
     const auto win2 = gl_windows_in(rig.w[1].got, pc_cls, 0);
-    CHECK(!win2.empty() && win2.back().data.storage.size() == 3 && win2.back().data.storage[0].check_loot_permission && win2.back().allocation.default_method == 1 && win2.back().allocation.by_rarity[0] == 0,
-          "the window has the check on for every slot and the payload's rules at the defaults, so no click can ask for a roll");
+    // (this window was asserted with the check on for every slot and the payload's rules at the defaults while no roll was built; the copper and the oak are on Need or Greed here and are rolled for)
+    CHECK(!win2.empty() && win2.back().data.storage.size() == 3 && !win2.back().data.storage[0].check_loot_permission && !win2.back().data.storage[1].check_loot_permission && win2.back().data.storage[2].check_loot_permission &&
+              win2.back().allocation.default_method == 0 && win2.back().allocation.by_rarity[0] == 2 && win2.back().allocation.by_rarity[6] == 2,
+          "the window has the check off for the two stacks the group rolls for and on for the Glint (the turn's), and carries the rules of the death: Round Robin, every rarity on Need or Greed");
     // the raid's rules: with the box on the party's count, with it off the raid's own
     CHECK(raid_convert(rig.w, 0), "p1 converts the party to a raid");
     rig.w.settle();
@@ -973,6 +992,12 @@ static void test_group_loot_free_for_all_windows_stay_while_a_stack_is_theirs() 
     CHECK(rig.take(0, a, {0}) && ca->remaining() == 2, "p1 takes the copper");
     CHECK(gl_removed_slots_in(rig.w[1].got, pc_cls, m2) == std::vector<int32_t>({0}) && gl_listeners_removed_in(rig.w[1].got, pc_cls, m2) == 0 && rig.w[1].s->loot_actor() == a && rig.w[1].s->loot_slots_listed(*ca) == 2,
           "p2's window lost the copper and is still open, with two stacks");
+    // the same stack again, from p2's window, which still shows it as the payload had it: the stack is taken already, so the request is skipped and refused, and nothing changes
+    const int64_t copper_p2 = gl_held(*rig.w[1].s, kGlCopper);
+    const size_t refused_p2 = rig.w[1].s->loot_refused(), taken_p2 = rig.w[1].s->loot_taken();
+    CHECK(rig.take(1, a, {0}), "p2 sends a take of the copper, which p1 took");
+    CHECK(gl_held(*rig.w[1].s, kGlCopper) == copper_p2 && rig.w[1].s->loot_taken() == taken_p2 && rig.w[1].s->loot_refused() == refused_p2 + 1 && ca->remaining() == 2 && rig.w[1].s->loot_actor() == a,
+          "it is refused: his bag is as it was, nothing was taken twice, and his window stays open");
     CHECK(gl_listeners_removed_in(rig.w[0].got, pc_cls, m1) == 0 && rig.w[0].s->loot_actor() == a, "so is p1's own");
     m1 = rig.w[0].got.size();
     m2 = rig.w[1].got.size();

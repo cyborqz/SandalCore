@@ -13,13 +13,19 @@
 //                  stranger, the killing blow of the losing side, a tie, nobody doing damage
 //    the vote      world/loot_vote.h: pass and fail at 2, 3, 4, 5 and 8 members, a wrong rule set in an answer, two answers from one member, a leave that decides it, the
 //                  timeout, an answer from a member who was not asked
+//    the rolls     world/group_loot.h decide(): which stacks the group rolls for (two or more who share, never Glint, the method of the rarity); world/loot_roll.h: a roll's numbers
+//                  (1 to 100, never twice for one stack, 0 for a Pass), Need before Greed, the highest number, a member who is gone, every member passing, nobody answering, the end at
+//                  the roll's time and 5 s, the last answer ending it early, the answers that are not counted, and the book of open rolls
 // ============================================================================
 #include "world/group_loot.h"
 #include "world/loot_claim.h"
+#include "world/loot_roll.h"
 #include "world/loot_vote.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -119,8 +125,8 @@ void test_the_table() {
     CHECK(held_by(claim_of(rules(0, 0, 0), kCommon), kA) && held_by(claim_of(rules(0, 0, 0), kRare), kA), "a rarity on Default under Round Robin: the member whose turn it is, with 60 s");
     CHECK(claim_of(rules(1, 0, 0), kCommon).free() && claim_of(rules(1, 0, 0), kArtifact).free(), "a rarity on Default under Free for All: free");
     CHECK(held_by(claim_of(rules(0, 3, 3), kCommon), kB, true) && held_by(claim_of(rules(1, 3, 3), kRare), kB, true), "a rarity on Master Looter: the master looter, kept (under either default rule)");
-    CHECK(claim_of(rules(0, 1, 1), kCommon).free() && claim_of(rules(0, 1, 1), kUncommon).free(), "a rarity on Roll or Pass: free until the rolls are built");
-    CHECK(claim_of(rules(0, 2, 2), kCommon).free() && claim_of(rules(0, 2, 2), kArtifact).free(), "a rarity on Need or Greed: free until the rolls are built");
+    CHECK(claim_of(rules(0, 1, 1), kCommon).free() && claim_of(rules(0, 1, 1), kUncommon).free(), "a rarity on Roll or Pass: free for everyone who shares (and rolled for: see the rolls below)");
+    CHECK(claim_of(rules(0, 2, 2), kCommon).free() && claim_of(rules(0, 2, 2), kArtifact).free(), "a rarity on Need or Greed: free for everyone who shares (and rolled for: see the rolls below)");
     CHECK(claim_of(rules(0, 3, 3), kCommon, false, /*master_shares=*/false).holder == kA, "a master looter who does not share the corpse: as Default, so the member whose turn it is under Round Robin");
     CHECK(claim_of(rules(1, 3, 3), kCommon, false, false).free(), "... and free under Free for All");
     CHECK(held_by(claim_of(rules(0, 3, 3), kCommon, true, false), kA), "Glint stays with the turn whether or not the master looter shares");
@@ -467,6 +473,275 @@ void test_vote_leaves_and_clock() {
     }
 }
 
+// ---- the rolls ---------------------------------------------------------------------------------------------------------------------
+
+using loot::Roll;
+using loot::RollBook;
+using loot::RollMember;
+using loot::RollMethod;
+using loot::RollOutcome;
+using loot::RollStack;
+using loot::RollType;
+
+constexpr double kStart = 5000.0;
+const Guid kT = Guid{0x7001u, 0x7002u, 0x7003u, 0x7004u};   // the roll's transaction
+const Guid kItem = Guid{0x8001u, 0x8002u, 0x8003u, 0x8004u};   // the stack's GUID
+
+/// A roll of one stack for `members` (named "m<number>"), by `method`, started at kStart with the roll's own time.
+Roll roll_of(const std::vector<Guid>& members, RollMethod method = RollMethod::NeedOrGreed, loot::RollNumbers numbers = {}) {
+    RollStack stack;
+    stack.corpse = 7;
+    stack.slot = 2;
+    stack.item_guid = kItem;
+    stack.item = 109162169652920ll;
+    stack.quantity = 3;
+    std::vector<RollMember> asked;
+    for (size_t i = 0; i < members.size(); ++i) asked.push_back({members[i], "m" + std::to_string(i + 1)});
+    return Roll(stack, method, kT, std::move(asked), kStart, loot::kRollSeconds, std::move(numbers));
+}
+
+/// A generator that gives the raw numbers in turn: a number `n` from 1 to 100 is the raw number n - 1.
+loot::RollNumbers script(std::vector<uint32_t> raw) {
+    auto at = std::make_shared<size_t>(0);
+    auto list = std::make_shared<std::vector<uint32_t>>(std::move(raw));
+    return [at, list]() { return *at < list->size() ? (*list)[(*at)++] : 0u; };
+}
+
+/// Everybody is in the world.
+const Roll::InWorld everyone = [](const Guid&) { return true; };
+Roll::InWorld all_but(std::vector<Guid> gone) {
+    return [gone](const Guid& g) { return std::find(gone.begin(), gone.end(), g) == gone.end(); };
+}
+
+void test_which_stacks_are_rolled() {
+    std::printf("which stacks the group rolls for: a rarity on Roll or Pass or Need or Greed, not Glint, on a corpse two or more members share\n");
+    const auto rolls_of = [](const Rules& r, std::vector<Member> members, std::vector<StackFacts> stacks) { return group_loot::decide(r, members, 0, kB, stacks, kDied); };
+    Decision d = rolls_of(rules(0, 2, 2), three(), {{kCommon, false}, {kUncommon, false}, {kRare, false}});
+    CHECK(d.sharers == 3 && d.rolls == std::vector<uint8_t>({2, 2, 2}) && d.claims[0].free() && d.claims[1].free() && !d.used_turn, "Need or Greed on every rarity: all three stacks are free and rolled by method 2, and no turn is used");
+    d = rolls_of(rules(0, 1, 1), three(), {{kCommon, false}, {kArtifact, false}});
+    CHECK(d.rolls == std::vector<uint8_t>({1, 1}), "Roll or Pass: the method is 1");
+    d = rolls_of(rules(0, 0, 2), three(), {{kCommon, false}, {kUncommon, false}});
+    CHECK(d.rolls == std::vector<uint8_t>({0, 2}) && held_by(d.claims[0], kA) && d.claims[1].free(), "Common on Default (Round Robin's) is not rolled: the Uncommon on Need or Greed is");
+    d = rolls_of(rules(1, 0, 2), three(), {{kCommon, false}, {kUncommon, false}});
+    CHECK(d.rolls == std::vector<uint8_t>({0, 2}) && d.claims[0].free(), "under Free for All the Common is free and not rolled, the Uncommon on Need or Greed is rolled");
+    d = rolls_of(rules(0, 2, 2), three(), {{kCommon, true}, {kRare, false}});
+    CHECK(d.rolls == std::vector<uint8_t>({0, 2}) && held_by(d.claims[0], kA), "Glint is never rolled: it goes with the turn, whatever the rules");
+    d = rolls_of(rules(0, 3, 2), three(), {{kCommon, false}, {kRare, false}});
+    CHECK(d.rolls == std::vector<uint8_t>({0, 2}) && held_by(d.claims[0], kB, true), "a rarity on Master Looter is the master looter's and not rolled");
+    d = rolls_of(rules(0, 3, 2), three(true, false, true), {{kCommon, false}});
+    CHECK(d.rolls == std::vector<uint8_t>({0}) && held_by(d.claims[0], kA), "a master looter who does not share the corpse: Default's way, not a roll");
+    d = rolls_of(rules(0, 2, 2), three(true, false, false), {{kRare, false}});
+    CHECK(d.sharers == 1 && d.rolls == std::vector<uint8_t>({0}) && d.claims[0].free(), "one member who shares the corpse: nobody to roll against, the stack is free");
+    d = rolls_of(rules(0, 2, 2), three(true, false, true), {{kRare, false}});
+    CHECK(d.sharers == 2 && d.rolls == std::vector<uint8_t>({2}), "two who share (the third is out of range) are enough");
+    d = rolls_of(rules(0, 2, 2), three(false, false, false), {{kRare, false}});
+    CHECK(d.sharers == 0 && d.rolls == std::vector<uint8_t>({0}), "nobody shares it: nothing is rolled");
+    d = rolls_of(rules(0, 2, 2), three(), {});
+    CHECK(d.rolls.empty() && d.sharers == 3, "a corpse with no stack has no rolls");
+    bool every = true;
+    for (int rarity = 0; rarity < 7; ++rarity) {
+        for (uint8_t method : {group_loot::kRollOrPass, group_loot::kNeedOrGreed}) {
+            Rules r = rules(0, 0, 0);
+            r.by_rarity[static_cast<size_t>(rarity)] = method;
+            const Decision each = rolls_of(r, three(), {{rarity, false}, {(rarity + 1) % 7, false}});
+            every = every && each.rolls[0] == method && each.rolls[1] == 0;   // (its neighbour is on Default and not touched)
+        }
+    }
+    CHECK(every, "each of the 7 rarities on each of the two roll methods is rolled by that method, and its neighbour is not");
+}
+
+void test_a_roll_wins_by_need_then_number() {
+    std::printf("a roll: a Need beats a higher Greed, the highest number wins, the numbers are 1 to 100 and a Pass has none\n");
+    {
+        Roll r = roll_of({kA, kB, kC}, RollMethod::NeedOrGreed, script({9, 89, 79}));   // the numbers 10, 90 and 80
+        const Roll::Answer a = r.answer(kA, kT, kItem, RollType::Need);
+        const Roll::Answer b = r.answer(kB, kT, kItem, RollType::Greed);
+        CHECK(a.counted && a.value == 10 && b.counted && b.value == 90, "a Need of 10 and a Greed of 90 are counted, with the numbers drawn");
+        CHECK(!r.finish(kStart + 1, everyone), "the third member has still to choose: the roll runs");
+        const Roll::Answer c = r.answer(kC, kT, kItem, RollType::Greed);
+        CHECK(c.counted && c.value == 80, "the third's Greed rolls 80");
+        const std::optional<RollOutcome> o = r.finish(kStart + 2, everyone);
+        CHECK(o && o->won && o->winner == kA && o->type == RollType::Need && o->value == 10 && o->winner_name == "m1", "the last answer ends it at once: the Need of 10 beats the Greeds of 90 and 80");
+        CHECK(r.ended() && r.outcome().winner == kA && r.finish(kStart + 3, everyone)->winner == kA, "and it stays decided: every later question gets the same outcome");
+    }
+    {
+        Roll r = roll_of({kA, kB, kC}, RollMethod::NeedOrGreed, script({30, 70, 50}));
+        r.answer(kA, kT, kItem, RollType::Greed);
+        r.answer(kB, kT, kItem, RollType::Greed);
+        r.answer(kC, kT, kItem, RollType::Pass);
+        const auto o = r.finish(kStart, everyone);
+        CHECK(o && o->won && o->winner == kB && o->type == RollType::Greed && o->value == 71, "two Greeds and a Pass: the higher number (71) wins");
+        CHECK(r.members()[2].answered && r.members()[2].type == RollType::Pass && r.members()[2].value == 0, "a Pass has the number 0");
+    }
+    {
+        Roll r = roll_of({kA, kB, kC}, RollMethod::NeedOrGreed, script({10, 20, 40}));
+        r.answer(kA, kT, kItem, RollType::Need);
+        r.answer(kB, kT, kItem, RollType::Need);
+        r.answer(kC, kT, kItem, RollType::Greed);
+        const auto o = r.finish(kStart, everyone);
+        CHECK(o && o->winner == kB && o->type == RollType::Need && o->value == 21, "two Needs and a Greed: the higher of the Needs, whatever the Greed rolled (41)");
+    }
+    {
+        // numbers: 1 and 100 are inside the range, and a raw number far above wraps into it
+        Roll r = roll_of({kA, kB, kC}, RollMethod::NeedOrGreed, script({0, 99, 4000000000u}));
+        const int x = r.answer(kA, kT, kItem, RollType::Greed).value, y = r.answer(kB, kT, kItem, RollType::Greed).value, z = r.answer(kC, kT, kItem, RollType::Greed).value;
+        CHECK(x == 1 && y == 100 && z >= 1 && z <= 100, "the raw numbers 0 and 99 are the rolls 1 and 100, and any other raw number is a roll between them");
+    }
+}
+
+void test_no_two_members_roll_the_same_number() {
+    std::printf("a roll: no two members get the same number for one stack, so there is never a tie\n");
+    std::vector<Guid> forty;
+    for (uint32_t i = 0; i < 40; ++i) forty.push_back(guid_of(500 + i));
+    Roll r = roll_of(forty, RollMethod::NeedOrGreed, [] { return 6u; });   // the worst generator: the same raw number every time
+    std::vector<int> seen;
+    bool in_range = true;
+    for (const Guid& g : forty) {
+        const Roll::Answer a = r.answer(g, kT, kItem, RollType::Greed);
+        in_range = in_range && a.counted && a.value >= 1 && a.value <= 100;
+        seen.push_back(a.value);
+    }
+    std::sort(seen.begin(), seen.end());
+    CHECK(in_range && std::adjacent_find(seen.begin(), seen.end()) == seen.end(), "forty members who all draw the same raw number get forty different numbers between 1 and 100");
+    // the wrap: a draw of 100 when 100 is taken goes to 1
+    Roll w = roll_of({kA, kB, kC}, RollMethod::NeedOrGreed, [] { return 99u; });
+    const int first = w.answer(kA, kT, kItem, RollType::Greed).value, second = w.answer(kB, kT, kItem, RollType::Greed).value, third = w.answer(kC, kT, kItem, RollType::Need).value;
+    CHECK(first == 100 && second == 1 && third == 2, "a number that was given goes on to the next free one, and 100 wraps to 1");
+    // the Passes take no number
+    Roll p = roll_of({kA, kB}, RollMethod::NeedOrGreed, [] { return 0u; });
+    p.answer(kA, kT, kItem, RollType::Pass);
+    CHECK(p.answer(kB, kT, kItem, RollType::Greed).value == 1, "a Pass takes none of the numbers");
+}
+
+void test_a_roll_ends_when_everybody_is_done_or_the_time_is_out() {
+    std::printf("a roll: it ends when every member who is here has answered, or at its time and 5 s; nobody answering, or everybody passing, is everyone passed\n");
+    const double last = kStart + loot::kRollSeconds + loot::kRollAirSeconds;
+    {
+        Roll r = roll_of({kA, kB, kC}, RollMethod::NeedOrGreed, script({10, 20, 30}));
+        r.answer(kA, kT, kItem, RollType::Greed);
+        CHECK(!r.finish(kStart + 10, everyone) && !r.finish(last - 0.1, everyone), "one answer of three: it runs until 0.1 s before its time and 5 s are over");
+        const auto o = r.finish(last, everyone);
+        CHECK(o && o->won && o->winner == kA, "at its time and 5 s it ends, and the one answer wins (unanswered is a Pass)");
+    }
+    {
+        Roll r = roll_of({kA, kB}, RollMethod::NeedOrGreed);
+        CHECK(!r.finish(last - 0.1, everyone), "nobody answers: it runs to the end");
+        const auto o = r.finish(last, everyone);
+        CHECK(o && !o->won && o->winner == Guid{} && o->value == 0, "... and nobody wins: everyone passed");
+    }
+    {
+        Roll r = roll_of({kA, kB, kC}, RollMethod::NeedOrGreed);
+        r.answer(kA, kT, kItem, RollType::Pass);
+        r.answer(kB, kT, kItem, RollType::Pass);
+        CHECK(!r.finish(kStart + 1, everyone), "two passes of three: the third is waited for");
+        r.answer(kC, kT, kItem, RollType::Pass);
+        const auto o = r.finish(kStart + 1, everyone);
+        CHECK(o && !o->won, "three passes: it ends at once, and everyone passed");
+    }
+    {
+        // a member who left the world: his answer is a Pass if he gave none, the roll does not wait for him, and he cannot win
+        Roll r = roll_of({kA, kB, kC}, RollMethod::NeedOrGreed, script({10, 20, 30}));
+        r.answer(kA, kT, kItem, RollType::Greed);
+        r.answer(kB, kT, kItem, RollType::Greed);
+        CHECK(!r.finish(kStart + 5, everyone), "two of three answered, the third is here: it waits");
+        const auto o = r.finish(kStart + 5, all_but({kC}));
+        CHECK(o && o->won && o->winner == kB, "the third left the world without answering: the roll ends, and the higher of the two who answered wins");
+    }
+    {
+        Roll r = roll_of({kA, kB, kC}, RollMethod::NeedOrGreed, script({50, 20, 30}));
+        r.answer(kA, kT, kItem, RollType::Need);
+        r.answer(kB, kT, kItem, RollType::Greed);
+        r.answer(kC, kT, kItem, RollType::Greed);
+        const auto o = r.finish(kStart + 5, all_but({kA}));
+        CHECK(o && o->won && o->winner == kC && o->type == RollType::Greed, "the winner is gone from the world: the next one gets it (the Greed of 31 over the Greed of 21)");
+    }
+    {
+        Roll r = roll_of({kA, kB, kC}, RollMethod::NeedOrGreed, script({50, 20, 30}));
+        r.answer(kA, kT, kItem, RollType::Need);
+        r.answer(kB, kT, kItem, RollType::Greed);
+        r.answer(kC, kT, kItem, RollType::Pass);
+        const auto o = r.finish(kStart + 5, all_but({kA}));
+        CHECK(o && o->won && o->winner == kB && o->type == RollType::Greed, "the only Need is gone: a Greed wins");
+    }
+    {
+        Roll r = roll_of({kA, kB}, RollMethod::NeedOrGreed, script({50, 20}));
+        r.answer(kA, kT, kItem, RollType::Need);
+        r.answer(kB, kT, kItem, RollType::Greed);
+        const auto o = r.finish(kStart + 5, all_but({kA, kB}));
+        CHECK(o && !o->won, "everybody who rolled is gone: everyone passed");
+    }
+    {
+        Roll r = roll_of({kA, kB, kC}, RollMethod::NeedOrGreed);
+        const auto o = r.finish(kStart + 5, all_but({kA, kB, kC}));
+        CHECK(o && !o->won, "nobody is in the world: it ends at once, and everyone passed");
+    }
+    {
+        Roll q = roll_of({kA}, RollMethod::NeedOrGreed, script({4}));
+        q.answer(kA, kT, kItem, RollType::Greed);
+        CHECK(q.finish(kStart, nullptr) && q.finish(kStart, nullptr)->winner == kA, "with no function that says who is here, everybody is");
+    }
+}
+
+void test_answers_that_do_not_count() {
+    std::printf("a roll: an answer counts once, from a member who was asked, with the roll's transaction and the stack's GUID; Need is not offered under Roll or Pass\n");
+    Roll r = roll_of({kA, kB, kC}, RollMethod::NeedOrGreed, script({10, 20, 30, 40}));
+    CHECK(!r.answer(guid_of(99), kT, kItem, RollType::Greed).counted && !r.has_answered(guid_of(99)) && !r.was_asked(guid_of(99)), "a player who was not asked is not counted");
+    CHECK(!r.answer(kA, guid_of(77), kItem, RollType::Greed).counted && !r.has_answered(kA), "another transaction is not counted");
+    CHECK(!r.answer(kA, kT, guid_of(78), RollType::Greed).counted && !r.has_answered(kA), "another item is not counted");
+    const Roll::Answer first = r.answer(kA, kT, kItem, RollType::Greed);
+    CHECK(first.counted && first.value == 11 && r.has_answered(kA) && r.answered_count() == 1, "the right answer is counted (and the refused ones above drew no number: it is the first draw)");
+    const Roll::Answer again = r.answer(kA, kT, kItem, RollType::Need);
+    CHECK(!again.counted && std::string(again.why).size() > 0 && r.members()[0].type == RollType::Greed && r.members()[0].value == 11, "a second answer is not counted: the first stands");
+    Roll one = roll_of({kA, kB}, RollMethod::RollOrPass, script({10, 20}));
+    const Roll::Answer need = one.answer(kA, kT, kItem, RollType::Need);
+    CHECK(!need.counted && !one.has_answered(kA), "Need under Roll or Pass is not counted, and he may still answer");
+    CHECK(one.answer(kA, kT, kItem, RollType::Greed).counted && one.answer(kB, kT, kItem, RollType::Pass).counted, "a Greed and a Pass are");
+    const auto o = one.finish(kStart, everyone);
+    CHECK(o && o->won && o->winner == kA && o->type == RollType::Greed, "and the Greed wins");
+    CHECK(!one.answer(kB, kT, kItem, RollType::Greed).counted, "an answer after the end is not counted");
+    Roll dup = roll_of({kA, kA, kB});
+    CHECK(dup.members().size() == 2, "a member is asked once, whatever the list says");
+}
+
+void test_the_book_of_open_rolls() {
+    std::printf("the book of open rolls: found by the stack or the transaction, kept while open, taken away when stale; a new transaction each time\n");
+    RollBook book;
+    CHECK(book.empty() && !book.open_on(7) && book.find(7, 2) == nullptr && book.keys().empty(), "an empty book");
+    const Guid t1 = book.next_transaction(), t2 = book.next_transaction();
+    CHECK(t1 != Guid{} && t2 != Guid{} && t1 != t2, "every transaction is new and none is the zero GUID");
+    Roll one = roll_of({kA, kB});
+    book.add(std::move(one));
+    RollStack other;
+    other.corpse = 8;
+    other.slot = 0;
+    book.add(Roll(other, RollMethod::RollOrPass, t1, {{kA, "m1"}}, kStart + 30.0, loot::kRollSeconds));
+    CHECK(book.size() == 2 && book.open_on(7) && book.open_on(8) && !book.open_on(9), "two rolls, on two corpses");
+    CHECK(book.find(7, 2) != nullptr && book.find(7, 2)->transaction() == kT && book.find(7, 3) == nullptr && book.find(8, 0) != nullptr, "found by corpse and slot");
+    CHECK(book.find_transaction(kT) != nullptr && book.find_transaction(t1) != nullptr && book.find_transaction(t2) == nullptr, "found by transaction");
+    const std::vector<std::pair<uint64_t, size_t>> both = {{7, 2}, {8, 0}};
+    CHECK(book.keys() == both, "the keys are the oldest first");
+    CHECK(book.expire(kStart + 5.0).empty() && book.size() == 2, "nothing is stale while the rolls run");
+    const double stale = kStart + loot::kRollSeconds + loot::kRollAirSeconds + loot::kRollStaleSeconds;
+    const std::vector<RollStack> gone = book.expire(stale - 0.1);
+    CHECK(gone.empty(), "0.1 s before the roll's time, the air and the stale time are over, it stays");
+    const std::vector<RollStack> gone2 = book.expire(stale);
+    CHECK(gone2.size() == 1 && gone2[0].corpse == 7 && gone2[0].slot == 2 && book.size() == 1 && !book.open_on(7) && book.open_on(8), "at that time the first is taken away, and its stack is told");
+    book.erase(8, 0);
+    CHECK(book.empty(), "a settled roll leaves the book");
+    // the generator the book gives its rolls: its own, and a test's
+    book.set_numbers([] { return 41u; });
+    CHECK(book.numbers()() == 41u, "a generator a test sets is the book's");
+    RollBook fresh;
+    const loot::RollNumbers own = fresh.numbers();
+    bool in_range = true;
+    for (int i = 0; i < 50; ++i) {
+        Roll r = roll_of({kA}, RollMethod::NeedOrGreed, own);
+        const int v = r.answer(kA, kT, kItem, RollType::Greed).value;
+        in_range = in_range && v >= 1 && v <= 100;
+    }
+    CHECK(in_range, "the book's own generator rolls numbers from 1 to 100");
+}
+
 }  // namespace
 
 int main() {
@@ -482,6 +757,12 @@ int main() {
     test_vote_pass_and_fail();
     test_vote_answers();
     test_vote_leaves_and_clock();
+    test_which_stacks_are_rolled();
+    test_a_roll_wins_by_need_then_number();
+    test_no_two_members_roll_the_same_number();
+    test_a_roll_ends_when_everybody_is_done_or_the_time_is_out();
+    test_answers_that_do_not_count();
+    test_the_book_of_open_rolls();
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

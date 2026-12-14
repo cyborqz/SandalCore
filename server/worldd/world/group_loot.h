@@ -14,8 +14,10 @@
 //                   a rarity on Default, under Free for All            free
 //                   a rarity on Master Looter                          the master looter, for as long as he is in the world and the corpse lies; when he does
 //                                                                      not share this corpse, as Default
-//                   a rarity on Roll or Pass, or on Need or Greed      free: the rolls are not built yet, so these stacks are free for everyone who shares the
-//                                                                      corpse until they are
+//                   a rarity on Roll or Pass, or on Need or Greed      free for everyone who shares the corpse, and rolled for: when two or more members share
+//                                                                      the corpse, the stack is marked with its method (Decision::rolls), and the first click on
+//                                                                      it asks every member who shares the corpse to roll (world/loot_roll.h); with one member
+//                                                                      sharing it is simply free
 //                   "Free" means free for everyone who shares the corpse and nobody else; the 60 s count from the death.
 //    the turn       a cursor into the group's members in join order: where the search for the next holder starts.  The next holder is the first member who shares
 //                   the corpse from the cursor on, wrapping round; the cursor then stands after him.  Only a corpse with a stack that goes by turn uses a turn up.
@@ -76,6 +78,8 @@ struct Decision {
     bool                     used_turn = false;   // at least one stack goes by turn
     Guid                     holder{};            // the member whose turn it is (all zero when no stack goes by turn or nobody shares the corpse)
     size_t                   next_turn = 0;       // the cursor after this corpse (the same as before when no turn was used)
+    std::vector<uint8_t>     rolls;               // by stack: 0, or the method (kRollOrPass, kNeedOrGreed) the group rolls for it by; only on a corpse that two or more members share
+    size_t                   sharers = 0;         // how many members share the corpse
 };
 
 /// The claims of a corpse's stacks.  `members`: the whole group in join order, `turn`: the cursor, `master`: the master looter's GUID, `died_at`: the world's clock at the death.

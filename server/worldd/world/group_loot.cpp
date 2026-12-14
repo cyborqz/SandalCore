@@ -25,7 +25,9 @@ bool valid(const Rules& rules) {
 Decision decide(const Rules& rules, const std::vector<Member>& members, size_t turn, const Guid& master, const std::vector<StackFacts>& stacks, double died_at) {
     Decision d;
     d.claims.assign(stacks.size(), loot::Claim{});
+    d.rolls.assign(stacks.size(), 0);
     d.next_turn = turn;
+    d.sharers = static_cast<size_t>(std::count_if(members.begin(), members.end(), [](const Member& m) { return m.shares; }));
     // the member whose turn it is: the first who shares the corpse from the cursor on, wrapping round
     std::optional<size_t> turn_at;
     for (size_t k = 0; k < members.size() && !turn_at; ++k) {
@@ -48,8 +50,10 @@ Decision decide(const Rules& rules, const std::vector<Member>& members, size_t t
             claim.holder = master;
             claim.free_at = free_at;
             claim.kept = true;
+        } else if ((method == kRollOrPass || method == kNeedOrGreed) && d.sharers >= 2) {
+            d.rolls[i] = method;   // free for everyone who shares the corpse, and the group rolls for it (one member alone has nobody to roll against)
         }
-        // Roll or Pass and Need or Greed (the rolls are not built yet) and Free for All under Default: free
+        // Roll or Pass and Need or Greed, and Free for All under Default: free
     }
     if (d.used_turn) {
         d.holder = members[*turn_at].guid;

@@ -16,9 +16,9 @@ public:
 
     /// The players whose open loot window is this corpse (tests).
     size_t loot_watchers_of(uint64_t npc) const;
-    /// How many stacks of `corpse` the game's loot window lists for this player now: the stacks he may take, the same decision that fills the window's permissions (loot_may_take).  The game
-    /// closes a window that lists none and never opens one, so 0 means no window: none is sent, the server holds none of his, and one that is open is closed.  The rolls will add the stacks whose
-    /// check is off here, which every member who shares the corpse is listed.
+    /// How many stacks of `corpse` the game's loot window lists for this player now: the stacks he may take (loot_may_take) and the stacks whose check is off in the payload (the ones the group
+    /// rolls for, which every member who shares the corpse is listed), by the one decision that also fills the payload (loot_mode, session/player_loot_roll.cpp).  The game closes a window that lists
+    /// none and never opens one, so 0 means no window: none is sent, the server holds none of his, and one that is open is closed.
     size_t loot_slots_listed(const combat::Corpse& corpse) const;
     /// True while a vote on a change of the loot rules is running in this player's group (tests).
     bool loot_vote_running() const { return party_group_ != nullptr && party_group_->loot_vote.has_value(); }
@@ -60,15 +60,15 @@ private:
     bool loot_holder_in_world(const std::array<uint32_t, 4>& who) const;
     /// The one GUID the loot window lists for a stack: this player's when he may take it, else the holder's.
     protocol::repl::GuidValue loot_permission_of(const combat::LootStack& stack, const protocol::repl::GuidValue& me) const;
-    /// Whether the game's loot window lists this stack for this player: it is still there and the window's own test lets him see it (its check is on and his GUID is in its list, which is
-    /// loot_permission_of naming him).
-    bool loot_slot_is_listed(const combat::LootStack& stack) const;
+    /// Whether the game's loot window lists the stack in `slot` for this player: it is still there and the window's own test lets him see it (its check is off, or its check is on and his GUID
+    /// is in its list, which is loot_permission_of naming him).  Both are read from loot_mode, so the payload and the count cannot disagree.
+    bool loot_slot_is_listed(const combat::Corpse& corpse, size_t slot) const;
     /// The one system line of a take of another member's stack.
     void say_loot_not_yours();
     /// This player has the window of corpse `npc` open now: so that a take of another player's reaches it.
     void note_loot_window(uint64_t npc);
-    /// This player took `removed` from `corpse`: the other players whose window is the corpse lose them too; the window of a player who has no stack left that is his is closed, as the
-    /// last take closes them all (the corpse itself stays unless it is emptied).
+    /// This player took `removed` from `corpse`: the other players whose window is the corpse lose them too; the window of a player with nothing left in what his client lists
+    /// (loot_window_lists) is closed, as the last take closes them all (the corpse itself stays unless it is emptied); a window is forgotten only once its close is queued.
     void loot_taken_here(const combat::Corpse& corpse, const world::WorldActor& actor, const std::vector<bootstrap::LootRemoval>& removed);
     /// The session is going away: it is in no corpse's list of open windows.
     void forget_group_loot();

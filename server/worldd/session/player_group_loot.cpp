@@ -18,8 +18,8 @@
 //  it lists none; so a window is open only while something in it is the player's.  He opens a corpse when a stack of it is his (loot_slots_listed): the payload then carries every stack, with
 //  his GUID on the ones he may take and the holder's on the others, which the client hides; when none is his, nothing is sent, the server holds no window of his and he reads one system
 //  line.  A take of a stack that is not the taker's is skipped like any bad event, and when nothing is left of the request he reads one system line.  A stack one player takes leaves the
-//  open windows of the other players at the corpse; a window with no stack left that is its player's is closed, as the last take closes them all (the corpse stays unless it is emptied); the
-//  windows are found from a list of the sessions that opened each corpse, not by looking at every session.
+//  open windows of the other players at the corpse; a window with nothing left in what its client lists is closed, as the last take closes them all (the corpse stays unless it is emptied; what the
+//  client lists is what the last payload listed, loot_window_lists); the windows are found from a list of the sessions that opened each corpse, not by looking at every session.
 //
 //  The calls.  The leader's change of the party's or the raid's loot rules (992, 993) starts a vote; the others are asked (ClientRequestGroupLootAllocationMethodsApproval) and answer
 //  with 406 or 768; 80% of the members make it pass.  The leader's "Use Party Loot Rules" box (892) and his choice of the master looter (871) take effect at once.  The result of a vote and
@@ -135,6 +135,7 @@ void PlayerSession::finish_loot_vote(PartyGroup& group, gl::Vote::Outcome outcom
         announce_all(members, raid ? group_info::Line::RaidLootRulesChanged : group_info::Line::PartyLootRulesChanged);
         spdlog::info("[party] the {}'s loot rules were changed by a vote of {} member(s)", raid ? "raid" : "party", members.size());
     } else {
+        send_party_settings(group);   // (the leader's open settings window still shows the rules he picked: it goes back to what the group holds, as an accepted vote's goes to the new rules)
         announce_all(members, raid ? group_info::Line::RaidLootRulesDeclined : group_info::Line::PartyLootRulesDeclined);
         spdlog::info("[party] the vote on the {}'s loot rules failed ({} member(s))", raid ? "raid" : "party", members.size());
     }
@@ -151,7 +152,7 @@ void PlayerSession::loot_vote_member_left(PartyGroup& group, const std::array<ui
 }
 
 void PlayerSession::run_group_loot(Connection& conn, Clock::time_point now) {
-    (void)conn;
+    run_loot_rolls(conn, now);   // (the group's rolls and this player's loot window: session/player_loot_roll.cpp)
     if (!party_group_ || !party_group_->loot_vote) return;
     const gl::Vote::Outcome outcome = party_group_->loot_vote->tick(loot_vote_seconds(now));
     if (outcome != gl::Vote::Outcome::Running) finish_loot_vote(*party_group_, outcome);
@@ -183,8 +184,8 @@ void PlayerSession::on_loot_rules_proposed(Connection& conn, const repl::ClientR
     bool known = false;
     const gl::Rules proposed = rules_of(*methods, known);
     if (!known) {
-        spdlog::warn("[party] {}: loot rules the game does not know (default {}, rarities {} {} {} {} {} {} {}) are refused", name(), (*methods)[0], (*methods)[1], (*methods)[2], (*methods)[3],
-                     (*methods)[4], (*methods)[5], (*methods)[6], (*methods)[7]);
+        spdlog::log(level_for(party_refused_logged_), "[party] {}: loot rules the game does not know (default {}, rarities {} {} {} {} {} {} {}) are refused", name(), (*methods)[0], (*methods)[1],
+                    (*methods)[2], (*methods)[3], (*methods)[4], (*methods)[5], (*methods)[6], (*methods)[7]);
         send_party_settings(*this, *group);
         return;
     }
@@ -374,7 +375,11 @@ std::optional<combat::LootSide> PlayerSession::share_loot(const combat::LootDeat
     const gl::Guid master = guid_words(group->master_looter_guid);
     const size_t turn = group->loot_turn;
     const double at = death.at;
-    out.allot = [group, members, rules, master, turn, at](const std::vector<combat::LootStackFacts>& stacks) {
+    std::vector<std::array<uint32_t, 4>> sharers;   // the members who share it, by character GUID: the corpse keeps them for its rolls, whatever the group does later
+    for (const gl::Member& m : members) {
+        if (m.shares) sharers.push_back(m.guid);
+    }
+    out.allot = [group, members, rules, master, turn, at, sharers](const std::vector<combat::LootStackFacts>& stacks) {
         std::vector<gl::StackFacts> facts;
         facts.reserve(stacks.size());
         for (const combat::LootStackFacts& s : stacks) facts.push_back({s.rarity, s.glint});
@@ -383,6 +388,10 @@ std::optional<combat::LootSide> PlayerSession::share_loot(const combat::LootDeat
         combat::LootAllotment a;
         a.claims = decided.claims;
         a.first = decided.holder;
+        a.rolls = decided.rolls;
+        a.rules[0] = rules.default_rule;
+        for (size_t i = 0; i < gl::kRarities; ++i) a.rules[1 + i] = rules.by_rarity[i];
+        a.sharers = sharers;
         return a;
     };
     return out;
@@ -407,11 +416,14 @@ repl::GuidValue PlayerSession::loot_permission_of(const combat::LootStack& stack
     return repl::GuidValue{h[0], h[1], h[2], h[3]};
 }
 
-bool PlayerSession::loot_slot_is_listed(const combat::LootStack& stack) const { return !stack.taken && loot_may_take(stack); }
+bool PlayerSession::loot_slot_is_listed(const combat::Corpse& corpse, size_t slot) const {
+    const double clock = npc_world_ ? npc_world_->world_clock() : 0.0;
+    return mode_is_listed(loot_mode(corpse, slot, clock));
+}
 
 size_t PlayerSession::loot_slots_listed(const combat::Corpse& corpse) const {
     size_t n = 0;
-    for (const combat::LootStack& stack : corpse.loot) n += loot_slot_is_listed(stack) ? 1 : 0;
+    for (size_t i = 0; i < corpse.loot.size(); ++i) n += loot_slot_is_listed(corpse, i) ? 1 : 0;
     return n;
 }
 
@@ -449,17 +461,21 @@ void PlayerSession::loot_taken_here(const combat::Corpse& corpse, const world::W
     for (PlayerSession* other : list) {
         if (other == this) continue;
         Connection* conn = other->chat_entry_.connection;
-        // the window closes when the corpse is emptied, and when nothing in it is this player's any more (the game's window closes itself when it lists none): the removal, then the close
-        const bool closes = emptied || other->loot_slots_listed(corpse) == 0;
-        if (closes) other->loot_actor_ = 0;   // (whatever the window shows, a take of it is refused from now on)
-        if (!conn || !other->chat_entry_.reachable()) continue;   // (still loading, ended or going away)
-        if (!other->room_for(closes ? 2 : 1)) {   // (a full queue of one player does not stop the others)
+        // the window closes when the corpse is emptied, and when nothing is left in what this player's client lists (the game's window closes itself when it lists none; the client's list is what
+        // his last payload listed, which loot_window_lists keeps): the removal, then the close
+        const bool closes = emptied || other->loot_window_lists(corpse) == 0;
+        if (!conn || !other->chat_entry_.reachable()) {   // (still loading, ended or going away: no window of his is left to keep right)
+            if (closes) other->loot_actor_ = 0;
+            continue;
+        }
+        if (!other->room_for(closes ? 2 : 1)) {   // (a full queue of one player does not stop the others; the window he still sees stays held, and a take of it finds the stacks gone)
             spdlog::debug("[session] {}: the loot window of {} is not updated: the reply queue is full", other->name(), corpse.name);
             continue;
         }
         other->queue("ClientReceiveStorageEvent (loot)", [container, removed](bootstrap::PlayerBootstrap& pb) { return pb.loot_removed(container, removed); }, *conn, /*must_build=*/true);
         if (closes) {
             other->queue("ClientRemoveListenerFromStorage", [loot_actor_guid](bootstrap::PlayerBootstrap& pb) { return pb.loot_listener_removed(loot_actor_guid); }, *conn, /*must_build=*/true);
+            other->loot_actor_ = 0;   // (forgotten only now that the close is queued: whatever the window shows, a take of it is refused from now on)
         }
     }
     if (emptied) all.erase(std::make_pair(static_cast<const void*>(npc_world_), corpse.npc));

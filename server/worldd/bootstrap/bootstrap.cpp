@@ -1378,13 +1378,14 @@ std::optional<Send> PlayerBootstrap::build_item_events(std::span<const ItemEvent
 }
 // ~ CoA & C Y B ~
 
-std::optional<Send> PlayerBootstrap::loot_payload(const emit::FIntrepidNetworkGUID& loot_actor, const repl::StoragePayload& data) {
+std::optional<Send> PlayerBootstrap::loot_payload(const emit::FIntrepidNetworkGUID& loot_actor, const repl::StoragePayload& data, const repl::LootAllocation& allocation) {
     if (!ok_ || !second_state_added_) return std::nullopt;
     const schema::RpcSchema* rpc = pc_.obj.schema->rpc("ClientReceiveLootStoragePayload");
     if (!rpc) return std::nullopt;
     repl::LootPayload p;
     p.actor = loot_actor;
     p.data = data;
+    p.allocation = allocation;
     auto params = repl::loot_payload_params(*rpc, p);
     if (!params) return std::nullopt;
     repl::RpcRequest call;
@@ -2564,6 +2565,54 @@ std::optional<Send> PlayerBootstrap::master_looter_update(const std::array<uint3
     repl::BlockHeader header;
     if (repl::write_content_block(e.payload, header, field) == 0) return std::nullopt;
     return finish(Role::PlayerController, false, "ClientUpdatePartyMasterLooter", std::move(e));
+}
+
+std::optional<Send> PlayerBootstrap::loot_roll_request(const LootRollRequest& request) {
+    if (!ok_ || !second_state_added_) return std::nullopt;
+    const schema::RpcSchema* rpc = pc_.obj.schema->rpc("ClientRequestRollOnGroupItem");
+    if (!rpc) return std::nullopt;
+    repl::RpcParams params;
+    bool good = true;
+    for (int i = 0; i < 4; ++i) good = repl::set_rpc_param(*rpc, params, std::string("ItemData.TransactionId.") + "ABCD"[i], Value::i64(static_cast<int32_t>(request.transaction[static_cast<size_t>(i)]))) && good;
+    good = repl::set_rpc_param(*rpc, params, "ItemData.ItemData", Value(request.item)) && good;
+    good = repl::set_rpc_param(*rpc, params, "ItemData.DefaultAllocationMethod", Value::u64(request.default_rule)) && good;
+    good = repl::set_rpc_param(*rpc, params, "ItemData.AllocationMethod", Value::u64(request.method)) && good;
+    good = repl::set_rpc_param(*rpc, params, "ItemData.LootStartTime", Value::f64(request.start_time)) && good;
+    good = repl::set_rpc_param(*rpc, params, "ItemData.Lifetime", Value::f32(request.lifetime)) && good;
+    if (!good) return std::nullopt;
+    BunchWriter bits;
+    bool failed = false;
+    if (repl::write_rpc_params(*rpc, params, bits, {}, &failed) == 0 || failed) return std::nullopt;
+    BunchWriter field;
+    if (repl::write_field(*pc_.obj.schema, rpc->field_index, bits, field) == 0) return std::nullopt;
+    Emission e;
+    repl::BlockHeader header;
+    if (repl::write_content_block(e.payload, header, field) == 0) return std::nullopt;
+    return finish(Role::PlayerController, false, "ClientRequestRollOnGroupItem", std::move(e));
+}
+
+std::optional<Send> PlayerBootstrap::loot_roll_line(const LootRollLine& line) {
+    if (!ok_ || !second_state_added_) return std::nullopt;
+    const schema::RpcSchema* rpc = pc_.obj.schema->rpc("ClientCalloutPlayerRollMessage");
+    if (!rpc) return std::nullopt;
+    repl::RpcParams params;
+    bool good = true;
+    for (int i = 0; i < 4; ++i) good = repl::set_rpc_param(*rpc, params, std::string("PlayerRoll.PlayerGuid.") + "ABCD"[i], Value::i64(static_cast<int32_t>(line.player[static_cast<size_t>(i)]))) && good;
+    good = repl::set_rpc_param(*rpc, params, "PlayerRoll.PlayerName", Value::str(line.name)) && good;
+    good = repl::set_rpc_param(*rpc, params, "PlayerRoll.RollType", Value::u64(line.type)) && good;
+    good = repl::set_rpc_param(*rpc, params, "PlayerRoll.RollValue", Value::i64(line.value)) && good;
+    good = repl::set_rpc_param(*rpc, params, "Item", Value(line.item)) && good;
+    good = repl::set_rpc_param(*rpc, params, "bVictory", Value::boolean(line.victory)) && good;
+    if (!good) return std::nullopt;
+    BunchWriter bits;
+    bool failed = false;
+    if (repl::write_rpc_params(*rpc, params, bits, {}, &failed) == 0 || failed) return std::nullopt;
+    BunchWriter field;
+    if (repl::write_field(*pc_.obj.schema, rpc->field_index, bits, field) == 0) return std::nullopt;
+    Emission e;
+    repl::BlockHeader header;
+    if (repl::write_content_block(e.payload, header, field) == 0) return std::nullopt;
+    return finish(Role::PlayerController, false, "ClientCalloutPlayerRollMessage", std::move(e));
 }
 
 std::optional<Send> PlayerBootstrap::default_action_bar() {

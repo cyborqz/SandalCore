@@ -41,6 +41,7 @@
 #include "world/actor_registry.h"
 #include "world/corpse.h"
 #include "world/loot_claim.h"
+#include "world/loot_roll.h"
 
 #include <array>
 #include <cstdint>
@@ -99,6 +100,8 @@ struct LootStack {
     bool    taken = false;     // a slot keeps its index when its stack is taken
     std::vector<svc::ItemCustomData> custom_data;   // per-instance FItemInstance::CustomData (e.g. sportfish FishLength = 6, FishWeight = 7)
     loot::Claim claim;         // whose it is (world/loot_claim.h): free for everyone who may open the corpse, unless a loot-sharing hook said otherwise at the death
+    uint8_t     roll = 0;      // 0, or the method (1 Roll or Pass, 2 Need or Greed) the group rolls for it by: set at the death for a free stack of a corpse that two or more members share
+    bool        rolling = false;   // a roll for it is open: nobody takes it until the roll is settled
 };
 
 // ---- who shares a kill's loot (the hook the session layer fills; this module knows no groups) --------------------------------------------------------------------------
@@ -137,6 +140,9 @@ struct LootTaker {
 struct LootAllotment {
     std::vector<loot::Claim> claims;       // by stack (fewer than the stacks: the rest are free)
     std::array<uint32_t, 4>  first{};      // the one the corpse is offered to first (all zero: the first of the fighters)
+    std::vector<uint8_t>     rolls;        // by stack (fewer than the stacks: the rest are not rolled): the method the group rolls for it by, or 0
+    std::array<uint8_t, 8>   rules{};      // the group's rules at the death, as the loot window carries them (the default rule, then Common to Artifact): the corpse keeps them
+    std::vector<std::array<uint32_t, 4>> sharers;   // the character GUIDs of the members who share the corpse: the ones a roll asks
 };
 
 /// The side that gets the corpse: `winners` are fighters (their pawns) who keep their right, the other fighters get none (their experience and quest credit stay); `takers` may open it too;
@@ -167,10 +173,29 @@ struct Corpse {
     bool                         huntable = false;  // a huntable creature's corpse: no loot, hunted with a Bow
     bool                         hunted = false;    // ... and the hunt is done
     bool                         living = false;    // a huntable creature that is being hunted ALIVE (no death yet): the record holds the hunt's time; the hunt's end is its death
+    loot::Share                  share;             // the group that shares it and the rules of its death (empty for a corpse no group shares)
     size_t remaining() const {
         size_t n = 0;
         for (const LootStack& s : loot) n += s.taken ? 0 : 1;
         return n;
+    }
+    /// Whether the corpse goes within loot::kWindowCloseLeadSeconds at `now` (the world's clock), so that a loot window open on it has to be closed now: not a hunt record of a creature that is alive
+    /// (only its record goes), and not a corpse that waits for an open roll (`roll_open`: it goes when the roll ends and its 60 s are over).
+    bool about_to_go(double now, bool roll_open) const { return !living && !roll_open && now >= close_at - loot::kWindowCloseLeadSeconds; }
+    /// Whether the stack in `slot` is rolled for at `now` (the world's clock): the group rolls for it and either a roll is open, or none has begun and the 60 s of the death are not over.
+    /// After the 60 s an unrolled stack is free, and no roll begins.
+    bool to_roll(size_t slot, double now) const {
+        if (slot >= loot.size()) return false;
+        const LootStack& s = loot[slot];
+        if (s.taken || s.roll == 0) return false;
+        return s.rolling || now < died_at + loot::kHolderSeconds;
+    }
+    /// Whether any stack of it is rolled for at `now`: the loot window then carries the rules of the death and shows those stacks with the check off.
+    bool has_roll(double now) const {
+        for (size_t i = 0; i < loot.size(); ++i) {
+            if (to_roll(i, now)) return true;
+        }
+        return false;
     }
 };
 // [C-O-A :: C-Y-B]
@@ -276,6 +301,19 @@ public:
     const LootStack* take(uint64_t npc, size_t slot);
     /// Puts a taken stack back (the player's bag could not hold it), and the light with it.
     void put_back(uint64_t npc, size_t slot);
+
+    // ---- the group's rolls (world/loot_roll.h): the corpse holds the stacks, the book the rolls; the session layer asks the members, answers them and gives the item ----
+    loot::RollBook&       rolls() { return rolls_; }
+    const loot::RollBook& rolls() const { return rolls_; }
+    /// The corpse `npc` is not closed before `until` (the world's clock) at the least.
+    void keep_open(uint64_t npc, double until);
+    /// Starts `roll` for its stack: the stack is marked as being rolled and the corpse waits for the roll.  False (nothing changes) when the corpse or the stack is not there, the stack is taken, is not
+    /// rolled for at `now` or has a roll already.
+    bool begin_roll(loot::Roll roll, double now);
+    /// How a roll ended for its stack: it goes to the winner (taken from the corpse by `take`: nothing more is done to the stack here), it stays in the corpse as the winner's alone, or it is free
+    /// again for everyone who shares the corpse (everyone passed, or the roll never ended).  The roll leaves the book; a stack that stays in the corpse keeps the corpse at least 60 s more.
+    enum class RollEnd { Won, Kept, Free };
+    void end_roll(uint64_t npc, size_t slot, RollEnd how, const std::array<uint32_t, 4>& winner, double now);
     /// The corpse holds nothing more: its loot components say so and it closes emptied_seconds later.
     void emptied(uint64_t npc, double now);
 
@@ -331,6 +369,7 @@ private:
     std::vector<int64_t>       last_poi_tables_;
     std::map<uint64_t, Corpse> corpses_;
     std::vector<Respawn>       respawns_;
+    loot::RollBook             rolls_;
     stats::SplitMix            rng_;
     bool                       no_equipment_logged_ = false;   // the "no gear cap without an equipment test" line is said once
     bool                       no_loot_kind_logged_ = false;   // ... and the "no type cap without a kind test" line

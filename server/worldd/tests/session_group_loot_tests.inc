@@ -261,8 +261,10 @@ static bool gloot_vote_case(size_t n, size_t yes, size_t no, bool passes, std::s
             *why = "p" + std::to_string(i + 1) + "'s last frame does not hold the rules";
             return false;
         }
-        if (passes ? (updates.size() != 1 || !(updates[0].party == proposed) || !(updates[0].raid == Rules{})) : !updates.empty()) {
-            *why = "p" + std::to_string(i + 1) + " got " + std::to_string(updates.size()) + " settings update(s)";
+        // a vote that passes sends every member the new rules; one that fails or runs out sends the settings again too, with the old rules, so that the leader's open settings window
+        // does not keep the rules he picked
+        if (updates.size() != 1 || !(updates[0].party == want) || !(updates[0].raid == Rules{})) {
+            *why = "p" + std::to_string(i + 1) + " got " + std::to_string(updates.size()) + " settings update(s), or one that does not hold the " + (passes ? "new" : "old") + " rules";
             return false;
         }
     }
@@ -448,6 +450,10 @@ static void test_group_loot_vote_timeout() {
         std::string why;
         CHECK(!w[0].s->loot_vote_running() && gl_told_all(w, marks, {{0, "16 LootRulesDeclined"}, {1, "16 LootRulesDeclined"}, {2, "16 LootRulesDeclined"}}, 3, &why), ("126 s on, it has failed and each reads it once: " + why).c_str());
         CHECK(gloot_last_frame(w[0].got, pc_cls).party == Rules{}, "the rules are the old ones");
+        for (size_t i = 0; i < 3; ++i) {   // a vote that runs out puts every settings window right too: the leader's still shows the rules he picked
+            const auto updates = gloot_settings_in(w[i].got, pc_cls, marks.at[i]);
+            CHECK(updates.size() == 1 && updates[0].party == Rules{} && updates[0].raid == Rules{}, ("p" + std::to_string(i + 1) + " is sent the group's settings again, with the old rules").c_str());
+        }
         CHECK(gloot_answer(w, 2, true, proposed), "p3's window answers late");
         w.settle();
         CHECK(gloot_last_frame(w[2].got, pc_cls).party == Rules{}, "nothing happens");

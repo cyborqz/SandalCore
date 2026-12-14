@@ -28,6 +28,13 @@ using Guid = std::array<uint32_t, 4>;
 /// The seconds a member's turn holds a stack of a corpse before it is free for the others, counted from the death: the game's own number, from its data.
 inline constexpr double kHolderSeconds = 60.0;
 
+/// The seconds before a corpse goes at which a loot window that is open on it is closed: the client ignores the close of a window once the corpse's actor is gone, and the close and the corpse's
+/// removal travel on different channels, so the close goes a little early [modelled].
+inline constexpr double kWindowCloseLeadSeconds = 0.5;
+
+/// A time that never comes: a stack kept for the winner of a roll is his for as long as the corpse lies.
+inline constexpr double kNever = 1.0e18;
+
 /// Whose one stack of a corpse is.
 struct Claim {
     Guid   holder{};          // the character GUID the stack is for; all zero: free
