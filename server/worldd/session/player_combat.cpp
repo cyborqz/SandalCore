@@ -290,6 +290,7 @@ void PlayerSession::check_death(Connection& conn, Clock::time_point now) {
 void PlayerSession::die(Connection& conn, Clock::time_point now) {
     dead_ = true;
     ++deaths_;
+    checker_.reset_fall();
     cancel_quick_make(&conn, "the player died");   // Crafting, step 3
     cancel_gather(&conn, "the player died", Interrupt::Death);   // Gathering stage 2
     cancel_crate_pickup(&conn, "the player died");

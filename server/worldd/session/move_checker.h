@@ -124,6 +124,7 @@
 // -- Cyb . C.O.A --
 
 #include "protocol/repl/move_packed.h"
+#include "session/fall_damage.h"
 
 #include <algorithm>
 #include <chrono>
@@ -279,6 +280,7 @@ public:
         air_speed_ = 0;   // (stage 4) a flight does not carry its speed through a server-side move
         hold_speed_ = 0;
         over_law_ = 0;
+        fall_.reset();
         last_teleport_ = now;
         has_teleport_ = true;
     }
@@ -314,6 +316,7 @@ public:
         hold_.mode = mode;
         hold_.until = now + std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(kHoldSeconds));
         hold_.next = now + std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(kHoldRepeatSeconds));
+        fall_.reset();
     }
     void release_hold() { hold_ = TeleportHold{}; }
     /// True when the session sends the correction again now: the client fell under the place, and the last correction is old enough.
@@ -330,6 +333,7 @@ public:
         air_speed_ = 0;
         hold_speed_ = 0;
         over_law_ = 0;
+        fall_.reset();
         hold_.dropped = false;
         ++hold_.sent;
         hold_.next = now + std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(kHoldRepeatSeconds));
@@ -349,6 +353,7 @@ public:
         air_speed_ = 0;
         hold_speed_ = 0;
         over_law_ = 0;
+        fall_.reset();
     }
 
     /// The seconds of claimed time in hand (the pace bank; 0 until the first check): for the tests and the log.
@@ -360,6 +365,7 @@ public:
     void restart_clock() {
         good_.has_time_stamp = false;
         good_.time_stamp = 0;
+        fall_.reset();
     }
 
     /// The mounts milestone, stage 3: a possession has its own limits (a mount's speed is its Blueprint's times its MoveSpeedMult: session/riding.h): the
@@ -380,6 +386,9 @@ public:
 
     const GoodPosition& good() const { return good_; }
     const MoveLimits&   limits() const { return limits_; }
+    FallTracker&        fall_tracker() { return fall_; }
+    const FallTracker&  fall_tracker() const { return fall_; }
+    void                reset_fall() { fall_.reset(); }
 
 private:
     MoveVerdict judge(const protocol::repl::NetworkMove& move, std::chrono::steady_clock::time_point now, double speed, bool ability_window, bool based);
@@ -399,6 +408,7 @@ private:
     std::chrono::steady_clock::time_point last_teleport_{};  // the server's clock of the last teleport (a respawn, a GM teleport)
     bool         has_teleport_ = false;                      // false until a teleport: `last_teleport_` means nothing before one
     TeleportHold hold_;                                      // the teleport hold (see above)
+    FallTracker  fall_;                                      // airborne descent state for fall damage
 };
 
 }}  // namespace aoc::worldd

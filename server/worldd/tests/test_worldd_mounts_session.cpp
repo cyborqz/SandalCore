@@ -31,6 +31,7 @@
 #include "protocol/repl/ability_rpc.h"
 #include "protocol/repl/block_reader.h"
 #include "protocol/repl/fast_array.h"
+#include "protocol/repl/hit_rpc.h"
 #include "protocol/repl/item_rpc.h"
 #include "protocol/repl/rep_block.h"
 #include "protocol/repl/skill_rpc.h"
@@ -1397,6 +1398,238 @@ static void test_stealth_breaks_on_mount_summon() {
     CHECK(mount_count(h) == 1 && !h.s->bootstrap().stealthed(), "accepted mount summon breaks stealth");
 }
 
+static void test_mount_fall_damage() {
+    std::printf("mounted fall damage: hurts mount by mount MaxHealth, kills mount while keeping rider alive, respects immunity/unkillable/water/resets\n");
+    auto make_move = [](float ts, double x, double y, double z, uint8_t mode) {
+        repl::NetworkMove m;
+        m.time_stamp = ts;
+        m.acceleration = repl::quantize_vector(10, 0, 0, 0);
+        m.location = repl::quantize_vector(100, x, y, z);
+        m.movement_mode = mode;
+        return m;
+    };
+    auto move_bunch = [](const char* cls_name, const repl::NetworkMove& m) {
+        const schema::ClassSchema& cls = class_named(cls_name);
+        const schema::NetField* f = cls.field("ServerMovePacked");
+        BunchWriter out;
+        if (!f) return out;
+        repl::MovePacked p;
+        p.new_move = m;
+        BunchWriter params, field;
+        if (!repl::write_move_packed(params, p) || repl::write_field(cls, f->index, params, field) == 0) return out;
+        repl::BlockHeader header;
+        repl::write_content_block(out, header, field, /*server_form=*/false);
+        return out;
+    };
+    auto mount_up = [&](Harness& h, int slot, int32_t inst) -> bool {
+        summon_with(h, slot, inst);
+        h.run(milliseconds(2100));
+        const world::WorldActor* m = h.s->mounts() ? h.s->mounts()->mount() : nullptr;
+        if (!m || h.s->mounts()->phase() != MountController::Phase::Out) return false;
+        // Walk up within interact range (250 cm), matching test_worldd_mounts_ride's walk_up_to_mount
+        const GoodPosition g = h.s->movement().good();
+        const double dx = m->x - g.x, dy = m->y - g.y, dist = std::hypot(dx, dy);
+        if (dist > 250.0) {
+            const double tx = g.x + dx * (dist - 250.0) / dist;
+            const double ty = g.y + dy * (dist - 250.0) / dist;
+            const int steps = std::max(1, static_cast<int>(std::ceil(std::hypot(tx - g.x, ty - g.y) / (600.0 * 0.2))));
+            float pts = 0.0f;
+            for (int i = 1; i <= steps; ++i) {
+                pts += 0.2f;
+                const double nx = g.x + (tx - g.x) * i / steps;
+                const double ny = g.y + (ty - g.y) * i / steps;
+                h.client_sends({h.client.actor(h.pawn_ch, move_bunch("PlayerPawn_C", make_move(pts, nx, ny, g.z, repl::kMoveWalking)), false)});
+                h.step(milliseconds(200));
+            }
+        }
+        emit::FIntrepidNetworkGUID interactable = m->actor.guid;
+        interactable.ObjectId = m->npc.interact_component;
+        const schema::ClassSchema& pawn = class_named("PlayerPawn_C");
+        const schema::RpcSchema* rpc = pawn.rpc("ServerInteractWithInteractableComponent");
+        repl::InteractRequest req;
+        req.interactable = interactable;
+        req.counter = 1;
+        req.zone = 2;
+        const auto params = rpc ? repl::interact_params(*rpc, req) : std::nullopt;
+        if (!params) return false;
+        h.client_sends({h.client.actor(h.pawn_ch, actor_rpc(pawn, "ServerInteractWithInteractableComponent", *params), true)});
+        h.run(milliseconds(200));
+        return h.s->mounted();
+    };
+    auto dismount_now = [&](Harness& h) {
+        h.client_sends({h.client.actor(h.pc_ch, actor_rpc(class_named("AoCPlayerControllerBP_C"), "ServerDismountInteraction", {}), true)});
+        h.run(milliseconds(100));
+    };
+    auto simulate_mount_fall = [&](Harness& h, float& ts, double drop_m, uint8_t land_mode = repl::kMoveWalking, double* hp_on_land = nullptr) {
+        const GoodPosition start = h.s->movement().good();
+        const double target_z = start.z - drop_m * 100.0;
+        const double g_cm = FallConfig::kGravityMps2 * 100.0;
+        const double dt = 0.02;
+        double z = start.z, vz = 0.0;
+        const uint32_t mch = h.s->mount_channel();
+        for (int i = 0; i < 400; ++i) {
+            ts += static_cast<float>(dt);
+            vz = std::max(-FallConfig::kTerminalVelocityCmS, vz - g_cm * dt);
+            const double next_z = z + vz * dt;
+            const bool landed = next_z <= target_z;
+            const double send_z = landed ? target_z : next_z;
+            const uint8_t mode = landed ? land_mode : repl::kMoveFalling;
+            h.client_sends({h.client.actor(mch, move_bunch("ANPCCharacter", make_move(ts, start.x, start.y, send_z, mode)), false)});
+            if (landed && hp_on_land && h.s->ride()) *hp_on_land = h.s->ride()->health();
+            h.step(milliseconds(20));
+            if (landed || !h.s->mounted()) break;
+            z = send_z;
+        }
+        h.run(milliseconds(100));
+    };
+    struct MountFallHitSeen {
+        repl::HitInstance hit;
+        size_t            export_bunches = 0;
+        bool              reliable = false;
+    };
+    auto fall_hit_confirms_since = [&](const Harness& h, size_t from) {
+        std::vector<MountFallHitSeen> out;
+        for (size_t i = from; i < h.got.size(); ++i) {
+            const fake::Delivered& d = h.got[i];
+            if (d.channel != h.pc_ch || d.open || d.close) continue;
+            for (const repl::RpcCall& c : calls_of(h, d, "AoCPlayerControllerBP_C")) {
+                if (!c.rpc || std::string_view(c.rpc->name) != "ClientHitConfirmationsReliable") continue;
+                if (const auto parsed = repl::parse_hit_confirmations(c)) {
+                    for (const repl::HitInstance& hi : parsed->hits) {
+                        if (hi.record_guid == FallConfig::kFallHitRecordGuid) {
+                            out.push_back({hi, d.exports.size(), d.reliable});
+                        }
+                    }
+                }
+            }
+        }
+        return out;
+    };
+    auto rider_hp = [](const Harness& h) {
+        const stats::StatValue* v = h.s->character_stats() ? h.s->character_stats()->find(content::kGuidHealth) : nullptr;
+        return v ? static_cast<double>(v->value) : -1.0;
+    };
+    auto rider_max_hp = [](const Harness& h) {
+        const stats::StatValue* v = h.s->character_stats() ? h.s->character_stats()->find(content::kGuidMaxHealth) : nullptr;
+        return v ? static_cast<double>(v->value) : -1.0;
+    };
+
+    // 1. 25 m mounted fall hurts mount by ~50% of MOUNT MaxHealth (rider untouched) + sends ClientDisplayFloatingTextWidget
+    {
+        Harness h(cyb_record(), /*real_world=*/true);
+        h.play();
+        const double r_max = rider_max_hp(h);
+        CHECK(mount_up(h, kMountSlot, 201), "(player summons and mounts TerrorBird)");
+        if (!h.s->mounted() || !h.s->ride()) return;
+        const double m_max = h.s->ride()->max_health();
+        CHECK(m_max > 0.0, "(mount has positive MaxHealth)");
+        float mts = 0.05f;
+        const GoodPosition g = h.s->movement().good();
+        h.client_sends({h.client.actor(h.s->mount_channel(), move_bunch("ANPCCharacter", make_move(mts, g.x, g.y, g.z, repl::kMoveWalking)), false)});
+        h.step(milliseconds(20));
+
+        const size_t before_25 = h.got.size();
+        const emit::FIntrepidNetworkGUID pawn_guid = h.s->bootstrap().setup().guids.pawn;
+        const world::WorldActor* mount_actor = h.s->mounts() ? h.s->mounts()->mount() : nullptr;
+        const emit::FIntrepidNetworkGUID mount_guid = mount_actor ? mount_actor->actor.guid : emit::FIntrepidNetworkGUID{};
+        double m_hp_on_land = m_max;
+        simulate_mount_fall(h, mts, 25.0, repl::kMoveWalking, &m_hp_on_land);
+        const double m_dmg = m_max - m_hp_on_land;
+        const float expect_neg_m = -static_cast<float>(std::max<int64_t>(1, static_cast<int64_t>(std::llround(m_dmg))));
+        const auto fhs = fall_hit_confirms_since(h, before_25);
+        CHECK(h.s->mounted() && !h.s->dead() && std::fabs(rider_hp(h) - r_max) < 1e-3,
+              "25 m mounted fall leaves rider alive with full rider Health");
+        CHECK(std::fabs(m_dmg - 0.5 * m_max) < 0.05 * m_max,
+              "25 m mounted fall deals ~50% of mount MaxHealth (not rider MaxHealth)");
+        CHECK(fhs.size() == 1 && fhs[0].reliable && fhs[0].hit.instigator == pawn_guid &&
+                  fhs[0].hit.record_guid == FallConfig::kFallHitRecordGuid && fhs[0].hit.targets.size() == 1 &&
+                  fhs[0].hit.targets[0].hit_comp == mount_guid && fhs[0].hit.targets[0].stat_mods.size() == 1 &&
+                  fhs[0].hit.targets[0].stat_mods[0].guid == FallConfig::kFallDamageModGuid &&
+                  fhs[0].hit.targets[0].stat_mods[0].value < 0.0f &&
+                  fhs[0].hit.targets[0].stat_mods[0].effective_value < 0.0f &&
+                  fhs[0].hit.targets[0].stat_mods[0].value == expect_neg_m &&
+                  fhs[0].hit.targets[0].stat_mods[0].effective_value == expect_neg_m,
+              "25 m mounted fall emits reliable ClientHitConfirmationsReliable targeting mount with pawn instigator and negative mount damage mod");
+
+        // 2. Water landing (MOVE_Swimming) while mounted deals 0 damage (mount may regenerate HP out of combat)
+        const size_t ev_before_water = h.s->fall_damage_events();
+        const size_t ft_before_water = h.got.size();
+        const double hp_before_water = h.s->ride()->health();
+        simulate_mount_fall(h, mts, 35.0, repl::kMoveSwimming);
+        CHECK(h.s->fall_damage_events() == ev_before_water && fall_hit_confirms_since(h, ft_before_water).empty() &&
+                  h.s->ride()->health() >= hp_before_water - 1e-3,
+              "35 m mounted fall into water (MOVE_Swimming) deals 0 damage");
+
+        // 3. Owner Fall_Damage_Immune protects mount from a 45 m fall (mount may regenerate HP out of combat)
+        CHECK(h.s->ability_pipeline() && h.s->ability_pipeline()->grant_effect(FallConfig::kEffectFallDamageImmune, 1, h.s->ability_pipeline()->now()),
+              "granted Fall_Damage_Immune to mounted rider");
+        h.run(milliseconds(100));
+        const size_t ev_before_imm = h.s->fall_damage_events();
+        const size_t ft_before_imm = h.got.size();
+        const double hp_before_imm = h.s->ride()->health();
+        simulate_mount_fall(h, mts, 45.0);
+        CHECK(h.s->mounted() && h.s->fall_damage_events() == ev_before_imm && fall_hit_confirms_since(h, ft_before_imm).empty() &&
+                  h.s->ride()->health() >= hp_before_imm - 1e-3,
+              "owner Fall_Damage_Immune prevents mounted fall damage on a 45 m fall");
+        h.s->ability_pipeline()->end_effects_of(FallConfig::kEffectFallDamageImmune, "test cleanup");
+        h.run(milliseconds(100));
+
+        // 4. Owner GM unkillable clamps lethal mounted fall to 1 mount HP
+        h.s->gm_set_switch(h.conn, PlayerSession::GmSwitch::Unkillable, true, h.t, "test");
+        h.run(milliseconds(100));
+        simulate_mount_fall(h, mts, 45.0);
+        CHECK(h.s->mounted() && std::fabs(h.s->ride()->health() - 1.0) < 1e-3,
+              "owner GM unkillable keeps mount alive at 1 Health on a 45 m fall");
+        h.s->gm_set_switch(h.conn, PlayerSession::GmSwitch::Unkillable, false, h.t, "test");
+        h.run(milliseconds(100));
+
+        // 5. Lethal 40 m mounted fall kills mount while keeping rider alive
+        simulate_mount_fall(h, mts, 40.0);
+        CHECK(!h.s->mounted() && h.s->mount_deaths() == 1 && !h.s->dead() && std::fabs(rider_hp(h) - r_max) < 1e-3,
+              "lethal 40 m mounted fall kills the mount, dismounts rider, and keeps rider alive with full Health");
+    }
+
+    // 6. Dismount mid-fall resets tracker cleanly so switching from mount to rider never fabricates a fall;
+    //    and flying mount entering MOVE_Flying resets with 0 damage.
+    {
+        Harness h(cyb_record(), /*real_world=*/true);
+        h.play();
+        const double r_max = rider_max_hp(h);
+        CHECK(mount_up(h, kFlyingSlot, 202), "(player mounts flying mount)");
+        if (!h.s->mounted() || !h.s->ride()) return;
+        const double m_max = h.s->ride()->max_health();
+        float mts = 0.05f;
+        const GoodPosition g = h.s->movement().good();
+        h.client_sends({h.client.actor(h.s->mount_channel(), move_bunch("ANPCCharacter", make_move(mts, g.x, g.y, g.z, repl::kMoveWalking)), false)});
+        h.step(milliseconds(20));
+
+        // Fall 35 m on flying mount then recover into MOVE_Flying -> 0 damage
+        simulate_mount_fall(h, mts, 35.0, repl::kMoveFlying);
+        CHECK(h.s->mounted() && std::fabs(h.s->ride()->health() - m_max) < 1e-3,
+              "35 m fall into MOVE_Flying on flying mount deals 0 damage");
+
+        // Start a 20 m mount fall, then dismount mid-fall and land 1.97 m below detachment -> 0 damage to both mount and rider
+        double z = h.s->movement().good().z;
+        double vz = 0.0;
+        for (int i = 0; i < 40; ++i) {
+            mts += 0.02f;
+            vz = std::max(-FallConfig::kTerminalVelocityCmS, vz - FallConfig::kGravityMps2 * 100.0 * 0.02);
+            z += vz * 0.02;
+            h.client_sends({h.client.actor(h.s->mount_channel(), move_bunch("ANPCCharacter", make_move(mts, g.x, g.y, z, repl::kMoveFalling)), false)});
+            h.step(milliseconds(20));
+        }
+        CHECK(h.s->movement().fall_tracker().active(), "(mount fall tracker active before dismount)");
+        dismount_now(h);
+        CHECK(!h.s->mounted() && !h.s->movement().fall_tracker().active(), "dismount resets fall tracker cleanly");
+        const GoodPosition det = h.s->movement().good();
+        float pts = 0.05f;
+        h.client_sends({h.client.actor(h.pawn_ch, move_bunch("PlayerPawn_C", make_move(pts, det.x, det.y, det.z - 197.0, repl::kMoveWalking)), false)});
+        h.step(milliseconds(40));
+        CHECK(!h.s->dead() && std::fabs(rider_hp(h) - r_max) < 1e-3,
+              "landing 1.97 m after dismounting mid-fall deals 0 damage (no carried mount fall)");
+    }
+}
+
 int main() {
     spdlog::set_level(spdlog::level::off);
     find_mount_records();
@@ -1413,6 +1646,7 @@ int main() {
     test_item_ability_arrives_with_the_item();
     test_item_abilities_in_a_real_world();
     test_stealth_breaks_on_mount_summon();
+    test_mount_fall_damage();
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

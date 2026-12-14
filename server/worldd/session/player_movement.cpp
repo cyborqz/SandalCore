@@ -128,13 +128,26 @@ void PlayerSession::on_move(Connection& conn, const repl::ClientRpc& rpc, const 
             checker_.set_max_speed(ride_->speed_limit(m.movement_mode, ability_seconds(now)));
             checker_.set_speed_mult(ride_->effective_mult(ability_seconds(now)));
         }
-        return checker_.check_allowing(m, now, allow, based);
+        const GoodPosition prev = checker_.good();
+        const bool held_before = checker_.teleport_hold().active;
+        const MoveVerdict v = checker_.check_allowing(m, now, allow, based);
+        if (v.accepted) {
+            on_accepted_move_fall(conn, prev, checker_.good(), v.dt, held_before || checker_.teleport_hold().active, on_mount, now);
+        }
+        return v;
     };
-    if (moves->old && !checker_.is_stale(moves->old->time_stamp)) judge(*moves->old, old_based);
-    if (moves->pending && !checker_.is_stale(moves->pending->time_stamp)) judge(*moves->pending, pending_based);
+    if (moves->old && !checker_.is_stale(moves->old->time_stamp)) {
+        judge(*moves->old, old_based);
+        if (on_mount != mounted()) return;
+    }
+    if (moves->pending && !checker_.is_stale(moves->pending->time_stamp)) {
+        judge(*moves->pending, pending_based);
+        if (on_mount != mounted()) return;
+    }
     const repl::NetworkMove& move = moves->new_move;
     const GoodPosition before = checker_.good();
     const MoveVerdict verdict = judge(move, new_based);
+    if (on_mount != mounted()) return;
     if (on_mount && ride_) {
         // what the moves of the packet accepted moved the mount too (its place in the registry, the road under it)
         const GoodPosition& g = checker_.good();
@@ -225,6 +238,137 @@ bool PlayerSession::is_moving(const GoodPosition& before, const repl::NetworkMov
     if (!(dt > 0)) return false;
     const repl::Vec3d at = move.location_cm();
     return std::hypot(at.x - before.x, at.y - before.y) / dt > kMovingSpeed;   // or it is going somewhere
+}
+
+bool PlayerSession::has_fall_effect(int64_t effect_guid) const {
+    if (pipeline_ && pipeline_->stacks_of(effect_guid) > 0) return true;
+    if (stats_) {
+        for (const stats::ActiveEffect& e : stats_->effects()) {
+            if (e.effect.guid == effect_guid && e.stacks > 0) return true;
+        }
+        for (const stats::ActiveEffect& e : stats_->passives()) {
+            if (e.effect.guid == effect_guid && e.stacks > 0) return true;
+        }
+    }
+    return false;
+}
+
+void PlayerSession::send_fall_floating_text(Connection& conn, const FIntrepidNetworkGUID& target_actor, const FIntrepidNetworkGUID& target_cylinder,
+                                            double damage, double x, double y, double z) {
+    if (!target_actor.is_valid() || !(damage > 0.0) || !std::isfinite(damage) ||
+        !std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z) || !room_for(1)) {
+        return;
+    }
+    const int64_t shown = std::max<int64_t>(1, static_cast<int64_t>(std::llround(damage)));
+    const float neg = -static_cast<float>(shown);
+    bootstrap::HitConfirm hc;
+    hc.record_guid = FallConfig::kFallHitRecordGuid;
+    hc.source_type = 0;
+    hc.source_guid = 0;
+    hc.instigator = pb_.setup().guids.pawn;
+    hc.source_is_actor = false;
+    hc.predicted_autonomous = false;
+    hc.predicted_simulated = false;
+    bootstrap::HitTargetOut tgt;
+    tgt.component = target_actor;
+    tgt.cylinder = target_cylinder;
+    tgt.has_impact = true;
+    tgt.impact_location = repl::Vec3d{x, y, z};
+    tgt.mods.push_back({FallConfig::kFallDamageModGuid, neg, neg});
+    hc.targets.push_back(std::move(tgt));
+
+    std::vector<bootstrap::HitConfirm> confirms;
+    confirms.push_back(std::move(hc));
+    const repl::Vec3d at{x, y, z};
+    struct SentMeta {
+        size_t exports = 0;
+    };
+    auto meta = std::make_shared<SentMeta>();
+    const std::string who = name();
+    const uint64_t target_id = target_actor.ObjectId;
+    queue(
+        "ClientHitConfirmationsReliable (fall damage)",
+        [confirms = std::move(confirms), at, meta](bootstrap::PlayerBootstrap& pb) {
+            auto s = pb.hit_confirmations(confirms, at);
+            if (s) meta->exports = s->emission.exports.size();
+            return s;
+        },
+        conn, /*must_build=*/false,
+        [who, target_id, shown, meta](bool sent) {
+            if (sent) {
+                spdlog::info("[session] {}: sent fall ClientHitConfirmationsReliable (target={}, damage=-{}, exports={})",
+                             who, target_id, shown, meta->exports);
+            }
+        });
+}
+
+void PlayerSession::on_accepted_move_fall(Connection& conn, const GoodPosition& before, const GoodPosition& after,
+                                          double verdict_dt, bool held, bool on_mount, Clock::time_point now) {
+    if (dead_ || held) {
+        checker_.reset_fall();
+        return;
+    }
+    double step_dt = verdict_dt;
+    if (before.has_time_stamp && after.has_time_stamp && after.time_stamp > before.time_stamp) {
+        step_dt = static_cast<double>(after.time_stamp) - static_cast<double>(before.time_stamp);
+    }
+    const std::optional<FallSample> sample = checker_.fall_tracker().observe(before.z, after.z, after.movement_mode, step_dt);
+    if (!sample) return;
+
+    const bool immune = has_fall_effect(FallConfig::kEffectFallDamageImmune);
+    const bool slow_fall = has_fall_effect(FallConfig::kEffectTestSlowFall) || has_fall_effect(FallConfig::kEffectQuestFeatherLight);
+
+    if (on_mount) {
+        if (!ride_ || !ride_->riding() || ride_->dead() || gm_rules_.invulnerable) return;
+        const FallEvaluation ev = evaluate_fall_damage(*sample, ride_->max_health(), immune, slow_fall);
+        if (!(ev.damage > 0.0)) return;
+        double apply = ev.damage;
+        if (gm_rules_.unkillable) {
+            apply = std::min(apply, std::max(0.0, ride_->health() - 1.0));
+            if (!(apply > 0.0)) return;
+        }
+        const FIntrepidNetworkGUID mount_actor = mount_guid_;
+        const FIntrepidNetworkGUID mount_cyl = mount_cylinder_;
+        const Ride::Hurt hurt = ride_->hurt(apply);
+        if (!(hurt.taken > 0.0)) return;
+        ++mount_hits_;
+        ++fall_damage_events_;
+        send_fall_floating_text(conn, mount_actor, mount_cyl, apply, after.x, after.y, after.z);
+        spdlog::info("[session] {}: mount fell {:.1f} m (effective {:.1f} m) for {:.0f} damage (mount Health {:.0f}/{:.0f}{})",
+                     name(), ev.actual_distance_m, ev.effective_distance_m, apply, ride_->health(), ride_->max_health(),
+                     hurt.died ? "; mount died" : "");
+        if (hurt.died) {
+            mount_died(conn, now);
+        } else if (view_) {
+            view_->update_now(conn, ride_->actor_id());
+        }
+        return;
+    }
+
+    if (gm_rules_.invulnerable) return;
+    const stats::StatValue* max_hp = stats_ && stats_->started() ? stats_->find(content::kGuidMaxHealth) : nullptr;
+    if (!max_hp || !(max_hp->value > 0.0f)) return;
+    const FallEvaluation ev = evaluate_fall_damage(*sample, static_cast<double>(max_hp->value), immune, slow_fall);
+    if (!(ev.damage > 0.0)) return;
+    ++fall_damage_events_;
+    last_blow_by_ = 0;
+    if (ability_runtime(now) && pipeline_) {
+        take_damage(conn, ev.damage, now);
+    } else {
+        const stats::StatValue* cur = stats_->find(content::kGuidHealth);
+        const double before_hp = cur ? static_cast<double>(cur->value) : static_cast<double>(max_hp->value);
+        const double least = gm_rules_.deathless() ? std::min(before_hp, std::min(1.0, static_cast<double>(max_hp->value))) : 0.0;
+        const double after_hp = std::clamp(before_hp - ev.damage, least, static_cast<double>(max_hp->value));
+        set_current_value(content::kGuidHealth, static_cast<float>(after_hp));
+        mount_damaged(now);
+        if (room_for(2)) queue("pawn state (fall damage)", [](bootstrap::PlayerBootstrap& pb) { return pb.pawn_state_update("fall damage"); }, conn, /*must_build=*/false);
+    }
+    send_fall_floating_text(conn, pb_.setup().guids.pawn, {}, ev.damage, after.x, after.y, after.z);
+    const stats::StatValue* hp_now = stats_->find(content::kGuidHealth);
+    spdlog::info("[session] {}: fell {:.1f} m (effective {:.1f} m) for {:.0f} damage (Health {:.0f}/{:.0f})",
+                 name(), ev.actual_distance_m, ev.effective_distance_m, ev.damage,
+                 hp_now ? static_cast<double>(hp_now->value) : 0.0, static_cast<double>(max_hp->value));
+    check_death(conn, now);
 }
 
 // ============================================================================================================================

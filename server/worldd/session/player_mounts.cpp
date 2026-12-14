@@ -111,6 +111,7 @@ void PlayerSession::on_summon_trigger(Connection& conn, int32_t client_instance,
     r.world_time = pb_.setup().world_time + t;
     switch (mounts_->summon(r, t)) {
         case MountController::Outcome::Started:
+            checker_.reset_fall();
             break_stealth_for_action(conn, now);
             spdlog::log(level_for(mount_logged_, kLoggedMounts), "[session] {}: Summon_Mount: the mount of item {} is summoned (the ability item and the bar in {:.0f} ms, the mount in {:.0f} ms)", name(),
                         r.item_record, MountController::kItemDelay * 1000, MountController::kOpenDelay * 1000);
@@ -601,6 +602,7 @@ void PlayerSession::hit_on_mount(Connection& conn, const combat::IncomingHit& h,
 
 void PlayerSession::mount_died(Connection& conn, Clock::time_point now) {
     ++mount_deaths_;
+    checker_.reset_fall();
     spdlog::info("[session] {}: its mount died under it: the rider is dismounted, the mount closes and its item is locked for {} s", name(), MountController::kLockSeconds);
     dismount(conn, now, DismountWhy::MountDied);
     if (mounts_ && abilities_) {

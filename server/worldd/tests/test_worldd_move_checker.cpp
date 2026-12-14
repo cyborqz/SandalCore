@@ -852,6 +852,175 @@ static void test_the_ground() {
     }
 }
 
+static void test_fall_damage_formula_and_tracker() {
+    std::printf("fall damage formula and tracker\n");
+    constexpr double kMaxHp = 1000.0;
+    constexpr double kG = FallConfig::kGravityMps2;   // 24.5 m/s^2
+    constexpr double kTermCmS = FallConfig::kTerminalVelocityCmS;   // 4000 cm/s
+
+    // Helper: free-fall sample from height `drop_m` at gravity `g_eff` (capped at terminal velocity).
+    const auto free_fall_sample = [](double drop_m, double g_eff = FallConfig::kGravityMps2) -> FallSample {
+        const double term_mps = FallConfig::kTerminalVelocityCmS / 100.0;
+        const double d_term = (term_mps * term_mps) / (2.0 * g_eff);
+        FallSample s;
+        s.start_z_cm = 10000.0;
+        s.land_z_cm = 10000.0 - drop_m * 100.0;
+        if (drop_m <= d_term) {
+            s.impact_down_speed_cm_s = std::sqrt(2.0 * g_eff * drop_m) * 100.0;
+            s.terminal_time_s = 0.0;
+        } else {
+            s.impact_down_speed_cm_s = kTermCmS;
+            s.terminal_time_s = (drop_m - d_term) / term_mps;
+        }
+        return s;
+    };
+
+    // Exact distance thresholds: 9.9 m, 10.0 m, 25.0 m, 40.0 m, 50.0 m
+    {
+        const FallEvaluation e99 = evaluate_fall_damage(free_fall_sample(9.9), kMaxHp);
+        const FallEvaluation e10 = evaluate_fall_damage(free_fall_sample(10.0), kMaxHp);
+        const FallEvaluation e25 = evaluate_fall_damage(free_fall_sample(25.0), kMaxHp);
+        const FallEvaluation e40 = evaluate_fall_damage(free_fall_sample(40.0), kMaxHp);
+        const FallEvaluation e50 = evaluate_fall_damage(free_fall_sample(50.0), kMaxHp);
+        CHECK(e99.damage == 0.0 && e99.ratio == 0.0, "9.9 m fall deals 0 damage");
+        CHECK(e10.damage == 0.0 && e10.ratio == 0.0, "10.0 m fall deals 0 damage (safe threshold)");
+        CHECK(std::fabs(e25.ratio - 0.5) < 1e-6 && std::fabs(e25.damage - 500.0) < 1e-3, "25.0 m fall deals 50% MaxHealth");
+        CHECK(std::fabs(e40.ratio - 1.0) < 1e-6 && std::fabs(e40.damage - kMaxHp) < 1e-3, "40.0 m fall deals 100% MaxHealth (lethal)");
+        CHECK(std::fabs(e50.ratio - 1.0) < 1e-6 && std::fabs(e50.damage - kMaxHp) < 1e-3, "50.0 m fall is capped at 100% MaxHealth (lethal)");
+        // Quantized IEEE-754 boundary precision (e.g. 11462.05 - 7462.05 = 3999.999999999999 cm) must still snap cleanly at 10 m / 40 m
+        FallSample q40 = free_fall_sample(40.0);
+        q40.start_z_cm = 1146205.0 / 100.0;
+        q40.land_z_cm = 746205.0 / 100.0;
+        const FallEvaluation eq40 = evaluate_fall_damage(q40, 90.0);
+        CHECK(eq40.ratio == 1.0 && eq40.damage == 90.0, "quantized 40.00 m drop snaps cleanly to ratio=1.0 (never leaves 1e-14 HP)");
+        FallSample q10 = free_fall_sample(10.0);
+        q10.start_z_cm = 1000.0 + 1e-11;
+        q10.land_z_cm = 0.0;
+        q10.impact_down_speed_cm_s = 3000.0;
+        CHECK(evaluate_fall_damage(q10, 90.0).damage == 0.0, "quantized 10.00 m + ULP drop stays at 0 damage");
+    }
+
+    // Velocity vs actual min(v^2 / 2g, actual): GravityScale=0.25 reduces landing speed so 25 m and 40 m deal 0 damage
+    {
+        const FallEvaluation slow25 = evaluate_fall_damage(free_fall_sample(25.0, kG * 0.25), kMaxHp);
+        const FallEvaluation slow40 = evaluate_fall_damage(free_fall_sample(40.0, kG * 0.25), kMaxHp);
+        CHECK(std::fabs(slow25.velocity_distance_m - 6.25) < 1e-4 && slow25.damage == 0.0,
+              "25 m fall at GravityScale 0.25 yields velocity distance 6.25 m (< 10 m) -> 0 damage");
+        CHECK(std::fabs(slow40.velocity_distance_m - 10.0) < 1e-4 && slow40.damage == 0.0,
+              "40 m fall at GravityScale 0.25 yields velocity distance 10.0 m (<= 10 m) -> 0 damage");
+        // High velocity over a tiny 2 m drop is bounded by ActualFallDistance
+        FallSample low_drop;
+        low_drop.start_z_cm = 1200.0;
+        low_drop.land_z_cm = 1000.0;
+        low_drop.impact_down_speed_cm_s = 4000.0;
+        CHECK(evaluate_fall_damage(low_drop, kMaxHp).damage == 0.0,
+              "high velocity over a 2 m actual drop is capped by actual distance -> 0 damage");
+    }
+
+    // Immunity, bSlowFall, and non-finite / negative input safety
+    {
+        const FallSample lethal = free_fall_sample(45.0);
+        CHECK(evaluate_fall_damage(lethal, kMaxHp, /*immune=*/true, false).damage == 0.0, "Fall_Damage_Immune yields 0 damage");
+        CHECK(evaluate_fall_damage(lethal, kMaxHp, false, /*slow_fall=*/true).damage == 0.0, "bSlowFall yields 0 damage");
+        const double nan = std::numeric_limits<double>::quiet_NaN();
+        const double inf = std::numeric_limits<double>::infinity();
+        CHECK(evaluate_fall_damage(FallSample{nan, 0.0, 3500.0, 0.0}, kMaxHp).damage == 0.0, "NaN start_z yields 0 damage");
+        CHECK(evaluate_fall_damage(FallSample{5000.0, 0.0, inf, 0.0}, kMaxHp).damage == 0.0, "Inf velocity yields 0 damage");
+        CHECK(evaluate_fall_damage(FallSample{1000.0, 5000.0, 3500.0, 0.0}, kMaxHp).damage == 0.0, "upward landing (land_z > start_z) yields 0 damage");
+        CHECK(evaluate_fall_damage(lethal, -500.0).damage == 0.0, "negative MaxHealth yields 0 damage (never heals)");
+    }
+
+    // FallTracker discrete physics simulation at 60 FPS: 25 m and 40 m (with terminal velocity accumulation & float timestamp jitter)
+    {
+        auto run_tracker = [&](double drop_m, uint8_t land_mode, double start_ts = 200.0, double g_scale = 1.0) -> std::optional<FallSample> {
+            FallTracker ft;
+            const double start_z = 10000.0;
+            const double target_z = start_z - drop_m * 100.0;
+            double z = start_z;
+            double vz = 0.0;
+            const double dt_nom = 1.0 / 60.0;
+            float ts = static_cast<float>(start_ts);
+            const double g_cm = kG * 100.0 * g_scale;
+            for (int i = 0; i < 600; ++i) {
+                const float next_ts = static_cast<float>(start_ts + (i + 1) * dt_nom);
+                const double dt = static_cast<double>(next_ts) - static_cast<double>(ts);
+                vz = std::max(-kTermCmS, vz - g_cm * dt);
+                const double next_z = z + vz * dt;
+                if (next_z <= target_z) {
+                    return ft.observe(z, target_z, land_mode, dt);
+                }
+                const auto mid = ft.observe(z, next_z, repl::kMoveFalling, dt);
+                if (mid) return mid;
+                z = next_z;
+                ts = next_ts;
+            }
+            return std::nullopt;
+        };
+
+        const auto s25 = run_tracker(25.0, repl::kMoveWalking);
+        CHECK(s25.has_value(), "60 FPS 25 m fall produces a landing sample");
+        if (s25) {
+            const FallEvaluation ev = evaluate_fall_damage(*s25, kMaxHp);
+            CHECK(std::fabs(ev.damage - 500.0) < 25.0, "60 FPS 25 m fall evaluates to ~50% MaxHealth");
+        }
+        const auto s40 = run_tracker(40.0, repl::kMoveWalking, 200.0);
+        CHECK(s40.has_value() && s40->terminal_time_s > 0.10, "60 FPS 40 m fall at ts=200 s accumulates terminal velocity time despite float timestamp jitter");
+        if (s40) {
+            const FallEvaluation ev = evaluate_fall_damage(*s40, kMaxHp);
+            CHECK(std::fabs(ev.damage - kMaxHp) < 1.0, "60 FPS 40 m fall evaluates to 100% MaxHealth (lethal)");
+        }
+        const auto s25_nav = run_tracker(25.0, kMoveNavWalking);
+        CHECK(s25_nav.has_value() && evaluate_fall_damage(*s25_nav, kMaxHp).damage > 450.0,
+              "landing in MOVE_NavWalking (2) triggers fall damage identically to MOVE_Walking (1)");
+        CHECK(!run_tracker(40.0, repl::kMoveSwimming).has_value(), "entering MOVE_Swimming (4) resets tracker with 0 damage");
+        CHECK(!run_tracker(40.0, repl::kMoveFlying).has_value(), "entering MOVE_Flying (5) resets tracker with 0 damage");
+        const auto s25_slow = run_tracker(25.0, repl::kMoveWalking, 10.0, 0.25);
+        CHECK(s25_slow.has_value() && evaluate_fall_damage(*s25_slow, kMaxHp).damage == 0.0,
+              "60 FPS 25 m fall at GravityScale 0.25 produces 0 damage via velocity-based cap");
+    }
+
+    // Jump rise -> apex latch -> fall, and partial-tick landing velocity preservation
+    {
+        FallTracker ft;
+        // Jump up 165 cm from 2400 -> 2565 cm, then fall to 0 cm
+        CHECK(!ft.observe(2400.0, 2500.0, repl::kMoveFalling, 0.1).has_value(), "(jump rising step 1)");
+        CHECK(!ft.observe(2500.0, 2565.0, repl::kMoveFalling, 0.1).has_value(), "(jump rising to apex 2565 cm)");
+        CHECK(ft.active() && !ft.descending() && std::fabs(ft.start_z_cm() - 2565.0) < 1e-6, "apex latched at 2565 cm while rising");
+        CHECK(!ft.observe(2565.0, 2200.0, repl::kMoveFalling, 0.15).has_value(), "(descending step 1)");
+        CHECK(!ft.observe(2200.0, 5.0, repl::kMoveFalling, 0.6).has_value(), "(fast descent to 5 cm above ground)");
+        // Final landing frame clips ground early: only 5 cm over 0.02 s = 250 cm/s, but prior falling speed is preserved
+        const auto landed = ft.observe(5.0, 0.0, repl::kMoveWalking, 0.02);
+        CHECK(landed.has_value() && std::fabs(landed->start_z_cm - 2565.0) < 1e-6 && landed->impact_down_speed_cm_s > 3000.0,
+              "partial-tick landing preserves prior falling speed and measures drop from jump apex");
+        CHECK(!ft.active(), "tracker resets cleanly after landing");
+    }
+
+    // MoveChecker resets: teleport, hold_after_teleport, hold_sent, rebase, restart_clock
+    {
+        MoveChecker c({}, start_at(0, 0, 5000));
+        c.fall_tracker().observe(5000.0, 4500.0, repl::kMoveFalling, 0.2);
+        CHECK(c.fall_tracker().active(), "(fall tracker active before teleport)");
+        c.teleport(0, 0, 1000, 0, t0);
+        CHECK(!c.fall_tracker().active(), "MoveChecker::teleport resets fall tracker");
+
+        c.fall_tracker().observe(5000.0, 4500.0, repl::kMoveFalling, 0.2);
+        c.hold_after_teleport(repl::kMoveFalling, t0);
+        CHECK(!c.fall_tracker().active(), "MoveChecker::hold_after_teleport resets fall tracker");
+
+        c.fall_tracker().observe(5000.0, 4500.0, repl::kMoveFalling, 0.2);
+        c.hold_sent(t0 + std::chrono::seconds(1));
+        CHECK(!c.fall_tracker().active(), "MoveChecker::hold_sent resets fall tracker");
+
+        c.fall_tracker().observe(5000.0, 4500.0, repl::kMoveFalling, 0.2);
+        c.rebase({}, start_at(0, 0, 1000));
+        CHECK(!c.fall_tracker().active(), "MoveChecker::rebase resets fall tracker");
+
+        c.fall_tracker().observe(5000.0, 4500.0, repl::kMoveFalling, 0.2);
+        c.restart_clock();
+        CHECK(!c.fall_tracker().active(), "MoveChecker::restart_clock resets fall tracker");
+    }
+}
+
 int main() {
     test_plausible_moves();
     test_refusals();
@@ -865,6 +1034,7 @@ int main() {
     test_rebase();
     test_rogue_dash();
     test_the_ground();
+    test_fall_damage_formula_and_tracker();
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

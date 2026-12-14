@@ -15,3 +15,4 @@
 #include "movement_presence_mode_tests.inc"
 #include "movement_surface_tests.inc"
 #include "movement_presence_emotes_tests.inc"
+#include "movement_fall_damage_tests.inc"

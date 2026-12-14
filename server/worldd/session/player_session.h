@@ -492,6 +492,10 @@ public:
     /// Plan A6: the checker (the last good position, the limits), the moves refused and corrected, the positions handed
     /// to the PositionSink.
     const MoveChecker& movement() const { return checker_; }
+    size_t fall_damage_events() const { return fall_damage_events_; }
+    /// Sends a reliable hit confirmation (ClientHitConfirmationsReliable) so the client draws floating fall-damage text over `target_actor`.
+    void   send_fall_floating_text(Connection& conn, const protocol::emit::FIntrepidNetworkGUID& target_actor,
+                                   const protocol::emit::FIntrepidNetworkGUID& target_cylinder, double damage, double x, double y, double z);
     size_t moves_refused() const { return moves_refused_; }
     /// Moves dropped without a reply: their TimeStamp did not rise (duplicates, reordered datagrams).
     size_t moves_stale() const { return moves_stale_; }
@@ -1920,7 +1924,9 @@ private:
     size_t in_place_blocks_ = 0, in_place_bunches_ = 0, in_place_shared_logged_ = 0, skipped_fields_ = 0, skipped_fields_logged_ = 0;
     std::unordered_map<std::string, size_t> in_place_names_;
     size_t foliage_unreadable_logged_ = 0;   // the foliage starts whose parameters did not decode and were said (the first few)
-    size_t moves_acked_ = 0;
+    size_t moves_acked_ = 0, fall_damage_events_ = 0;
+    void on_accepted_move_fall(Connection& conn, const GoodPosition& before, const GoodPosition& after, double verdict_dt, bool held, bool on_mount, Clock::time_point now);
+    bool has_fall_effect(int64_t effect_guid) const;
     size_t moves_refused_ = 0, moves_stale_ = 0, corrections_ = 0, handed_over_ = 0, moves_borderline_ = 0;
     /// Moves dropped as TimeStampNotRising in a row (reset by any other verdict): a streak is logged once at info (the death of 2026-10-10 dropped 66 s of moves and showed nothing at info).
     size_t stale_streak_ = 0;
