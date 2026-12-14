@@ -80,6 +80,9 @@ struct SpawnContext {
     std::function<bool(const content::NpcAssetRow&)> looks_ok;
     /// City Nodes, the Wilderness camp: the context is a node whose goblin camps show their static-mesh props (spawns/camp_props.h).  Such an asset is then no `Why::Prop` and needs no template.
     bool camp_props = false;
+    /// City Nodes, the open world's camps: the context is the open world, and the camps named in kCampPropSets (spawns/camp_props.h) show their props: a mesh asset of one of those sets is no
+    /// `Why::Prop` and needs no template, in any other set it keeps the filter's verdict.  A node's context never has it (node_spawn_context), and with the filter off none is kept.
+    bool open_camp_props = false;
 };
 
 /// Why a point or an asset does not spawn, in the order the filter asks.
@@ -135,9 +138,10 @@ public:
     /// A Blueprint's visuals (the part of `asset` that needs the motion table).
     Why visuals(const content::NpcAssetRow& asset) const;
 
-    /// Whether `asset` is a goblin camp's static-mesh prop in a context that shows them: it passes `asset` (its own filter, level range and the rest still count) without the prop
-    /// refusal and the Blueprint's visuals, and the selection keeps it without a template (spawns/population.cpp spawn_point).
-    bool keeps_camp_prop(const content::NpcAssetRow& asset) const;
+    /// Whether `asset` of `set` is a goblin camp's static-mesh prop in a context that shows them (a node's: every set of its layout; the open world's: only the sets of kCampPropSets): it passes
+    /// `asset` (its own filter, level range and the rest still count) without the prop refusal and the Blueprint's visuals, and the selection keeps it without a template (spawns/population.cpp
+    /// spawn_point).
+    bool keeps_camp_prop(const content::NpcAssetRow& asset, const content::NpcSetRow& set) const;
 
     /// The level the Blueprint names for itself (npc/motion_table.h `blueprint_level`): what a spawn whose records name no level takes.  0 with no motion table, or none named.
     int blueprint_level(const std::string& archetype_path) const { return motion_ ? motion_->blueprint_level(archetype_path) : 0; }

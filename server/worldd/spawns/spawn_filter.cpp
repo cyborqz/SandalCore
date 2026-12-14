@@ -175,11 +175,14 @@ Why SpawnFilter::asset(const content::PopulationData& data, const content::NpcWo
     }
     const std::set<std::string> tags = spawn_tags(data, set, instance, asset_set, asset);
     if (const Why w = filter(*f, tags, zoi); w != Why::Spawns) return w;
-    if (keeps_camp_prop(asset)) return Why::Spawns;   // a goblin camp's tent, banner or totem of a node that shows them: a mesh, no pawn (spawns/camp_props.h)
+    if (keeps_camp_prop(asset, set)) return Why::Spawns;   // a goblin camp's tent, banner or totem of a node or an open-world camp that shows them: a mesh, no pawn (spawns/camp_props.h)
     if (std::find(asset.tags.begin(), asset.tags.end(), "npc.type.prop") != asset.tags.end()) return Why::Prop;
     return visuals(asset);
 }
 
-bool SpawnFilter::keeps_camp_prop(const content::NpcAssetRow& asset) const { return ctx_.camp_props && is_camp_prop_asset(asset); }
+bool SpawnFilter::keeps_camp_prop(const content::NpcAssetRow& asset, const content::NpcSetRow& set) const {
+    if (!is_camp_prop_asset(asset)) return false;
+    return ctx_.camp_props || (ctx_.enabled && ctx_.open_camp_props && camp_props_in_set(set.name));
+}
 
 }  // namespace aoc::worldd::spawns

@@ -149,6 +149,7 @@ SpawnContext node_spawn_context(const SpawnContext& base, const NodeSite& site, 
     c.active_gates.insert(kBuildingGate);
     c.shown_humanoids.insert(shown.begin(), shown.end());
     c.camp_props = camp_props_at(site.name);
+    c.open_camp_props = false;   // (a node's points are judged by the node's own list: the open world's camps are the area's)
     return c;
 }
 // (CoA : C_Y_B)

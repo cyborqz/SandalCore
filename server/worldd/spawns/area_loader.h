@@ -91,6 +91,10 @@ struct AreaReport {
     std::vector<SpawnRecipe>                   recipes;
     /// Quests part 3, slice 1: the quest objects the loader made (the actor's PropInfo::slot is the index + 1).
     std::vector<PropRecipe>                    props;
+    /// City Nodes, the open world's camps: the points of the listed camps' tents, banner and totems the selection kept (spawns/camp_props.h kCampPropSets), in the order of the data.  They are no NPCs:
+    /// the loader makes no actor of them (it has no ground yet when it runs: worldd loads the ground after the area), no recipe and no spawn reference, and counts them in none of the NPC totals.
+    /// PlayerWorld::start_open_camp_props makes them once the ground is there.
+    std::vector<DataSpawn>                     camp_props;
     /// Plan E1, stage 3, part 2: the respawn shrines within the area (nearest the centre first): where a dead player may come back.
     std::vector<RespawnPoint>                  respawn_points;
     /// Embersprings: the respawn points that became Emberspring actors (the book the session asks) and what the making did with the others.

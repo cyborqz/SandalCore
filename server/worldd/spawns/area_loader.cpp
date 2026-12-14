@@ -286,6 +286,10 @@ std::optional<AreaReport> load_area(world::ActorRegistry& registry, const AreaSo
     struct Placed { double x, y; std::string archetype; };
     std::vector<Placed> placed;
     for (const DataSpawn& s : data) {
+        if (s.camp_prop) {   // an open-world camp's tent, banner or totem (the filter keeps only the listed camps'): no template and no recipe, made later on the ground
+            report.camp_props.push_back(s);
+            continue;
+        }
         InstanceParams p;
         std::string why;
         auto w = make_data_actor(s, mint, server_id, world_time, &p, why, sources.objects);

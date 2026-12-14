@@ -668,6 +668,23 @@ public:
     /// node wire and the node population data (call it after load_area and load_ground); the NPCs made (0 with `config.enabled` false or without those).  Once.
     size_t start_node_people(const spawns::NodePopulations::Config& config);
     const spawns::NodePopulations* node_people() const { return node_pops_.get(); }
+    /// City Nodes, the open world's camps: the tents, banners, totems and tower tops of the camps named in spawns/camp_props.h (kCampPropSets) that the area's selection kept (AreaReport::camp_props) become
+    /// actors, each standing on the ground under its place (a prop's instance says SnapToGround; the data's height is only a first guess): the table spawns/camp_prop_heights.h gives the top of the ruin's
+    /// floor or the rock that a prop stands on, and a prop that table says has no surface at all is left out; every other prop stands on the town's floor inside a town's footprint, else on the baked
+    /// landscape, and where there is no ground on the data's height, which the start says once.  worldd loads the ground after the area, so this is a step of its own: call it after load_area,
+    /// load_ground and load_town_platforms (the platforms tell a footprint) and before anybody connects.  The props made (0 when the area kept none, or on a second call).  A prop stays for the run: the
+    /// area's selection is made once.
+    size_t start_open_camp_props();
+    struct OpenCampProps {
+        bool                  started = false;
+        std::vector<uint64_t> actors;           // the props made, in the order of the data
+        size_t                camps = 0;        // the camps (population sets) they belong to
+        size_t                on_ground = 0;    // ... made standing on the baked landscape under their place
+        size_t                on_surface = 0;   // ... made standing on a ruin's floor or a rock (a row of the table)
+        size_t                at_data_height = 0;   // ... made at the data's height (no ground file, or no height at the place)
+        size_t                left_out = 0;     // the points not made: the table says nothing is under them to stand on
+    };
+    const OpenCampProps& open_camp_props() const { return open_camp_props_; }
 
     /// Gathering stage 2, "Harvesting": the resource nodes' harvest (gather/gathering.h): the gather tables, the nodes' reward tables and the shared node state.  False, with `error`,
     /// when content.db has no gather tables or the ability catalog is not there; the world then has nodes that can be seen and not harvested (their interaction is ignored, and logged).
@@ -1096,6 +1113,7 @@ private:
     std::unique_ptr<world::BuildingSites> sites_;
     const spawns::NodePopulationData*    node_pop_data_ = nullptr;
     std::unique_ptr<spawns::NodePopulations> node_pops_;   // after the NPC world, the fights and the aftermath: their hooks point at them
+    OpenCampProps                        open_camp_props_;   // the open world's camp props (start_open_camp_props)
     std::unique_ptr<gather::Gathering>   gathering_;       // Gathering stage 2: the registry's nodes' harvest
     std::unique_ptr<foliage::Foliage>    foliage_;         // Gathering stage 3: the painted foliage (after gathering_: it points into it)
     std::unique_ptr<foliage::NodeFoliageData> node_foliage_data_;   // the towns' trees (after foliage_: node_foliage_ points into both)

@@ -13,6 +13,7 @@
 
 #include "combat/npc_replicator.h"
 #include "market/market.h"
+#include "spawns/camp_prop_heights.h"
 #include "spawns/minion_spawn.h"
 #include "vendor/crate_pricing.h"
 #include "world/interaction_state.h"
@@ -1972,6 +1973,70 @@ size_t PlayerWorld::start_node_people(const spawns::NodePopulations::Config& con
         spdlog::info("[looks] with the towns' people: {} dressed in all, {} named by the data, {} by their Blueprint, {} with no name, {} left as recorded", lc.dressed, lc.named, lc.blueprint_named, lc.unnamed, lc.no_record);
     }
     return made;
+}
+
+size_t PlayerWorld::start_open_camp_props() {
+    if (open_camp_props_.started || !area_report_) return 0;
+    open_camp_props_.started = true;
+    const std::vector<spawns::DataSpawn>& points = area_report_->camp_props;
+    if (points.empty()) return 0;
+    // The ground under a prop's place, as the towns' props have it (start_node_people's hook): inside a town's footprint the town's floor, else the baked landscape.  The towns' hook gives up without
+    // the platforms file because the baked ground under a town is the pit; the open world's camps are not under a town, so a missing platforms file does not stop the landscape from answering.
+    const auto ground_at = [this](double x, double y, double* z) {
+        if (const auto bowl = bowl_floor_at(x, y)) {
+            *z = bowl->z;
+            return true;
+        }
+        return nav_ && nav_->terrain_height(x, y, z) && std::isfinite(*z);
+    };
+    std::set<int64_t> camps;
+    std::map<int64_t, size_t> by_camp;
+    for (const spawns::DataSpawn& p : points) {
+        spawns::DataSpawn at = p;   // (the point keeps the data's height: the actor stands on the ground)
+        // a camp on a ruin's floor or a rock has a row in the table: the height of that surface, or none at all (the prop is left out); the placed meshes are not here at run time
+        const spawns::CampPropHeight* row = spawns::camp_prop_height(p.placement, p.set, p.key);
+        if (row && !row->shown) {
+            ++open_camp_props_.left_out;
+            continue;
+        }
+        double ground = 0;
+        const bool surface = row != nullptr;
+        const bool grounded = surface || ground_at(at.x, at.y, &ground);
+        if (surface) at.z = row->z;
+        else if (grounded) at.z = ground;
+        std::string why;
+        auto w = spawns::make_camp_prop_actor(at, [this] { return guids_.next(); }, why);
+        if (!w) {
+            spdlog::warn("[people] an open-world camp prop ({}) was refused: {}", p.asset ? p.asset->name : std::string("?"), why);
+            continue;
+        }
+        const uint64_t id = w->id;
+        if (!registry_.add(std::move(*w))) {
+            spdlog::warn("[people] an open-world camp prop ({}) was refused by the registry", p.asset ? p.asset->name : std::string("?"));
+            continue;
+        }
+        open_camp_props_.actors.push_back(id);
+        ++(surface ? open_camp_props_.on_surface : grounded ? open_camp_props_.on_ground : open_camp_props_.at_data_height);
+        camps.insert(p.set);
+        ++by_camp[p.set];
+    }
+    open_camp_props_.camps = camps.size();
+    if (open_camp_props_.at_data_height > 0) {
+        spdlog::warn("[people] no ground at {} of the {} open-world camp props: they keep the height the data gives them (the baked landscape answers only with the ground file loaded)", open_camp_props_.at_data_height,
+                     open_camp_props_.actors.size());
+    }
+    std::string names;
+    for (const auto& [set, n] : by_camp) {
+        std::string name = std::to_string(set);
+        if (area_report_->data) {
+            if (const auto it = area_report_->data->sets.find(set); it != area_report_->data->sets.end()) name = it->second.name;
+        }
+        names += (names.empty() ? "" : ", ") + name + " " + std::to_string(n);
+    }
+    spdlog::info("[people] {} open-world camp props stand in {} camp{} ({}): {} on the ground under their place, {} on a ruin or a rock, {} at the data's height; {} left out (no surface to stand on)",
+                 open_camp_props_.actors.size(), open_camp_props_.camps, open_camp_props_.camps == 1 ? "" : "s", names, open_camp_props_.on_ground, open_camp_props_.on_surface,
+                 open_camp_props_.at_data_height, open_camp_props_.left_out);
+    return open_camp_props_.actors.size();
 }
 
 size_t PlayerWorld::start_building_sites(const world::BuildingSites::Config& config) {

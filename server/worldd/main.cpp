@@ -245,7 +245,7 @@ int main(int argc, char** argv) {
     app.add_flag("--no-node-people", no_node_people, "no town people: the layouts' and buildings' populations (vendors, clerks, guards, villagers) are not spawned, and a node's level does not change them")
         ->envname("AOC_NO_NODE_PEOPLE");
     bool no_camp_props = false;
-    app.add_flag("--no-camp-props", no_camp_props, "the goblin camps' tents, banner, totems and tower top (static meshes among a node's people: Winstead's) are not made")->envname("AOC_NO_CAMP_PROPS");
+    app.add_flag("--no-camp-props", no_camp_props, "the goblin camps' tents, banner, totems and tower top (static meshes among a node's people: the towns', and the open world's camps that spawns/camp_props.h lists) are not made")->envname("AOC_NO_CAMP_PROPS");
     app.add_option("--roads-levels", roads_levels_path,
                    "the roads of every node level with their owner zones (contentc roads --levels): a road is worth what its zone's node level makes it; used instead of --roads when the file exists")
         ->envname("AOC_ROADS_LEVELS")
@@ -763,6 +763,7 @@ int main(int argc, char** argv) {
                 context.node_level = "Wilderness";
             }
             context.hour = day_clock.hour(0.0);   // the hour the world starts at: the world clock's own, so the spawns and the sky agree
+            context.open_camp_props = !no_camp_props;   // the open world's listed camps show their props (they are made once the ground is loaded: start_open_camp_props)
             players.set_spawn_context(std::move(context));
             combat::CombatWorldConfig combat_config;
             combat_config.enabled = !no_combat;
@@ -868,6 +869,7 @@ int main(int argc, char** argv) {
             people.camp_props = !no_camp_props;
             if (no_camp_props) spdlog::info("[people] --no-camp-props: the goblin camps' static-mesh props are not made");
             players.start_node_people(people);
+            players.start_open_camp_props();   // (the area kept none with --no-camp-props)
         }
         // The building sites: a scaffold stands at each plot under construction, once the node levels are known (it follows the town's scenery: no scenery, no sites)
         {

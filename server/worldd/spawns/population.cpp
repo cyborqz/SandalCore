@@ -223,7 +223,7 @@ bool spawn_point(const content::PopulationData& data, const TemplateSource& temp
                     continue;
                 }
             }
-            if (filter && filter->keeps_camp_prop(a->second)) {   // a goblin camp's tent, banner or totem: a static mesh, no pawn and no template; it is made as an AAoCStaticMeshActor
+            if (filter && filter->keeps_camp_prop(a->second, set)) {   // a goblin camp's tent, banner or totem: a static mesh, no pawn and no template; it is made as an AAoCStaticMeshActor
                 Candidate prop{&a->second, weight > 0 ? weight : 1.0, nullptr, false, Verdict::Generic, Why::Spawns, set_guid};
                 prop.camp = true;
                 all.push_back(prop);

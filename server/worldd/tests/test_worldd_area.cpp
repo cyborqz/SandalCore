@@ -19,23 +19,31 @@
 //    GM vendors      the PTR_ONLY vendor defs and their stock; the layout; the purchase plan on the real item records: stacks of MaxStackSize,
 //                    an item no listing has, a wrong vendor, quantities, a cart of too many items, a bag too full
 // ============================================================================
+#include "fake_client.h"
 #include "combat/aftermath.h"
 #include "combat/combat_world.h"
 #include "combat/hit_resolver.h"
 #include "content/content_db.h"
 #include "items/inventory.h"
+#include "nav/area_nav.h"
+#include "nav/nav_build.h"
 #include "protocol/repl/replicator.h"
 #include "protocol/schema/generated/index.h"
 #include "npc/area_npcs.h"
 #include "npc/motion_table.h"
 #include "npc/retail_motion.h"
+#include "session/actor_view.h"
 #include "session/player_world.h"
 #include "spawns/area_loader.h"
+#include "spawns/camp_prop_heights.h"
+#include "spawns/camp_props.h"
 #include "spawns/generic_npc.h"
 #include "spawns/mount_donors.h"
 #include "spawns/node_population.h"
+#include "spawns/population.h"
 #include "spawns/quest_object_classes.h"
 #include "spawns/spawn_filter.h"
+#include "spawns/spawn_util.h"
 #include "world/city_nodes.h"
 #include "world/node_wire.h"
 #include "vendor/gm_vendor.h"
@@ -46,16 +54,22 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <vector>
 
 using namespace aoc::worldd;
@@ -2109,6 +2123,1475 @@ static void test_station_interaction_states(const content::ContentDb& db, const 
 }
 // ~ Cyb | C.O.A ~
 
+// ---- the open world's goblin camps: the camp at the 2nd Sword shows its props (City Nodes) ---------------------------------------------------------------
+
+/// The 25 props of the PopulationSet RVR_Small_POIs_2nd_Sword_Goblin_Encampment, each worked out apart from worldd: the place and heading from content.db (the placement's origin and yaw turned onto the
+/// set members' offsets), the data's height, and the baked landscape's height at the place from a reader of the extracted terrain of its own (to a tenth of a centimetre).  `mesh` is the object in the
+/// Sotari structures' mesh folder.
+struct OpenCampProp {
+    const char* mesh;
+    double      x, y, data_z, landscape_z, yaw;
+};
+static const OpenCampProp kSecondSwordProps[] = {
+    {"Sotari_Prop_Totem", -937784.7, 611619.4, 15344.2, 15375.6, -60.0},
+    {"Sotari_Prop_Totem", -937335.7, 612983.9, 15357.4, 15375.6, 20.0},
+    {"Sotari_Prop_Totem", -935915.0, 614043.1, 15324.5, 15362.4, 20.0},
+    {"Sotari_Prop_Totem", -935731.2, 612239.1, 15417.5, 15431.2, 0.0},
+    {"Sotari_Prop_Totem", -935444.0, 609825.4, 15336.0, 15364.3, -110.0},
+    {"Sotari_Prop_Totem", -935073.0, 607938.0, 15176.7, 15199.8, -40.0},
+    {"Sotari_Prop_Totem", -934477.6, 613086.8, 15341.7, 15359.8, -40.0},
+    {"Sotari_Prop_Banner", -937070.4, 610374.6, 15230.8, 15260.3, 0.0},
+    {"Sotari_Tent01", -937331.1, 615490.1, 15411.3, 15438.2, 90.0},
+    {"Sotari_Tent01", -936263.1, 608908.1, 15184.8, 15205.2, -90.0},
+    {"Sotari_Tent01", -936089.6, 606577.7, 15125.6, 15141.6, 150.0},
+    {"Sotari_Tent01", -935959.2, 604499.9, 15048.5, 15065.7, -70.0},
+    {"Sotari_Tent01", -935583.6, 603522.6, 15058.9, 15074.9, -10.0},
+    {"Sotari_Tent02", -939091.8, 610593.4, 15317.5, 15325.2, -40.0},
+    {"Sotari_Tent02", -938697.3, 613790.9, 15247.1, 15260.6, -150.0},
+    {"Sotari_Tent02", -938088.7, 611514.2, 15359.5, 15366.3, 110.0},
+    {"Sotari_Tent02", -937557.5, 612911.2, 15371.2, 15362.9, 140.0},
+    {"Sotari_Tent02", -936630.0, 615900.5, 15348.8, 15381.0, 0.0},
+    {"Sotari_Tent02", -936114.9, 614152.5, 15366.0, 15371.3, 170.0},
+    {"Sotari_Tent02", -935437.9, 612318.5, 15417.2, 15431.1, 150.0},
+    {"Sotari_Tent02", -935311.1, 603276.2, 15088.2, 15087.8, -20.0},
+    {"Sotari_Tent02", -935305.3, 611491.5, 15448.1, 15450.5, 60.0},
+    {"Sotari_Tent02", -935204.6, 609984.7, 15378.0, 15379.6, 30.0},
+    {"Sotari_Tent02", -935145.4, 607705.5, 15154.4, 15183.2, -80.0},
+    {"Sotari_Tent02", -934473.3, 613293.8, 15346.7, 15344.4, 100.0},
+};
+static constexpr size_t kSecondSwordCount = sizeof(kSecondSwordProps) / sizeof(kSecondSwordProps[0]);
+/// Where a player stands to look at the camp: 10.6 m from the nearest prop, on the baked landscape at 15,404.8 cm.
+static constexpr double kSecondSwordStandX = -936785.0, kSecondSwordStandY = 611972.0;
+
+/// One camp of the open Riverlands: its PopulationSet, its props by kind (the contract's table; the mix of the data), how many of them stand more than 1 m off the data's height, and the point a player is put
+/// at to look at it (cm; the landscape's height there) with the number of props within 45 m of it.
+struct OpenCamp {
+    const char* set;
+    size_t      props, tent01, tent01x2, tent02, leanto, tower, banner, totem;
+    size_t      over_1m;
+    double      stand_x, stand_y, stand_z;
+    size_t      near_45;
+    size_t      left_out;   // the points with no ground at all: no prop stands there
+    bool        floor;      // the standing point is on a floor (a placed mesh's top), not on the landscape
+};
+static const OpenCamp kOpenCamps[] = {
+    {"RVR_Small_POIs_2nd_Sword_Goblin_Encampment", 25, 5, 0, 12, 0, 0, 1, 7, 0, kSecondSwordStandX, kSecondSwordStandY, 15404.8, 20, 0, false},
+    {"PopSet_Samias_Hope_North_Goblin_Props_01", 17, 4, 2, 4, 3, 4, 0, 0, 5, -733050, 590740, 13378.0, 10, 0, false},
+    {"PopSet_Halcyon_West_Wilderness_Tents", 5, 5, 0, 0, 0, 0, 0, 0, 5, -1021592, 348305, 18743.0, 5, 0, false},
+    {"RVR_Small_POIs_Jarraks_Throne_Goblin_Props", 26, 22, 0, 2, 0, 0, 2, 0, 5, -847154, 589338, 11876.0, 5, 0, false},
+    {"RVR_Killing_Fields_Goblin_Destructible_Props", 20, 9, 0, 8, 2, 0, 0, 1, 4, -816625, 574919, 12568.0, 10, 0, false},
+    {"RVR_Lake_Bountiful_Minotaur_Island", 13, 0, 13, 0, 0, 0, 0, 0, 0, -1178798, 736537, 10621.0, 7, 0, false},
+    {"RVR_Steel_Bloom_Island_Minotaur_Camp_Props", 11, 0, 7, 0, 0, 0, 3, 1, 3, -765090, 397036, 16402.0, 6, 0, false},
+    {"PopSet_Wilderness_Sephillion_West_Tents", 9, 9, 0, 0, 0, 0, 0, 0, 0, -1054402, 750884, 12129.0, 4, 0, false},
+    {"RVR_Oakenbane_Goblin_Destructibles_Outer", 8, 2, 0, 2, 3, 0, 0, 1, 1, -556369, 614028, 12015.2, 6, 0, false},
+    {"Ursine_Goblin_Lvl_15_Outskirts_Camp", 8, 6, 0, 0, 0, 0, 0, 2, 0, -901785, 434507, 12302.0, 5, 0, false},
+    {"RVR_Cyclops_Altar_Destructibles", 7, 0, 5, 0, 0, 0, 2, 0, 1, -991957, 604172, 13277.0, 5, 0, false},
+    {"RVR_Small_PoI_KyronDun_Destructibles", 7, 4, 0, 0, 0, 0, 0, 3, 0, -563247, 593420, 15331.0, 6, 0, false},
+    {"RVR_Small_PoI_Minotaur_Titans_Ring_Destructibles", 7, 3, 0, 0, 0, 0, 0, 4, 0, -544927, 583965, 13745.0, 2, 0, false},
+    {"RVR_Aelan_Ruins_Upper_Goblin_Destructibles", 47, 14, 0, 11, 0, 1, 9, 12, 2, -771517, 592336, 15819.4, 8, 0, false},
+    {"RVR_AldricsMount_ThunderSteppesProps", 9, 0, 1, 0, 7, 0, 0, 1, 0, -944614, 539599, 27605.2, 5, 0, false},
+    {"RVR_Citadel_Wilds_Goblin_Props", 13, 2, 0, 5, 0, 0, 4, 2, 0, -858373, 494439, 14371.2, 11, 0, false},
+    {"RVR_Daragal_Goblin_Props", 28, 1, 0, 6, 0, 9, 1, 11, 0, -1068089, 656668, 12322.2, 24, 0, false},
+    {"RVR_Hall_of_Judication_Destructibles", 31, 0, 0, 5, 5, 8, 0, 13, 2, -967895, 542024, 21404.4, 13, 0, true},
+    {"RVR_Small_PoI_Goblin_Korra'Loch_Destructibles", 28, 5, 0, 3, 7, 1, 0, 12, 0, -709060, 521968, 12174.5, 14, 4, false},
+};
+static constexpr size_t kOpenCampCount = sizeof(kOpenCamps) / sizeof(kOpenCamps[0]);
+static size_t open_camp_total_props() {
+    size_t n = 0;
+    for (const OpenCamp& c : kOpenCamps) n += c.props;
+    return n;
+}
+/// The props that stand: the points of the camps less the ones with no ground.
+static size_t open_camp_total_standing() {
+    size_t n = 0;
+    for (const OpenCamp& c : kOpenCamps) n += c.props - c.left_out;
+    return n;
+}
+static size_t open_camp_total_over_1m() {
+    size_t n = 0;
+    for (const OpenCamp& c : kOpenCamps) n += c.over_1m;
+    return n;
+}
+/// The kind of a camp prop by its asset: 0 Tent01, 1 Tent01 double size, 2 Tent02, 3 lean-to, 4 tower top, 5 banner, 6 totem; -1 for any other asset.
+static int open_camp_kind(const std::string& asset_name) {
+    if (asset_name == "Destructible_Sotari_Tent01") return 0;
+    if (asset_name == "Destructible_Sotari_Tent01_scale_x2") return 1;
+    if (asset_name == "Destructible_Sotari_Tent02") return 2;
+    if (asset_name == "Destructible_Goblin_Tent01_LeanTo" || asset_name == "Destructible_Sotari_Tent01_Leanto") return 3;
+    if (asset_name == "Destructible_Structure_Tower_Top") return 4;
+    if (asset_name == "Destructible_Sotari_Prop_Banner") return 5;
+    if (asset_name == "Destructible_Goblin_Totem") return 6;
+    return -1;
+}
+static const char* open_camp_kind_name(int kind) {
+    static const char* names[] = {"Tent01", "Tent01 double size", "Tent02", "lean-to", "tower top", "banner", "totem"};
+    return kind >= 0 && kind < 7 ? names[kind] : "?";
+}
+/// The camp (index in kOpenCamps) of a set's record name; kOpenCampCount for none.
+static size_t open_camp_of(const std::string& set_name) {
+    for (size_t i = 0; i < kOpenCampCount; ++i) {
+        if (set_name == kOpenCamps[i].set) return i;
+    }
+    return kOpenCampCount;
+}
+
+/// A prop the data puts in a camp, known from content.db alone: the set's placement turned onto the set members' offsets (spawns/population.h placement_points), the one mesh asset the member can be, and
+/// the point's identity (the WorldSpawn, the set and the member's key).
+struct OpenCampPoint {
+    size_t                      camp = 0;
+    const content::NpcAssetRow* asset = nullptr;
+    double                      x = 0, y = 0, z = 0, yaw = 0;
+    int64_t                     placement = 0, set = 0, key = 0;
+};
+/// Every mesh point of the camps' sets (kOpenCamps).  `problems` gets a line for a camp whose set name is not exactly one set of the data, and for a mesh point with more than one candidate asset.
+static std::vector<OpenCampPoint> open_camp_points(const content::PopulationData& data, std::vector<std::string>* problems) {
+    std::vector<OpenCampPoint> out;
+    for (size_t c = 0; c < kOpenCampCount; ++c) {
+        const content::NpcSetRow* set = nullptr;
+        size_t named = 0;
+        for (const auto& [guid, s] : data.sets) {
+            if (s.name == kOpenCamps[c].set) {
+                set = &s;
+                ++named;
+            }
+        }
+        if (named != 1) {
+            problems->push_back(std::string(kOpenCamps[c].set) + " names " + std::to_string(named) + " sets of the data");
+            continue;
+        }
+        for (const content::NpcPlacement& placement : data.placements) {
+            if (placement.set != set->guid) continue;
+            for (const spawns::Point& pt : spawns::placement_points(placement, *set)) {
+                const auto inst = data.instances.find(pt.instance);
+                if (inst == data.instances.end()) continue;
+                std::vector<const content::NpcAssetRow*> candidates;
+                for (const int64_t set_guid : inst->second.asset_sets) {
+                    const auto as = data.asset_sets.find(set_guid);
+                    if (as == data.asset_sets.end()) continue;
+                    for (const auto& [asset_guid, weight] : as->second) {
+                        const auto a = data.assets.find(asset_guid);
+                        if (a != data.assets.end()) candidates.push_back(&a->second);
+                    }
+                }
+                bool mesh = false;
+                for (const content::NpcAssetRow* a : candidates) mesh = mesh || spawns::is_camp_prop_asset(*a);
+                if (!mesh) continue;
+                if (candidates.size() != 1) {
+                    problems->push_back(std::string(kOpenCamps[c].set) + ": the mesh point " + std::to_string(pt.key) + " has " + std::to_string(candidates.size()) + " candidate assets");
+                    continue;
+                }
+                out.push_back({c, candidates[0], pt.x, pt.y, pt.z, pt.yaw, placement.spawn, set->guid, pt.key});
+            }
+        }
+    }
+    return out;
+}
+
+/// The landscape and the placed collision meshes of the real area_geom.bin (the file the ground is built from), for the checks of what a player sees at a prop's foot: the landscape from the file's own
+/// terrain grids (not the walking map's copy) and the vertical line through every placed mesh.  Read with the reader the navmesh builder uses (nav/nav_build.h).
+struct OpenCampSolid {
+    nav::Geometry                      geom;
+    std::vector<std::array<double, 4>> box;   // per placement: the world rectangle (x0, y0, x1, y1) its mesh covers, cm
+    std::vector<double>                det;   // per placement: the determinant of its matrix (a mirror turns the faces over)
+    double                             read_ms = 0;
+    struct Hit {
+        std::string mesh;
+        double      z = 0;
+        bool        up = false;   // the face looks up (the top of a solid); else down (its underside)
+    };
+    struct Query {
+        double x = 0, y = 0, z_lo = 0, z_hi = 0;
+    };
+
+    bool load(const std::string& path, std::string* error) {
+        const auto t0 = std::chrono::steady_clock::now();
+        if (!nav::read_geometry(path, &geom, nullptr, error)) return false;
+        std::vector<std::array<double, 6>> mesh_box(geom.meshes.size());
+        for (size_t i = 0; i < geom.meshes.size(); ++i) {
+            const std::vector<float>& v = geom.meshes[i].v;
+            std::array<double, 6> b = {1e30, 1e30, 1e30, -1e30, -1e30, -1e30};
+            for (size_t k = 0; k + 2 < v.size(); k += 3) {
+                for (size_t a = 0; a < 3; ++a) {
+                    b[a] = std::min(b[a], static_cast<double>(v[k + a]));
+                    b[3 + a] = std::max(b[3 + a], static_cast<double>(v[k + a]));
+                }
+            }
+            mesh_box[i] = b;
+        }
+        box.assign(geom.placements.size(), {1.0, 1.0, -1.0, -1.0});
+        det.assign(geom.placements.size(), 1.0);
+        for (size_t p = 0; p < geom.placements.size(); ++p) {
+            const nav::GeomPlacement& pl = geom.placements[p];
+            const std::array<double, 6>& b = mesh_box[pl.mesh];
+            double r[9];
+            for (size_t i = 0; i < 9; ++i) r[i] = pl.r[i];
+            det[p] = r[0] * (r[4] * r[8] - r[5] * r[7]) - r[1] * (r[3] * r[8] - r[5] * r[6]) + r[2] * (r[3] * r[7] - r[4] * r[6]);
+            if (b[0] > b[3]) continue;   // (a mesh with no vertices)
+            const double c[3] = {(b[0] + b[3]) * 0.5, (b[1] + b[4]) * 0.5, (b[2] + b[5]) * 0.5}, h[3] = {(b[3] - b[0]) * 0.5, (b[4] - b[1]) * 0.5, (b[5] - b[2]) * 0.5};
+            double wc[2], wh[2];
+            for (size_t a = 0; a < 2; ++a) {
+                wc[a] = r[3 * a] * c[0] + r[3 * a + 1] * c[1] + r[3 * a + 2] * c[2] + pl.t[a];
+                wh[a] = std::fabs(r[3 * a]) * h[0] + std::fabs(r[3 * a + 1]) * h[1] + std::fabs(r[3 * a + 2]) * h[2];
+            }
+            box[p] = {wc[0] - wh[0], wc[1] - wh[1], wc[0] + wh[0], wc[1] + wh[1]};
+        }
+        read_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        return true;
+    }
+
+    /// The landscape's height at (x, y) from the file's terrain grids.
+    bool terrain(double x, double y, double* z) const {
+        for (const nav::TerrainGrid& g : geom.terrain) {
+            if (g.height(x, y, z)) return true;
+        }
+        return false;
+    }
+
+    /// Every face of a placed mesh that the vertical line at (x, y) crosses between z_lo and z_hi, lowest first (a face on a shared edge, or one that lies in the plane of another, counts once).
+    std::vector<std::vector<Hit>> scan(const std::vector<Query>& q) const {
+        std::vector<std::vector<Hit>> out(q.size());
+        std::vector<double> w;
+        std::vector<size_t> qs;
+        for (size_t p = 0; p < geom.placements.size(); ++p) {
+            const std::array<double, 4>& b = box[p];
+            qs.clear();
+            for (size_t k = 0; k < q.size(); ++k) {
+                if (q[k].x >= b[0] - 1 && q[k].x <= b[2] + 1 && q[k].y >= b[1] - 1 && q[k].y <= b[3] + 1) qs.push_back(k);
+            }
+            if (qs.empty()) continue;
+            const nav::GeomPlacement& pl = geom.placements[p];
+            const nav::GeomMesh& m = geom.meshes[pl.mesh];
+            const size_t nv = m.v.size() / 3;
+            w.resize(nv * 3);
+            for (size_t i = 0; i < nv; ++i) {
+                const double x = m.v[3 * i], y = m.v[3 * i + 1], z = m.v[3 * i + 2];
+                for (size_t a = 0; a < 3; ++a) w[3 * i + a] = pl.r[3 * a] * x + pl.r[3 * a + 1] * y + pl.r[3 * a + 2] * z + pl.t[a];
+            }
+            const double sign = det[p] >= 0 ? 1.0 : -1.0;
+            for (size_t t = 0; t + 2 < m.i.size(); t += 3) {
+                const double* a = &w[3 * static_cast<size_t>(m.i[t])];
+                const double* bb = &w[3 * static_cast<size_t>(m.i[t + 1])];
+                const double* c = &w[3 * static_cast<size_t>(m.i[t + 2])];
+                const double mnx = std::min({a[0], bb[0], c[0]}), mxx = std::max({a[0], bb[0], c[0]});
+                const double mny = std::min({a[1], bb[1], c[1]}), mxy = std::max({a[1], bb[1], c[1]});
+                for (const size_t k : qs) {
+                    const double x = q[k].x, y = q[k].y;
+                    if (x < mnx || x > mxx || y < mny || y > mxy) continue;
+                    const double ux = bb[0] - a[0], uy = bb[1] - a[1], uz = bb[2] - a[2], vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
+                    const double nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+                    if (std::fabs(nz) <= 1e-9) continue;
+                    const double d1 = (bb[0] - a[0]) * (y - a[1]) - (bb[1] - a[1]) * (x - a[0]);
+                    const double d2 = (c[0] - bb[0]) * (y - bb[1]) - (c[1] - bb[1]) * (x - bb[0]);
+                    const double d3 = (a[0] - c[0]) * (y - c[1]) - (a[1] - c[1]) * (x - c[0]);
+                    if ((d1 < 0 || d2 < 0 || d3 < 0) && (d1 > 0 || d2 > 0 || d3 > 0)) continue;   // (outside the triangle; its edges count as inside)
+                    const double z = a[2] - (nx * (x - a[0]) + ny * (y - a[1])) / nz;
+                    if (z < q[k].z_lo || z > q[k].z_hi) continue;
+                    out[k].push_back({m.name, z, nz * sign > 0});
+                }
+            }
+        }
+        for (std::vector<Hit>& hits : out) {
+            std::sort(hits.begin(), hits.end(), [](const Hit& a, const Hit& b) { return a.z != b.z ? a.z < b.z : a.mesh < b.mesh; });
+            std::vector<Hit> kept;
+            for (const Hit& h : hits) {
+                bool twin = false;
+                for (const Hit& o : kept) twin = twin || (o.mesh == h.mesh && o.up == h.up && std::fabs(o.z - h.z) <= 0.002);
+                if (!twin) kept.push_back(h);
+            }
+            hits = std::move(kept);
+        }
+        return out;
+    }
+};
+
+/// A file of the content the test reads, beside the content.db it runs on.  A file that is not there is a failure of its test, never a skip.
+static std::string open_camp_file(const char* name) {
+    const char* env = std::getenv("AOC_CONTENT_DB");
+    const std::string db = env && *env ? env : AREA_CONTENT_DB_PATH;
+    return (std::filesystem::path(db).parent_path() / name).string();
+}
+
+/// One world as worldd starts it, up to the point the test asks for.  Declared so that the allocator outlives the world.
+struct OpenCampWorld {
+    aoc::protocol::ServerGuidAllocator guids{60, 0x6ee87ee4u};
+    std::unique_ptr<PlayerWorld>       world;
+    std::string                        error;
+};
+
+/// The Riverlands as the live server loads them (the world's start hour, the filter on) with the open world's camps `props` on or off (what --no-camp-props switches), up to the end of load_area.
+static bool load_open_camp_world(OpenCampWorld& w, const content::ContentDb& db, bool props) {
+    w.world = std::make_unique<PlayerWorld>(&db, "", bootstrap::GameStateMode::Tier2, 60, w.guids);
+    spawns::SpawnContext context;
+    context.hour = 12.0;
+    context.open_camp_props = props;
+    w.world->set_spawn_context(context);
+    if (!w.world->load_blueprints(open_camp_file("npc_motion.tsv"), w.error)) return false;
+    return w.world->load_area(spawns::AreaConfig::riverlands(), w.error);
+}
+
+/// ... then the real ground (worldd's order: the area first, the ground after it).
+static bool load_open_camp_ground(OpenCampWorld& w) { return w.world->load_ground(open_camp_file("area_nav.bin"), open_camp_file("npc_motion.tsv"), w.error); }
+
+/// What an actor is, for a comparison of two worlds: every field a player or a test could tell it by.
+struct OpenCampRow {
+    uint64_t    id = 0;
+    int         kind = 0;
+    double      x = 0, y = 0, z = 0, yaw = 0;
+    std::string name, archetype;
+    int         level = 0;
+    uint32_t    spawn_ref = 0;
+    int64_t     asset = 0, instance = 0;
+    bool operator==(const OpenCampRow& o) const {
+        return std::tie(id, kind, x, y, z, yaw, name, archetype, level, spawn_ref, asset, instance) == std::tie(o.id, o.kind, o.x, o.y, o.z, o.yaw, o.name, o.archetype, o.level, o.spawn_ref, o.asset, o.instance);
+    }
+};
+
+/// Every actor of the registry that is no camp prop, by id.
+static std::vector<OpenCampRow> open_camp_rows(const world::ActorRegistry& registry) {
+    std::vector<OpenCampRow> out;
+    registry.for_each([&](const world::WorldActor& a) {
+        if (a.kind == world::ActorKind::MeshProp) return;
+        out.push_back({a.id, static_cast<int>(a.kind), a.x, a.y, a.z, a.yaw_degrees, a.npc.name, a.npc.archetype, a.npc.level, a.npc.spawn_ref, a.npc.asset_guid, a.npc.instance_guid});
+    });
+    std::sort(out.begin(), out.end(), [](const OpenCampRow& a, const OpenCampRow& b) { return a.id < b.id; });
+    return out;
+}
+
+/// How many rows of two sorted lists differ (by id and by value), and the first of them for the message.
+static size_t open_camp_row_diff(const std::vector<OpenCampRow>& a, const std::vector<OpenCampRow>& b, std::string* first) {
+    size_t diff = 0, i = 0, j = 0;
+    while (i < a.size() || j < b.size()) {
+        const bool same_id = i < a.size() && j < b.size() && a[i].id == b[j].id;
+        if (same_id && a[i] == b[j]) {
+            ++i;
+            ++j;
+            continue;
+        }
+        if (diff == 0 && first) {
+            const OpenCampRow& r = i < a.size() && (j >= b.size() || a[i].id <= b[j].id) ? a[i] : b[j];
+            *first = "actor " + std::to_string(r.id) + " (" + r.name + ", kind " + std::to_string(r.kind) + ") at (" + std::to_string(r.x) + ", " + std::to_string(r.y) + ", " + std::to_string(r.z) + ")";
+        }
+        ++diff;
+        if (same_id) {
+            ++i;
+            ++j;
+        } else if (j >= b.size() || (i < a.size() && a[i].id < b[j].id)) {
+            ++i;
+        } else {
+            ++j;
+        }
+    }
+    return diff;
+}
+
+/// What the area report holds of a world, for the comparison of the world with the camps on and off.
+struct OpenCampFacts {
+    size_t data_npcs = 0, captured_npcs = 0, gatherables = 0, gm_vendors = 0, shrines_made = 0, recipes = 0, quest_objects = 0, refused = 0, duplicates = 0, camp_points = 0, registry = 0, mesh_props = 0;
+    std::map<std::string, size_t> by_archetype;
+    spawns::PopulationStats       pop;
+    /// The creatures (and everything else with a recipe) the camps' own sets make, by the set's name: how many, and a hash of where and what they are.
+    std::map<std::string, std::pair<size_t, uint64_t>> camp_creatures;
+};
+static OpenCampFacts open_camp_facts(const PlayerWorld& world) {
+    OpenCampFacts f;
+    const spawns::AreaReport& r = *world.area_report();
+    f.data_npcs = r.data_npcs;
+    f.captured_npcs = r.captured_npcs;
+    f.gatherables = r.gatherables;
+    f.gm_vendors = r.gm_vendors;
+    f.shrines_made = r.shrines_made;
+    f.recipes = r.recipes.size();
+    f.quest_objects = r.props.size();
+    f.refused = r.refused;
+    f.duplicates = r.duplicates;
+    f.camp_points = r.camp_props.size();
+    f.registry = world.registry().size();
+    f.mesh_props = world.registry().count(world::ActorKind::MeshProp);
+    f.by_archetype = r.npcs_by_archetype;
+    f.pop = r.population;
+    if (r.data) {
+        for (const spawns::SpawnRecipe& rec : r.recipes) {
+            const auto it = r.data->sets.find(rec.spawn.set);
+            if (it == r.data->sets.end() || open_camp_of(it->second.name) >= kOpenCampCount) continue;
+            std::pair<size_t, uint64_t>& e = f.camp_creatures[it->second.name];
+            ++e.first;
+            uint64_t h = e.second ? e.second : 1469598103934665603ull;
+            for (const uint64_t v : {std::bit_cast<uint64_t>(rec.spawn.x), std::bit_cast<uint64_t>(rec.spawn.y), std::bit_cast<uint64_t>(rec.spawn.z), std::bit_cast<uint64_t>(rec.spawn.yaw),
+                                     static_cast<uint64_t>(rec.spawn.level), static_cast<uint64_t>(rec.spawn.asset ? rec.spawn.asset->guid : 0)}) {
+                h ^= v;
+                h *= 1099511628211ull;
+            }
+            e.second = h;
+        }
+    }
+    return f;
+}
+
+/// One line of the difference between the filter's totals of two worlds.
+struct OpenCampDelta {
+    std::string field, key;
+    long long   off = 0, on = 0;
+};
+static void open_camp_delta(std::vector<OpenCampDelta>& out, const std::string& field, const std::string& key, long long off, long long on) {
+    if (off != on) out.push_back({field, key, off, on});
+}
+static void open_camp_delta_map(std::vector<OpenCampDelta>& out, const std::string& field, const std::map<std::string, size_t>& a, const std::map<std::string, size_t>& b) {
+    std::set<std::string> keys;
+    for (const auto& [k, n] : a) keys.insert(k);
+    for (const auto& [k, n] : b) keys.insert(k);
+    for (const std::string& k : keys) {
+        const auto x = a.find(k), y = b.find(k);
+        open_camp_delta(out, field, k, x == a.end() ? 0 : static_cast<long long>(x->second), y == b.end() ? 0 : static_cast<long long>(y->second));
+    }
+}
+/// Every counter of the selection that differs between `off` and `on`.
+static std::vector<OpenCampDelta> open_camp_pop_deltas(const spawns::PopulationStats& a, const spawns::PopulationStats& b) {
+    std::vector<OpenCampDelta> out;
+    const auto scalar = [&](const char* name, size_t x, size_t y) { open_camp_delta(out, name, "", static_cast<long long>(x), static_cast<long long>(y)); };
+    scalar("placements", a.placements, b.placements);
+    scalar("points_in_area", a.points_in_area, b.points_in_area);
+    scalar("blacklisted", a.blacklisted, b.blacklisted);
+    scalar("area_sets", a.area_sets, b.area_sets);
+    scalar("area_points", a.area_points, b.area_points);
+    scalar("area_spawned", a.area_spawned, b.area_spawned);
+    scalar("generic_spawned", a.generic_spawned, b.generic_spawned);
+    scalar("no_asset", a.no_asset, b.no_asset);
+    scalar("no_template", a.no_template, b.no_template);
+    scalar("spawned", a.spawned, b.spawned);
+    scalar("camp_props", a.camp_props, b.camp_props);
+    open_camp_delta_map(out, "by_archetype", a.by_archetype, b.by_archetype);
+    open_camp_delta_map(out, "missing", a.missing, b.missing);
+    open_camp_delta_map(out, "generic_by_archetype", a.generic_by_archetype, b.generic_by_archetype);
+    open_camp_delta_map(out, "lost_props", a.lost_props, b.lost_props);
+    open_camp_delta_map(out, "lost_excluded", a.lost_excluded, b.lost_excluded);
+    std::map<std::string, size_t> za, zb, va, vb, fa, fb, ba, bb;
+    for (const auto& [k, n] : a.by_zoi) za[std::to_string(k)] = n;
+    for (const auto& [k, n] : b.by_zoi) zb[std::to_string(k)] = n;
+    for (const auto& [k, n] : a.lost_by_verdict) va[spawns::verdict_name(k)] = n;
+    for (const auto& [k, n] : b.lost_by_verdict) vb[spawns::verdict_name(k)] = n;
+    for (const auto& [k, n] : a.filtered) fa[spawns::why_name(k)] = n;
+    for (const auto& [k, n] : b.filtered) fb[spawns::why_name(k)] = n;
+    for (const auto& [why, m] : a.filtered_by_blueprint) {
+        for (const auto& [leaf, n] : m) ba[std::string(spawns::why_name(why)) + "/" + leaf] = n;
+    }
+    for (const auto& [why, m] : b.filtered_by_blueprint) {
+        for (const auto& [leaf, n] : m) bb[std::string(spawns::why_name(why)) + "/" + leaf] = n;
+    }
+    open_camp_delta_map(out, "by_zoi", za, zb);
+    open_camp_delta_map(out, "lost_by_verdict", va, vb);
+    open_camp_delta_map(out, "filtered", fa, fb);
+    open_camp_delta_map(out, "filtered_by_blueprint", ba, bb);
+    return out;
+}
+/// The total change (on - off) of one field over its keys, and how many keys changed.
+static long long open_camp_total(const std::vector<OpenCampDelta>& d, const std::string& field, size_t* keys = nullptr) {
+    long long sum = 0;
+    size_t n = 0;
+    for (const OpenCampDelta& x : d) {
+        if (x.field != field) continue;
+        sum += x.on - x.off;
+        ++n;
+    }
+    if (keys) *keys = n;
+    return sum;
+}
+
+/// The leaf the selection counts an asset's Blueprint by ("Default__Sotari_Tent01_C" -> "Sotari_Tent01_C").
+static std::string open_camp_leaf(const std::string& archetype_path) {
+    std::string leaf = archetype_path.substr(archetype_path.rfind('.') == std::string::npos ? 0 : archetype_path.rfind('.') + 1);
+    if (leaf.rfind("Default__", 0) == 0) leaf = leaf.substr(9);
+    return leaf;
+}
+
+/// The counters of a selection over the mesh assets of the Sotari folder: how many points were dropped as a prop and how many as "no pawn".
+static void open_camp_folder_losses(const content::PopulationData& data, const spawns::PopulationStats& pop, size_t* prop, size_t* no_pawn) {
+    std::set<std::string> leaves;
+    for (const auto& [guid, a] : data.assets) {
+        if (spawns::is_camp_prop_asset(a)) leaves.insert(open_camp_leaf(a.archetype_path));
+    }
+    *prop = *no_pawn = 0;
+    const auto it = pop.filtered_by_blueprint.find(spawns::Why::Prop);
+    if (it != pop.filtered_by_blueprint.end()) {
+        for (const auto& [leaf, n] : it->second) *prop += leaves.count(leaf) ? n : 0;
+    }
+    for (const auto& [leaf, n] : pop.lost_props) *no_pawn += leaves.count(leaf) ? n : 0;
+}
+
+/// The id every "[camp props]" open line of a log names, with how many lines name it.
+static std::map<uint64_t, size_t> open_camp_opens_in(const std::string& log) {
+    std::map<uint64_t, size_t> out;
+    const std::string key = "[camp props] the open of the camp prop ";
+    for (size_t at = log.find(key); at != std::string::npos; at = log.find(key, at + 1)) ++out[std::strtoull(log.c_str() + at + key.size(), nullptr, 10)];
+    return out;
+}
+
+static size_t open_camp_lines_with(const std::string& log, const std::string& text) {
+    size_t n = 0;
+    for (size_t at = log.find(text); at != std::string::npos; at = log.find(text, at + 1)) ++n;
+    return n;
+}
+
+/// A log of its own for the length of a scope: what the server says at info and debug while it runs.
+struct OpenCampLog {
+    std::ostringstream                  text;
+    std::shared_ptr<spdlog::logger>     logger;
+    std::shared_ptr<spdlog::logger>     previous;
+    OpenCampLog() {
+        logger = std::make_shared<spdlog::logger>("open_camp_props", std::make_shared<spdlog::sinks::ostream_sink_mt>(text));
+        logger->set_level(spdlog::level::debug);
+        previous = spdlog::default_logger();
+        spdlog::set_default_logger(logger);
+    }
+    ~OpenCampLog() { spdlog::set_default_logger(previous); }
+    std::string str() const { return text.str(); }
+};
+
+/// The selection's own rules, on the real records: the open world's context keeps the mesh assets of the listed set and nothing else; a town's context and the switches are as they were.
+static void test_open_camp_filter(const content::PopulationData& data) {
+    std::printf("the spawn filter: the open world's context keeps the mesh props of the listed camps only\n");
+    const auto set_named = [&](const char* name) -> const content::NpcSetRow* {
+        for (const auto& [guid, s] : data.sets) {
+            if (s.name == name) return &s;
+        }
+        return nullptr;
+    };
+    const auto asset_named = [&](const char* name) -> const content::NpcAssetRow* {
+        for (const auto& [guid, a] : data.assets) {
+            if (a.name == name) return &a;
+        }
+        return nullptr;
+    };
+    const content::NpcSetRow* camp = set_named("RVR_Small_POIs_2nd_Sword_Goblin_Encampment");
+    const content::NpcSetRow* sibling = set_named("RVR_Small_POIs_2nd_Sword_Goblin_Encampment_Pop");
+    const content::NpcSetRow* jarraks = set_named("RVR_Small_POIs_Jarraks_Throne_Goblin_Props");
+    const content::NpcSetRow* oakenbane = set_named("RVR_Oakenbane_Goblin_Destructibles_Front");
+    const content::NpcSetRow* oakenbane_back = set_named("RVR_Oakenbane_Goblin_Destructibles_Back");
+    const content::NpcAssetRow* tent = asset_named("Destructible_Sotari_Tent01");
+    const content::NpcAssetRow* totem = asset_named("Destructible_Goblin_Totem");
+    const content::NpcAssetRow* sign = asset_named("Destructible_Goblin_Sign");
+    CHECK(camp && sibling && jarraks && oakenbane && oakenbane_back && tent && totem && sign,
+          "the records the checks name are in the data (the 2nd Sword's set, its sibling set, Jarraks Throne's, Oakenbane Front's and Back's, a tent, a totem and the red banner)");
+    if (!camp || !sibling || !jarraks || !oakenbane || !oakenbane_back || !tent || !totem || !sign) return;
+    CHECK(camp->guid == 6064631431755661312ll && spawns::camp_props_in_set(camp->name) && spawns::camp_props_in_set(jarraks->name) && !spawns::camp_props_in_set(sibling->name) &&
+              !spawns::camp_props_in_set(oakenbane->name) && !spawns::camp_props_in_set(oakenbane_back->name) && !spawns::camp_props_in_set(""),
+          "the list names the camp at the 2nd Sword (the set of guid 6064631431755661312) and Jarraks Throne's by their record names, not the 2nd Sword's sibling set, not Oakenbane Front or Back");
+    CHECK(spawns::is_camp_prop_asset(*tent) && spawns::is_camp_prop_asset(*totem) && !spawns::is_camp_prop_asset(*sign), "a tent and a totem are meshes of the Sotari folder, the red goblin banner is a Blueprint");
+    spawns::SpawnContext open;
+    open.open_camp_props = true;
+    const spawns::SpawnFilter keeps(open, nullptr);
+    CHECK(keeps.keeps_camp_prop(*tent, *camp) && keeps.keeps_camp_prop(*totem, *camp) && keeps.keeps_camp_prop(*tent, *jarraks) && keeps.keeps_camp_prop(*totem, *jarraks),
+          "the open world's context keeps a tent and a totem of a listed camp");
+    CHECK(!keeps.keeps_camp_prop(*sign, *camp) && !keeps.keeps_camp_prop(*sign, *jarraks), "... not a camp's red banner (no mesh)");
+    CHECK(!keeps.keeps_camp_prop(*tent, *sibling) && !keeps.keeps_camp_prop(*tent, *oakenbane) && !keeps.keeps_camp_prop(*totem, *oakenbane) && !keeps.keeps_camp_prop(*tent, *oakenbane_back),
+          "... and no mesh of an unlisted set: not the sibling set, not Oakenbane Front's or Back's");
+    spawns::SpawnContext off = open;
+    off.open_camp_props = false;
+    CHECK(!spawns::SpawnFilter(off, nullptr).keeps_camp_prop(*tent, *camp), "with the switch off (--no-camp-props) nothing is kept");
+    spawns::SpawnContext unfiltered = open;
+    unfiltered.enabled = false;
+    CHECK(!spawns::SpawnFilter(unfiltered, nullptr).keeps_camp_prop(*tent, *camp), "with the spawn filter off (--no-spawn-filter) nothing is kept");
+    spawns::SpawnContext town;
+    town.camp_props = true;
+    const spawns::SpawnFilter towns(town, nullptr);
+    CHECK(towns.keeps_camp_prop(*tent, *oakenbane) && towns.keeps_camp_prop(*tent, *camp) && !towns.keeps_camp_prop(*sign, *oakenbane),
+          "a town's context (camp_props) keeps the meshes of every set of its layout, as before");
+    spawns::NodeSite site;
+    site.name = "Verra_RVR_Winstead";
+    const spawns::SpawnContext node = spawns::node_spawn_context(open, site, {});
+    spawns::NodeSite elsewhere;
+    elsewhere.name = "Verra_RVR_Aela";
+    const spawns::SpawnContext other = spawns::node_spawn_context(open, elsewhere, {});
+    CHECK(node.camp_props && !node.open_camp_props && !other.camp_props && !other.open_camp_props && !spawns::SpawnFilter(other, nullptr).keeps_camp_prop(*tent, *camp),
+          "a node's context never carries the open world's switch: Winstead's has its own list, another node's keeps nothing, even in a listed camp's set");
+}
+
+/// What the selection keeps of the whole Riverlands with every set allowed (a town's switch): the 319 points of the research, all of them in the nineteen listed camps, and none Oakenbane's (held by the
+/// node level).  So the listed camps are every set whose mesh points pass the filter.
+static void test_open_camp_selection(const content::PopulationData& data, const spawns::CapturedData& captured, PlayerWorld& world) {
+    std::printf("the selection over the Riverlands: 319 mesh points pass the filter, all of them are the listed camps'\n");
+    npc::MotionTable table;
+    std::string error;
+    CHECK(table.load(open_camp_file("npc_motion.tsv"), error), "the Blueprint table loads");
+    const spawns::TemplateSource templates{&captured, world.generic_npcs(), nullptr};
+    spawns::SpawnContext every;
+    every.hour = 12.0;
+    every.camp_props = true;   // (what a town's context has: every set)
+    const spawns::SpawnFilter every_filter(every, &table);
+    spawns::PopulationStats all_stats;
+    const std::vector<spawns::DataSpawn> all = spawns::select_data_spawns(data, templates, spawns::AreaConfig::riverlands(), all_stats, &every_filter);
+    std::map<std::string, size_t> by_set;
+    for (const spawns::DataSpawn& s : all) {
+        if (!s.camp_prop) continue;
+        const auto it = data.sets.find(s.set);
+        ++by_set[it == data.sets.end() ? std::string("?") : it->second.name];
+    }
+    std::printf("    with every set allowed %zu mesh points pass, in %zu sets\n", static_cast<size_t>(all_stats.camp_props), by_set.size());
+    size_t in_camps = 0;
+    for (const OpenCamp& c : kOpenCamps) in_camps += by_set[c.set];
+    CHECK(all_stats.camp_props == 319 && in_camps == open_camp_total_props() && by_set["RVR_Small_POIs_Jarraks_Throne_Goblin_Props"] == 26 && by_set["RVR_Small_POIs_2nd_Sword_Goblin_Encampment"] == 25,
+          "with every set allowed the selection keeps the research's 319 points of the Sotari meshes, and every one is a listed camp's (25 the 2nd Sword's, 26 Jarraks Throne's)");
+    CHECK(by_set.count("RVR_Oakenbane_Goblin_Destructibles_Front") == 0 && by_set.count("RVR_Oakenbane_Goblin_Destructibles_Back") == 0,
+          "... and none is Oakenbane Front's or Back's (held by the node level)");
+    // the open world's own context keeps the listed camps' points and nothing else
+    spawns::SpawnContext open;
+    open.hour = 12.0;
+    open.open_camp_props = true;
+    const spawns::SpawnFilter open_filter(open, &table);
+    spawns::PopulationStats open_stats;
+    const std::vector<spawns::DataSpawn> kept = spawns::select_data_spawns(data, templates, spawns::AreaConfig::riverlands(), open_stats, &open_filter);
+    size_t props = 0, in_listed = 0;
+    std::map<std::string, size_t> kept_by_set;
+    for (const spawns::DataSpawn& s : kept) {
+        if (!s.camp_prop) continue;
+        ++props;
+        const auto it = data.sets.find(s.set);
+        const std::string name = it == data.sets.end() ? std::string("?") : it->second.name;
+        ++kept_by_set[name];
+        in_listed += open_camp_of(name) < kOpenCampCount ? 1 : 0;
+    }
+    bool each_camp = true;
+    for (const OpenCamp& c : kOpenCamps) each_camp = each_camp && kept_by_set[c.set] == c.props;
+    CHECK(props == open_camp_total_props() && in_listed == props && open_stats.camp_props == props && each_camp,
+          "the open world's context keeps exactly the listed camps' 319 points (each camp's own number), and no point of another set");
+}
+
+/// What the world holds once the props are on: 25 MeshProp actors, at the 25 places, on the landscape, the way the town's props are made.
+static void test_open_camp_props_stand(PlayerWorld& world) {
+    std::printf("the 2nd Sword's props stand on the real ground (the first camp's table, worked out apart from the server)\n");
+    const world::ActorRegistry& registry = world.registry();
+    const PlayerWorld::OpenCampProps& made = world.open_camp_props();
+    size_t table_shown = 0, table_hidden = 0;
+    for (const spawns::CampPropHeight& r : spawns::kCampPropHeights) (r.shown ? table_shown : table_hidden) += 1;
+    CHECK(registry.count(world::ActorKind::MeshProp) == open_camp_total_standing() && made.actors.size() == open_camp_total_standing() && made.camps == kOpenCampCount &&
+              made.on_surface == table_shown && made.left_out == table_hidden && made.on_ground == open_camp_total_standing() - table_shown && made.at_data_height == 0,
+          "loading the Riverlands makes exactly 315 MeshProp actors, in 19 camps: 238 on the landscape, 77 on a ruin's floor, a rubble heap or a rock (the table's rows), none at the data's height, and 4 left out");
+    std::map<std::string, size_t> by_mesh;
+    std::set<uint64_t> used;
+    size_t matched = 0, within_landscape = 0, within_data = 0, same_as_terrain = 0, same_open = 0;
+    double worst_landscape = 0, worst_data = 0, worst_yaw = 0;
+    std::printf("    %-18s %12s %12s %10s %10s %10s %10s\n", "mesh", "x", "y", "data z", "landscape", "stands at", "open z");
+    for (const OpenCampProp& want : kSecondSwordProps) {
+        const std::string mesh_path = std::string(spawns::kCampPropMeshFolder) + want.mesh + "." + want.mesh;
+        const world::WorldActor* a = nullptr;
+        for (const uint64_t id : made.actors) {
+            const world::WorldActor* c = registry.find(id);
+            if (!c || used.count(id) || c->npc.archetype != mesh_path || std::fabs(c->x - want.x) > 0.1 || std::fabs(c->y - want.y) > 0.1) continue;
+            a = c;
+            used.insert(id);
+            break;
+        }
+        char msg[420];
+        std::snprintf(msg, sizeof(msg), "%s at (%.1f, %.1f) has its prop", want.mesh, want.x, want.y);
+        CHECK(a != nullptr, msg);
+        if (!a) continue;
+        ++matched;
+        ++by_mesh[want.mesh];
+        double terrain = 0;
+        const bool have_terrain = world.nav()->terrain_height(a->x, a->y, &terrain);
+        const double open_z = a->actor.open.spawn.location ? repl::dequantize_vector(*a->actor.open.spawn.location, 10).z : -1.0e18;
+        std::printf("    %-18s %12.1f %12.1f %10.1f %10.1f %10.1f %10.1f\n", want.mesh, want.x, want.y, want.data_z, want.landscape_z, a->z, open_z);
+        const double off_landscape = a->z - want.landscape_z, off_data = a->z - want.data_z;
+        worst_landscape = std::max(worst_landscape, std::fabs(off_landscape));
+        worst_data = std::max(worst_data, std::fabs(off_data));
+        within_landscape += std::fabs(off_landscape) <= 0.5 ? 1 : 0;
+        within_data += std::fabs(off_data) <= 40.0 ? 1 : 0;
+        same_as_terrain += have_terrain && a->z == terrain ? 1 : 0;
+        same_open += std::fabs(open_z - a->z) <= 0.1 ? 1 : 0;
+        // (the data holds a heading as a float: -60 comes out a few millionths of a degree off, which the open's 16-bit heading does not show)
+        worst_yaw = std::max(worst_yaw, std::fabs(a->yaw_degrees - want.yaw));
+        const bool heading = std::fabs(a->yaw_degrees - want.yaw) <= 0.001 && a->actor.open.spawn.rotation && a->actor.open.spawn.rotation->pitch == 0 && a->actor.open.spawn.rotation->roll == 0 &&
+                             a->actor.open.spawn.rotation->yaw == spawns::util::angle16(a->yaw_degrees) &&
+                             std::abs(static_cast<int>(spawns::util::angle16(a->yaw_degrees)) - static_cast<int>(spawns::util::angle16(want.yaw))) <= 1;
+        std::snprintf(msg, sizeof(msg), "%s at (%.1f, %.1f): on the landscape within 0.5 cm (%+.2f), within 40 cm of the data's height (%+.2f), the open at the actor's height, the data's heading %.0f, scale 1", want.mesh, want.x,
+                      want.y, off_landscape, off_data, want.yaw);
+        CHECK(std::fabs(off_landscape) <= 0.5 && std::fabs(off_data) <= 40.0 && std::fabs(open_z - a->z) <= 0.1 && heading && !a->actor.open.spawn.scale && a->kind == world::ActorKind::MeshProp,
+              msg);
+    }
+    CHECK(matched == kSecondSwordCount && used.size() == kSecondSwordCount, "each of the 25 places has one prop and no prop stands twice");
+    CHECK(by_mesh["Sotari_Tent01"] == 5 && by_mesh["Sotari_Tent02"] == 12 && by_mesh["Sotari_Prop_Banner"] == 1 && by_mesh["Sotari_Prop_Totem"] == 7, "5 tents, 12 bigger tents (Tent02), 1 banner and 7 totems");
+    std::printf("    the most off the landscape %.2f cm, the most off the data's height %.2f cm, the most off the data's heading %.6f degrees\n", worst_landscape, worst_data, worst_yaw);
+    CHECK(within_landscape == kSecondSwordCount && within_data == kSecondSwordCount && same_as_terrain == kSecondSwordCount && same_open == kSecondSwordCount,
+          "all 25 stand on the baked landscape within 0.5 cm and within 40 cm of the data's height; actor and open agree");
+    size_t all_in_registry = 0, no_controller = 0, no_ref = 0;
+    for (const uint64_t id : made.actors) {
+        const world::WorldActor* a = registry.find(id);
+        all_in_registry += a ? 1 : 0;
+        no_controller += a && a->npc.controller == 0 && a->npc.collision_cylinder == 0 && a->npc.interact_component == 0 ? 1 : 0;
+        no_ref += a && a->npc.spawn_ref == 0 && a->prop.slot == 0 ? 1 : 0;
+    }
+    CHECK(all_in_registry == open_camp_total_standing() && no_controller == open_camp_total_standing() && no_ref == open_camp_total_standing(), "none has a controller, a collision cylinder, an interactable, a spawn reference or a recipe");
+    CHECK(world.area_report()->recipes.size() == open_camp_facts(world).recipes && world.area_report()->camp_props.size() == open_camp_total_props() && world.area_report()->data_npcs + world.area_report()->captured_npcs +
+              world.area_report()->gatherables + world.area_report()->gm_vendors + world.area_report()->shrines_made == world.area_report()->total(),
+          "the area's report counts the 319 apart: they are in no NPC total and make no recipe");
+}
+
+
+/// The names the list is built from: each is exactly one set of the data, the server's list is this test's list, every mesh point of them has one candidate asset, and a mistyped or renamed name shows nothing.
+static void test_open_camp_names(const std::vector<OpenCampPoint>& points, const std::vector<std::string>& problems) {
+    std::printf("the open world's camps: the names, and what the data puts in each\n");
+    for (const std::string& p : problems) std::printf("    %s\n", p.c_str());
+    CHECK(problems.empty(), "each camp's name is exactly one set of the data, and each of their mesh points has exactly one candidate asset");
+    const size_t listed = sizeof(spawns::kCampPropSets) / sizeof(spawns::kCampPropSets[0]);
+    bool each_known = true, each_listed = true;
+    for (const std::string_view n : spawns::kCampPropSets) each_known = each_known && open_camp_of(std::string(n)) < kOpenCampCount;
+    for (const OpenCamp& c : kOpenCamps) each_listed = each_listed && spawns::camp_props_in_set(c.set);
+    CHECK(listed == kOpenCampCount && each_known && each_listed, "the server's list of camps (spawns/camp_props.h kCampPropSets) is exactly this test's list of 19 camps: the same names, the same number");
+    CHECK(!spawns::camp_props_in_set("RVR_Cyclops_Altar_Destructible") && !spawns::camp_props_in_set("rvr_cyclops_altar_destructibles") && !spawns::camp_props_in_set("RVR_Cyclops_Altar_Destructibles ") &&
+              !spawns::camp_props_in_set("") && !spawns::camp_props_in_set("RVR_Oakenbane_Goblin_Destructibles_Front") && !spawns::camp_props_in_set("RVR_Oakenbane_Goblin_Destructibles_Back"),
+          "a name with a letter missing, in another case, with a space after it, or empty is no camp (a mistyped name shows nothing, and the list-and-data check above fails on it); Oakenbane Front and Back are not on the list");
+    size_t count[kOpenCampCount] = {}, kinds[kOpenCampCount][7] = {};
+    for (const OpenCampPoint& p : points) {
+        ++count[p.camp];
+        const int k = open_camp_kind(p.asset->name);
+        if (k >= 0) ++kinds[p.camp][k];
+    }
+    size_t total = 0;
+    for (size_t c = 0; c < kOpenCampCount; ++c) {
+        const OpenCamp& w = kOpenCamps[c];
+        const size_t want[7] = {w.tent01, w.tent01x2, w.tent02, w.leanto, w.tower, w.banner, w.totem};
+        bool mix = true;
+        size_t sum = 0;
+        for (size_t k = 0; k < 7; ++k) {
+            mix = mix && kinds[c][k] == want[k];
+            sum += kinds[c][k];
+        }
+        total += count[c];
+        char msg[400];
+        std::snprintf(msg, sizeof(msg), "%s: %zu props: %zu Tent01, %zu Tent01 double size, %zu Tent02, %zu lean-tos, %zu tower tops, %zu banners, %zu totems", w.set, count[c], kinds[c][0], kinds[c][1], kinds[c][2],
+                      kinds[c][3], kinds[c][4], kinds[c][5], kinds[c][6]);
+        CHECK(count[c] == w.props && sum == count[c] && mix, msg);
+    }
+    CHECK(total == open_camp_total_props() && points.size() == total && total == 319, "the data's mesh points of the camps are the contract's 319: all of them are of the seven kinds");
+}
+
+/// What a prop stands on, from the real area_geom.bin, by the rule of tools/capture/gen_camp_prop_heights.py (written again here, with this test's own reader): the highest up-facing surface (the landscape
+/// and the placed meshes) between 60 cm under and 120 cm over the data's height at the prop's own place; none: the same at the four points 1 m around (the meshes only); none: the landscape, if it is not
+/// more than 2 m under the data's height and not more than 10 m over it; else nothing.  A mesh top that is at or under the landscape (up to 0.5 cm over it) is not seen: it is the landscape.
+struct OpenCampGround {
+    enum Kind { Landscape, Mesh, None };
+    Kind   kind = None;
+    double z = 0;      // the ground's height (cm)
+    double land = 0;   // the landscape of the file at the place
+};
+static std::vector<OpenCampGround> open_camp_grounds(const OpenCampSolid& solid, const std::vector<OpenCampPoint>& points) {
+    std::vector<OpenCampSolid::Query> queries;
+    for (const OpenCampPoint& p : points) {
+        const double lo = p.z - 60.0, hi = p.z + 120.0;
+        queries.push_back({p.x, p.y, lo, hi});
+        queries.push_back({p.x + 100.0, p.y, lo, hi});
+        queries.push_back({p.x - 100.0, p.y, lo, hi});
+        queries.push_back({p.x, p.y + 100.0, lo, hi});
+        queries.push_back({p.x, p.y - 100.0, lo, hi});
+    }
+    const std::vector<std::vector<OpenCampSolid::Hit>> hits = solid.scan(queries);
+    std::vector<OpenCampGround> out(points.size());
+    for (size_t i = 0; i < points.size(); ++i) {
+        const OpenCampPoint& p = points[i];
+        OpenCampGround& g = out[i];
+        if (!solid.terrain(p.x, p.y, &g.land)) continue;
+        const double lo = p.z - 60.0, hi = p.z + 120.0;
+        double top = -1.0e30;
+        for (const OpenCampSolid::Hit& h : hits[5 * i]) {
+            if (h.up) top = std::max(top, h.z);
+        }
+        if (g.land >= lo && g.land <= hi) top = std::max(top, g.land);
+        if (top < -1.0e29) {
+            for (size_t k = 1; k < 5; ++k) {
+                for (const OpenCampSolid::Hit& h : hits[5 * i + k]) {
+                    if (h.up) top = std::max(top, h.z);
+                }
+            }
+        }
+        if (top > -1.0e29) {
+            if (top <= g.land + 0.5) {
+                g.kind = OpenCampGround::Landscape;
+                g.z = g.land;
+            } else {
+                g.kind = OpenCampGround::Mesh;
+                g.z = top;
+            }
+        } else if (g.land >= p.z - 200.0 && g.land <= p.z + 1000.0) {
+            g.kind = OpenCampGround::Landscape;
+            g.z = g.land;
+        }
+    }
+    return out;
+}
+
+/// The table the server reads (spawns/camp_prop_heights.h) against the real area_geom.bin: every row is what the rule gives now (not stale), every point whose ground is not the landscape has its row (none
+/// missing), no row is for a point that stands on the landscape (none not needed), and the points with no ground are rows that say so.
+static void test_open_camp_table(const std::vector<OpenCampPoint>& points, const std::vector<OpenCampGround>& grounds) {
+    std::printf("the heights table (spawns/camp_prop_heights.h) against the real area_geom.bin\n");
+    size_t rows_mesh = 0, rows_none = 0;
+    for (const spawns::CampPropHeight& r : spawns::kCampPropHeights) (r.shown ? rows_mesh : rows_none) += 1;
+    size_t wanted_mesh = 0, wanted_none = 0, stale = 0, missing = 0, not_needed = 0, landscape = 0;
+    std::set<std::tuple<int64_t, int64_t, int64_t>> used;
+    for (size_t i = 0; i < points.size(); ++i) {
+        const OpenCampPoint& p = points[i];
+        const spawns::CampPropHeight* row = spawns::camp_prop_height(p.placement, p.set, p.key);
+        if (row) used.insert({row->placement, row->set, row->key});
+        switch (grounds[i].kind) {
+        case OpenCampGround::Landscape:
+            ++landscape;
+            not_needed += row ? 1 : 0;
+            break;
+        case OpenCampGround::Mesh:
+            ++wanted_mesh;
+            missing += row ? 0 : 1;
+            stale += row && (!row->shown || std::fabs(row->z - grounds[i].z) > 0.5) ? 1 : 0;
+            break;
+        case OpenCampGround::None:
+            ++wanted_none;
+            missing += row ? 0 : 1;
+            stale += row && row->shown ? 1 : 0;
+            break;
+        }
+    }
+    const size_t strays = (sizeof(spawns::kCampPropHeights) / sizeof(spawns::kCampPropHeights[0])) - used.size();   // (a row no point of the camps has)
+    std::printf("    %zu points: %zu on the landscape, %zu on a mesh, %zu with no ground; the table has %zu rows (%zu on a mesh, %zu left out): %zu stale, %zu missing, %zu not needed, %zu with no point\n",
+                points.size(), landscape, wanted_mesh, wanted_none, rows_mesh + rows_none, rows_mesh, rows_none, stale, missing, not_needed, strays);
+    CHECK(wanted_mesh == 77 && wanted_none == 4 && landscape == 238 && points.size() == 319,
+          "of the 319 points, 77 stand on a ruin's floor, a rubble heap or a rock, 4 have no ground at all (the Korra'Loch totems that hang 75 to 118 m over it), and the other 238 stand on the landscape");
+    CHECK(stale == 0 && missing == 0 && not_needed == 0 && strays == 0 && rows_mesh == wanted_mesh && rows_none == wanted_none,
+          "the table is what the rule gives over the real area_geom.bin: no row is stale, none is missing, none is for a point that stands on the landscape, none is for a point of no camp, and the four with no ground are rows that say so");
+    // the four left out, by name
+    static const double kNoGround[4][2] = {{-710579.8, 534853.3}, {-705453.5, 530732.0}, {-698641.1, 538018.7}, {-698039.3, 536756.2}};
+    size_t named = 0;
+    for (size_t i = 0; i < points.size(); ++i) {
+        if (grounds[i].kind != OpenCampGround::None) continue;
+        for (const double* n : kNoGround) {
+            named += std::fabs(points[i].x - n[0]) <= 0.1 && std::fabs(points[i].y - n[1]) <= 0.1 && points[i].asset->name == "Destructible_Goblin_Totem" &&
+                             std::string(kOpenCamps[points[i].camp].set) == "RVR_Small_PoI_Goblin_Korra'Loch_Destructibles"
+                         ? 1
+                         : 0;
+        }
+    }
+    CHECK(named == 4, "the four left out are the Korra'Loch totems at (-710579.8, 534853.3), (-705453.5, 530732.0), (-698641.1, 538018.7) and (-698039.3, 536756.2)");
+}
+
+/// Every prop of every camp, from content.db: where it must stand, what it is, its heading and scale, and the height it stands at (the rule's ground over the real area_geom.bin).
+static void test_open_camp_props_all(PlayerWorld& world, const OpenCampSolid& solid, const std::vector<OpenCampPoint>& points, const std::vector<OpenCampGround>& grounds) {
+    std::printf("every camp's props: the places, the kinds, the scales and the heights, each from content.db and area_geom.bin\n");
+    const world::ActorRegistry& registry = world.registry();
+    const PlayerWorld::OpenCampProps& made = world.open_camp_props();
+    struct Stat {
+        size_t found = 0, kinds[7] = {}, over = 0, above = 0, below = 0;
+        double lo = 1e30, hi = -1e30;
+    };
+    std::vector<Stat> stats(kOpenCampCount);
+    std::set<uint64_t> used;
+    size_t standing = 0, left_out = 0, named = 0, on_terrain = 0, open_same = 0, headed = 0, scales_ok = 0, at_ground = 0, not_under = 0;
+    double worst_up = 0, worst_down = 0;
+    std::vector<std::string> over_lines;
+    for (size_t i = 0; i < points.size(); ++i) {
+        const OpenCampPoint& p = points[i];
+        if (grounds[i].kind == OpenCampGround::None) {   // (no ground: no prop)
+            ++left_out;
+            continue;
+        }
+        ++standing;
+        const world::WorldActor* a = nullptr;
+        for (const uint64_t id : made.actors) {
+            const world::WorldActor* c = registry.find(id);
+            if (!c || used.count(id) || c->npc.archetype != p.asset->asset_ref || std::fabs(c->x - p.x) > 0.1 || std::fabs(c->y - p.y) > 0.1) continue;
+            a = c;
+            used.insert(id);
+            break;
+        }
+        char msg[300];
+        std::snprintf(msg, sizeof(msg), "%s: %s at (%.1f, %.1f) has its prop", kOpenCamps[p.camp].set, p.asset->name.c_str(), p.x, p.y);
+        CHECK(a != nullptr, msg);
+        if (!a) continue;
+        Stat& s = stats[p.camp];
+        ++s.found;
+        const int kind = open_camp_kind(p.asset->name);
+        if (kind >= 0) ++s.kinds[kind];
+        named += a->npc.name == p.asset->name && a->kind == world::ActorKind::MeshProp ? 1 : 0;
+        double terrain = 0;
+        const bool have_terrain = world.nav()->terrain_height(a->x, a->y, &terrain);
+        // on the landscape of the walking map to the bit where the ground is the landscape; at the table's height where it is a mesh's top
+        on_terrain += grounds[i].kind == OpenCampGround::Landscape ? (have_terrain && a->z == terrain ? 1 : 0) : 1;
+        at_ground += std::fabs(a->z - grounds[i].z) <= 0.5 ? 1 : 0;
+        not_under += a->z >= grounds[i].land - 0.5 ? 1 : 0;   // (a prop is never under the landscape at its own place)
+        const double open_z = a->actor.open.spawn.location ? repl::dequantize_vector(*a->actor.open.spawn.location, 10).z : -1.0e18;
+        open_same += std::fabs(open_z - a->z) <= 0.1 ? 1 : 0;
+        headed += std::fabs(a->yaw_degrees - p.yaw) <= 0.001 && a->actor.open.spawn.rotation && a->actor.open.spawn.rotation->yaw == spawns::util::angle16(a->yaw_degrees) ? 1 : 0;
+        const auto& scale = a->actor.open.spawn.scale;
+        const bool plain = p.asset->scale_min == 1.0 && p.asset->scale_max == 1.0;
+        const bool scale_ok = plain ? !scale
+                                    : (scale && p.asset->scale_max == p.asset->scale_min && scale->mode == repl::QuantVec::Mode::RawDouble &&
+                                       std::bit_cast<double>(static_cast<uint64_t>(scale->x)) == p.asset->scale_min && std::bit_cast<double>(static_cast<uint64_t>(scale->y)) == p.asset->scale_min &&
+                                       std::bit_cast<double>(static_cast<uint64_t>(scale->z)) == p.asset->scale_min);
+        scales_ok += scale_ok ? 1 : 0;
+        const double delta = a->z - p.z;   // the ground over the data's height
+        s.lo = std::min(s.lo, delta);
+        s.hi = std::max(s.hi, delta);
+        if (std::fabs(delta) > 100.0) {
+            ++s.over;
+            ++(delta > 0 ? s.above : s.below);
+            if (p.camp < 13) {
+                worst_up = std::max(worst_up, delta);
+                worst_down = std::min(worst_down, delta);
+            }
+            char line[400];
+            std::snprintf(line, sizeof(line), "%s: %s at (%.1f, %.1f): data z %.1f, stands at %.1f (%+.1f cm)", kOpenCamps[p.camp].set, p.asset->name.c_str(), p.x, p.y, p.z, a->z, delta);
+            over_lines.push_back(line);
+        }
+    }
+    CHECK(standing == open_camp_total_standing() && left_out == 4 && used.size() == standing && made.actors.size() == standing,
+          "each of the 315 places that has a ground has one prop and no prop stands twice or stands where the data has none; the four with no ground have none");
+    CHECK(named == standing && open_same == standing && headed == standing && scales_ok == standing && on_terrain == standing,
+          "each is the asset's mesh prop (MeshProp, the asset's name), with the open at the actor's height, the data's heading and the asset's scale (none for 1, 2 on three axes for the double tents), standing on the walking map's landscape where its ground is the landscape");
+    CHECK(at_ground == standing && not_under == standing,
+          "each stands within 0.5 cm of the ground the rule gives over area_geom.bin, and none stands under the landscape at its own place (more than 0.5 cm): a surface under the landscape is never seen");
+    std::printf("    %-52s %5s  %-70s %9s %9s %5s\n", "camp", "props", "mix", "min", "max", "> 1 m");
+    size_t over_total = 0, over_13 = 0, up_13 = 0, down_13 = 0;
+    for (size_t c = 0; c < kOpenCampCount; ++c) {
+        const Stat& s = stats[c];
+        const OpenCamp& w = kOpenCamps[c];
+        char mix[200] = "";
+        for (size_t k = 0; k < 7; ++k) {
+            if (s.kinds[k] == 0) continue;
+            char one[60];
+            std::snprintf(one, sizeof(one), "%s%zu %s", mix[0] ? ", " : "", s.kinds[k], open_camp_kind_name(static_cast<int>(k)));
+            std::strncat(mix, one, sizeof(mix) - std::strlen(mix) - 1);
+        }
+        std::printf("    %-52s %5zu  %-70s %+9.1f %+9.1f %5zu\n", w.set, s.found, mix, s.lo, s.hi, s.over);
+        char msg[300];
+        std::snprintf(msg, sizeof(msg), "%s: %zu props stand, %zu of them more than 1 m off the data's height", w.set, w.props - w.left_out, w.over_1m);
+        CHECK(s.found == w.props - w.left_out && s.over == w.over_1m, msg);
+        over_total += s.over;
+        if (c < 13) {
+            over_13 += s.over;
+            up_13 += s.above;
+            down_13 += s.below;
+        }
+    }
+    for (const std::string& l : over_lines) std::printf("    over 1 m: %s\n", l.c_str());
+    std::printf("    %zu props stand more than 1 m off the data's height; in the first 13 camps %zu (%zu on the landscape above it, %zu on the landscape under it), the most up %.1f cm, the most down %.1f cm\n", over_total,
+                over_13, up_13, down_13, worst_up, worst_down);
+    CHECK(over_13 == 24 && up_13 == 23 && down_13 == 1 && over_total == open_camp_total_over_1m(),
+          "in the 13 camps of the open Riverlands that are not on ruins, exactly 24 props stand more than 1 m off the data's height: Halcyon West 5, Samia's Hope 5, Jarraks Throne 5 (one of them 106.6 cm lower), Killing Fields 4, Steel Bloom 3, Cyclops Altar 1, Oakenbane Outer 1");
+    CHECK(worst_up > 884.0 && worst_up < 885.0 && worst_down < -106.0 && worst_down > -107.0, "the most lifted is 8.85 m (Halcyon West), the one put down is 1.07 m (Jarraks Throne)");
+    (void)solid;
+}
+
+/// What a player sees at each prop's foot and at each camp's standing point, read from the real area_geom.bin with a reader that is not the server's: the landscape under every prop, the solid things the
+/// vertical line through the place crosses over the foot, the standing points, and the load.
+static void test_open_camp_geometry(PlayerWorld& world, const OpenCampSolid& solid, const std::vector<OpenCampPoint>& points) {
+    std::printf("what stands over the props' feet and the standing points: the real area_geom.bin\n");
+    const world::ActorRegistry& registry = world.registry();
+    struct Prop {
+        const world::WorldActor* actor = nullptr;
+        const OpenCampPoint*     point = nullptr;
+        double                   land = 0;   // the landscape of the file under the place
+    };
+    std::vector<Prop> props;
+    for (const uint64_t id : world.open_camp_props().actors) {
+        const world::WorldActor* a = registry.find(id);
+        const OpenCampPoint* point = nullptr;
+        for (const OpenCampPoint& p : points) {
+            if (a && std::fabs(a->x - p.x) <= 0.1 && std::fabs(a->y - p.y) <= 0.1 && a->npc.archetype == p.asset->asset_ref) point = &p;
+        }
+        if (a && point) props.push_back({a, point, 0.0});
+    }
+    CHECK(props.size() == open_camp_total_standing(), "every prop that stands is paired with its point of the data");
+    size_t no_land = 0, under = 0;
+    for (Prop& p : props) {
+        double z = 0;
+        if (!solid.terrain(p.actor->x, p.actor->y, &z)) {
+            ++no_land;
+            continue;
+        }
+        p.land = z;
+        under += p.actor->z < z - 0.5 ? 1 : 0;
+    }
+    CHECK(no_land == 0 && under == 0, "the landscape of area_geom.bin is under every prop, and no prop's ground lies under it (more than 0.5 cm) at its own place");
+
+    // the vertical line through every prop's place, and through every standing point
+    std::vector<OpenCampSolid::Query> queries;
+    for (const Prop& p : props) queries.push_back({p.actor->x, p.actor->y, p.actor->z - 400.0, p.actor->z + 3000.0});
+    for (size_t c = 0; c < kOpenCampCount; ++c) queries.push_back({kOpenCamps[c].stand_x, kOpenCamps[c].stand_y, kOpenCamps[c].stand_z - 100.0, kOpenCamps[c].stand_z + 4000.0});
+    const auto t0 = std::chrono::steady_clock::now();
+    const std::vector<std::vector<OpenCampSolid::Hit>> hits = solid.scan(queries);
+    std::printf("    %zu vertical lines through the placed meshes in %s\n", queries.size(), ms_since(t0).c_str());
+
+    // The solid things over a prop's ground.  Between 20 cm and 2 m over it: only the ones the game's own placement puts there (named below).  Between its ground and 20 cm: no top that faces up.
+    struct Named {
+        const char* camp;
+        const char* asset;
+        double      x, y;
+    };
+    static const Named kNamed[] = {
+        {"RVR_Killing_Fields_Goblin_Destructible_Props", "Destructible_Sotari_Tent02", -817872.5, 572160.8},
+        {"RVR_Aelan_Ruins_Upper_Goblin_Destructibles", "Destructible_Sotari_Prop_Banner", -785498.7, 603692.5},
+        {"RVR_Aelan_Ruins_Upper_Goblin_Destructibles", "Destructible_Sotari_Prop_Banner", -785486.5, 602338.3},
+        {"RVR_Aelan_Ruins_Upper_Goblin_Destructibles", "Destructible_Sotari_Tent01", -788937.5, 586690.1},
+        {"RVR_Daragal_Goblin_Props", "Destructible_Goblin_Totem", -1071989.8, 657515.2},
+        {"RVR_Hall_of_Judication_Destructibles", "Destructible_Goblin_Totem", -975765.0, 544887.7},
+    };
+    size_t in_band = 0, named_found = 0, up_low = 0, over_2m_first13 = 0, over_2m_all = 0;
+    bool killing_named = false;
+    std::vector<std::string> over_lines;
+    for (size_t i = 0; i < props.size(); ++i) {
+        const Prop& p = props[i];
+        const double ground = p.actor->z;
+        bool band = false;
+        double lowest_over = 1e30;
+        for (const OpenCampSolid::Hit& h : hits[i]) {
+            const double d = h.z - ground;
+            if (d > 20.0 && d <= 200.0) band = true;
+            if (d > 200.0) lowest_over = std::min(lowest_over, d);
+            if (h.up && d > 0.5 && d <= 20.0) {
+                ++up_low;
+                std::printf("    an up-facing top %.1f cm over the ground of the %s at (%.1f, %.1f) of %s: %s\n", d, p.point->asset->name.c_str(), p.actor->x, p.actor->y, kOpenCamps[p.point->camp].set,
+                            h.mesh.c_str());
+            }
+        }
+        if (lowest_over < 1e29) {
+            ++over_2m_all;
+            over_2m_first13 += p.point->camp < 13 ? 1 : 0;
+            char line[300];
+            std::snprintf(line, sizeof(line), "the %s at (%.1f, %.1f) of %s has a solid %.1f cm over its ground", p.point->asset->name.c_str(), p.actor->x, p.actor->y, kOpenCamps[p.point->camp].set, lowest_over);
+            over_lines.push_back(line);
+        }
+        if (!band) continue;
+        ++in_band;
+        bool is_named = false;
+        for (const Named& n : kNamed) {
+            const bool here = std::fabs(p.actor->x - n.x) <= 0.1 && std::fabs(p.actor->y - n.y) <= 0.1 && p.point->asset->name == n.asset && std::string(kOpenCamps[p.point->camp].set) == n.camp;
+            is_named = is_named || here;
+            if (here) ++named_found;
+        }
+        std::printf("    solid between 20 cm and 2 m over the ground of the %s at (%.1f, %.1f) of %s%s:\n", p.point->asset->name.c_str(), p.actor->x, p.actor->y, kOpenCamps[p.point->camp].set, is_named ? "" : " (NOT NAMED)");
+        bool boulder = false, log_bottom = false, log_top = false;
+        for (const OpenCampSolid::Hit& h : hits[i]) {
+            const double d = h.z - ground;
+            if (d < -20.0 || d > 300.0) continue;
+            std::printf("        %+8.1f cm %-4s %s\n", d, h.up ? "up" : "down", h.mesh.c_str());
+            boulder = boulder || (h.up && std::fabs(d - 43.6) <= 1.0 && h.mesh.find("S_Riverlands_RockFormation_3") != std::string::npos);
+            log_bottom = log_bottom || (!h.up && std::fabs(d - 115.7) <= 1.0 && h.mesh.find("Palisadelog_6") != std::string::npos);
+            log_top = log_top || (h.up && std::fabs(d - 216.0) <= 1.0 && h.mesh.find("Palisadelog_6") != std::string::npos);
+        }
+        if (std::string(kOpenCamps[p.point->camp].set) == "RVR_Killing_Fields_Goblin_Destructible_Props") killing_named = boulder && log_bottom && log_top;
+    }
+    for (const std::string& l : over_lines) std::printf("    over 2 m: %s\n", l.c_str());
+    CHECK(in_band == sizeof(kNamed) / sizeof(kNamed[0]) && named_found == in_band,
+          "nothing solid is between 20 cm and 2 m over the ground of any prop but six, which the game's own placement puts there: the Killing Fields Tent02 (a boulder and a palisade log), two Aelan banners in planters, an Aelan tent under an oak, a Daragal totem in a hay pile and the Hall of Judication totem in the rubble");
+    CHECK(killing_named, "the Killing Fields tent at (-817872.5, 572160.8) has the boulder S_Riverlands_RockFormation_3 (its top 43.6 cm over its ground) and the log Palisadelog_6 (115.7 to 216.0 cm) through it");
+    CHECK(up_low == 0, "no top that faces up lies between a prop's ground and 20 cm over it (the ground is the highest surface there)");
+    CHECK(over_2m_first13 == 6, "in the 13 camps that are not on ruins six props have a solid over them above 2 m: the Killing Fields tent's palisade log, four Lake Bountiful tents under a cliff and an Oakenbane Outer lean-to under a rock");
+    std::printf("    %zu props in all have a solid over them above 2 m\n", over_2m_all);
+
+    // the standing points: the ground there, 10 m from every prop, the props within 45 m, nothing solid within 10 m above
+    std::printf("    %-52s %10s %10s %9s %9s %8s %7s %s\n", "standing point of", "x", "y", "ground z", "landscape", "nearest", "<= 45 m", "lowest solid over the ground");
+    for (size_t c = 0; c < kOpenCampCount; ++c) {
+        const OpenCamp& w = kOpenCamps[c];
+        double land = 0;
+        solid.terrain(w.stand_x, w.stand_y, &land);
+        double nearest = 1e30;
+        size_t near45 = 0;
+        for (const Prop& p : props) {
+            const double d = std::hypot(p.actor->x - w.stand_x, p.actor->y - w.stand_y);
+            nearest = std::min(nearest, d);
+            near45 += d <= 4500.0 ? 1 : 0;
+        }
+        double lowest = 1e30;
+        bool surface = false;
+        size_t up_over = 0;
+        for (const OpenCampSolid::Hit& h : hits[props.size() + c]) {
+            const double d = h.z - w.stand_z;
+            if (h.up && std::fabs(d) <= 1.0) surface = true;
+            if (d > 20.0) lowest = std::min(lowest, d);
+            up_over += h.up && d > 1.0 && d <= 20.0 ? 1 : 0;
+        }
+        const bool ground_ok = w.floor ? (surface && up_over == 0) : (std::fabs(land - w.stand_z) <= 1.0 && up_over == 0);
+        std::printf("    %-52s %10.0f %10.0f %9.1f %9.1f %7.1fm %7zu %s\n", w.set, w.stand_x, w.stand_y, w.stand_z, land, nearest / 100.0, near45, lowest < 1e29 ? (std::to_string(lowest) + " cm").c_str() : "none within 40 m");
+        char msg[400];
+        std::snprintf(msg, sizeof(msg), "%s: the standing point is on %s at %.1f, at least 10 m from every prop, with %zu props within 45 m and nothing solid within 10 m above it", w.set,
+                      w.floor ? "the floor" : "the landscape", w.stand_z, w.near_45);
+        CHECK(ground_ok && nearest >= 1000.0 && near45 == w.near_45 && lowest > 1000.0, msg);
+    }
+
+    // the load: the most props within 150 m and within 350 m of any one place
+    size_t best150 = 0, best350 = 0;
+    const OpenCampPoint* at150 = nullptr;
+    const OpenCampPoint* at350 = nullptr;
+    for (const Prop& p : props) {
+        size_t n150 = 0, n350 = 0;
+        for (const Prop& q : props) {
+            const double d = std::hypot(p.actor->x - q.actor->x, p.actor->y - q.actor->y);
+            n150 += d <= 15000.0 ? 1 : 0;
+            n350 += d <= 35000.0 ? 1 : 0;
+        }
+        if (n150 > best150) {
+            best150 = n150;
+            at150 = p.point;
+        }
+        if (n350 > best350) {
+            best350 = n350;
+            at350 = p.point;
+        }
+    }
+    std::printf("    the most props within 150 m of one place: %zu (%s); within 350 m: %zu (%s)\n", best150, at150 ? kOpenCamps[at150->camp].set : "-", best350, at350 ? kOpenCamps[at350->camp].set : "-");
+    CHECK(best150 == 38 && best350 == 58, "the most props within 150 m of any one place is 38 (Hall of Judication) and within 350 m 58 (Aelan Ruins Upper)");
+}
+
+/// A connection at the 2nd Sword's camp.
+static void test_open_camp_view(PlayerWorld& world) {
+    namespace conn = aoc::protocol::conn;
+    std::printf("a player at the camp: the 25 opens, once each; away and back\n");
+    OpenCampLog log;
+    std::vector<uint64_t> props;   // (the 2nd Sword's own 25: the other camps are more than 500 m away)
+    for (const uint64_t id : world.open_camp_props().actors) {
+        const world::WorldActor* a = world.registry().find(id);
+        for (const OpenCampProp& want : kSecondSwordProps) {
+            if (a && std::fabs(a->x - want.x) <= 0.1 && std::fabs(a->y - want.y) <= 0.1) props.push_back(id);
+        }
+    }
+    const conn::OuterHeader outer{0x500c7696u, 0, 5};
+    const conn::CustomField cf{0x38, 0x21, 0xc7, 0x0d, 0x43, 0x5d};
+    const Clock::time_point t0{std::chrono::seconds(5000)};
+    Connection server{ConnectionConfig{outer, cf, 14265, 15870}, t0};
+    fake::Client client{outer, cf, 14265, 15870};
+    ActorView::Config config;
+    config.player_id = 7;
+    config.player_name = "Tester";
+    ActorView view(world.registry(), config, [](uint32_t i) { return i >= 3 && i <= 6; });
+    Clock::time_point t = t0;
+    double px = kSecondSwordStandX, py = kSecondSwordStandY;
+    const auto pass = [&] {
+        t += std::chrono::milliseconds(60);
+        view.tick(server, px, py, t);
+        for (const auto& pkt : server.flush(t)) (void)client.receive(pkt);
+        for (const auto& pkt : client.packets({})) server.receive(pkt, t);
+        for (const AckEvent& e : server.take_ack_events()) view.on_ack(e);
+    };
+    const auto awake = [&] {
+        size_t n = 0;
+        for (const uint64_t id : props) n += view.state_of(id) == world::ClientState::Awake ? 1 : 0;
+        return n;
+    };
+    const auto open_channels = [&] {
+        size_t n = 0;
+        for (const uint64_t id : props) n += view.channel_of(id) != 0 ? 1 : 0;
+        return n;
+    };
+    for (int i = 0; i < 800 && awake() < props.size(); ++i) pass();
+    for (int i = 0; i < 40; ++i) pass();   // (the open's parts arrive over a few passes)
+    CHECK(props.size() == kSecondSwordCount && awake() == props.size() && open_channels() == props.size(), "a connection at the standing point (10.6 m from the nearest prop) has all 25 props awake, each on a channel of its own");
+    std::map<uint64_t, size_t> opens = open_camp_opens_in(log.str());
+    size_t once = 0;
+    for (const uint64_t id : props) once += opens[id] == 1 ? 1 : 0;
+    CHECK(once == props.size() && opens.size() == props.size(), "...it was sent 25 camp prop opens, each prop once, and no other prop's");
+    // a minute of the world's time and a respawn pass leave them alone
+    std::map<uint64_t, std::array<double, 4>> before;
+    std::map<uint64_t, uint32_t> versions;
+    for (const uint64_t id : props) {
+        const world::WorldActor* a = world.registry().find(id);
+        before[id] = {a->x, a->y, a->z, a->yaw_degrees};
+        versions[id] = a->version;
+    }
+    world.tick_world(1.0);
+    world.tick_world(61.0);
+    CHECK(world.respawn_npc(0, 61.0) == 0 && world.respawn_npc(static_cast<uint32_t>(world.area_report()->recipes.size() + 1), 61.0) == 0, "a respawn pass for the reference a prop has (none) and for one past the recipes makes nothing");
+    size_t still = 0;
+    for (const uint64_t id : props) {
+        const world::WorldActor* a = world.registry().find(id);
+        still += a && before[id] == std::array<double, 4>{a->x, a->y, a->z, a->yaw_degrees} && a->version == versions[id] ? 1 : 0;
+    }
+    for (int i = 0; i < 40; ++i) pass();
+    opens = open_camp_opens_in(log.str());
+    once = 0;
+    for (const uint64_t id : props) once += opens[id] == 1 ? 1 : 0;
+    CHECK(world.registry().count(world::ActorKind::MeshProp) == open_camp_total_standing() && still == props.size() && once == props.size() && awake() == props.size(),
+          "after a minute of world time and a respawn pass the 25 stand where they stood, untouched (same version), and none was opened again while the player stood");
+    // 400 m away: every one closes
+    const size_t closes_before = view.stats().closes_relevancy + view.stats().closes_dormancy;
+    px += 40000.0;
+    for (int i = 0; i < 800 && open_channels() > 0; ++i) pass();
+    for (int i = 0; i < 20; ++i) pass();
+    std::printf("    walking 400 m away closed %zu channels in all (relevancy and dormancy closes)\n", view.stats().closes_relevancy + view.stats().closes_dormancy - closes_before);
+    CHECK(open_channels() == 0 && awake() == 0, "400 m away all 25 are closed: no channel, none awake");
+    opens = open_camp_opens_in(log.str());
+    once = 0;
+    for (const uint64_t id : props) once += opens[id] == 1 ? 1 : 0;
+    CHECK(once == props.size(), "...and the walk away sent no open of a prop");
+    // and back: each opens again, once
+    px = kSecondSwordStandX;
+    for (int i = 0; i < 800 && awake() < props.size(); ++i) pass();
+    for (int i = 0; i < 40; ++i) pass();
+    opens = open_camp_opens_in(log.str());
+    size_t twice = 0;
+    for (const uint64_t id : props) twice += opens[id] == 2 ? 1 : 0;
+    CHECK(awake() == props.size() && open_channels() == props.size() && twice == props.size() && world.registry().count(world::ActorKind::MeshProp) == open_camp_total_standing(),
+          "back at the camp all 25 open again, once more each (two opens in all), and the registry still holds the same props");
+}
+
+/// The open world's camps on the real Riverlands and the real ground, with the camps off and with them on, side by side.
+static void test_open_camp_props(const content::ContentDb& db, const spawns::CapturedData& captured) {
+    std::printf("the open world's camps: 315 props in 19 camps on the real Riverlands and the real ground (%s)\n", open_camp_file("area_nav.bin").c_str());
+    {
+        std::ifstream nav(open_camp_file("area_nav.bin"), std::ios::binary);
+        CHECK(nav.good(), "the real ground (area_nav.bin) is there: these checks never skip");
+        if (!nav.good()) return;
+    }
+    // ---- the world with the camps off (--no-camp-props): the world as it was
+    std::vector<OpenCampRow> off_area_rows, off_ground_rows;
+    OpenCampFacts off_area_facts, off_ground_facts;
+    std::string off_area_ms;   // how long the area took to load with the camps off
+    size_t off_folder_prop = 0, off_folder_no_pawn = 0;
+    {
+        OpenCampWorld off;
+        const auto t0 = std::chrono::steady_clock::now();
+        const bool loaded = load_open_camp_world(off, db, false);
+        off_area_ms = ms_since(t0);
+        CHECK(loaded, "the Riverlands load with the camps off");
+        if (!loaded) {
+            std::printf("    %s\n", off.error.c_str());
+            return;
+        }
+        std::printf("    loaded in %s: %s\n", ms_since(t0).c_str(), off.world->area_report()->describe().c_str());
+        off_area_rows = open_camp_rows(off.world->registry());
+        off_area_facts = open_camp_facts(*off.world);
+        open_camp_folder_losses(*off.world->area_report()->data, off_area_facts.pop, &off_folder_prop, &off_folder_no_pawn);
+        const bool grounded = load_open_camp_ground(off);
+        CHECK(grounded, "the real ground loads (camps off)");
+        if (!grounded) {
+            std::printf("    %s\n", off.error.c_str());
+            return;
+        }
+        OpenCampLog log;
+        const size_t made = off.world->start_open_camp_props();
+        CHECK(made == 0 && off.world->open_camp_props().actors.empty() && off.world->registry().count(world::ActorKind::MeshProp) == 0 && off.world->area_report()->camp_props.empty() &&
+                  off_area_facts.pop.camp_props == 0 && open_camp_lines_with(log.str(), "open-world camp prop") == 0,
+              "with the camps off the area keeps no prop point, the step makes none and says nothing, and the registry holds no MeshProp: 0 props");
+        off_ground_rows = open_camp_rows(off.world->registry());
+        off_ground_facts = open_camp_facts(*off.world);
+    }
+    // anchors from the research: with the camps off 199 mesh points are dropped as a prop and 120 find no pawn (the live server's start log says the same)
+    std::printf("    with the camps off: %zu mesh points dropped as a prop, %zu with no pawn\n", off_folder_prop, off_folder_no_pawn);
+    CHECK(off_folder_prop == 199 && off_folder_no_pawn == 120, "with the camps off the selection drops 199 mesh points as a prop and 120 as no pawn, as the live start log does");
+
+    // ---- the camps on, with no ground file: the data's height stays, and the start says so once
+    std::vector<OpenCampDelta> deltas;
+    {
+        OpenCampWorld bare;
+        const bool loaded = load_open_camp_world(bare, db, true);
+        CHECK(loaded, "the Riverlands load with the camps on");
+        if (!loaded) {
+            std::printf("    %s\n", bare.error.c_str());
+            return;
+        }
+        PlayerWorld& world = *bare.world;
+        const std::vector<OpenCampRow> rows = open_camp_rows(world.registry());
+        std::string first;
+        const size_t diff = open_camp_row_diff(off_area_rows, rows, &first);
+        std::printf("    the area as loaded: %zu actors with the camps off, %zu with them on, %zu of them differ%s%s\n", off_area_rows.size(), rows.size(), diff, first.empty() ? "" : "; the first: ", first.c_str());
+        CHECK(diff == 0 && rows.size() == off_area_rows.size(), "nothing else moves: after the area loads, every actor (id, kind, place, heading, name, Blueprint, level, references) is the same with the camps on and off");
+        const OpenCampFacts facts = open_camp_facts(world);
+        CHECK(facts.registry == off_area_facts.registry && facts.mesh_props == 0 && facts.camp_points == open_camp_total_props() && facts.data_npcs == off_area_facts.data_npcs &&
+                  facts.captured_npcs == off_area_facts.captured_npcs && facts.gatherables == off_area_facts.gatherables && facts.gm_vendors == off_area_facts.gm_vendors &&
+                  facts.shrines_made == off_area_facts.shrines_made && facts.recipes == off_area_facts.recipes && facts.quest_objects == off_area_facts.quest_objects &&
+                  facts.refused == off_area_facts.refused && facts.duplicates == off_area_facts.duplicates && facts.by_archetype == off_area_facts.by_archetype,
+              "...and the report's totals are the same: NPCs from the data, captured NPCs, resource nodes, GM vendors, Embersprings, recipes, quest objects, duplicates and the NPCs by type");
+        {
+            std::string creatures;
+            for (const auto& [name, e] : facts.camp_creatures) creatures += (creatures.empty() ? "" : ", ") + name + " " + std::to_string(e.first);
+            std::printf("    what the camps' own sets make besides props (the same with the camps off): %s\n", creatures.c_str());
+            CHECK(facts.camp_creatures == off_area_facts.camp_creatures && !facts.camp_creatures.empty(),
+                  "creatures of the mixed camps: the minotaur, cyclops, goblin and wolf points of the 19 camps' own sets are the same number, at the same places, with the same Blueprints and levels as with the camps off");
+        }
+        std::vector<std::string> bare_problems;
+        const std::vector<OpenCampPoint> bare_points = open_camp_points(*world.area_report()->data, &bare_problems);
+        size_t tagged = 0, untagged = 0;   // the points whose asset the filter dropped as a prop, and the ones that found no pawn
+        for (const OpenCampPoint& p : bare_points) {
+            const bool prop = std::find(p.asset->tags.begin(), p.asset->tags.end(), "npc.type.prop") != p.asset->tags.end();
+            ++(prop ? tagged : untagged);
+        }
+        std::printf("    of the %zu mesh points, %zu were dropped as a prop and %zu as no pawn\n", bare_points.size(), tagged, untagged);
+        deltas = open_camp_pop_deltas(off_area_facts.pop, facts.pop);
+        for (const OpenCampDelta& d : deltas) std::printf("    the selection's %s%s%s: %lld -> %lld\n", d.field.c_str(), d.key.empty() ? "" : " / ", d.key.c_str(), d.off, d.on);
+        size_t keys = 0;
+        const std::string prop_why = spawns::why_name(spawns::Why::Prop), not_pawn = spawns::verdict_name(spawns::Verdict::NotPawn);
+        std::set<std::string> fields;
+        for (const OpenCampDelta& d : deltas) fields.insert(d.field);
+        CHECK(fields == std::set<std::string>({"camp_props", "filtered", "filtered_by_blueprint", "lost_by_verdict", "lost_props", "missing", "no_template"}),
+              "the selection's counters that change are these seven and no other (by_archetype, spawned, the zones, the generic NPCs and every other total are the same)");
+        const long long t = static_cast<long long>(tagged), u = static_cast<long long>(untagged);
+        char totals[400];
+        std::snprintf(totals, sizeof(totals), "the filter's totals change by exactly %lld (dropped as a prop) and %lld (no pawn) and nothing else, and the %zu are counted as camp props", t, u, open_camp_total_props());
+        CHECK(bare_problems.empty() && tagged + untagged == open_camp_total_props() && tagged > 0 && untagged > 0 && open_camp_total(deltas, "camp_props") == static_cast<long long>(open_camp_total_props()) &&
+                  open_camp_total(deltas, "filtered", &keys) == -t && keys == 1 && open_camp_total(deltas, "filtered_by_blueprint") == -t && open_camp_total(deltas, "no_template") == -u &&
+                  open_camp_total(deltas, "lost_by_verdict", &keys) == -u && keys == 1 && open_camp_total(deltas, "lost_props") == -u && open_camp_total(deltas, "missing") == -u,
+              totals);
+        bool only_prop = true;
+        for (const OpenCampDelta& d : deltas) {
+            if (d.field == "filtered") only_prop = only_prop && d.key == prop_why;
+            if (d.field == "lost_by_verdict") only_prop = only_prop && d.key == not_pawn;
+            if (d.field == "filtered_by_blueprint") only_prop = only_prop && d.key.rfind(prop_why + "/", 0) == 0 && d.on < d.off;
+        }
+        CHECK(only_prop, "...the first number comes off the 'a prop' reason and the second off 'a Blueprint that is no pawn', and no Blueprint's count goes up");
+        size_t on_prop = 0, on_no_pawn = 0;
+        open_camp_folder_losses(*world.area_report()->data, facts.pop, &on_prop, &on_no_pawn);
+        CHECK(on_prop == 199 - tagged && on_no_pawn == 120 - untagged && tagged == 199 && untagged == 120,
+              "with the camps on no mesh point is dropped as a prop (199 less the camps' 199) or for want of a pawn (120 less the camps' 120): all of them are the 19 camps' (Oakenbane Front and Back are held by the node level)");
+        // the camps on and no ground: the step makes the props at the data's height and says so once
+        OpenCampLog log;
+        const size_t made = world.start_open_camp_props();
+        const std::string text = log.str();
+        size_t rows_shown = 0, rows_hidden = 0;
+        for (const spawns::CampPropHeight& r : spawns::kCampPropHeights) (r.shown ? rows_shown : rows_hidden) += 1;
+        const size_t standing = open_camp_total_standing();
+        CHECK(made == standing && world.open_camp_props().on_ground == 0 && world.open_camp_props().on_surface == rows_shown && world.open_camp_props().at_data_height == standing - rows_shown &&
+                  world.open_camp_props().left_out == rows_hidden && world.registry().count(world::ActorKind::MeshProp) == standing,
+              "with no ground the 315 are made all the same: the 77 that stand on a ruin or a rock at the table's height, the other 238 at the data's height, and 4 are left out");
+        size_t at_expected = 0;
+        for (const uint64_t id : world.open_camp_props().actors) {
+            const world::WorldActor* a = world.registry().find(id);
+            for (const OpenCampPoint& p : bare_points) {
+                if (!a || std::fabs(a->x - p.x) > 0.1 || std::fabs(a->y - p.y) > 0.1) continue;
+                const spawns::CampPropHeight* row = spawns::camp_prop_height(p.placement, p.set, p.key);
+                if (std::fabs(a->z - (row ? row->z : p.z)) <= 0.1) ++at_expected;
+                break;
+            }
+        }
+        CHECK(at_expected == standing, "...each at its data's own height (to the data's tenth of a centimetre), or at its row's");
+        char no_ground[200];
+        std::snprintf(no_ground, sizeof(no_ground), "no ground at %zu of the %zu open-world camp props: they keep the height the data gives them", standing - rows_shown, standing);
+        CHECK(open_camp_lines_with(text, no_ground) == 1 && open_camp_lines_with(text, "315 open-world camp props stand in 19 camps") == 1,
+              "the start log says once that the camp props without a row keep the data's height, and once that 315 stand in 19 camps");
+        CHECK(world.start_open_camp_props() == 0 && world.registry().count(world::ActorKind::MeshProp) == standing, "the step runs once: a second call makes nothing");
+    }
+
+    // ---- the camps on, the real ground
+    OpenCampWorld on;
+    const auto t_on = std::chrono::steady_clock::now();
+    const bool on_area = load_open_camp_world(on, db, true);
+    const std::string on_area_ms = ms_since(t_on);
+    const bool on_ground = on_area && load_open_camp_ground(on);
+    std::printf("    with the camps on the area loaded in %s (with the camps off: %s), and the ground after it in %s\n", on_area_ms.c_str(), off_area_ms.c_str(), ms_since(t_on).c_str());
+    CHECK(on_area && on_ground, "the Riverlands and the real ground load with the camps on, in worldd's order (the area first, the ground after)");
+    if (!on.world || !on.world->nav()) {
+        std::printf("    %s\n", on.error.c_str());
+        return;
+    }
+    PlayerWorld& world = *on.world;
+    CHECK(world.area_report() && world.area_report()->data, "the population data is there");
+    if (!world.area_report() || !world.area_report()->data) return;
+    const content::PopulationData& data = *world.area_report()->data;
+    std::vector<std::string> problems;
+    const std::vector<OpenCampPoint> points = open_camp_points(data, &problems);
+    CHECK(world.registry().count(world::ActorKind::MeshProp) == 0 && world.area_report()->camp_props.size() == open_camp_total_props(),
+          "after the ground is loaded the registry still has no prop: the 319 points wait for the step that stands them on the ground (the start order puts the ground after the area)");
+    // the real area_geom.bin: the landscape and the placed meshes, the ground each prop has by the rule, and the table the server reads against it
+    OpenCampSolid solid;
+    {
+        std::string geom_error;
+        const bool geom_ok = solid.load(open_camp_file("area_geom.bin"), &geom_error);
+        CHECK(geom_ok, "area_geom.bin reads (it is there and whole: this never skips)");
+        if (!geom_ok) {
+            std::printf("    %s\n", geom_error.c_str());
+            return;
+        }
+        std::printf("    area_geom.bin: %zu terrain grids, %zu meshes, %zu placements, read and indexed in %.0f ms\n", solid.geom.terrain.size(), solid.geom.meshes.size(), solid.geom.placements.size(), solid.read_ms);
+    }
+    const auto t_rule = std::chrono::steady_clock::now();
+    const std::vector<OpenCampGround> grounds = open_camp_grounds(solid, points);
+    std::printf("    the rule's ground for the %zu points (%zu vertical lines) in %s\n", points.size(), points.size() * 5, ms_since(t_rule).c_str());
+    test_open_camp_table(points, grounds);
+    {
+        OpenCampLog log;
+        const auto t_step = std::chrono::steady_clock::now();
+        const size_t made = world.start_open_camp_props();
+        std::printf("    the step took %s\n", ms_since(t_step).c_str());
+        const std::string text = log.str();
+        CHECK(made == open_camp_total_standing(), "the step makes the 315 props");
+        std::map<int64_t, std::pair<std::string, size_t>> by_guid;
+        size_t on_rows = 0, hidden = 0;
+        for (const OpenCampPoint& p : points) {
+            const spawns::CampPropHeight* row = spawns::camp_prop_height(p.placement, p.set, p.key);
+            if (row && !row->shown) {
+                ++hidden;
+                continue;
+            }
+            on_rows += row ? 1 : 0;
+            by_guid[p.set].first = kOpenCamps[p.camp].set;
+            ++by_guid[p.set].second;
+        }
+        std::string names;
+        for (const auto& [guid, e] : by_guid) names += (names.empty() ? "" : ", ") + e.first + " " + std::to_string(e.second);
+        const std::string line = "[people] 315 open-world camp props stand in 19 camps (" + names + "): " + std::to_string(open_camp_total_standing() - on_rows) + " on the ground under their place, " +
+                                 std::to_string(on_rows) + " on a ruin or a rock, 0 at the data's height; " + std::to_string(hidden) + " left out (no surface to stand on)";
+        CHECK(open_camp_lines_with(text, line) == 1 && open_camp_lines_with(text, "no ground at") == 0 && open_camp_lines_with(text, "open-world camp prop") == 1 && on_rows == 77 && hidden == 4,
+              "the start log says once: 315 open-world camp props stand in 19 camps, each camp with its number, 238 on the ground, 77 on a ruin or a rock, 4 left out");
+        const size_t at = text.find("[people] 315 open-world");
+        std::printf("    the start log line: %s\n", at == std::string::npos ? "(none)" : text.substr(at, text.find('\n', at) - at).c_str());
+        CHECK(world.start_open_camp_props() == 0 && world.registry().count(world::ActorKind::MeshProp) == open_camp_total_standing(), "a second call makes nothing");
+    }
+    const std::vector<OpenCampRow> rows = open_camp_rows(world.registry());
+    std::string first;
+    const size_t diff = open_camp_row_diff(off_ground_rows, rows, &first);
+    std::printf("    the world on the ground: %zu actors with the camps off, %zu with them on (the 315 props are %zu more), %zu non-prop actors differ%s%s\n", off_ground_facts.registry,
+                world.registry().size(), world.registry().size() - rows.size(), diff, first.empty() ? "" : "; the first: ", first.c_str());
+    CHECK(diff == 0 && rows.size() == off_ground_rows.size() && world.registry().size() == off_ground_facts.registry + open_camp_total_standing(),
+          "nothing else moves: on the ground, every actor but the 315 props (id, kind, place, heading, name, Blueprint, level, references) is the same with the camps on and off");
+    CHECK(open_camp_facts(world).camp_creatures == off_ground_facts.camp_creatures, "the creatures of the camps' own sets are the same with the ground too (number, places, Blueprints, levels)");
+    test_open_camp_names(points, problems);
+    test_open_camp_props_stand(world);
+    test_open_camp_props_all(world, solid, points, grounds);
+    test_open_camp_geometry(world, solid, points);
+    test_open_camp_filter(data);
+    test_open_camp_selection(data, captured, world);
+    // the camps that are not listed: no prop at Oakenbane Front and Back (the game's own data shows them at a higher node level)
+    {
+        struct Unlisted {
+            const char* set;
+            size_t      points;
+        };
+        static const Unlisted unlisted[] = {{"RVR_Oakenbane_Goblin_Destructibles_Front", 42}, {"RVR_Oakenbane_Goblin_Destructibles_Back", 125}};
+        const auto points_of = [&](const char* set_name) {
+            std::vector<spawns::Point> out;
+            for (const auto& [guid, s] : data.sets) {
+                if (s.name != set_name) continue;
+                for (const content::NpcPlacement& p : data.placements) {
+                    if (p.set != guid) continue;
+                    for (const spawns::Point& pt : spawns::placement_points(p, s)) {
+                        const auto inst = data.instances.find(pt.instance);
+                        if (inst == data.instances.end()) continue;
+                        bool mesh = false;
+                        for (const int64_t set_guid : inst->second.asset_sets) {
+                            const auto as = data.asset_sets.find(set_guid);
+                            if (as == data.asset_sets.end()) continue;
+                            for (const auto& [asset_guid, weight] : as->second) {
+                                const auto a = data.assets.find(asset_guid);
+                                mesh = mesh || (a != data.assets.end() && spawns::is_camp_prop_asset(a->second));
+                            }
+                        }
+                        if (mesh) out.push_back(pt);
+                    }
+                }
+            }
+            return out;
+        };
+        size_t counts_ok = 0, near_prop = 0, total_points = 0;
+        for (const Unlisted& u : unlisted) {
+            const std::vector<spawns::Point> camp = points_of(u.set);
+            counts_ok += camp.size() == u.points ? 1 : 0;
+            total_points += camp.size();
+            for (const spawns::Point& pt : camp) {
+                std::vector<uint64_t> ids;
+                world.registry().query(pt.x, pt.y, 100.0, ids);
+                for (const uint64_t id : ids) near_prop += world.registry().find(id)->kind == world::ActorKind::MeshProp ? 1 : 0;
+            }
+        }
+        std::printf("    Oakenbane Front and Back have %zu mesh points in all\n", total_points);
+        CHECK(counts_ok == sizeof(unlisted) / sizeof(unlisted[0]) && near_prop == 0,
+              "no prop of Oakenbane Front or Back is made: none within a metre of Front's 42 mesh points or Back's 125 (held by the node level)");
+    }
+    test_open_camp_view(world);
+}
+
 int main() {
     const char* env = std::getenv("AOC_CONTENT_DB");
     const std::string path = env && *env ? env : AREA_CONTENT_DB_PATH;
@@ -2145,6 +3628,7 @@ int main() {
     test_mount_donors(*db);
     test_player_world(*db);
     test_ground(*db);
+    test_open_camp_props(*db, *captured);
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }
