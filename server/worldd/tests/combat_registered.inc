@@ -7,3 +7,4 @@
 //  of .gitattributes), so this list does not conflict. The order of the lines does not matter.
 // ============================================================================
 #include "combat_walk_timers_tests.inc"
+#include "combat_mob_throws_tests.inc"

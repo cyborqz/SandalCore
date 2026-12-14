@@ -315,6 +315,20 @@ struct CreatureAbility {
     std::vector<CondGroup> groups; // the other conditions, one group per state of the task's way down: every group has to hold
     FormSteps   forms;             // the changes of form the tree makes with the ability: what it sets when the creature begins it and when it is over (combat/npc_form.h)
     std::string leash;             // "first" or "home": the tree plays the ability on a broken leash, before or after the walk home (the Animated Armor's normal mode, the Hoarder's closing); empty: none
+
+    /// Whether the row can never be chosen: one of its groups is a plain list of conditions (no `or`, no brackets) that holds a chance of 0 (the plain Magma Golem's Flame Blast: its tree rolls it at 0 in 100) or
+    /// a condition that is false whatever happens.  A row like that is no move of the creature's: it is no shot, and it gives no stand-off.
+    bool never_chosen() const {
+        for (const CondGroup& group : groups) {
+            bool plain = true, impossible = false;
+            for (const CondToken& token : group) {
+                if (token.delta != 0 || token.operand == 'o') plain = false;
+                if (token.atom.kind == CondAtom::Kind::False || (token.atom.kind == CondAtom::Kind::Random && token.atom.value <= 0)) impossible = true;
+            }
+            if (plain && impossible) return true;
+        }
+        return false;
+    }
 };
 
 /// One movement task of a creature Blueprint's fight (a line of npc_moves.tsv): a walk its state tree takes, in the tree's own order and under the conditions of the states it sits in.

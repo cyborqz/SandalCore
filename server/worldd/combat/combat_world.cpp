@@ -325,6 +325,11 @@ double CombatWorld::stand_off_cm_of(uint64_t actor_id) const {
     return it == npcs_.end() ? -1.0 : it->second->stand_off_cm;
 }
 
+double CombatWorld::shot_reach_cm_of(uint64_t actor_id) const {
+    const auto it = npcs_.find(actor_id);
+    return it == npcs_.end() ? -1.0 : it->second->shot_reach_cm;
+}
+
 size_t CombatWorld::tree_walks_of(uint64_t actor_id) const {
     const auto it = npcs_.find(actor_id);
     return it == npcs_.end() || !it->second->moves ? 0 : it->second->moves->size();
@@ -1089,7 +1094,7 @@ void CombatWorld::stand_off_of(const Npc& n, double& arrival, double& reach) con
     arrival = reach = -1;
     if (!n.anim) return;
     for (const CreatureAbility& t : *n.anim) {
-        if (t.unknown || t.off || !t.fight || !(t.arrival_cm > 0)) continue;
+        if (t.unknown || t.off || !t.fight || t.never_chosen() || !(t.arrival_cm > 0)) continue;   // (a row the tree rolls at 0 in 100 is no shot: the creature never casts it)
         const abilities::AbilityDef* d = catalog_.ability(t.ability);
         if (!d || !is_attack(*d, catalog_, data_.ids().health) || !animates(n, *d) || !launches_projectiles(*d)) continue;
         arrival = t.arrival_cm;
@@ -1106,6 +1111,9 @@ bool CombatWorld::montages_readable(const abilities::AbilityDef& def) const {
         if (!md) return false;
         if (md->root_unreadable) continue;   // its animation moves the creature in a way the tables could not read: it is not played (plan_cast leaves it out); an ability with no other keeps the single swing
         data = true;
+        // plan_cast takes the first montage whose selection expression holds and a montage with none always does: the ones after it are never played, so a montage of theirs that the tables do not hold (the
+        // Tank's own Tomahawk montage, listed after the Bandit Captain's) is no reason to leave the ability out
+        if (m.select_expr == 0) break;
     }
     return data;
 }

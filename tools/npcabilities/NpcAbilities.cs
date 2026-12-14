@@ -547,7 +547,7 @@ public static partial class Reader
 
     /// <summary>
     /// Abilities the world cannot play yet.  A creature's tree skips them, as it skips a task with a condition the table cannot say, instead of landing them as hits nothing shows; the text says what
-    /// each one waits for.  (The fire mage's three moves, its Flame Burst, Flame Throw and Flame Ring, are played now and no longer wait; the mushrooms' Launch is a montage with no hit notify, which would land as a hit nothing shows once the tree's clock lets the creature use it; the raven's retreat, a flap back along the ground followed by an orbit, is played now and no longer waits.  An alert move, a cast that only shows, is played with nothing done: the ones whose whole point is a change the world cannot
+    /// each one waits for.  (The fire mage's three moves, its Flame Burst, Flame Throw and Flame Ring, are played now and no longer wait; the mushrooms' Launch is a montage with no hit notify, which would land as a hit nothing shows once the tree's clock lets the creature use it; the raven's retreat, a flap back along the ground followed by an orbit, is played now and no longer waits.  The Skeletons' Rib Toss and the Fire Skeletons' Searing Rib Toss, throws whose montage makes the projectile with a spawn notify and lets it go with a fire notify that names no key of its own, are played now and no longer wait: the fire takes the key of the projectile that waits (FireKeys.cs).  An alert move, a cast that only shows, is played with nothing done: the ones whose whole point is a change the world cannot
     /// make wait as well: a change of form, a spawn, a picked-up prop.  The Ocular's four blinks, a dash to a place at the target's side, are played now and no longer wait (a blink row the tree holds behind a condition the tables cannot say stays held with that condition's own reason).  The Skin Walker's Revitalization, a heal that the tick hit of its own effect carries, is played now and no longer waits; so do the Hoarder's opening and closing and the Animated Armor's return to normal mode, the changes of form that only set what the clients see and swap an effect: the Sklarisha's transform, a spawn, still waits.  The Frost Spiders' Spawn Spiderlings, a hit on the spider itself whose effect brings two creatures into the world (its SpawnNPCsIds), is played now and no longer waits (the rare Ysshokk's tree has it on; the common Frost Spider's tree switches it off): the world brings the creatures (CombatWorld, combat/combat_summons.inc); the other summons wait as before.)
     /// </summary>
     static readonly Dictionary<long, string> Waiting = new()
@@ -559,8 +559,6 @@ public static partial class Reader
         [6064629143937482752] = "waits for creatures that pick up props (Cyclops Shaman Tree Pickup)",
         [6064631081206547392] = "waits for creatures that slip away (Skeleton Reaper Shadowslip)",
         [6064632699434172492] = "waits for a hit notify in its montage (Minotaur Berserker Rage Strike)",
-        [6064629370955305094] = "waits for a hit notify in its montage (Skeleton Rib Toss)",
-        [6064632699333008752] = "waits for a hit notify in its montage (Fire Skeleton Searing Rib Toss)",
         [6064633497420103691] = "waits for a hit notify in its montage (Coal Golem Coal Breath)",
         [6064633763405692941] = "waits for a hit notify in its montage (Warbeast Earthshaking Low)",
         [6064632138952998940] = "waits for a hit notify in its montage (Bandit Musician Sinister Lullaby)",
@@ -1034,6 +1032,7 @@ public static partial class Reader
             float start = s.TryGetValue(out float lv, "LinkValue") ? lv : 0f;
             r.Sections.Add((name, start, next));
         }
+        var projectileNotifies = new List<FireKeys.Notify>();   // the spawn and fire notifies of the montage in its own order (the key of a fire is worked out from them below)
         foreach (var nt in StructsOf(e, "Notifies"))
         {
             // an event holds a point notify in its `Notify` or a notify state in its `NotifyStateClass`, never both
@@ -1084,16 +1083,26 @@ public static partial class Reader
                 r.Snapshots.Add(time);
                 continue;
             }
+            if (obj.ExportType == "AoCAnimNotify_SpawnProjectile")
+            {
+                // a projectile is made here and waits for a fire notify: `ProjectileKey` picks the ability's projectile record (a property at its default is not saved: no key is 0)
+                projectileNotifies.Add(new FireKeys.Notify(true, time, obj.TryGetValue(out int spawnKey, "ProjectileKey") ? spawnKey : 0));
+                continue;
+            }
             if (obj.ExportType == "AoCAnimNotify_FireProjectile")
             {
-                // a projectile leaves here: `ProjectileKey` picks the ability's projectile record (no key: 0)
-                r.Fires.Add((time, obj.TryGetValue(out int pk, "ProjectileKey") ? pk : 0));
+                // a projectile leaves here.  The flag `bFireExistingProjectile` is true unless the montage saves it false, and a fire that fires an existing projectile lets go one a spawn notify made
+                // (the oldest, or the newest by `SelectionOrder`); only a fire that makes its own projectile reads its own `ProjectileKey` (see FireKeys.cs)
+                bool existing = !obj.TryGetValue(out bool fireExisting, "bFireExistingProjectile") || fireExisting;
+                string order = obj.Properties.FirstOrDefault(x => x.Name.Text == "SelectionOrder")?.Tag?.GenericValue?.ToString() ?? "";   // (an enum: "EProjectileSelectionOrder::Newest"; Oldest is the default and is not saved)
+                projectileNotifies.Add(new FireKeys.Notify(false, time, obj.TryGetValue(out int pk, "ProjectileKey") ? pk : 0, existing, order.EndsWith("Newest", StringComparison.Ordinal)));
                 continue;
             }
             if (obj.ExportType != "AoCAnimNotify_AbilityHit") continue;
             int key = obj.TryGetValue(out int hk, "HitKey") ? hk : 0;
             r.Hits.Add((time, key));
         }
+        r.Fires.AddRange(FireKeys.Resolve(projectileNotifies));
         r.Hits.Sort((a, b) => a.Time != b.Time ? a.Time.CompareTo(b.Time) : a.Key.CompareTo(b.Key));
         r.Fires.Sort((a, b) => a.Time != b.Time ? a.Time.CompareTo(b.Time) : a.Key.CompareTo(b.Key));
         r.Windows.Sort((a, b) => a.Start != b.Start ? a.Start.CompareTo(b.Start) : a.Key.CompareTo(b.Key));

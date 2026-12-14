@@ -61,7 +61,10 @@ It writes four tables (six with `--senses-dir`):
   montage plays. `anim_end` is the time of the montage's animation-end notify (the animation is over there and the rest of the montage is its blend out): the creature's ability task is
   done at that time, and the cooldowns the task starts run from there. It is filled for the folders the extractor lists as `$NpcAnimEndFolders` (the bandits) and empty for the others,
   whose cooldowns run from the start of the cast. `fires` is `time:key` for every notify of the montage that launches a projectile (the time in seconds at a play rate of 1; the key picks the
-  ability's projectile record, 0 when the notify names none): the projectile leaves the creature there, flies by its record's speed and path, and lands the hits of its record when it arrives.
+  ability's projectile record).  A throw has two notifies: a spawn notify makes the projectile (its `ProjectileKey`) and a fire notify lets it go.  A fire notify that does not fire an existing projectile (its
+  `bFireExistingProjectile` saved false) makes the projectile itself and names it with its own `ProjectileKey`; any other fire, and a property at its default is not saved so this is the usual one, lets go the oldest
+  projectile that a spawn notify made and no fire has let go (the newest when its `SelectionOrder` is Newest), whatever `ProjectileKey` it carries, and takes that spawn notify's key.  The notifies are taken in
+  the montage's own order.  A fire that finds none waiting (a montage with no spawn notify) keeps its own key, 0 when it names none.  `npcabilities selftest` checks the rule on made-up notifies (no game files are read): the projectile leaves the creature there, flies by its record's speed and path, and lands the hits of its record when it arrives.
   `hit_windows` is `start:end:key` for every hit-window notify state of the montage (`AoCAnimNotifyState_AbilityHit`, kept in the event's `NotifyStateClass`, with the key in its `AbilityHitKey`): while
   the state is open its tick lands the hit of the ability that the key names, once on each target the hit's targeting record reaches; a state that allows several hits (`bEnableMultipleHits`) has a
   fourth field, `interval` (`HitIntervalInSeconds`, 0.001 when it names none), and lands the hit on a target again every `interval` seconds the target stays in reach.

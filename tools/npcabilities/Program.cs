@@ -11,6 +11,7 @@ using NpcAbilities;
 //   follows (the intelligence component's settings) and writes DIR/npc_senses.tsv and DIR/npc_aggro_curves.tsv.
 //   --anim-end-dir names the folders whose montages export the time of their animation end notify (the montage table's anim_end column).
 //   With --check it writes nothing and exits 1 when DIR's files differ from a fresh read.
+//   `npcabilities selftest` checks the rule that gives a fire notify its projectile key (FireKeys.cs) on made-up notifies and reads no game file; it exits 1 when a check fails.
 string paks = Game.DefaultPaks, usmap = Game.DefaultUsmap, outDir = Path.Combine("dist", "content");
 bool check = false, any = false;
 string cmd = "help";
@@ -38,8 +39,8 @@ try
                 break;
         }
     }
-    if (cmd == "looks") { any = true; }
-    else if (cmd != "read" || dirs.Count == 0) throw new ArgumentException("usage: npcabilities read --dir CONTAINERFOLDER [--dir ...] [--anim-end-dir CONTAINERFOLDER ...] [--senses-dir CONTAINERFOLDER ...] [--out-dir DIR] [--paks DIR] [--usmap FILE] [--check]\n       npcabilities looks [--out-dir DIR] [--paks DIR] [--usmap FILE] [--check]");
+    if (cmd == "looks" || cmd == "selftest") { any = true; }
+    else if (cmd != "read" || dirs.Count == 0) throw new ArgumentException("usage: npcabilities read --dir CONTAINERFOLDER [--dir ...] [--anim-end-dir CONTAINERFOLDER ...] [--senses-dir CONTAINERFOLDER ...] [--out-dir DIR] [--paks DIR] [--usmap FILE] [--check]\n       npcabilities looks [--out-dir DIR] [--paks DIR] [--usmap FILE] [--check]\n       npcabilities selftest");
     any = true;
 }
 catch (ArgumentException ex)
@@ -48,6 +49,14 @@ catch (ArgumentException ex)
     return 2;
 }
 
+if (cmd == "selftest")
+{
+    // the rule that gives a fire notify its projectile key, on made-up notifies (no game files are read)
+    var failures = FireKeys.SelfTest();
+    foreach (var failure in failures) Console.Error.WriteLine("selftest FAIL: " + failure);
+    Console.WriteLine(failures.Count == 0 ? "npcabilities selftest: ok (the key of a fire notify: from the spawn notify, from its own, from neither, two spawned with each selection order, a fire that makes its own projectile)" : $"npcabilities selftest: {failures.Count} failed");
+    return failures.Count == 0 ? 0 : 1;
+}
 var game = new Game(paks, usmap);
 if (cmd == "looks")
 {

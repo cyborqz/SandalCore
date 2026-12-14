@@ -439,6 +439,8 @@ public:
     void add_player(PlayerPort* port);
     /// How near its target a creature that shoots closes in between two casts (its tree's arrival distance, cm); -1: it does not shoot, or the world holds no such creature.
     double stand_off_cm_of(uint64_t actor_id) const;
+    /// ... and the reach its shots are cast from (cm; -1 as above).
+    double shot_reach_cm_of(uint64_t actor_id) const;
     /// How many walks of its tree drive the creature between its casts (0: none, it keeps the approach it had).
     size_t tree_walks_of(uint64_t actor_id) const;
     void remove_player(PlayerPort* port);
