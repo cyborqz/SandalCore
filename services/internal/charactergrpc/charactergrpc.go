@@ -833,10 +833,11 @@ func claimBagsOf(inv *characterv1.SaveInventoryRequest) (character.ClaimBags, er
 	}
 	if inv.GetReplaceWarehouse() {
 		bags.ReplaceWarehouse = true
-		bags.Warehouse = make([]character.WarehouseItem, 0, len(inv.GetWarehouseItems()))
-		for _, w := range inv.GetWarehouseItems() {
-			bags.Warehouse = append(bags.Warehouse, fromProtoWarehouse(w))
+		wh, err := fromProtoWarehouseList(inv.GetWarehouseItems())
+		if err != nil {
+			return character.ClaimBags{}, status.Error(codes.InvalidArgument, err.Error())
 		}
+		bags.Warehouse = wh
 	}
 	if inv.GetReplaceEffects() {
 		bags.ReplaceEffects = true
@@ -868,9 +869,9 @@ func (s *Server) SaveInventoryAndListing(ctx context.Context, r *characterv1.Sav
 	for _, e := range r.GetWallet() {
 		wallet = append(wallet, character.WalletEntry{CurrencyGuid: e.GetCurrencyGuid(), Amount: e.GetAmount()})
 	}
-	stored := make([]character.WarehouseItem, 0, len(r.GetWarehouseItems()))
-	for _, w := range r.GetWarehouseItems() {
-		stored = append(stored, fromProtoWarehouse(w))
+	stored, err := fromProtoWarehouseList(r.GetWarehouseItems())
+	if err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
 	if err := ms.SaveInventoryAndListing(ctx, r.GetCharacterId(), items, wallet, fromProtoJobs(r.GetProcessingJobs()), r.GetKnownRecipes(), stored,
 		fromProtoMarketListing(r.GetListing())); err != nil {
@@ -901,9 +902,9 @@ func (s *Server) SaveInventoryAndCitizenship(ctx context.Context, r *characterv1
 	for _, e := range r.GetWallet() {
 		wallet = append(wallet, character.WalletEntry{CurrencyGuid: e.GetCurrencyGuid(), Amount: e.GetAmount()})
 	}
-	stored := make([]character.WarehouseItem, 0, len(r.GetWarehouseItems()))
-	for _, w := range r.GetWarehouseItems() {
-		stored = append(stored, fromProtoWarehouse(w))
+	stored, err := fromProtoWarehouseList(r.GetWarehouseItems())
+	if err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
 	c := r.GetCitizenship()
 	citizenship := character.Citizenship{NodeGUID: c.GetNodeGuid(), PrimaryCharacterID: c.GetPrimaryCharacterId(), JoinedMs: c.GetJoinedMs(), DuesDueMs: c.GetDuesDueMs(),
@@ -935,9 +936,11 @@ func (s *Server) SaveInventoryAndQuests(ctx context.Context, r *characterv1.Save
 	for _, e := range r.GetWallet() {
 		req.Wallet = append(req.Wallet, character.WalletEntry{CurrencyGuid: e.GetCurrencyGuid(), Amount: e.GetAmount()})
 	}
-	for _, w := range r.GetWarehouseItems() {
-		req.Warehouse = append(req.Warehouse, fromProtoWarehouse(w))
+	wh, err := fromProtoWarehouseList(r.GetWarehouseItems())
+	if err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
+	req.Warehouse = wh
 	if p := r.GetProgress(); p != nil {
 		req.Progress = &character.NodeActionXP{Level: p.GetLevel(), LevelingTypeGuid: p.GetLevelingTypeGuid(), XP: p.GetXp(), Debt: p.GetDebt()}
 	}
@@ -976,9 +979,11 @@ func (s *Server) SaveInventoryAndNode(ctx context.Context, r *characterv1.SaveIn
 	for _, e := range r.GetWallet() {
 		req.Wallet = append(req.Wallet, character.WalletEntry{CurrencyGuid: e.GetCurrencyGuid(), Amount: e.GetAmount()})
 	}
-	for _, w := range r.GetWarehouseItems() {
-		req.Warehouse = append(req.Warehouse, fromProtoWarehouse(w))
+	wh, err := fromProtoWarehouseList(r.GetWarehouseItems())
+	if err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
+	req.Warehouse = wh
 	if c := r.GetCitizenship(); c != nil {
 		req.Citizenship = &character.Citizenship{NodeGUID: c.GetNodeGuid(), PrimaryCharacterID: c.GetPrimaryCharacterId(), JoinedMs: c.GetJoinedMs(), DuesDueMs: c.GetDuesDueMs(),
 			RenounceCooldownUntilMs: c.GetRenounceCooldownUntilMs()}
@@ -1315,9 +1320,9 @@ func (s *Server) SaveInventory(ctx context.Context, r *characterv1.SaveInventory
 		for _, e := range r.GetWallet() {
 			wallet = append(wallet, character.WalletEntry{CurrencyGuid: e.GetCurrencyGuid(), Amount: e.GetAmount()})
 		}
-		stored := make([]character.WarehouseItem, 0, len(r.GetWarehouseItems()))
-		for _, w := range r.GetWarehouseItems() {
-			stored = append(stored, fromProtoWarehouse(w))
+		stored, err := fromProtoWarehouseList(r.GetWarehouseItems())
+		if err != nil {
+			return nil, status.Error(codes.InvalidArgument, err.Error())
 		}
 		if err := es.SaveInventoryAndEffects(ctx, r.GetId(), items, wallet, r.GetReplaceWallet(), fromProtoJobs(r.GetProcessingJobs()), r.GetReplaceProcessingJobs(), r.GetKnownRecipes(),
 			r.GetReplaceKnownRecipes(), stored, r.GetReplaceWarehouse(), fromProtoEffects(r.GetEffects())); err != nil {
@@ -1334,9 +1339,9 @@ func (s *Server) SaveInventory(ctx context.Context, r *characterv1.SaveInventory
 		for _, e := range r.GetWallet() {
 			wallet = append(wallet, character.WalletEntry{CurrencyGuid: e.GetCurrencyGuid(), Amount: e.GetAmount()})
 		}
-		stored := make([]character.WarehouseItem, 0, len(r.GetWarehouseItems()))
-		for _, w := range r.GetWarehouseItems() {
-			stored = append(stored, fromProtoWarehouse(w))
+		stored, err := fromProtoWarehouseList(r.GetWarehouseItems())
+		if err != nil {
+			return nil, status.Error(codes.InvalidArgument, err.Error())
 		}
 		if err := ws.SaveInventoryEverything(ctx, r.GetId(), items, wallet, r.GetReplaceWallet(), fromProtoJobs(r.GetProcessingJobs()), r.GetReplaceProcessingJobs(), r.GetKnownRecipes(),
 			r.GetReplaceKnownRecipes(), stored, true); err != nil {
@@ -1555,6 +1560,31 @@ var containerNames = map[characterv1.ItemContainer]string{
 	characterv1.ItemContainer_ITEM_CONTAINER_RESOURCE2: character.Resource2,
 }
 
+func toProtoCustomData(entries []character.ItemCustomData) []*characterv1.ItemCustomData {
+	if len(entries) == 0 {
+		return nil
+	}
+	out := make([]*characterv1.ItemCustomData, 0, len(entries))
+	for _, e := range entries {
+		out = append(out, &characterv1.ItemCustomData{Type: uint32(e.Type), Text: e.Text})
+	}
+	return out
+}
+
+func fromProtoCustomData(entries []*characterv1.ItemCustomData) ([]character.ItemCustomData, error) {
+	if len(entries) == 0 {
+		return nil, nil
+	}
+	out := make([]character.ItemCustomData, 0, len(entries))
+	for i, e := range entries {
+		if e.GetType() > 255 {
+			return nil, fmt.Errorf("custom_data[%d] type %d is out of range 0..255", i, e.GetType())
+		}
+		out = append(out, character.ItemCustomData{Type: uint8(e.GetType()), Text: e.GetText()})
+	}
+	return out, nil
+}
+
 func toProtoItems(items []character.Item) []*characterv1.Item {
 	if len(items) == 0 {
 		return nil
@@ -1565,7 +1595,7 @@ func toProtoItems(items []character.Item) []*characterv1.Item {
 			Slot: it.Slot, ItemRecordId: it.ItemRecordID, InstanceGuid: it.InstanceGUID, Quantity: it.Quantity,
 			Quality: it.Quality, Durability: it.Durability, CreatedAtMs: unixMilli(it.CreatedAt),
 			PersistedHealth: it.PersistedHealth, PersistedMana: it.PersistedMana, LockExpiration: it.LockExpiration,
-			OriginNodeId: it.OriginNodeID,
+			OriginNodeId: it.OriginNodeID, CustomData: toProtoCustomData(it.CustomData),
 		}
 		for k, name := range containerNames {
 			if name == it.Container {
@@ -1585,12 +1615,16 @@ func fromProtoItem(p *characterv1.Item) (character.Item, error) {
 	if !ok {
 		return character.Item{}, fmt.Errorf("container %s is not the Backpack, the Equipment, the Quest storage or a resource container", p.GetContainer())
 	}
+	cd, err := fromProtoCustomData(p.GetCustomData())
+	if err != nil {
+		return character.Item{}, err
+	}
 	return character.Item{
 		Container: name, Slot: p.GetSlot(), ItemRecordID: p.GetItemRecordId(), InstanceGUID: p.GetInstanceGuid(),
 		Quantity: p.GetQuantity(), Quality: p.GetQuality(), Durability: p.GetDurability(),
 		CreatedAt:       time.UnixMilli(p.GetCreatedAtMs()),
 		PersistedHealth: p.PersistedHealth, PersistedMana: p.PersistedMana, LockExpiration: p.GetLockExpiration(),
-		OriginNodeID: p.GetOriginNodeId(),
+		OriginNodeID: p.GetOriginNodeId(), CustomData: cd,
 	}, nil
 }
 
@@ -1605,25 +1639,41 @@ func toProtoWarehouse(items []character.WarehouseItem) []*characterv1.WarehouseI
 			Area: w.Area, NodeGuid: w.NodeGUID, ContainerGuid: w.ContainerGUID, Slot: w.Slot, ItemRecordId: w.ItemRecordID, InstanceGuid: w.InstanceGUID,
 			Quantity: w.Quantity, Quality: w.Quality, Durability: w.Durability, CreatedAtMs: unixMilli(w.CreatedAt),
 			PersistedHealth: w.PersistedHealth, PersistedMana: w.PersistedMana, LockExpiration: w.LockExpiration,
-			OriginNodeId: w.OriginNodeID,
+			OriginNodeId: w.OriginNodeID, CustomData: toProtoCustomData(w.CustomData),
 		})
 	}
 	return out
 }
 
+func fromProtoWarehouseList(in []*characterv1.WarehouseItem) ([]character.WarehouseItem, error) {
+	out := make([]character.WarehouseItem, 0, len(in))
+	for i, w := range in {
+		row, err := fromProtoWarehouse(w)
+		if err != nil {
+			return nil, fmt.Errorf("warehouse_items[%d]: %w", i, err)
+		}
+		out = append(out, row)
+	}
+	return out, nil
+}
+
 // fromProtoWarehouse is a warehouse item as the store takes it (the store checks it).
-func fromProtoWarehouse(p *characterv1.WarehouseItem) character.WarehouseItem {
+func fromProtoWarehouse(p *characterv1.WarehouseItem) (character.WarehouseItem, error) {
 	if p.GetContainerOnly() {
-		return character.WarehouseItem{Area: p.GetArea(), NodeGUID: p.GetNodeGuid(), ContainerGUID: p.GetContainerGuid(), ContainerOnly: true, SpecializationGUID: p.GetSpecializationGuid(), FreeTab: p.GetFreeTab()}
+		return character.WarehouseItem{Area: p.GetArea(), NodeGUID: p.GetNodeGuid(), ContainerGUID: p.GetContainerGuid(), ContainerOnly: true, SpecializationGUID: p.GetSpecializationGuid(), FreeTab: p.GetFreeTab()}, nil
+	}
+	cd, err := fromProtoCustomData(p.GetCustomData())
+	if err != nil {
+		return character.WarehouseItem{}, err
 	}
 	return character.WarehouseItem{
 		Area: p.GetArea(), NodeGUID: p.GetNodeGuid(), ContainerGUID: p.GetContainerGuid(), Slot: p.GetSlot(),
 		Item: character.Item{
 			ItemRecordID: p.GetItemRecordId(), InstanceGUID: p.GetInstanceGuid(), Quantity: p.GetQuantity(), Quality: p.GetQuality(), Durability: p.GetDurability(),
 			CreatedAt: time.UnixMilli(p.GetCreatedAtMs()), PersistedHealth: p.PersistedHealth, PersistedMana: p.PersistedMana, LockExpiration: p.GetLockExpiration(),
-			OriginNodeID: p.GetOriginNodeId(),
+			OriginNodeID: p.GetOriginNodeId(), CustomData: cd,
 		},
-	}
+	}, nil
 }
 
 // toProtoContainers is the bought warehouse containers as GetCharacter sends them.

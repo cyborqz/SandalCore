@@ -37,6 +37,7 @@
 #include "combat/poi_rewards.h"
 #include "combat/rewards.h"
 #include "items/currency.h"
+#include "svc/services.h"
 #include "world/actor_registry.h"
 #include "world/corpse.h"
 
@@ -93,6 +94,7 @@ struct LootStack {
     int64_t quantity = 0;
     int     quality = 1;       // what the item's variation rolled for a kill (item rarities, step 1: gear and resource drops), else the item record's default quality (1, 21, 41 for Glint's tiers)
     bool    taken = false;     // a slot keeps its index when its stack is taken
+    std::vector<svc::ItemCustomData> custom_data;   // per-instance FItemInstance::CustomData (e.g. sportfish FishLength = 6, FishWeight = 7)
 };
 
 struct Corpse {

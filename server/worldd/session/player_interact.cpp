@@ -157,7 +157,61 @@ void PlayerSession::on_interact(Connection& conn, const repl::ClientRpc& rpc, Cl
         else pb_.market_window.manager = prev_manager;
         return;
     }
-    // crates: commodity crate buyers (only on input 0 = Sell Crate; Storage Clerk is never intercepted)
+    auto open_town_shop = [&](int64_t shop) {
+        const double dx = a->x - at.x, dy = a->y - at.y, dz = a->z - at.z;
+        if (dx * dx + dy * dy + dz * dz >= vendor::kShopRangeCm * vendor::kShopRangeCm) {
+            return ignore("the shopkeeper is " + std::to_string(static_cast<int>(std::sqrt(dx * dx + dy * dy + dz * dz) / 100.0)) + " m away (a shop opens within 12 m)");
+        }
+        if (!room_for(1)) return;
+        break_stealth_for_action(conn, now);
+        const vendor::TownShops* shops = world_->town_shops();
+        vendor_actor_ = a->id;
+        vendor_def_ = shop;
+        vendor_by_talk_ = false;
+        ++vendor_opens_;
+        const FIntrepidNetworkGUID npc = a->actor.guid;
+        // what the window hides or greys out for this player and this shopkeeper: the list the cart is checked with (a conversation's shops send it too)
+        bool unreadable = false;
+        repl::UnavailableList unavailable =
+            vendor::window_unavailable(*shops, shop, world_->city_nodes(), at.x, at.y, a->x, a->y, &unreadable, pb_.setup().citizen_node, reputation_rank_at(citizenship_node_at(a->x, a->y).first), world_->shopkeeper_plot(a->id));
+        size_t hidden_tabs = 0, listings = 0;
+        for (const repl::UnavailableTab& t : unavailable) {
+            hidden_tabs += t.inventory.hidden ? 1 : 0;
+            listings += t.listings.size();
+        }
+        spdlog::log(level_for(vendor_logged_), "[session] {}: opens the shop {} of {}: {} tab(s) listed as unavailable ({} hidden), {} listing(s){}", name(), shops->def(shop) ? shops->def(shop)->name : std::to_string(shop),
+                    a->npc.name, unavailable.size(), hidden_tabs, listings, unreadable ? "; a predicate does not evaluate and does not hold" : "");
+        queue("ClientOpenVendor", [shop, npc, unavailable = std::move(unavailable)](bootstrap::PlayerBootstrap& pb) { return pb.open_vendor(shop, npc, unavailable); }, conn, /*must_build=*/true);
+    };
+    // crates & commodity/sportfishing vendors: route dedicated crate vendor ICDs explicitly by input zone
+    // (zone 0 = Sell Crate, zone 1 = Shop Inventory, zone 2 = Dialogue only when has_dialogue is true).
+    // Routing zone 1 before open_dialogue prevents legacy dialogue roots on service-building assets
+    // (e.g. Harbor_Sportfishing_Vendor_SpawnAsset) from hijacking the Lures shop window.
+    if (a->kind == world::ActorKind::Npc && !a->npc.is_gm_vendor) {
+        if (const vendor::CrateVendorIcdInfo* crate_info = vendor::crate_vendor_icd_info(a->npc.interactable_def)) {
+            if (req->zone == 0) {
+                try_interact_crate_vendor(conn, *a, req->zone, now);
+                return;
+            }
+            if (req->zone == 1) {
+                const int64_t shop = town_shop_of(*a);
+                if (shop != 0) {
+                    open_town_shop(shop);
+                    return;
+                }
+                return ignore("the actor " + a->npc.name + " has nothing to offer yet");
+            }
+            if (req->zone == 2 && crate_info->has_dialogue && (a->npc.dialogue_root != 0 || npc_offers_quests(*a))) {
+                const auto opened = dialogue_opens_;
+                if (open_dialogue(conn, *a, now)) {
+                    if (dialogue_opens_ != opened) quest_npc_opened(conn, *a, now);
+                    return;
+                }
+            }
+            return ignore("the actor " + a->npc.name + " has no interaction for input " + std::to_string(req->zone));
+        }
+    }
+    // crates: non-ICD fallback (e.g. Construction Crate refusal or synthetic tests setting vendor_guid directly)
     if (a->kind == world::ActorKind::Npc && try_interact_crate_vendor(conn, *a, req->zone, now)) return;
     // quests: an NPC with a conversation opens the talking window
     if (a->kind == world::ActorKind::Npc && (a->npc.dialogue_root != 0 || npc_offers_quests(*a))) {
@@ -172,30 +226,7 @@ void PlayerSession::on_interact(Connection& conn, const repl::ClientRpc& rpc, Cl
     // vendors, step 0: a shopkeeper of a town whose data links it to a switched-on shop opens that shop's window
     if (!def && a->kind == world::ActorKind::Npc) {
         if (const int64_t shop = town_shop_of(*a)) {
-            const double dx = a->x - at.x, dy = a->y - at.y, dz = a->z - at.z;
-            if (dx * dx + dy * dy + dz * dz >= vendor::kShopRangeCm * vendor::kShopRangeCm) {
-                return ignore("the shopkeeper is " + std::to_string(static_cast<int>(std::sqrt(dx * dx + dy * dy + dz * dz) / 100.0)) + " m away (a shop opens within 12 m)");
-            }
-            if (!room_for(1)) return;
-            break_stealth_for_action(conn, now);
-            const vendor::TownShops* shops = world_->town_shops();
-            vendor_actor_ = a->id;
-            vendor_def_ = shop;
-            vendor_by_talk_ = false;
-            ++vendor_opens_;
-            const FIntrepidNetworkGUID npc = a->actor.guid;
-            // what the window hides or greys out for this player and this shopkeeper: the list the cart is checked with (a conversation's shops send it too)
-            bool unreadable = false;
-            repl::UnavailableList unavailable =
-                vendor::window_unavailable(*shops, shop, world_->city_nodes(), at.x, at.y, a->x, a->y, &unreadable, pb_.setup().citizen_node, reputation_rank_at(citizenship_node_at(a->x, a->y).first), world_->shopkeeper_plot(a->id));
-            size_t hidden_tabs = 0, listings = 0;
-            for (const repl::UnavailableTab& t : unavailable) {
-                hidden_tabs += t.inventory.hidden ? 1 : 0;
-                listings += t.listings.size();
-            }
-            spdlog::log(level_for(vendor_logged_), "[session] {}: opens the shop {} of {}: {} tab(s) listed as unavailable ({} hidden), {} listing(s){}", name(), shops->def(shop) ? shops->def(shop)->name : std::to_string(shop),
-                        a->npc.name, unavailable.size(), hidden_tabs, listings, unreadable ? "; a predicate does not evaluate and does not hold" : "");
-            queue("ClientOpenVendor", [shop, npc, unavailable = std::move(unavailable)](bootstrap::PlayerBootstrap& pb) { return pb.open_vendor(shop, npc, unavailable); }, conn, /*must_build=*/true);
+            open_town_shop(shop);
             return;
         }
     }

@@ -324,3 +324,71 @@ func TestRewardQuantityAndReputationRankCompiled(t *testing.T) {
 		}
 	}
 }
+
+func TestFishWeightAndLengthCompileAndEval(t *testing.T) {
+	g := TinyGraph(false)
+	exprs := []Expr{
+		{What: "catfish", Text: `1500 + (7.5 * (GetFishWeight() * 50)) `},
+		{What: "garr", Text: `1500 + (6 * (GetFishWeight() * 50)) `},
+		{What: "pike", Text: `1500 + (23 * (GetFishWeight() * 50)) `},
+		{What: "walleye", Text: `1500 + (20 * (GetFishWeight() * 50)) `},
+		{What: "marlin", Text: `5000 + (14 * (GetFishWeight() * 9)) `},
+		{What: "sailfish", Text: `5000 + (65 * (GetFishWeight() * 9)) `},
+		{What: "sturgeon", Text: `5000 + (3.5 * (GetFishWeight() * 9)) `},
+		{What: "tuna", Text: `5000 + (5 * (GetFishWeight() * 9)) `},
+		{What: "length", Text: `GetFishLength() * 2`},
+	}
+	for _, mode := range []Mode{ModeFloat32, ModeDouble, ModeSingle} {
+		b, res, err := CompileExprs(g, Options{Mode: mode}, exprs)
+		if err != nil {
+			t.Fatalf("%v compile: %v", mode, err)
+		}
+		for i, r := range res {
+			if r.Program < 0 || r.Err != "" {
+				t.Fatalf("%v %s failed to compile: %+v", mode, exprs[i].What, r)
+			}
+		}
+		in := tinyInputs(1, 10, false)
+		run, err := b.Run(in, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ev, err := b.NewEvaluator(run, in, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ref, err := NewRefEngine(g, in, nil, mode)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cases := []struct {
+			weight float64
+			length float64
+			want   [9]float64
+		}{
+			{0, 0, [9]float64{1500, 1500, 1500, 1500, 5000, 5000, 5000, 5000, 0}},
+			{18, 142.5, [9]float64{8250, 6900, 22200, 19500, 7268, 15530, 5567, 5810, 285}},
+			{90, 210, [9]float64{35250, 28500, 105000, 91500, 16340, 57650, 7835, 9050, 420}},
+			{650, 400, [9]float64{245250, 196500, 749000, 651500, 86900, 385250, 25475, 34250, 800}},
+		}
+		for _, tc := range cases {
+			fns := map[string]float64{
+				fmt.Sprintf("%d|", aocexpr.HostFishWeight): tc.weight,
+				fmt.Sprintf("%d|", aocexpr.HostFishLength): tc.length,
+			}
+			for i, ex := range exprs {
+				got, err := ev.Eval(res[i].Program, &TableHost{Fns: fns})
+				if err != nil {
+					t.Fatalf("%v %s: %v", mode, ex.What, err)
+				}
+				wantRef, err := ref.EvalExpr(ex.Text, nil, &TableHost{Fns: fns})
+				if err != nil {
+					t.Fatalf("%v %s ref: %v", mode, ex.What, err)
+				}
+				if got != tc.want[i] || math.Float64bits(got) != math.Float64bits(wantRef) {
+					t.Errorf("%v %s (w=%v l=%v): got %v, ref %v, want %v", mode, ex.What, tc.weight, tc.length, got, wantRef, tc.want[i])
+				}
+			}
+		}
+	}
+}

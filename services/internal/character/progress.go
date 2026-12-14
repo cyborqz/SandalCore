@@ -500,11 +500,18 @@ func (s *Store) grantBag(ctx context.Context, characterID string, set []Item, gu
 	var existing []Item
 	for rows.Next() {
 		var it Item
+		var customDataRaw []byte
 		if err := rows.Scan(&it.Container, &it.Slot, &it.ItemRecordID, &it.InstanceGUID, &it.Quantity, &it.Quality, &it.Durability, &it.CreatedAt,
-			&it.PersistedHealth, &it.PersistedMana, &it.LockExpiration, &it.OriginNodeID); err != nil {
+			&it.PersistedHealth, &it.PersistedMana, &it.LockExpiration, &it.OriginNodeID, &customDataRaw); err != nil {
 			rows.Close()
 			return 0, 0, err
 		}
+		cd, err := unmarshalCustomData(customDataRaw)
+		if err != nil {
+			rows.Close()
+			return 0, 0, err
+		}
+		it.CustomData = cd
 		existing = append(existing, it)
 	}
 	rows.Close()

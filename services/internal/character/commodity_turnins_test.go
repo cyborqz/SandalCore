@@ -255,3 +255,149 @@ func TestWorldCrateDropPickupPreservesOriginNodeID(t *testing.T) {
 		t.Fatalf("picked-up inventory = %+v, want crate with OriginNodeID=%d", got, kalTorhum)
 	}
 }
+
+func TestItemCustomDataPersistenceAcrossInventoryWarehouseAndWorldCrates(t *testing.T) {
+	ctx := context.Background()
+	s, acc := setup(t)
+	angler, err := s.Create(ctx, New{AccountID: acc, Name: "FishAngler", ClassID: 4})
+	if err != nil {
+		t.Fatalf("Create angler: %v", err)
+	}
+	picker, err := s.Create(ctx, New{AccountID: acc, Name: "FishPicker", ClassID: 4})
+	if err != nil {
+		t.Fatalf("Create picker: %v", err)
+	}
+
+	const fishItem = int64(6064634527745900572)
+	const fishCrateRec = int64(6064634527745900573)
+	const joeva = int64(6064631196973760542)
+	const cargoGuid = "0000000000000000000000000000f501"
+	const whGuid = "0000000000000000000000000000f502"
+	const dropperGUID = "11111111222222223333333344445555"
+	nowMs := int64(1_772_100_000_000)
+
+	wantCargoCD := []ItemCustomData{{Type: 6, Text: "142.5"}, {Type: 7, Text: "18"}}
+	wantWhCD := []ItemCustomData{{Type: 6, Text: "310"}, {Type: 7, Text: "650"}}
+
+	// 1. SaveInventoryEverything -> Inventory + WarehouseItems preserve custom_data.
+	if err := s.SaveInventoryEverything(ctx, angler.ID,
+		[]Item{{
+			Container:    Equipment,
+			Slot:         CargoHoldSlot,
+			ItemRecordID: fishItem,
+			InstanceGUID: cargoGuid,
+			Quantity:     1,
+			Quality:      10,
+			CreatedAt:    time.UnixMilli(nowMs - 5_000).UTC(),
+			CustomData:   wantCargoCD,
+		}},
+		nil, false, nil, false, nil, false,
+		[]WarehouseItem{{
+			Area:          WarehouseCargo,
+			NodeGUID:      joeva,
+			ContainerGUID: 6064631963946647553,
+			Slot:          0,
+			Item: Item{
+				ItemRecordID: fishItem,
+				InstanceGUID: whGuid,
+				Quantity:     1,
+				Quality:      10,
+				CreatedAt:    time.UnixMilli(nowMs - 5_000).UTC(),
+				CustomData:   wantWhCD,
+			},
+		}}, true,
+	); err != nil {
+		t.Fatalf("SaveInventoryEverything: %v", err)
+	}
+
+	gotInv, err := s.Inventory(ctx, angler.ID)
+	if err != nil || len(gotInv) != 1 || !sameCustomData(gotInv[0].CustomData, wantCargoCD) {
+		t.Fatalf("Inventory = (%+v, %v), want custom_data %+v", gotInv, err, wantCargoCD)
+	}
+	gotWh, err := s.WarehouseItems(ctx, angler.ID)
+	if err != nil || len(gotWh) != 1 || !sameCustomData(gotWh[0].CustomData, wantWhCD) {
+		t.Fatalf("WarehouseItems = (%+v, %v), want custom_data %+v", gotWh, err, wantWhCD)
+	}
+
+	// 2. DropWorldCrate -> ListWorldCrates preserves custom_data atomically.
+	dropRes, err := s.DropWorldCrate(ctx, DropWorldCrateRequest{
+		CharacterID: angler.ID,
+		Crate: WorldCrate{
+			CrateGUID:          cargoGuid,
+			ItemRecordID:       fishItem,
+			CrateRecordID:      fishCrateRec,
+			Quality:            10,
+			Durability:         0,
+			CreatedAtMs:        nowMs - 5_000,
+			DropperCharacterID: angler.ID,
+			DropperGUID:        dropperGUID,
+			X:                  100, Y: 200, Z: 300,
+			DroppedAtMs:        nowMs,
+			PublicAtMs:         nowMs + 10_000,
+			ExpiresAtMs:        nowMs + 3600_000,
+			CustomData:         wantCargoCD,
+		},
+		Bags: ClaimBags{Items: nil},
+	})
+	if err != nil || dropRes.Replayed {
+		t.Fatalf("DropWorldCrate = (%+v, %v), want ok non-replay", dropRes, err)
+	}
+
+	listed, err := s.ListWorldCrates(ctx, nowMs+1_000)
+	if err != nil || len(listed) != 1 || !sameCustomData(listed[0].CustomData, wantCargoCD) {
+		t.Fatalf("ListWorldCrates = (%+v, %v), want custom_data %+v", listed, err, wantCargoCD)
+	}
+
+	// 3. PickupWorldCrate rejects mismatched custom_data.
+	if _, err := s.PickupWorldCrate(ctx, PickupWorldCrateRequest{
+		CharacterID: picker.ID,
+		CrateGUID:   cargoGuid,
+		NowMs:       nowMs + 15_000,
+		Bags: ClaimBags{Items: []Item{{
+			Container:    Equipment,
+			Slot:         CargoHoldSlot,
+			ItemRecordID: fishItem,
+			InstanceGUID: cargoGuid,
+			Quantity:     1,
+			Quality:      10,
+			CreatedAt:    time.UnixMilli(nowMs - 5_000).UTC(),
+			CustomData:   []ItemCustomData{{Type: 7, Text: "999"}},
+		}}},
+	}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("PickupWorldCrate mismatched custom_data got %v, want ErrInvalid", err)
+	}
+
+	// 4. PickupWorldCrate with matching custom_data restores it into picker's character_items atomically.
+	pickRes, err := s.PickupWorldCrate(ctx, PickupWorldCrateRequest{
+		CharacterID: picker.ID,
+		CrateGUID:   cargoGuid,
+		NowMs:       nowMs + 15_000,
+		Bags: ClaimBags{Items: []Item{{
+			Container:    Equipment,
+			Slot:         CargoHoldSlot,
+			ItemRecordID: fishItem,
+			InstanceGUID: cargoGuid,
+			Quantity:     1,
+			Quality:      10,
+			CreatedAt:    time.UnixMilli(nowMs - 5_000).UTC(),
+			CustomData:   wantCargoCD,
+		}}},
+	})
+	if err != nil || pickRes.Outcome != WorldCratePickupOK || !sameCustomData(pickRes.Crate.CustomData, wantCargoCD) {
+		t.Fatalf("PickupWorldCrate = (%+v, %v), want OK with custom_data %+v", pickRes, err, wantCargoCD)
+	}
+	gotPicked, err := s.Inventory(ctx, picker.ID)
+	if err != nil || len(gotPicked) != 1 || !sameCustomData(gotPicked[0].CustomData, wantCargoCD) {
+		t.Fatalf("picker Inventory = (%+v, %v), want custom_data %+v", gotPicked, err, wantCargoCD)
+	}
+
+	// 5. Validation refuses NUL bytes and oversized text/entry count.
+	badText := Item{
+		Container: Equipment, Slot: CargoHoldSlot, ItemRecordID: fishItem, InstanceGUID: cargoGuid,
+		Quantity: 1, Quality: 1, CreatedAt: time.UnixMilli(nowMs).UTC(),
+		CustomData: []ItemCustomData{{Type: 7, Text: "18\x00"}},
+	}
+	if err := badText.Validate(); !errors.Is(err, ErrInvalid) {
+		t.Errorf("NUL custom_data Validate = %v, want ErrInvalid", err)
+	}
+}

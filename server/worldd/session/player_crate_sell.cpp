@@ -185,6 +185,7 @@ void PlayerSession::open_crate_sell_window(Connection& conn, const world::WorldA
     base_in.currency_tier = 0;
     base_in.nodes = world_->city_nodes();
     base_in.regions = world_->economic_regions();
+    base_in.stat_bundle = world_->stat_bundle();
 
     const svc::InventoryItem* carried = inventory_.at(svc::ItemContainer::Equipment, items::equip::CargoHold);
     std::optional<content::ItemSaleFacts> facts;
@@ -194,9 +195,13 @@ void PlayerSession::open_crate_sell_window(Connection& conn, const world::WorldA
         base_in.item_record_id = carried->item_record_id;
         base_in.quality = carried->quality;
         base_in.origin_node_guid = carried->origin_node_id;
+        base_in.fish_weight_kg = vendor::parse_fish_custom_data(carried->custom_data, svc::kCustomDataFishWeight);
+        base_in.fish_length_cm = vendor::parse_fish_custom_data(carried->custom_data, svc::kCustomDataFishLength);
         if (facts) base_in.currency_tier = vendor::resolve_crate_currency_tier(*facts, carried->quality);
-        const int32_t recent = world_->commodity_turnin_count(dest_node, carried->item_record_id);
-        win.sell_counts.entries.push_back({carried->item_record_id, recent});
+        if (vendor::is_commodity_crate_vendor(vendor_def)) {
+            const int32_t recent = world_->commodity_turnin_count(dest_node, carried->item_record_id);
+            win.sell_counts.entries.push_back({carried->item_record_id, recent});
+        }
     }
 
     win.costs_per_node = vendor::build_commodity_costs_per_node(
@@ -299,6 +304,9 @@ void PlayerSession::sell_carried_crate(Connection& conn, const repl::VendorTrans
     in.currency_tier = currency_tier;
     in.nodes = world_->city_nodes();
     in.regions = world_->economic_regions();
+    in.fish_weight_kg = vendor::parse_fish_custom_data(held->custom_data, svc::kCustomDataFishWeight);
+    in.fish_length_cm = vendor::parse_fish_custom_data(held->custom_data, svc::kCustomDataFishLength);
+    in.stat_bundle = world_->stat_bundle();
 
     const vendor::SaleQuote quote = vendor::quote_crate_sale(shops->data(), *facts, in);
     if (!quote.ok) return refuse("crate " + std::to_string(held->item_record_id) + " is not sold: " + quote.refusal);

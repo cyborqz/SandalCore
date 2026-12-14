@@ -26,8 +26,9 @@ import (
 //	price = ceil(max(P, 0))
 //
 // The node tax is added at the sale from the node's table (price + ceil(price * percent + flat), then times the quantity). A listing whose expression
-// or modifier needs more than the item (a player's effects, a fish's weight, a factor this builder does not read) gets no row: the buy refuses it, and the
-// build says how many and why.
+// or modifier needs more than the item (a player's effects, a factor this builder does not read) gets no row: the buy refuses it, and the
+// build says how many and why. Sale base-value expressions that read per-instance fish weight or length (GetFishWeight / GetFishLength) are
+// registered in ab_expr and referenced from item_sell_value_expr for runtime evaluation in worldd.
 
 var vendorRecordTypes = []string{"VendorDefRecordBase", "VendorInventoryDefRecordBase", "VendorOfferRecordBase", "VendorSellFilterRecordBase", "FVendorPriceModifierRecordBase",
 	"BaseItemValueRecordBase", "ItemRecordBase", "ItemVariationRecordBase", "QualityCurveRecordBase", "PlayerInteractionDefRecordBase", "ActionResponseRecordBase",
@@ -922,7 +923,11 @@ func buildVendors(w *writer, src *source, opt *Options, meta map[string]string) 
 	meta["typed.vendor_listings_unpriced"] = strconv.Itoa(skippedTotal)
 
 	// --- what a sale needs of an item (contentc version 19, the selling step) ------------------------------------------------------------------
-	soldRows, sellable, unpriced := writeSaleFacts(w, g)
+	exprs, err := openExprSet(w, src)
+	if err != nil {
+		return err
+	}
+	soldRows, sellable, unpriced := writeSaleFacts(w, g, exprs)
 	reasons = reasons[:0]
 	for k := range unpriced {
 		reasons = append(reasons, k)
@@ -936,16 +941,19 @@ func buildVendors(w *writer, src *source, opt *Options, meta map[string]string) 
 	if soldRows.err != nil {
 		return soldRows.err
 	}
-	opt.logf("item_vendor: %d items, %d of them with a base value (not blacklisted) into %d item_sell_value rows (%d without a value)", len(g.items), sellable, soldRows.rows, unpricedTotal)
+	opt.logf("item_vendor: %d items, %d of them with a base value (not blacklisted) into %d item_sell_value rows and %d item_sell_value_expr rows (%d without a value)",
+		len(g.items), sellable, soldRows.rows, soldRows.exprRows, unpricedTotal)
 	meta["typed.item_vendor"] = strconv.Itoa(len(g.items))
 	meta["typed.item_sell_value"] = strconv.Itoa(soldRows.rows)
+	meta["typed.item_sell_value_expr"] = strconv.Itoa(soldRows.exprRows)
 	return nil
 }
 
 // sold is the outcome of writeSaleFacts.
 type sold struct {
-	rows int
-	err  error
+	rows     int
+	exprRows int
+	err      error
 }
 
 type reasonCount struct {
@@ -953,11 +961,40 @@ type reasonCount struct {
 	example string
 }
 
-// writeSaleFacts writes item_vendor (one row per item) and item_sell_value: for every item with a base value record that is not blacklisted, and every rarity the item can have, its
-// base value for a sale in each currency of the record's sale expressions (the record's own when it overrides them, else its buy expressions), rounded up.  Whether a shop may buy
-// the item is item_vendor's business (Vendorable); the value is also what a repair is priced from.  An item whose expression this builder cannot run, or that gives no price, gets
-// no value (it can be neither sold nor repaired); the reasons come back counted.
-func writeSaleFacts(w *writer, g *priceGen) (sold, int, map[string]*reasonCount) {
+// openExprSet loads the existing ab_expr rows written by buildAbilities so dynamic vendor sale formulas
+// append cleanly after every ability/loot/gather expression without shifting existing expression ids.
+func openExprSet(w *writer, src *source) (*exprSet, error) {
+	es := &exprSet{w: w, ids: map[string]int64{}, named: namedRecords(src)}
+	rows, err := w.tx.Query(`SELECT id, text, terms FROM ab_expr`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var text, terms string
+		if err := rows.Scan(&id, &text, &terms); err != nil {
+			return nil, err
+		}
+		es.ids[text+"\x00"+terms] = id
+		if id > es.next {
+			es.next = id
+		}
+	}
+	return es, rows.Err()
+}
+
+func isFishMeasureExprErr(err error) bool {
+	construct, ok := aocexpr.Unsupported(err)
+	return ok && (construct == `function "GetFishWeight"` || construct == `function "GetFishLength"`)
+}
+
+// writeSaleFacts writes item_vendor (one row per item), item_sell_value (static prices), and item_sell_value_expr (per-instance fish weight/length formulas):
+// for every item with a base value record that is not blacklisted, and every rarity the item can have, its base value for a sale in each currency of the record's
+// sale expressions (the record's own when it overrides them, else its buy expressions), rounded up.  Whether a shop may buy the item is item_vendor's business
+// (Vendorable); the value is also what a repair is priced from.  An item whose expression this builder cannot run (other than dynamic GetFishWeight / GetFishLength
+// formulas compiled into ab_expr), or that gives no price, gets no value (it can be neither sold nor repaired); the reasons come back counted.
+func writeSaleFacts(w *writer, g *priceGen, exprs *exprSet) (sold, int, map[string]*reasonCount) {
 	ids := make([]int64, 0, len(g.items))
 	for id := range g.items {
 		ids = append(ids, id)
@@ -991,19 +1028,35 @@ func writeSaleFacts(w *writer, g *priceGen) (sold, int, map[string]*reasonCount)
 			continue
 		}
 		sellable++
-		exprs := b.buy
+		exprsList := b.buy
 		if b.override {
-			exprs = b.sell
+			exprsList = b.sell
 		}
-		if len(exprs) == 0 {
+		if len(exprsList) == 0 {
 			note("the base value record overrides the sale values and lists none", it.name)
 			continue
 		}
 		for rarity := it.rarityMin; rarity <= it.rarityMax; rarity++ {
 			c := &evalCtx{item: it, quality: it.quality, rarity: rarity}
-			for _, ce := range exprs {
+			for _, ce := range exprsList {
 				e, err := g.eval(ce.expr, c)
 				if err != nil {
+					if exprs != nil && isFishMeasureExprErr(err) {
+						exprID, eerr := exprs.id(ce.expr, nil)
+						if eerr != nil {
+							out.err = eerr
+							return out, sellable, unpriced
+						}
+						if exprID > 0 {
+							if err := w.exec(`INSERT OR IGNORE INTO item_sell_value_expr (item_guid, rarity, currency_guid, expr_id) VALUES (?, ?, ?, ?)`,
+								it.guid, rarity, ce.currency, exprID); err != nil {
+								out.err = err
+								return out, sellable, unpriced
+							}
+							out.exprRows++
+							continue
+						}
+					}
 					note(reasonOf(err), fmt.Sprintf("%s at rarity %d", it.name, rarity))
 					continue
 				}

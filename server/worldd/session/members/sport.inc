@@ -83,7 +83,7 @@ private:
     /// The fish's regeneration up to now, and its Health stat written to the registry (at once for `force`, else every half second when the whole number changed).
     void sport_health_tick(double sec, bool force);
     /// The fish was landed: its kill table is rolled and it stays as a catch the fisher may loot.  False: no catch could be made (the fish is taken out of the world).
-    bool sport_catch(Connection& conn, Clock::time_point now, uint64_t fish_actor, int species, int size);
+    bool sport_catch(Connection& conn, Clock::time_point now, uint64_t fish_actor, int species, int size, double length, double weight);
     /// The experience of a profession paid by the world (the hook's 75).
     void grant_profession_xp(Connection& conn, Clock::time_point now, int64_t profession, int64_t amount, const char* why);
 

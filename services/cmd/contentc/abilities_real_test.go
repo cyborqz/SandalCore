@@ -43,8 +43,9 @@ func TestRealAbilityTables(t *testing.T) {
 		// the hits' MaxHitsGlobally adds 2 expressions after every other table (the Beam's progress formula and the Throw's bounce
 		// count), so no id moves either (ab_expr 2,571 -> 2,573);
 		// the node boons' effects come into the tables (181 more effects, ab_effect 1,528 -> 1,709, 4 more hits, ab_hit 2,389 -> 2,393, with the reaction and the 231 stat changes they carry) with 140 more
-		// expressions of the abilities' (ab.exprs 1,976 -> 2,116; ab_expr 2,573 -> 2,712), and one text the reward tables used to add is met among them first (loot.exprs 534 -> 533)
-		"ab_ability": 1410, "ab_hit": 2393, "ab_projectile": 309, "ab_zone": 109, "ab_effect": 1709, "ab_expr": 2712, "ab_effect_control": 1709,
+		// expressions of the abilities' (ab.exprs 1,976 -> 2,116; ab_expr 2,573 -> 2,712), and one text the reward tables used to add is met among them first (loot.exprs 534 -> 533);
+		// sportfish crate pricing appends the 8 Commodity_Fish_Crate_*_BaseValue formulas (GetFishWeight) after every ability/loot/gather expression (ab_expr 2,712 -> 2,720; no earlier id moves)
+		"ab_ability": 1410, "ab_hit": 2393, "ab_projectile": 309, "ab_zone": 109, "ab_effect": 1709, "ab_expr": 2720, "ab_effect_control": 1709,
 		"ab_hit_impulse": 30, "ab_crowd_push": 7, "ab_teleport": 5,
 		// the effect-spawn export: the 67 spawn records of the 43 written effects that bring creatures into the world (the Frost Spiders' two among them)
 		"ab_effect_spawn": 67,

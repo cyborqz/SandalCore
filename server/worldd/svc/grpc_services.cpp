@@ -52,6 +52,11 @@ void fill_warehouse_row(characterv1::WarehouseItem& p, const WarehouseItem& w) {
     if (w.item.persisted_mana) p.set_persisted_mana(*w.item.persisted_mana);
     p.set_lock_expiration(w.item.lock_expiration);
     p.set_origin_node_id(w.item.origin_node_id);
+    for (const ItemCustomData& d : w.item.custom_data) {
+        auto* out = p.add_custom_data();
+        out->set_type(d.type);
+        out->set_text(d.text);
+    }
 }
 
 std::shared_ptr<grpc::Channel> channel(const std::string& address) {
@@ -174,6 +179,11 @@ void set_item(characterv1::Item* p, const InventoryItem& it) {
     if (it.persisted_mana) p->set_persisted_mana(*it.persisted_mana);
     p->set_lock_expiration(it.lock_expiration);
     p->set_origin_node_id(it.origin_node_id);
+    for (const ItemCustomData& d : it.custom_data) {
+        auto* out = p->add_custom_data();
+        out->set_type(d.type);
+        out->set_text(d.text);
+    }
 }
 
 /// Marketplace: one listing as the save and the read carry it.
@@ -194,6 +204,9 @@ MarketListing market_listing_of(const characterv1::MarketListing& l) {
     if (item.has_persisted_mana()) out.item.persisted_mana = item.persisted_mana();
     out.item.lock_expiration = item.lock_expiration();
     out.item.origin_node_id = item.origin_node_id();
+    for (const auto& d : item.custom_data()) {
+        if (d.type() <= 255u) out.item.custom_data.push_back({static_cast<uint8_t>(d.type()), d.text()});
+    }
     out.price_per_unit = l.price_per_unit();
     out.status = l.status();
     out.issue_date_ms = l.issue_date_ms();
@@ -340,6 +353,9 @@ CharacterResult GrpcServices::get_character(const std::string& id) {
         if (item.has_persisted_mana()) it.persisted_mana = item.persisted_mana();
         it.lock_expiration = item.lock_expiration();
         it.origin_node_id = item.origin_node_id();
+        for (const auto& d : item.custom_data()) {
+            if (d.type() <= 255u) it.custom_data.push_back({static_cast<uint8_t>(d.type()), d.text()});
+        }
         r.character.items.push_back(std::move(it));
     }
     for (const auto& w : c.wallet()) r.character.wallet.push_back({w.currency_guid(), w.amount()});
@@ -389,6 +405,9 @@ CharacterResult GrpcServices::get_character(const std::string& id) {
         if (w.has_persisted_mana()) wi.item.persisted_mana = w.persisted_mana();
         wi.item.lock_expiration = w.lock_expiration();
         wi.item.origin_node_id = w.origin_node_id();
+        for (const auto& d : w.custom_data()) {
+            if (d.type() <= 255u) wi.item.custom_data.push_back({static_cast<uint8_t>(d.type()), d.text()});
+        }
         r.character.warehouse_items.push_back(std::move(wi));
     }
     for (const auto& w : c.warehouse_containers()) {
@@ -1407,6 +1426,11 @@ void fill_inventory_request(characterv1::SaveInventoryRequest& req, const std::v
         if (it.persisted_mana) p->set_persisted_mana(*it.persisted_mana);
         p->set_lock_expiration(it.lock_expiration);
         p->set_origin_node_id(it.origin_node_id);
+        for (const ItemCustomData& d : it.custom_data) {
+            auto* out = p->add_custom_data();
+            out->set_type(d.type);
+            out->set_text(d.text);
+        }
     }
 }
 
@@ -1599,6 +1623,11 @@ void fill_world_crate(characterv1::WorldCrate& dst, const WorldCrate& src) {
     dst.set_dropped_at_ms(src.dropped_at_ms);
     dst.set_public_at_ms(src.public_at_ms);
     dst.set_expires_at_ms(src.expires_at_ms);
+    for (const ItemCustomData& d : src.custom_data) {
+        auto* out = dst.add_custom_data();
+        out->set_type(d.type);
+        out->set_text(d.text);
+    }
 }
 
 WorldCrate world_crate_of(const characterv1::WorldCrate& src) {
@@ -1619,6 +1648,9 @@ WorldCrate world_crate_of(const characterv1::WorldCrate& src) {
     c.dropped_at_ms = src.dropped_at_ms();
     c.public_at_ms = src.public_at_ms();
     c.expires_at_ms = src.expires_at_ms();
+    for (const auto& d : src.custom_data()) {
+        if (d.type() <= 255u) c.custom_data.push_back({static_cast<uint8_t>(d.type()), d.text()});
+    }
     return c;
 }
 

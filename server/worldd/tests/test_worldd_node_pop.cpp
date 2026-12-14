@@ -2099,7 +2099,7 @@ static void test_shopkeepers_node() {
     CHECK(world.start_node_people(cfg) > 0, "the towns' and the outposts' people start");
     const vendor::TownShops* shops = world.town_shops();
     const dialogue::Book* book = world.dialogue();
-    CHECK(shops && book && shops->open_shops().size() == 22, "the world has the twenty-two open town shops (the citizen vendor of the Town Halls is the eleventh, the artisan buildings' eleven vendors the rest) and the conversations");
+    CHECK(shops && book && shops->open_shops().size() == 30, "the world has the thirty open town shops (towns, artisan outposts, citizen vendor, eleven artisan buildings, seven commodity vendors and Harbor_Sportfishing_Lures) and the conversations");
     if (!shops || !book) return;
     size_t keepers = 0, with = 0, without = 0, right = 0;
     std::set<int64_t> shops_seen;

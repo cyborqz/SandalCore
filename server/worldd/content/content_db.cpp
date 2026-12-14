@@ -5095,6 +5095,33 @@ std::optional<ItemSaleFacts> ContentDb::item_sale(int64_t item, std::string& err
             return std::nullopt;
         }
     }
+    {
+        Stmt probe(db_, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'item_sell_value_expr'");
+        if (!probe.ok()) {
+            error = "content.db item_sell_value_expr probe failed: " + db_message(db_);
+            return std::nullopt;
+        }
+        if (sqlite3_step(probe.get()) == SQLITE_ROW) {
+            Stmt q(db_, "SELECT x.rarity, x.currency_guid, e.program FROM item_sell_value_expr x JOIN ab_expr e ON e.id = x.expr_id WHERE x.item_guid = ?1 AND e.program >= 0");
+            if (!q.ok()) {
+                error = "content.db item_sell_value_expr query failed: " + db_message(db_);
+                return std::nullopt;
+            }
+            sqlite3_bind_int64(q.get(), 1, item);
+            int step;
+            while ((step = sqlite3_step(q.get())) == SQLITE_ROW) {
+                if (!column_is_int(q.get(), 0) || !column_is_int(q.get(), 1) || !column_is_int(q.get(), 2)) {
+                    error = "content.db item_sell_value_expr of item " + std::to_string(item) + " has a column of the wrong storage class";
+                    return std::nullopt;
+                }
+                out.value_expr_programs[{static_cast<int>(sqlite3_column_int64(q.get(), 0)), sqlite3_column_int64(q.get(), 1)}] = sqlite3_column_int64(q.get(), 2);
+            }
+            if (step != SQLITE_DONE) {
+                error = "content.db item_sell_value_expr query failed: " + db_message(db_);
+                return std::nullopt;
+            }
+        }
+    }
     return out;
 }
 

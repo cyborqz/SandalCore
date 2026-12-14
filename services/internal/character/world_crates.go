@@ -55,6 +55,7 @@ type WorldCrate struct {
 	DroppedAtMs        int64
 	PublicAtMs         int64
 	ExpiresAtMs        int64
+	CustomData         []ItemCustomData
 }
 
 // DropWorldCrateRequest atomically drops a carried crate onto the ground.
@@ -118,6 +119,9 @@ func ValidateWorldCrate(c WorldCrate) error {
 		return fmt.Errorf("%w: public_at_ms %d precedes dropped_at_ms %d", ErrInvalid, c.PublicAtMs, c.DroppedAtMs)
 	case c.ExpiresAtMs <= c.DroppedAtMs:
 		return fmt.Errorf("%w: expires_at_ms %d must be after dropped_at_ms %d", ErrInvalid, c.ExpiresAtMs, c.DroppedAtMs)
+	}
+	if err := ValidateCustomData(c.CustomData); err != nil {
+		return err
 	}
 	return nil
 }
@@ -244,12 +248,16 @@ func (s *Store) DropWorldCrate(ctx context.Context, req DropWorldCrateRequest) (
 	}
 
 	c := req.Crate
+	cd, err := marshalCustomData(c.CustomData)
+	if err != nil {
+		return DropWorldCrateResult{}, err
+	}
 	if _, err := tx.Exec(ctx, `INSERT INTO world_crates
 		(crate_guid, item_record_id, crate_record_id, quality, durability, created_at_ms, origin_node_id,
-		 dropper_character_id, dropper_guid, x, y, z, yaw, dropped_at_ms, public_at_ms, expires_at_ms)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
+		 dropper_character_id, dropper_guid, x, y, z, yaw, dropped_at_ms, public_at_ms, expires_at_ms, custom_data)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`,
 		c.CrateGUID, c.ItemRecordID, c.CrateRecordID, c.Quality, c.Durability, c.CreatedAtMs, c.OriginNodeID,
-		c.DropperCharacterID, c.DropperGUID, c.X, c.Y, c.Z, c.Yaw, c.DroppedAtMs, c.PublicAtMs, c.ExpiresAtMs); err != nil {
+		c.DropperCharacterID, c.DropperGUID, c.X, c.Y, c.Z, c.Yaw, c.DroppedAtMs, c.PublicAtMs, c.ExpiresAtMs, cd); err != nil {
 		return DropWorldCrateResult{}, itemsError(err)
 	}
 
@@ -305,15 +313,19 @@ func (s *Store) PickupWorldCrate(ctx context.Context, req PickupWorldCrateReques
 	}
 
 	var row WorldCrate
+	var customDataRaw []byte
 	err = tx.QueryRow(ctx, `SELECT crate_guid, item_record_id, crate_record_id, quality, durability, created_at_ms, origin_node_id,
-		dropper_character_id, dropper_guid, x, y, z, yaw, dropped_at_ms, public_at_ms, expires_at_ms
+		dropper_character_id, dropper_guid, x, y, z, yaw, dropped_at_ms, public_at_ms, expires_at_ms, custom_data
 		FROM world_crates WHERE crate_guid = $1 FOR UPDATE`, req.CrateGUID).Scan(
 		&row.CrateGUID, &row.ItemRecordID, &row.CrateRecordID, &row.Quality, &row.Durability, &row.CreatedAtMs, &row.OriginNodeID,
-		&row.DropperCharacterID, &row.DropperGUID, &row.X, &row.Y, &row.Z, &row.Yaw, &row.DroppedAtMs, &row.PublicAtMs, &row.ExpiresAtMs)
+		&row.DropperCharacterID, &row.DropperGUID, &row.X, &row.Y, &row.Z, &row.Yaw, &row.DroppedAtMs, &row.PublicAtMs, &row.ExpiresAtMs, &customDataRaw)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return PickupWorldCrateResult{Outcome: WorldCratePickupNotFound}, nil
 	}
 	if err != nil {
+		return PickupWorldCrateResult{}, err
+	}
+	if row.CustomData, err = unmarshalCustomData(customDataRaw); err != nil {
 		return PickupWorldCrateResult{}, err
 	}
 
@@ -350,6 +362,11 @@ func (s *Store) PickupWorldCrate(ctx context.Context, req PickupWorldCrateReques
 		return PickupWorldCrateResult{}, fmt.Errorf("%w: post-pickup crate origin_node_id %d does not match stored %d",
 			ErrInvalid, claimedItem.OriginNodeID, row.OriginNodeID)
 	}
+	if len(claimedItem.CustomData) == 0 && len(row.CustomData) > 0 {
+		claimedItem.CustomData = append([]ItemCustomData(nil), row.CustomData...)
+	} else if !sameCustomData(claimedItem.CustomData, row.CustomData) {
+		return PickupWorldCrateResult{}, fmt.Errorf("%w: post-pickup crate custom_data does not match stored crate", ErrInvalid)
+	}
 
 	if _, err := tx.Exec(ctx, `DELETE FROM world_crates WHERE crate_guid = $1`, req.CrateGUID); err != nil {
 		return PickupWorldCrateResult{}, err
@@ -379,7 +396,7 @@ func (s *Store) ListWorldCrates(ctx context.Context, nowMs int64) ([]WorldCrate,
 		return nil, err
 	}
 	rows, err := tx.Query(ctx, `SELECT crate_guid, item_record_id, crate_record_id, quality, durability, created_at_ms, origin_node_id,
-		dropper_character_id, dropper_guid, x, y, z, yaw, dropped_at_ms, public_at_ms, expires_at_ms
+		dropper_character_id, dropper_guid, x, y, z, yaw, dropped_at_ms, public_at_ms, expires_at_ms, custom_data
 		FROM world_crates ORDER BY dropped_at_ms, crate_guid`)
 	if err != nil {
 		return nil, err
@@ -387,8 +404,13 @@ func (s *Store) ListWorldCrates(ctx context.Context, nowMs int64) ([]WorldCrate,
 	var out []WorldCrate
 	for rows.Next() {
 		var c WorldCrate
+		var customDataRaw []byte
 		if err := rows.Scan(&c.CrateGUID, &c.ItemRecordID, &c.CrateRecordID, &c.Quality, &c.Durability, &c.CreatedAtMs, &c.OriginNodeID,
-			&c.DropperCharacterID, &c.DropperGUID, &c.X, &c.Y, &c.Z, &c.Yaw, &c.DroppedAtMs, &c.PublicAtMs, &c.ExpiresAtMs); err != nil {
+			&c.DropperCharacterID, &c.DropperGUID, &c.X, &c.Y, &c.Z, &c.Yaw, &c.DroppedAtMs, &c.PublicAtMs, &c.ExpiresAtMs, &customDataRaw); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		if c.CustomData, err = unmarshalCustomData(customDataRaw); err != nil {
 			rows.Close()
 			return nil, err
 		}

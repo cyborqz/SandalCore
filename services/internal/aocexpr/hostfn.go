@@ -56,7 +56,10 @@ const (
 	// Buy-order and commission reward expressions read the order's reward quantity and the character's node reputation rank.
 	HostRewardQuantity             = 163 // GetRewardQuantity([default]): explicit reward quantity from context (> 0), else arg0 (or 1)
 	HostNodeToPlayerReputationRank = 164 // GetNodeToPlayerReputationRank(): the ENodeReputationRank ordinal (0..4, 5=cCount for non-citizen)
-	HostNpcTag         = 160 // DoesNPCContainTag(tag): 1 when the NPC (the owner) carries the gameplay tag (name: the tag); past the role reads (HostRoleBase + 7*16 + 16 = 160)
+	// Sportfish crate pricing reads fish weight (kg, custom_data type 7) and length (cm, custom_data type 6) from the carried item instance.
+	HostFishWeight = 165 // GetFishWeight(): fish weight in kg from FItemInstance::CustomData (type 7); 0 when absent or non-numeric
+	HostFishLength = 166 // GetFishLength(): fish length in cm from FItemInstance::CustomData (type 6); 0 when absent or non-numeric
+	HostNpcTag     = 160 // DoesNPCContainTag(tag): 1 when the NPC (the owner) carries the gameplay tag (name: the tag); past the role reads (HostRoleBase + 7*16 + 16 = 160)
 
 	// HostRoleBase + role*16 + op: a read of an actor that only the host knows (the alignments, the effects an actor applied), by role.
 	HostRoleBase = 32

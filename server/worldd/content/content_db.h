@@ -1533,7 +1533,8 @@ struct ItemSaleFacts : items::ItemRarityFacts {
     bool                  blacklisted = false;
     int                   level = 0;
     std::set<std::string> tags;                   // lower case, each tag with its parents
-    std::map<std::pair<int, int64_t>, int64_t> values;   // (rarity, currency tier) -> the base value of a sale, per unit, rounded up
+    std::map<std::pair<int, int64_t>, int64_t> values;               // (rarity, currency tier) -> the base value of a sale, per unit, rounded up
+    std::map<std::pair<int, int64_t>, int64_t> value_expr_programs;  // (rarity, currency tier) -> StatBundle::exprs program index for dynamic base values (e.g. GetFishWeight)
 };
 
 struct PopulationData {

@@ -241,6 +241,7 @@ AOC_REGISTER_TEST(test_nsh_node_actions_are_stored_before_they_take_effect);
 // Blueprint was recorded in, and the charge is the rate of the node the shopkeeper stands in, scaled by the buyer's reputation there.  The tests ask the table of a town that is
 // not the shop's, as the real client does (Joeva's Sheriff asked Wildport's table, the Textile Mill vendor of Aven's End Western Anvils Harbor's).
 
+#include "vendor/crate_pricing.h"
 #include "vendor/town_shops.h"
 #include "world/node_reputation.h"
 
@@ -266,7 +267,7 @@ static vendor::TaxRate ntx_client_rate(const repl::NodeTaxDetails& table, std::s
 }
 
 /// A shopkeeper the way the world spawns one for a node's building: the vendor open, the data's link (an asset's or an instance's) or a conversation, no GM vendor row.
-static TlsVendor ntx_add_keeper(Harness& h, int64_t asset, int64_t instance, int64_t dialogue_root, const char* name, double dx, double dy) {
+static TlsVendor ntx_add_keeper(Harness& h, int64_t asset, int64_t instance, int64_t dialogue_root, const char* name, double dx, double dy, int64_t interactable_def = 0) {
     TlsVendor out;
     std::string error;
     static const std::optional<spawns::CapturedData> captured = spawns::CapturedData::load(error);
@@ -293,6 +294,7 @@ static TlsVendor ntx_add_keeper(Harness& h, int64_t asset, int64_t instance, int
     w->npc.is_gm_vendor = false;
     w->npc.vendor_guid = 0;
     w->npc.dialogue_root = dialogue_root;
+    w->npc.interactable_def = interactable_def;
     w->npc.interact_def = 0;
     w->npc.name = name;
     world::allow_inputs(w->actor);
@@ -355,6 +357,19 @@ static bool ntx_talk_to_shop(Harness& h, const dl::Book& book, int64_t shop) {
     return h.s->vendor_def() == shop;
 }
 
+static BunchWriter ntx_interact_zone(uint64_t component, uint16_t zone) {
+    const schema::ClassSchema& pawn = class_named("PlayerPawn_C");
+    const schema::RpcSchema* rpc = pawn.rpc("ServerInteractWithInteractableComponent");
+    repl::InteractRequest r;
+    r.interactable.ObjectId = component;
+    r.interactable.ServerId = kServerId;
+    r.interactable.Randomizer = kRandomizer;
+    r.counter = 1;
+    r.zone = zone;
+    const auto params = rpc ? repl::interact_params(*rpc, r) : std::nullopt;
+    return params ? actor_rpc(pawn, "ServerInteractWithInteractableComponent", *params) : BunchWriter();
+}
+
 void test_ntx_window_table_is_the_shops_own_node() {
     std::printf("every open town shop's window is answered with the table of the node its purchases are taxed to, whichever town the client asks\n");
     nsh::Data* d = nsh_data();
@@ -371,12 +386,13 @@ void test_ntx_window_table_is_the_shops_own_node() {
     CHECK(vendor_data && dialogue_data, "(the shops and the conversations read)");
     if (!vendor_data || !dialogue_data) return;
     const vendor::TownShops probe{content::VendorData(*vendor_data)};
-    CHECK(probe.open_shops().size() == 22, "twenty-two shops are open");
+    CHECK(probe.open_shops().size() == 30, "thirty shops are open");
 
-    // a keeper for every open shop, 2 to 6 m from the player: by the data's link where it has one, else by the conversation whose line opens the shop
+    // a keeper for every open shop, 2 to 8 m from the player: by the data's link where it has one, else by its crate-vendor ICD (zone 1) or by the conversation whose line opens the shop
     struct Keeper {
         int64_t                                  shop = 0;
         TlsVendor                                v;
+        uint16_t                                 zone = 0;
         std::vector<std::pair<int64_t, int>>     talk;   // (the lines to run: empty for a shop the keeper's use opens)
     };
     std::vector<Keeper> keepers;
@@ -394,24 +410,30 @@ void test_ntx_window_table_is_the_shops_own_node() {
         Keeper k;
         k.shop = shop;
         int64_t root = 0;
-        if (asset == 0 && instance == 0) {   // a shop only a conversation opens
-            for (const auto& [r, top] : dialogue_data->roots) {
-                if (!d->book->vendor_defs(r).count(shop)) continue;
-                k.talk = ntx_path_from(*d->book, d->book->top_node(r), shop);
-                if (!k.talk.empty()) {
-                    root = r;
-                    break;
+        int64_t icd = 0;
+        if (asset == 0 && instance == 0) {
+            icd = vendor::crate_vendor_icd_for_shop(shop);
+            if (icd != 0) {
+                k.zone = 1;
+            } else {   // a shop only a conversation opens
+                for (const auto& [r, top] : dialogue_data->roots) {
+                    if (!d->book->vendor_defs(r).count(shop)) continue;
+                    k.talk = ntx_path_from(*d->book, d->book->top_node(r), shop);
+                    if (!k.talk.empty()) {
+                        root = r;
+                        break;
+                    }
                 }
+                CHECK(root != 0, (def->name + ": a conversation leads to a line that opens it").c_str());
+                if (root == 0) continue;
             }
-            CHECK(root != 0, (def->name + ": a conversation leads to a line that opens it").c_str());
-            if (root == 0) continue;
         }
-        k.v = ntx_add_keeper(h, asset, instance, root, def->name.c_str(), dx, 200);
-        dx += 30;
+        k.v = ntx_add_keeper(h, asset, instance, root, def->name.c_str(), dx, 200, icd);
+        dx += 20;
         if (k.v.id != 0) keepers.push_back(std::move(k));
     }
     const NshSheriff sheriff = nsh_prepare(h, *d);   // (phases the player in)
-    CHECK(sheriff.id != 0 && keepers.size() == 21, "the Sheriff and twenty-one more keepers stand in Joeva's zone, within reach of the player");
+    CHECK(sheriff.id != 0 && keepers.size() == 29, "the Sheriff and twenty-nine more keepers stand in Joeva's zone, within reach of the player");
     if (sheriff.id == 0) return;
     const world::CityNodeInfo* joeva = d->nodes->by_guid(nsh::kJoeva);
     const world::CityNodeInfo* wildport = d->nodes->by_name("Verra_JUN_Wildport");
@@ -439,7 +461,7 @@ void test_ntx_window_table_is_the_shops_own_node() {
     for (const Keeper& k : keepers) {
         const std::string what = probe.def(k.shop)->name;
         h.t += milliseconds(400);
-        h.request(ws_interact(k.v.component), h.pawn_ch);
+        h.request(k.zone != 0 ? ntx_interact_zone(k.v.component, k.zone) : ws_interact(k.v.component), h.pawn_ch);
         if (!k.talk.empty()) ntx_talk_to_shop(h, *d->book, k.shop);
         CHECK(h.s->vendor_def() == k.shop && h.s->vendor_actor() == k.v.id,
               (what + ": the window of its keeper is open (talk open " + std::to_string(h.s->talk().open()) + ", shown " + std::to_string(h.s->talk().open() ? h.s->talk().state().shown_node : 0) + ")").c_str());

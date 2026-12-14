@@ -388,3 +388,48 @@ return BaseReward * RankModifier;`
 		t.Error("GetNodeToPlayerReputationRank(1) should fail")
 	}
 }
+
+type fishAbilityCtx struct {
+	rewardAbilityCtx
+	weight float64
+	length float64
+}
+
+func (c *fishAbilityCtx) HostFn(fn int, name string, args []float64) float64 {
+	switch fn {
+	case HostFishWeight:
+		return c.weight
+	case HostFishLength:
+		return c.length
+	}
+	return c.rewardAbilityCtx.HostFn(fn, name, args)
+}
+
+func TestFishWeightAndLength(t *testing.T) {
+	ctx := &fishAbilityCtx{weight: 18.0, length: 142.5}
+	env := AbilityEnv(ctx, nil)
+	if v, err := EvalFloat(`1500 + (7.5 * (GetFishWeight() * 50)) `, env); err != nil || v != 8250 {
+		t.Errorf("Catfish 18 kg = %v, %v; want 8250", v, err)
+	}
+	if v, err := EvalFloat(`GetFishLength()`, env); err != nil || v != 142.5 {
+		t.Errorf("GetFishLength() = %v, %v; want 142.5", v, err)
+	}
+	ctx.weight = 90.0
+	if v, err := EvalFloat(`5000 + (65 * (GetFishWeight() * 9)) `, env); err != nil || v != 57650 {
+		t.Errorf("Sailfish 90 kg = %v, %v; want 57650", v, err)
+	}
+	ctx.weight = 650.0
+	if v, err := EvalFloat(`5000 + (14 * (GetFishWeight() * 9)) `, env); err != nil || v != 86900 {
+		t.Errorf("Marlin 650 kg = %v, %v; want 86900", v, err)
+	}
+	ctx.weight = 0
+	if v, err := EvalFloat(`1500 + (7.5 * (GetFishWeight() * 50)) `, env); err != nil || v != 1500 {
+		t.Errorf("Catfish 0 kg fallback = %v, %v; want 1500", v, err)
+	}
+	if _, err := EvalFloat(`GetFishWeight(1)`, env); err == nil {
+		t.Error("GetFishWeight(1) should fail")
+	}
+	if _, err := EvalFloat(`GetFishLength(1)`, env); err == nil {
+		t.Error("GetFishLength(1) should fail")
+	}
+}

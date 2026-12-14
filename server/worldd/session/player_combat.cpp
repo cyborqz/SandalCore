@@ -515,6 +515,7 @@ void PlayerSession::open_loot(Connection& conn, const combat::Corpse& corpse, co
             it.quality = s.quality;
             it.durability = rec ? rec->max_durability_at(it.quality) : 0.0f;
             it.created_at_ms = created;
+            it.custom_data = s.custom_data;
             slot.item = items::to_instance(it);
             slot.slot = static_cast<int32_t>(i);
             slot.check_loot_permission = true;
@@ -615,6 +616,7 @@ void PlayerSession::on_loot_request(Connection& conn, const repl::ClientRpc& rpc
             it.quality = stack->quality;
             it.durability = rec ? rec->max_durability_at(it.quality) : 0.0f;
             it.created_at_ms = created;
+            it.custom_data = stack->custom_data;
             left -= it.quantity;
             fresh.push_back(std::move(it));
         }
@@ -642,6 +644,7 @@ void PlayerSession::on_loot_request(Connection& conn, const repl::ClientRpc& rpc
         shown.quality = stack->quality;
         shown.durability = rec ? rec->max_durability_at(shown.quality) : 0.0f;
         shown.created_at_ms = created;
+        shown.custom_data = stack->custom_data;
         removed.push_back({static_cast<int32_t>(slot), items::to_instance(shown)});
         all.events.insert(all.events.end(), got.events.begin(), got.events.end());
         all.equipment_changed = all.equipment_changed || got.equipment_changed;

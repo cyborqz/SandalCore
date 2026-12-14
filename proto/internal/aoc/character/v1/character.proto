@@ -361,6 +361,8 @@ message WarehouseItem {
   bool free_tab = 16;
   // Crates (migration 0044): origin CityNode Guid recorded when a commodity crate is created (FItemInstance::NodeGuidPurchasedFrom); 0 for none.
   int64 origin_node_id = 17;
+  // Sportfishing crates (migration 0048): per-instance FItemInstance::CustomData entries (e.g. type 6 = FishLength cm, type 7 = FishWeight kg).
+  repeated ItemCustomData custom_data = 18;
 }
 
 // One warehouse container a character bought (storage clerks, migration 0040). area is "Items" (an item chunk, the same in every town: node_guid 0, container_guid the
@@ -480,6 +482,13 @@ enum ItemContainer {
   ITEM_CONTAINER_RESOURCE2 = 6;
 }
 
+// One persisted custom-data entry on an item instance (FItemInstance::CustomData, migration 0048):
+// e.g. type 6 = FishLength (cm), type 7 = FishWeight (kg).
+message ItemCustomData {
+  uint32 type = 1; // 0 to 255 (EItemCustomDataType uint8 on the wire)
+  string text = 2; // UTF-8 without NUL, at most 256 bytes
+}
+
 // One item instance a character owns.
 message Item {
   ItemContainer container = 1;
@@ -497,6 +506,8 @@ message Item {
   int64 lock_expiration = 11; // Unix seconds until which the item cannot be used (a mount that died); 0 or a past time: none
   // Crates (migration 0044): origin CityNode Guid recorded when a commodity crate is created (FItemInstance::NodeGuidPurchasedFrom); 0 for none.
   int64 origin_node_id = 12;
+  // Sportfishing crates (migration 0048): per-instance FItemInstance::CustomData entries (e.g. type 6 = FishLength cm, type 7 = FishWeight kg).
+  repeated ItemCustomData custom_data = 13;
 }
 
 message CreateCharacterRequest {
@@ -998,6 +1009,7 @@ message WorldCrate {
   int64 dropped_at_ms = 14;         // Unix milliseconds (> 0)
   int64 public_at_ms = 15;          // Unix milliseconds (>= dropped_at_ms)
   int64 expires_at_ms = 16;         // Unix milliseconds (> dropped_at_ms)
+  repeated ItemCustomData custom_data = 17; // per-instance FItemInstance::CustomData entries (migration 0048)
 }
 
 // Ground crates (migration 0043): outcome of PickupWorldCrate.

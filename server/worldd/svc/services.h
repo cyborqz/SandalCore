@@ -45,6 +45,18 @@ struct Position {
 /// 24 and 25 (EItemLocation Resource0 to Resource2): a slot is the index of the top-left cell of the item's rectangle in the bag's grid.
 enum class ItemContainer : uint8_t { Backpack = 0, Equipment = 1, Quest = 2, Resource0 = 3, Resource1 = 4, Resource2 = 5 };
 
+/// One persisted FItemInstance::CustomData entry (migration 0048), e.g. type 6 = FishLength (cm), type 7 = FishWeight (kg).
+struct ItemCustomData {
+    uint8_t     type = 0;
+    std::string text;
+    bool operator==(const ItemCustomData&) const = default;
+};
+
+inline constexpr uint8_t kCustomDataFishLength = 6;
+inline constexpr uint8_t kCustomDataFishWeight = 7;
+inline constexpr size_t  kMaxItemCustomData = 64;
+inline constexpr size_t  kMaxItemCustomDataTextBytes = 256;
+
 /// One item instance of a character (aoc.character.v1.Item).
 struct InventoryItem {
     ItemContainer container = ItemContainer::Backpack;
@@ -63,6 +75,8 @@ struct InventoryItem {
     int64_t       lock_expiration = 0;
     /// Crates (migration 0044): origin CityNode Guid recorded when a commodity crate is created (FItemInstance::NodeGuidPurchasedFrom); 0 for none.
     int64_t       origin_node_id = 0;
+    /// Sportfishing crates (migration 0048): per-instance FItemInstance::CustomData entries (e.g. FishLength = 6, FishWeight = 7).
+    std::vector<ItemCustomData> custom_data;
     bool operator==(const InventoryItem& o) const {
         const auto same = [](const std::optional<float>& a, const std::optional<float>& b) {
             return a.has_value() == b.has_value() && (!a || std::memcmp(&*a, &*b, sizeof(float)) == 0);
@@ -70,7 +84,7 @@ struct InventoryItem {
         return container == o.container && slot == o.slot && item_record_id == o.item_record_id && instance_guid == o.instance_guid &&
                quantity == o.quantity && quality == o.quality && std::memcmp(&durability, &o.durability, sizeof durability) == 0 &&
                created_at_ms == o.created_at_ms && same(persisted_health, o.persisted_health) && same(persisted_mana, o.persisted_mana) &&
-               lock_expiration == o.lock_expiration && origin_node_id == o.origin_node_id;
+               lock_expiration == o.lock_expiration && origin_node_id == o.origin_node_id && custom_data == o.custom_data;
     }
 };
 
@@ -850,6 +864,7 @@ struct WorldCrate {
     int64_t     dropped_at_ms = 0;
     int64_t     public_at_ms = 0;
     int64_t     expires_at_ms = 0;
+    std::vector<ItemCustomData> custom_data;
     bool operator==(const WorldCrate&) const = default;
 };
 

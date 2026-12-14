@@ -50,12 +50,15 @@
 #include "session/position_saver.h"
 #include "spawns/captured_spawns.h"
 #include "spawns/generic_npc.h"
+#include "spawns/node_population.h"
 #include "spawns/population.h"
 #include "vendor/crate_pricing.h"
+#include "vendor/gm_vendor.h"
 #include "vendor/town_shops.h"
 #include "world/city_nodes.h"
 #include "world/ground_crates.h"
 #include "world/interaction_state.h"
+#include "world/node_wire.h"
 
 #include <spdlog/sinks/ostream_sink.h>
 #include <spdlog/spdlog.h>
@@ -128,6 +131,19 @@ constexpr int64_t kCrateStarterAelan = 6064634534647889999ll;
 constexpr int64_t kCrateNodeWhiskey = 6064630197857878023ll;
 constexpr int64_t kCrateGuildSand = 6064632983412408323ll;
 constexpr int64_t kCrateHarborNets = 6064633457719902209ll;
+constexpr int64_t kCrateFishLargeCatfish = 6064634627031826433ll;
+constexpr int64_t kCrateFishLargeGarr = 6064634627032350722ll;
+constexpr int64_t kCrateFishLargePike = 6064634627032809475ll;
+constexpr int64_t kCrateFishLargeWalleye = 6064634627031040000ll;
+constexpr int64_t kCrateFishLargeMarlin = 6064634444165218306ll;
+constexpr int64_t kCrateFishLargeSailfish = 6064634257202806786ll;
+constexpr int64_t kCrateFishLargeSturgeon = 6064634444163710977ll;
+constexpr int64_t kCrateFishLargeTuna = 6064634444158271488ll;
+constexpr int64_t kItemSportLureStarter = 6064634330875297891ll;
+constexpr int64_t kItemCertWildport = 6064633974318759973ll;
+constexpr int64_t kVarCertWildportCommon = 6064629086629396481ll;
+constexpr int64_t kVarCertWildportUncommon = 6064629086625660928ll;
+constexpr int64_t kLegacyCookhouseDialogue = 6064634349883573695ll;
 constexpr int64_t kTierGuildSealOfValor = 6064632983213375488ll;
 constexpr int64_t kTierSealOfDesign = 6064633985355612170ll;
 constexpr int64_t kItemVerdantFlux = 6064633985511260172ll;
@@ -350,6 +366,7 @@ struct CrateSink : PositionSink {
 struct CrateMirror {
     const schema::ClassSchema* pc_class = nullptr;
     std::vector<repl::OpenCrateSellWindow> crate_windows;
+    std::vector<repl::OpenVendor> vendor_windows;
     std::vector<std::pair<int64_t, int64_t>> currency_callouts;
     size_t storage_events = 0;
     size_t dialogue_updates = 0;
@@ -358,6 +375,7 @@ struct CrateMirror {
 
     void clear() {
         crate_windows.clear();
+        vendor_windows.clear();
         currency_callouts.clear();
         storage_events = 0;
         dialogue_updates = 0;
@@ -392,6 +410,9 @@ struct CrateMirror {
                 const std::string_view n(c.rpc->name);
                 if (n == "ClientOpenCrateSellWindow") {
                     if (const auto parsed = repl::parse_client_open_crate_sell_window(c)) crate_windows.push_back(*parsed);
+                    else ++unreadable;
+                } else if (n == "ClientOpenVendor") {
+                    if (const auto parsed = repl::parse_open_vendor(c)) vendor_windows.push_back(*parsed);
                     else ++unreadable;
                 } else if (n == "ClientReceiveStorageEvent" || n == "ClientRecieveBatchedStorageEvents") {
                     ++storage_events;
@@ -524,6 +545,22 @@ struct TestClient {
         if (params) send_pc("ServerHandleVendorTransaction", *params, now);
         settle(now);
     }
+
+    void send_buy(int64_t vendor_def, int64_t item_record, int32_t qty, std::optional<int64_t> variation,
+                  std::optional<int64_t> offer, Clock::time_point& now) {
+        const schema::RpcSchema* rpc = class_named("AoCPlayerControllerBP_C").rpc("ServerHandleVendorPurchase");
+        repl::VendorPurchaseCart cart;
+        cart.vendor = vendor_def;
+        repl::VendorCartItem line;
+        line.item_record = item_record;
+        line.quantity = qty;
+        line.optional_a = variation;
+        line.optional_b = offer;
+        cart.items.push_back(line);
+        const auto params = rpc ? repl::vendor_purchase_params(*rpc, cart) : std::nullopt;
+        if (params) send_pc("ServerHandleVendorPurchase", *params, now);
+        settle(now);
+    }
 };
 
 // ============================================================================
@@ -531,7 +568,8 @@ struct TestClient {
 // ============================================================================
 
 void test_pricing_and_filters(const content::ContentDb& db, const world::CityNodes& nodes,
-                              const vendor::EconomicRegionMap& regions, const content::VendorData& vdata) {
+                              const vendor::EconomicRegionMap& regions, const content::VendorData& vdata,
+                              const stats::StatBundle* stat_bundle) {
     std::printf("\n== 1. Crate pricing, economic regions, turn-in curve, and filters ==\n");
 
     CHECK(!regions.empty(), "load_economic_regions reads ZOIRecordBase mappings from content.db");
@@ -790,6 +828,154 @@ void test_pricing_and_filters(const content::ContentDb& db, const world::CityNod
         in.item_record_id = kCrateMarketDaffodil;
         CHECK(!vendor::quote_crate_sale(vdata, *market_facts, in).ok, "market crate refused at Construction Crate vendor");
     }
+
+    // Sportfishing crates: all 8 Large species BaseItemValue GetFishWeight() formulas via real content.db + StatBundle,
+    // flat 1.0x Copper payout (no distance mult, no 0.1x same-node penalty, no turn-in saturation), 0-kg fallback,
+    // and cross-vendor filter enforcement.
+    {
+        CHECK(vendor::is_crate_vendor(vendor::kVendorHarborSportfishing) &&
+                  vendor::is_sportfishing_vendor(vendor::kVendorHarborSportfishing) &&
+                  !vendor::is_commodity_crate_vendor(vendor::kVendorHarborSportfishing),
+              "Harbor_Sportfishing_Vendor is a sportfishing crate vendor and NOT a commodity turn-in vendor");
+        CHECK(stat_bundle != nullptr, "WorldData::stat_bundle is loaded for GetFishWeight expression evaluation");
+
+        struct FishCase {
+            int64_t     item_id;
+            const char* name;
+            double      weight_kg;
+            int64_t     want_copper;
+            int64_t     want_zero_kg;
+        };
+        const FishCase cases[] = {
+            {kCrateFishLargeCatfish,  "Large Fresh Catfish (18 kg)",   18.0,   8250, 1500},
+            {kCrateFishLargeGarr,     "Large Fresh Garr (12 kg)",      12.0,   5100, 1500},
+            {kCrateFishLargePike,     "Large Fresh Pike (10 kg)",      10.0,  13000, 1500},
+            {kCrateFishLargeWalleye,  "Large Fresh Walleye (8 kg)",     8.0,   9500, 1500},
+            {kCrateFishLargeMarlin,   "Large Salt Marlin (650 kg)",   650.0,  86900, 5000},
+            {kCrateFishLargeSailfish, "Large Salt Sailfish (90 kg)",   90.0,  57650, 5000},
+            {kCrateFishLargeSturgeon, "Large Salt Sturgeon (100 kg)", 100.0,   8150, 5000},
+            {kCrateFishLargeTuna,     "Large Salt Tuna (200 kg)",     200.0,  14000, 5000},
+        };
+
+        for (const FishCase& fc : cases) {
+            std::string ferr;
+            const auto ffacts = db.item_sale(fc.item_id, ferr);
+            CHECK(ffacts.has_value() && vendor::is_sportfish_crate_tags(ffacts->tags) && !ffacts->value_expr_programs.empty(),
+                  (std::string(fc.name) + ": loaded ItemSaleFacts with compiled GetFishWeight value_expr_programs").c_str());
+            if (!ffacts) continue;
+            CHECK(vendor::resolve_crate_currency_tier(*ffacts, 1) == items::kMoneyTier,
+                  (std::string(fc.name) + ": resolves to Copper (Money) currency tier").c_str());
+
+            vendor::CrateQuoteInput in;
+            in.vendor_def = vendor::kVendorHarborSportfishing;
+            in.item_record_id = fc.item_id;
+            in.quality = 1;
+            in.origin_node_guid = kNodeWildport;
+            in.dest_node_guid = kNodeWildport;   // same node: must remain flat 1.0x (NO 0.1x penalty!)
+            in.turnin_count = 1500;              // saturated turn-ins: must remain flat 1.0x!
+            in.nodes = &nodes;
+            in.regions = &regions;
+            in.fish_weight_kg = fc.weight_kg;
+            in.fish_length_cm = 120.0;
+            in.stat_bundle = stat_bundle;
+            const vendor::SaleQuote q_same = vendor::quote_crate_sale(vdata, *ffacts, in);
+
+            in.origin_node_guid = kNodeKalTorhum;   // far cross-region node: must remain flat 1.0x!
+            in.turnin_count = 0;
+            const vendor::SaleQuote q_far = vendor::quote_crate_sale(vdata, *ffacts, in);
+
+            in.fish_weight_kg = 0.0;
+            const vendor::SaleQuote q_zero = vendor::quote_crate_sale(vdata, *ffacts, in);
+
+            CHECK(q_same.ok && q_same.total == fc.want_copper && q_far.ok && q_far.total == fc.want_copper &&
+                      q_zero.ok && q_zero.total == fc.want_zero_kg,
+                  (std::string(fc.name) + ": exact flat 1.0x payout (" + std::to_string(fc.want_copper) +
+                   "c) and 0-kg fallback (" + std::to_string(fc.want_zero_kg) + "c)").c_str());
+        }
+
+        // Float32 fish-weight narrowing parity on non-binary-exact decimal weights:
+        // FishCrateExprHost narrows weight_kg through float32 before evaluating compiled formulas.
+        // Under content.db's Mode::Float32 bundle (double intermediate ops, float32 OpRet),
+        // Catfish 16.04 kg -> 7516c (vs 7515c in unnarrowed double), Garr 8.02 kg -> 3907c (vs 3906c),
+        // Pike 4.26 kg -> 6400c (vs 6399c), and Walleye 4.05 kg -> 5550c (OpRet rounds 5550.00019... to 5550.0f;
+        // under Mode::Double without OpRet rounding, the float32-narrowed 4.05f yields 5551c).
+        if (stat_bundle) {
+            struct NarrowCase {
+                int64_t     item_id;
+                const char* label;
+                double      weight_kg;
+                int64_t     want_f32_bundle;
+            };
+            const NarrowCase ncases[] = {
+                {kCrateFishLargeCatfish, "Large Fresh Catfish 16.04 kg", 16.04, 7516},
+                {kCrateFishLargeGarr,    "Large Fresh Garr 8.02 kg",      8.02, 3907},
+                {kCrateFishLargePike,    "Large Fresh Pike 4.26 kg",      4.26, 6400},
+                {kCrateFishLargeWalleye, "Large Fresh Walleye 4.05 kg",   4.05, 5550},
+            };
+            for (const NarrowCase& nc : ncases) {
+                std::string nerr;
+                const auto nfacts = db.item_sale(nc.item_id, nerr);
+                CHECK(nfacts.has_value(), (std::string("loaded ItemSaleFacts for ") + nc.label).c_str());
+                if (!nfacts) continue;
+                vendor::CrateQuoteInput in;
+                in.vendor_def = vendor::kVendorHarborSportfishing;
+                in.item_record_id = nc.item_id;
+                in.quality = 1;
+                in.origin_node_guid = kNodeWildport;
+                in.dest_node_guid = kNodeWildport;
+                in.nodes = &nodes;
+                in.regions = &regions;
+                in.fish_weight_kg = nc.weight_kg;
+                in.stat_bundle = stat_bundle;
+                const vendor::SaleQuote q = vendor::quote_crate_sale(vdata, *nfacts, in);
+                CHECK(q.ok && q.total == nc.want_f32_bundle,
+                      (std::string(nc.label) + ": float32-narrowed quote under Mode::Float32 == " + std::to_string(nc.want_f32_bundle) + "c").c_str());
+            }
+
+            // Confirm FishCrateExprHost feeds float32(4.05) = 4.0500001907... into the VM (5551c without OpRet rnd32).
+            std::string werr;
+            const auto walleye_facts = db.item_sale(kCrateFishLargeWalleye, werr);
+            if (walleye_facts) {
+                stats::StatBundle dbl_bundle = *stat_bundle;
+                dbl_bundle.mode = stats::Mode::Double;
+                vendor::CrateQuoteInput in;
+                in.vendor_def = vendor::kVendorHarborSportfishing;
+                in.item_record_id = kCrateFishLargeWalleye;
+                in.quality = 1;
+                in.origin_node_guid = kNodeWildport;
+                in.dest_node_guid = kNodeWildport;
+                in.nodes = &nodes;
+                in.regions = &regions;
+                in.fish_weight_kg = 4.05;
+                in.stat_bundle = &dbl_bundle;
+                const vendor::SaleQuote q405_dbl = vendor::quote_crate_sale(vdata, *walleye_facts, in);
+                CHECK(q405_dbl.ok && q405_dbl.total == 5551,
+                      "Large Fresh Walleye 4.05 kg feeds float32(4.05) into VM -> 5551c under Mode::Double");
+            }
+        }
+
+        // Cross-vendor filter checks: sportfish refused at Market Commodity; Market commodity refused at Harbor Sportfishing.
+        std::string ferr;
+        const auto cat_facts = db.item_sale(kCrateFishLargeCatfish, ferr);
+        if (cat_facts) {
+            vendor::CrateQuoteInput cross;
+            cross.vendor_def = vendor::kVendorMarketCommodities;
+            cross.item_record_id = kCrateFishLargeCatfish;
+            cross.origin_node_guid = kNodeKalTorhum;
+            cross.dest_node_guid = kNodeWildport;
+            cross.nodes = &nodes;
+            cross.regions = &regions;
+            cross.fish_weight_kg = 18.0;
+            cross.stat_bundle = stat_bundle;
+            CHECK(!vendor::quote_crate_sale(vdata, *cat_facts, cross).ok,
+                  "sportfish crate refused at Market Commodity vendor");
+
+            cross.vendor_def = vendor::kVendorHarborSportfishing;
+            cross.item_record_id = kCrateMarketDaffodil;
+            CHECK(!vendor::quote_crate_sale(vdata, *market_facts, cross).ok,
+                  "Market commodity crate refused at Harbor Sportfishing vendor");
+        }
+    }
 }
 
 // ============================================================================
@@ -812,6 +998,37 @@ void test_origin_node_wire_round_trip() {
     other_origin.origin_node_id = kNodeJoeva;
     const items::ItemRarityFacts plain;
     CHECK(!items::stacks_with(crate, other_origin, plain), "items with different origin_node_id do not stack together");
+
+    // Fish custom_data wire round-trip (type 6 = FishLength cm, type 7 = FishWeight kg), non-stacking, and parser edge cases.
+    svc::InventoryItem fish_crate = make_item(ItemContainer::Equipment, items::equip::CargoHold, kCrateFishLargeCatfish, 2, 1, 0);
+    fish_crate.custom_data = {
+        {svc::kCustomDataFishLength, "142.5"},
+        {svc::kCustomDataFishWeight, "18"},
+    };
+    const repl::ItemInstance fish_wire = items::to_instance(fish_crate);
+    CHECK(fish_wire.custom_data.size() == 2 &&
+              fish_wire.custom_data[0].type == svc::kCustomDataFishLength && fish_wire.custom_data[0].text == "142.5" &&
+              fish_wire.custom_data[1].type == svc::kCustomDataFishWeight && fish_wire.custom_data[1].text == "18",
+          "items::to_instance encodes FishLength (6) and FishWeight (7) into FItemInstance::custom_data");
+
+    const auto fish_decoded = items::item_of(fish_wire, ItemContainer::Equipment, items::equip::CargoHold);
+    CHECK(fish_decoded.has_value() && fish_decoded->custom_data == fish_crate.custom_data,
+          "items::item_of round-trips custom_data cleanly");
+
+    svc::InventoryItem other_fish = fish_crate;
+    other_fish.custom_data[1].text = "19";
+    CHECK(!items::stacks_with(fish_crate, other_fish, plain), "items with different custom_data do not stack together");
+
+    CHECK(std::fabs(vendor::parse_fish_custom_data(fish_crate.custom_data, svc::kCustomDataFishLength) - 142.5) < 1e-9 &&
+              std::fabs(vendor::parse_fish_custom_data(fish_crate.custom_data, svc::kCustomDataFishWeight) - 18.0) < 1e-9 &&
+              std::fabs(vendor::parse_fish_custom_data({{svc::kCustomDataFishWeight, " 18.25 "}}, svc::kCustomDataFishWeight) - 18.25) < 1e-9,
+          "parse_fish_custom_data parses valid plain numeric values");
+    CHECK(vendor::parse_fish_custom_data({{svc::kCustomDataFishWeight, "18kg"}}, svc::kCustomDataFishWeight) == 0.0 &&
+              vendor::parse_fish_custom_data({{svc::kCustomDataFishWeight, "-5"}}, svc::kCustomDataFishWeight) == 0.0 &&
+              vendor::parse_fish_custom_data({{svc::kCustomDataFishWeight, "NaN"}}, svc::kCustomDataFishWeight) == 0.0 &&
+              vendor::parse_fish_custom_data({{svc::kCustomDataFishWeight, ""}}, svc::kCustomDataFishWeight) == 0.0 &&
+              vendor::parse_fish_custom_data({}, svc::kCustomDataFishWeight) == 0.0,
+          "parse_fish_custom_data rejects units, negatives, NaN, empty, and missing entries with 0.0");
 }
 
 // ============================================================================
@@ -863,6 +1080,10 @@ void test_spawned_vendor_interactables(const content::ContentDb& db) {
          6064633962143220760ll, 3, 6064634103425269883ll, 6064634127708192800ll, true},
         {6064634556920168622ll, "Node_Vendor_StarterCommodities (Kaelar_Male_Merchant)",
          6064634556897820845ll, 3, 6064634694382323005ll, 6064634556881961131ll, true},
+        {6064634670183809028ll, "Cookhouse Harbor_Sportfishing_Vendor (2-input Sell + Lures, no dialogue)",
+         vendor::kIcdHarborSportfishing, 2, vendor::kPidHarborSportfishingSell, vendor::kPidHarborSportfishingLures, true},
+        {6064634522689798170ll, "Harbor_Caravansary Harbor_Sportfishing_Vendor (2-input Sell + Lures, no dialogue)",
+         vendor::kIcdHarborSportfishing, 2, vendor::kPidHarborSportfishingSell, vendor::kPidHarborSportfishingLures, true},
         {6064630270761777485ll, "Node_Storage_NPC (Storage Clerk stays 1-input OpenDialogueV2)",
          6064633962143219773ll, 1, kOpenDialoguePid, 0ll, false},
     };
@@ -951,6 +1172,9 @@ void test_spawned_vendor_interactables(const content::ContentDb& db) {
             if (tc.expected_inputs == 1) {
                 ic_ok = can_ok && got_icd == tc.expected_icd && active.size() == 1 && pid_at(0) == tc.expected_pid0 &&
                         pid_at(1) == 0 && pid_at(2) == 0;
+            } else if (tc.expected_inputs == 2) {
+                ic_ok = can_ok && got_icd == tc.expected_icd && active.size() == 2 &&
+                        pid_at(0) == tc.expected_pid0 && pid_at(1) == tc.expected_pid1 && pid_at(2) == 0;
             } else {
                 ic_ok = can_ok && got_icd == tc.expected_icd && active.size() == 3 &&
                         pid_at(0) == tc.expected_pid0 && pid_at(1) == tc.expected_pid1 && pid_at(2) == kOpenDialoguePid;
@@ -979,6 +1203,50 @@ void test_spawned_vendor_interactables(const content::ContentDb& db) {
                     const std::vector<int64_t> active = dlg_actor ? world::interaction_inputs(dlg_actor->actor) : std::vector<int64_t>{};
                     CHECK(dlg_actor && active.size() == 1 && dlg_actor->npc.interact_def == kOpenDialoguePid,
                           "Node_Construction_Crate_Vendor with dialogue_root falls back to OpenDialogueV2");
+                }
+            }
+        }
+    }
+
+    // 2-input crate-vendor rewrite (has_dialogue = false) on a 1-input citizen archetype clears slot 2 to 0.
+    {
+        const auto inst_it = pop->instances.find(6064633896002322451ll);
+        if (inst_it != pop->instances.end() && !inst_it->second.asset_sets.empty()) {
+            const auto set_it = pop->asset_sets.find(inst_it->second.asset_sets.front());
+            if (set_it != pop->asset_sets.end() && !set_it->second.empty()) {
+                const auto asset_it = pop->assets.find(set_it->second.front().first);
+                if (asset_it != pop->assets.end()) {
+                    content::NpcInstanceRow sf_inst = inst_it->second;
+                    sf_inst.interact_component = vendor::kIcdHarborSportfishing;
+                    sf_inst.vendor = vendor::kVendorHarborSportfishing;
+                    const spawns::OpenTemplate* sf_tmpl = templates.find(asset_it->second, nullptr, nullptr, &sf_inst);
+                    std::string serr;
+                    spawns::InstanceParams sp;
+                    sp.server_id = kServerId;
+                    sp.seed = guids.next().ObjectId;
+                    auto sf_actor = sf_tmpl ? spawns::instantiate(*sf_tmpl, minter, sp, serr) : std::nullopt;
+                    const std::vector<int64_t> active = sf_actor ? world::interaction_inputs(sf_actor->actor) : std::vector<int64_t>{};
+                    const repl::Subobject* sf_ic = nullptr;
+                    if (sf_actor) {
+                        for (const repl::Subobject& s : sf_actor->actor.subobjects) {
+                            if (s.obj.schema && std::string_view(s.obj.schema->name) == "UInteractableComponent") {
+                                sf_ic = &s;
+                                break;
+                            }
+                        }
+                    }
+                    const repl::Value* idata = (sf_ic && sf_ic->obj.schema) ? sf_ic->obj.state.get(*sf_ic->obj.schema, "InteractionInputData") : nullptr;
+                    const auto* arr = idata ? idata->get_if<repl::ArrayValue>() : nullptr;
+                    auto pid_at = [&](size_t idx) -> int64_t {
+                        if (!arr || idx >= arr->elements.size()) return 0;
+                        const auto it = arr->elements[idx].values.find(6);
+                        return (it != arr->elements[idx].values.end() && it->second.get_if<int64_t>()) ? *it->second.get_if<int64_t>() : 0;
+                    };
+                    CHECK(sf_actor && active == std::vector<int64_t>({0, 1}) &&
+                              pid_at(0) == vendor::kPidHarborSportfishingSell &&
+                              pid_at(1) == vendor::kPidHarborSportfishingLures &&
+                              pid_at(2) == 0,
+                          "2-input Harbor_Sportfishing_Vendor rewrite on 1-input citizen archetype sets [0]=Sell, [1]=Lures and clears [2]");
                 }
             }
         }
@@ -1037,6 +1305,8 @@ void test_session_flows(const content::ContentDb& db, std::shared_ptr<const Worl
     constexpr uint64_t kNpcGuildCommInteract = 0x40000072ull;
     constexpr uint64_t kNpcHarborCommId = 0x40000080ull;
     constexpr uint64_t kNpcHarborCommInteract = 0x40000082ull;
+    constexpr uint64_t kNpcSportfishId = 0x40000090ull;
+    constexpr uint64_t kNpcSportfishInteract = 0x40000092ull;
 
     CHECK(world.registry().add(make_vendor_npc(kNpcMarketId, kNpcMarketInteract, base_x + 200.0, base_y, base_z,
                                                "Market Commodities", vendor::kVendorMarketCommodities, kStorageClerkDialogue, 6064633962143220779ll)),
@@ -1056,6 +1326,10 @@ void test_session_flows(const content::ContentDb& db, std::shared_ptr<const Worl
     CHECK(world.registry().add(make_vendor_npc(kNpcHarborCommId, kNpcHarborCommInteract, base_x - 150.0, base_y - 150.0, base_z,
                                                "Harbor Commodities", vendor::kVendorHarborCommodities, 0, 6064633962143220784ll)),
           "spawned Harbor Commodity vendor at Wildport");
+    CHECK(world.registry().add(make_vendor_npc(kNpcSportfishId, kNpcSportfishInteract, base_x + 100.0, base_y - 150.0, base_z,
+                                               "Harbor Sportfishing Vendor", vendor::kVendorHarborSportfishing,
+                                               kLegacyCookhouseDialogue, vendor::kIcdHarborSportfishing)),
+          "spawned Harbor Sportfishing Vendor at Wildport (carrying legacy Cookhouse dialogue_root to verify Trap 2 routing)");
     CHECK(world.registry().add(make_vendor_npc(kNpcFarId, kNpcFarInteract, base_x + 2500.0, base_y, base_z,
                                                "Distant Crate Vendor", vendor::kVendorMarketCommodities, 0, 6064633962143220779ll)),
           "spawned out-of-range Commodity vendor (25 m away)");
@@ -1599,6 +1873,228 @@ void test_session_flows(const content::ContentDb& db, std::shared_ptr<const Worl
               "S1+S2: selling dropped-and-picked-up trade crate pays exact cross-node 38330c");
     }
 
+    // --- Test F (S2): Sportfish Crate drop/pickup custom_data preservation, flat 1.0x sale, full-purse refusal, and Lure shop (Trap 1 & Trap 2) ---
+    {
+        svc::InventoryItem fish_crate = make_item(ItemContainer::Equipment, items::equip::CargoHold, kCrateFishLargeCatfish, 80, 1, 0);
+        fish_crate.custom_data = {
+            {svc::kCustomDataFishLength, "142.5"},
+            {svc::kCustomDataFishWeight, "18"},
+        };
+        const svc::Character fisher_rec = make_player(kSellerId, "SportFisher", base_x, base_y, base_z, 2000, {fish_crate});
+
+        Clock::time_point now = kT0 + seconds(240);
+        double world_s = 350.0;
+        TestClient fisher(world, fisher_rec, now, world_s, 11);
+        fisher.play(now);
+
+        auto advance = [&](int ticks, milliseconds dt = milliseconds(50)) {
+            for (int i = 0; i < ticks; ++i) {
+                now += dt;
+                wall_ms += dt.count();
+                world_s += std::chrono::duration<double>(dt).count();
+                world.tick_world(world_s);
+                fisher.tick(now);
+            }
+        };
+        auto wait_crate_idle = [&]() {
+            for (int i = 0; i < 80; ++i) {
+                advance(1, milliseconds(20));
+                if (!fisher.s->crate_op_pending()) break;
+                std::this_thread::sleep_for(milliseconds(5));
+            }
+        };
+
+        // 1. Drop sportfish crate on the ground -> AAoCCargoActor::CrateItem + sink.world_crates preserve custom_data -> Pickup restores custom_data.
+        const BunchWriter drop_rpc = ability_trigger_bunch(fisher.s->bootstrap().setup().guids.ability, content::kGuidDropCrate, 1);
+        fisher.deliver({fisher.client.actor(fisher.pawn_ch, drop_rpc.data(), drop_rpc.bit_pos(), true)}, now);
+        advance(20, milliseconds(50));
+        wait_crate_idle();
+        advance(12, milliseconds(50));
+
+        CHECK(fisher.s->inventory().at(ItemContainer::Equipment, items::equip::CargoHold) == nullptr,
+              "S2 Sportfish: CargoHold emptied after dropping sportfish crate");
+
+        std::vector<svc::ItemCustomData> persisted_cd;
+        {
+            std::lock_guard<std::mutex> lk(sink.mu);
+            if (const auto it = sink.world_crates.find(fish_crate.instance_guid); it != sink.world_crates.end()) {
+                persisted_cd = it->second.custom_data;
+            }
+        }
+        CHECK(persisted_cd == fish_crate.custom_data,
+              "S2 Sportfish: dropped WorldCrate persists FishLength and FishWeight custom_data");
+
+        uint64_t ground_interact_id = 0;
+        std::vector<repl::PersistedCustomData> replicated_cd;
+        world.registry().for_each([&](const world::WorldActor& a) {
+            if (a.kind != world::ActorKind::Crate) return;
+            ground_interact_id = a.npc.interact_component;
+            if (a.actor.obj.schema) {
+                if (const repl::Value* v = a.actor.obj.state.get(*a.actor.obj.schema, "CrateItem")) {
+                    if (const auto* inst = v->get_if<repl::ItemInstance>()) replicated_cd = inst->custom_data;
+                }
+            }
+        });
+        CHECK(ground_interact_id != 0 && replicated_cd.size() == 2 &&
+                  replicated_cd[0].type == svc::kCustomDataFishLength && replicated_cd[0].text == "142.5" &&
+                  replicated_cd[1].type == svc::kCustomDataFishWeight && replicated_cd[1].text == "18",
+              "S2 Sportfish: AAoCCargoActor::CrateItem replicates FishLength and FishWeight custom_data");
+
+        if (ground_interact_id != 0) {
+            fisher.send_interact(ground_interact_id, now, /*zone=*/0);
+            advance(25, milliseconds(50));
+            wait_crate_idle();
+            advance(6, milliseconds(50));
+        }
+        const svc::InventoryItem* picked = fisher.s->inventory().at(ItemContainer::Equipment, items::equip::CargoHold);
+        CHECK(picked != nullptr && picked->instance_guid == fish_crate.instance_guid && picked->custom_data == fish_crate.custom_data,
+              "S2 Sportfish: picked-up sportfish crate restores Equipment slot 53 with custom_data intact");
+
+        // 2. zone == 0 on Harbor_Sportfishing_Vendor previews exact flat 8,250c and EMPTY sell_counts (no commodity turn-in tracking).
+        const size_t effects_before = fisher.s->bootstrap().listed_effects();
+        const uint64_t dlg_before = fisher.s->dialogue_opens();
+        size_t turnin_saves_before = 0;
+        {
+            std::lock_guard<std::mutex> lk(sink.mu);
+            turnin_saves_before = sink.saved_turnins.size();
+        }
+        fisher.mirror.clear();
+        fisher.send_interact(kNpcSportfishInteract, now, /*zone=*/0);
+        int64_t fish_preview = -1;
+        bool sell_counts_empty = false;
+        if (!fisher.mirror.crate_windows.empty()) {
+            const repl::OpenCrateSellWindow& win = fisher.mirror.crate_windows.front();
+            sell_counts_empty = win.sell_counts.entries.empty();
+            for (const repl::NodeCommodityCost& nc : win.costs_per_node.nodes) {
+                if (nc.node_guid == kNodeWildport && !nc.currencies.empty()) fish_preview = nc.currencies[0].amount;
+            }
+        }
+        CHECK(fisher.mirror.crate_windows.size() == 1 &&
+                  fisher.mirror.crate_windows.front().vendor_def == vendor::kVendorHarborSportfishing &&
+                  fish_preview == 8250 && sell_counts_empty && fisher.s->dialogue_opens() == dlg_before,
+              "S2 Sportfish: zone 0 opens Harbor_Sportfishing_Vendor preview for exact 8,250c with empty sell_counts");
+
+        // 3. Sell sportfish crate -> exact 8,250c, slot 53 + effect + MoveSpeedMult cleaned up, ZERO commodity_turnins increment.
+        fisher.mirror.clear();
+        fisher.send_sell(vendor::kVendorHarborSportfishing, {fish_crate.instance_guid}, now);
+        CHECK(fisher.s->inventory().at(ItemContainer::Equipment, items::equip::CargoHold) == nullptr &&
+                  fisher.s->wallet().copper() == 2000 + 8250 &&
+                  !fisher.mirror.currency_callouts.empty() &&
+                  fisher.mirror.currency_callouts.back().first == items::kMoneyTier &&
+                  fisher.mirror.currency_callouts.back().second == 8250,
+              "S2 Sportfish: selling 18 kg Large Catfish pays exact 8,250c and clears CargoHold");
+        CHECK(fisher.s->bootstrap().listed_effects() < effects_before,
+              "S2 Sportfish: Player_CrateEquipped_Effect removed after sportfish crate sale");
+        const auto stats_after = fisher.s->bootstrap().current_stats();
+        const auto spd_after = stats_after.find(kStatMoveSpeedMult);
+        CHECK(spd_after != stats_after.end() && std::fabs(spd_after->second - 1.0f) < 0.05f,
+              "S2 Sportfish: MoveSpeedMult restored to 1.0 after sportfish crate sale");
+        {
+            std::lock_guard<std::mutex> lk(sink.mu);
+            CHECK(world.commodity_turnin_count(kNodeWildport, kCrateFishLargeCatfish) == 0 &&
+                      sink.saved_turnins.size() == turnin_saves_before,
+                  "S2 Sportfish: selling sportfish crate produces zero commodity_turnins increment");
+        }
+
+        // 4. Trap 2 check: zone == 1 on Harbor_Sportfishing_Vendor (despite legacy Cookhouse dialogue_root!) opens Harbor_Sportfishing_Lures (NOT dialogue)
+        //    and ServerHandleVendorPurchase buys Starter Sport Lure deducting taxed Copper (640 + ceil(640 * 0.5) = 960c).
+        fisher.mirror.clear();
+        const uint64_t dlg_before_lures = fisher.s->dialogue_opens();
+        fisher.send_interact(kNpcSportfishInteract, now, /*zone=*/1);
+        CHECK(fisher.mirror.vendor_windows.size() == 1 &&
+                  fisher.mirror.vendor_windows.front().merch_set == vendor::kVendorHarborSportfishingLures &&
+                  fisher.s->dialogue_opens() == dlg_before_lures,
+              "S2 Sportfish (Trap 2): zone 1 opens Harbor_Sportfishing_Lures ClientOpenVendor and NEVER opens legacy Cookhouse dialogue");
+
+        const int64_t copper_before_lure = fisher.s->wallet().copper();
+        fisher.send_buy(vendor::kVendorHarborSportfishingLures, kItemSportLureStarter, 1, std::nullopt, std::nullopt, now);
+        int32_t lures_owned = 0;
+        for (const svc::InventoryItem& it : fisher.s->inventory().items()) {
+            if (it.container == ItemContainer::Backpack && it.item_record_id == kItemSportLureStarter) lures_owned += it.quantity;
+        }
+        CHECK(lures_owned == 1 && copper_before_lure - fisher.s->wallet().copper() == 960,
+              "S2 Sportfish (Trap 1): purchasing Consumable_Fishing_Sport_Lure_Starter deducts 960c (640 + 50% tax) and grants item");
+
+        // 5. zone == 2 on 2-input Harbor_Sportfishing_Vendor (has_dialogue == false) MUST NOT open legacy Cookhouse dialogue.
+        fisher.mirror.clear();
+        const uint64_t dlg_before_z2 = fisher.s->dialogue_opens();
+        fisher.send_interact(kNpcSportfishInteract, now, /*zone=*/2);
+        CHECK(fisher.s->dialogue_opens() == dlg_before_z2 && fisher.mirror.crate_windows.empty() && fisher.mirror.vendor_windows.empty(),
+              "S2 Sportfish (Trap 2): zone 2 on has_dialogue=false Harbor_Sportfishing_Vendor is ignored (zero Cookhouse dialogue)");
+
+        // 6. Full-purse refusal on Harbor_Sportfishing_Vendor keeps slot 53 intact and changes no copper.
+        svc::InventoryItem rich_fish = make_item(ItemContainer::Equipment, items::equip::CargoHold, kCrateFishLargeCatfish, 81, 1, 0);
+        rich_fish.custom_data = {{svc::kCustomDataFishWeight, "18"}};
+        const svc::Character rich_fisher_rec = make_player(kSellerId, "RichFisher", base_x, base_y, base_z, items::kMoneyCap - 100, {rich_fish});
+        TestClient rich_fisher(world, rich_fisher_rec, now, world_s + 10.0, 12);
+        rich_fisher.play(now);
+        rich_fisher.send_interact(kNpcSportfishInteract, now, /*zone=*/0);
+        const uint64_t ref_fcap = rich_fisher.s->vendor_refused();
+        rich_fisher.send_sell(vendor::kVendorHarborSportfishing, {rich_fish.instance_guid}, now);
+        CHECK(rich_fisher.s->vendor_refused() == ref_fcap + 1 &&
+                  rich_fisher.s->inventory().at(ItemContainer::Equipment, items::equip::CargoHold) != nullptr &&
+                  rich_fisher.s->wallet().copper() == items::kMoneyCap - 100,
+              "S2 Sportfish: full-purse refusal keeps sportfish crate in slot 53 with zero copper change");
+
+        // 7. Carrying a non-sportfish crate at Harbor_Sportfishing_Vendor zone == 0 is refused.
+        const svc::InventoryItem mkt_crate = make_item(ItemContainer::Equipment, items::equip::CargoHold, kCrateMarketDaffodil, 82, 1, kNodeKalTorhum);
+        const svc::Character wrong_rec = make_player(kSellerId, "WrongCrateHauler", base_x, base_y, base_z, 0, {mkt_crate});
+        TestClient wrong(world, wrong_rec, now, world_s + 20.0, 13);
+        wrong.play(now);
+        const uint64_t ref_wrong = wrong.s->vendor_refused();
+        wrong.mirror.clear();
+        wrong.send_interact(kNpcSportfishInteract, now, /*zone=*/0);
+        CHECK(wrong.mirror.crate_windows.empty() && wrong.s->vendor_refused() == ref_wrong + 1,
+              "S2 Sportfish: non-sportfish crate refused at Harbor_Sportfishing_Vendor zone 0");
+    }
+
+    // --- Test G (A2): Commodity Vendor Tab 1 Open & Purchase via CrateVendorIcdInfo (Trap 1) ---
+    {
+        const vendor::TownShops* shops = world.town_shops();
+        CHECK(shops != nullptr &&
+                  shops->is_open(vendor::kVendorMarketCommodities) &&
+                  shops->is_open(vendor::kVendorCitizenCommodities) &&
+                  shops->is_open(vendor::kVendorGuildCommodities) &&
+                  shops->is_open(vendor::kVendorNodeCommodities) &&
+                  shops->is_open(vendor::kVendorHarborCommodities) &&
+                  shops->is_open(vendor::kVendorSmugglersCommodities) &&
+                  shops->is_open(vendor::kVendorStarterCommodities) &&
+                  shops->is_open(vendor::kVendorHarborSportfishingLures) &&
+                  !shops->is_open(vendor::kVendorHarborSportfishing),
+              "A2: all 7 Commodity Vendors + Harbor_Sportfishing_Lures are open in TownShops; Harbor_Sportfishing_Vendor is sell-only (not an open buy shop)");
+
+        svc::Character buyer_rec = make_player(kSellerId, "CertBuyer", base_x, base_y, base_z, 0, {});
+        buyer_rec.wallet.push_back(svc::WalletEntry{items::kNodeCurrency, 100});
+
+        Clock::time_point now = kT0 + seconds(360);
+        TestClient buyer(world, buyer_rec, now, 460.0, 14);
+        buyer.play(now);
+
+        buyer.mirror.clear();
+        const uint64_t dlg_before = buyer.s->dialogue_opens();
+        buyer.send_interact(kNpcMarketInteract, now, /*zone=*/1);
+        CHECK(buyer.mirror.vendor_windows.size() == 1 &&
+                  buyer.mirror.vendor_windows.front().merch_set == vendor::kVendorMarketCommodities &&
+                  buyer.s->dialogue_opens() == dlg_before,
+              "A2 (Trap 1): zone 1 on Node_Vendor_MarketCommodities opens ClientOpenVendor (not dialogue)");
+
+        // Buy Wildport Common Commodity Certificate (variation kVarCertWildportCommon, base 8 NC + 50% default tax = 12 NC).
+        buyer.send_buy(vendor::kVendorMarketCommodities, kItemCertWildport, 1, kVarCertWildportCommon, 0, now);
+        int32_t certs_owned = 0;
+        for (const svc::InventoryItem& it : buyer.s->inventory().items()) {
+            if (it.container == ItemContainer::Backpack && it.item_record_id == kItemCertWildport) certs_owned += it.quantity;
+        }
+        CHECK(certs_owned == 1 && buyer.s->wallet().balance(items::kNodeCurrency) == 100 - 12,
+              "A2: buying Wildport Common Commodity Certificate deducts 12 Node Currency (8 + 50% tax) and grants item");
+
+        // Non-citizen trying to buy Uncommon Commodity Certificate (requires Peasant+ citizen reputation) is refused.
+        const uint64_t ref_uncommon = buyer.s->vendor_refused();
+        buyer.send_buy(vendor::kVendorMarketCommodities, kItemCertWildport, 1, kVarCertWildportUncommon, 0, now);
+        CHECK(buyer.s->vendor_refused() == ref_uncommon + 1 &&
+                  buyer.s->wallet().balance(items::kNodeCurrency) == 100 - 12,
+              "A2: non-citizen attempting to buy reputation-gated Uncommon Commodity Certificate is refused");
+    }
+
     world.set_position_sink(nullptr);
 }
 
@@ -1763,6 +2259,142 @@ void test_crate_sale_destiny_task(const content::ContentDb& db, std::shared_ptr<
 }
 
 // ============================================================================
+//  5. Strict A2 Guard: Constructed-Building Spawning Only
+// ============================================================================
+
+void test_constructed_building_vendor_spawns(const std::string& path, const content::ContentDb& db) {
+    std::printf("\n== 5. Strict A2 Guard: Harbor Sportfishing / Harbor & Smuggler Commodity Vendors Only in Constructed Buildings ==\n");
+
+    constexpr int64_t kBuildingCookhouse = 6064629467051722759ll;
+    constexpr int64_t kBuildingHarborCaravansary = 6064633248646889474ll;
+    constexpr int64_t kBuildingLawlessHuntingLodge = 6064633923832315917ll;
+    constexpr int64_t kInstCookhouseSportfish = 6064634670183809028ll;
+    constexpr int64_t kInstCaravansarySportfish = 6064634522689798170ll;
+    constexpr int64_t kInstHarborComm = 6064633923711074307ll;
+    constexpr int64_t kInstSmugglersComm = 6064633924018896913ll;
+
+    std::string err;
+    auto pop = db.population_data(err);
+    auto captured = spawns::CapturedData::load(err);
+    auto nodes = world::CityNodes::load(path, err);
+    auto wire = nodes ? world::NodeWire::load(path, *nodes, err) : nullptr;
+    auto npdata = spawns::NodePopulationData::load(path, err);
+    auto gm = vendor::GmVendors::load(db, err);
+    CHECK(pop && captured && nodes && wire && npdata && gm, "loaded population, node wire, node population, and GM vendors");
+    if (!pop || !captured || !nodes || !wire || !npdata || !gm) return;
+
+    // 1. None of the 3 restricted vendors appear in GmVendors.
+    CHECK(gm->find(vendor::kVendorHarborSportfishing) == nullptr &&
+              gm->find(vendor::kVendorHarborCommodities) == nullptr &&
+              gm->find(vendor::kVendorSmugglersCommodities) == nullptr,
+          "A2: Harbor_Sportfishing_Vendor, HarborCommodities, and SmugglersCommodities are absent from GmVendors");
+
+    // 2. None of the 3 restricted vendor instances appear in ANY node layout population set.
+    const std::set<int64_t> restricted_insts = {kInstCookhouseSportfish, kInstCaravansarySportfish, kInstHarborComm, kInstSmugglersComm};
+    size_t layout_leaks = 0;
+    for (const world::CityNodeInfo& n : nodes->nodes()) {
+        const int64_t layout = wire->layout_of(n.guid);
+        if (layout == 0) continue;
+        for (const int64_t set_guid : npdata->layout_sets(layout)) {
+            const auto sit = pop->sets.find(set_guid);
+            if (sit == pop->sets.end()) continue;
+            for (const content::NpcSetMember& m : sit->second.members) {
+                if (restricted_insts.count(m.instance) != 0) ++layout_leaks;
+            }
+        }
+    }
+    CHECK(layout_leaks == 0, "A2: zero Harbor Sportfishing / HarborCommodities / SmugglersCommodities instances in node_layout_population");
+
+    // 3. Cookhouse constructed-building check on Joeva at Level 3 (Village):
+    //    Empty (state 0) or UnderConstruction (state 1) -> 0 Harbor_Sportfishing_Vendor;
+    //    Operational (state 2) -> spawns Harbor_Sportfishing_Vendor (PopSource::Building) on that plot.
+    const world::CityNodeInfo* joeva = nodes->by_guid(kNodeJoeva);
+    CHECK(joeva != nullptr, "Joeva CityNodeInfo found");
+    if (!joeva) return;
+
+    world::LiveNode ln;
+    ln.guid = kNodeJoeva;
+    ln.level = 3;
+    nodes->apply_change(ln);
+
+    int64_t cookhouse_plot = 0;
+    for (const world::PlotRow& pr : wire->data_plot_rows_of(kNodeJoeva, 3)) {
+        const auto buildings = wire->plot_buildings(pr.plot);
+        if (std::find(buildings.begin(), buildings.end(), kBuildingCookhouse) != buildings.end()) {
+            cookhouse_plot = pr.plot;
+            break;
+        }
+    }
+    CHECK(cookhouse_plot != 0, "found a Joeva Level-3 service plot accepting Construction_Active_Cookhouse_Building");
+
+    spawns::GenericNpcs generic(*captured, nullptr, spawns::GenericConfig{});
+    const spawns::TemplateSource templates{&*captured, &generic, nullptr};
+    spawns::SpawnContext base_ctx;
+    base_ctx.hour = 11.0;
+    const std::set<std::string> shown = captured->npc_leaves();
+
+    auto count_sportfish_at_joeva = [&]() -> size_t {
+        const spawns::NodeSite site = spawns::node_site_of(*nodes, *wire, *joeva, 3);
+        const spawns::SpawnContext ctx = spawns::node_spawn_context(base_ctx, site, shown);
+        const spawns::SpawnFilter filter(ctx, nullptr);
+        spawns::AreaConfig area;
+        area.center_x = joeva->x;
+        area.center_y = joeva->y;
+        area.radius_cm = 200000.0;
+        spawns::NodePopStats stats;
+        size_t found = 0;
+        for (const spawns::NodeSpawn& ns : spawns::select_node_spawns(*pop, templates, *npdata, *wire, site, area, filter, stats)) {
+            if (ns.spawn.instance && ns.spawn.instance->guid == kInstCookhouseSportfish && ns.source == spawns::PopSource::Building && ns.plot == cookhouse_plot) {
+                ++found;
+            }
+        }
+        return found;
+    };
+
+    if (cookhouse_plot != 0) {
+        nodes->set_live_plots(kNodeJoeva, {});
+        CHECK(count_sportfish_at_joeva() == 0, "A2: empty Cookhouse plot spawns 0 Harbor_Sportfishing_Vendor");
+
+        world::CityNodes::PlotLive uc;
+        uc.plot = cookhouse_plot;
+        uc.building = kBuildingCookhouse;
+        uc.state = 1;   // UnderConstruction
+        nodes->set_live_plots(kNodeJoeva, {uc});
+        CHECK(count_sportfish_at_joeva() == 0, "A2: UnderConstruction Cookhouse spawns 0 Harbor_Sportfishing_Vendor");
+
+        world::CityNodes::PlotLive op = uc;
+        op.state = 2;   // Operational
+        nodes->set_live_plots(kNodeJoeva, {op});
+        CHECK(count_sportfish_at_joeva() >= 1, "A2: Operational Cookhouse spawns Harbor_Sportfishing_Vendor on the constructed plot");
+    }
+
+    // 4. Harbor_Caravansary and Default_LawlessHarbor_HuntingLodge_Building spawn Harbor_Sportfishing_Vendor /
+    //    HarborCommodities / SmugglersCommodities ONLY in Operational (state 2), never Empty (0) or UnderConstruction (1).
+    auto building_has_instance = [&](int64_t building, int level, int state, int64_t want_inst) -> bool {
+        const int64_t spawn_guid = npdata->spawn_for(building, level);
+        if (spawn_guid == 0) return false;
+        for (const int64_t set_guid : npdata->spawn_sets(spawn_guid, state)) {
+            const auto sit = pop->sets.find(set_guid);
+            if (sit == pop->sets.end()) continue;
+            for (const content::NpcSetMember& m : sit->second.members) {
+                if (m.instance == want_inst) return true;
+            }
+        }
+        return false;
+    };
+
+    CHECK(!building_has_instance(kBuildingHarborCaravansary, 3, 0, kInstCaravansarySportfish) &&
+              !building_has_instance(kBuildingHarborCaravansary, 3, 1, kInstCaravansarySportfish) &&
+              building_has_instance(kBuildingHarborCaravansary, 3, 2, kInstCaravansarySportfish) &&
+              building_has_instance(kBuildingHarborCaravansary, 3, 2, kInstHarborComm),
+          "A2: Harbor_Caravansary spawns Harbor_Sportfishing_Vendor and HarborCommodities only in Operational state (2)");
+    CHECK(!building_has_instance(kBuildingLawlessHuntingLodge, 0, 0, kInstSmugglersComm) &&
+              !building_has_instance(kBuildingLawlessHuntingLodge, 0, 1, kInstSmugglersComm) &&
+              building_has_instance(kBuildingLawlessHuntingLodge, 0, 2, kInstSmugglersComm),
+          "A2: LawlessHarbor HuntingLodge spawns SmugglersCommodities only in Operational state (2)");
+}
+
+// ============================================================================
 //  4. CharacterSaver async commodity turn-in persistence test
 // ============================================================================
 
@@ -1863,12 +2495,13 @@ int main() {
         return 1;
     }
 
-    test_pricing_and_filters(*db, *nodes, regions, *vdata);
+    test_pricing_and_filters(*db, *nodes, regions, *vdata, shared_data->stat_bundle());
     test_origin_node_wire_round_trip();
     test_spawned_vendor_interactables(*db);
     test_session_flows(*db, shared_data, *nodes, *vdata);
     test_crate_sale_destiny_task(*db, shared_data, *nodes, *vdata);
     test_character_saver_turnin_persistence();
+    test_constructed_building_vendor_spawns(path, *db);
 
     if (g_fail > 0 && !g_log.str().empty()) std::printf("\n--- logs ---\n%s\n", g_log.str().c_str());
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);

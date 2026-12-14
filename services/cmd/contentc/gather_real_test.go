@@ -472,10 +472,20 @@ func TestRealGatherExpressions(t *testing.T) {
 			t.Errorf("economy reward expression %d: program %d, error %q (%v)", id, program, errText, err)
 		}
 	}
-	for _, fn := range []string{"GetArtisanshipModifiedStat", "GetRolledItemQuality", "GetItemRarity", "GetSourceCertificationTier", "GetGatheringInteractionBaseDuration", "GetRewardQuantity", "GetNodeToPlayerReputationRank"} {
+	for _, fn := range []string{"GetArtisanshipModifiedStat", "GetRolledItemQuality", "GetItemRarity", "GetSourceCertificationTier", "GetGatheringInteractionBaseDuration", "GetRewardQuantity", "GetNodeToPlayerReputationRank", "GetFishWeight", "GetFishLength"} {
 		if got := scalarInt(t, db, `SELECT COUNT(*) FROM ab_expr WHERE error LIKE ?`, "%"+fn+"%"); got != 0 {
 			t.Errorf("%d expressions still fail on %s", got, fn)
 		}
+	}
+	// All 8 Commodity_Fish_Crate_*_BaseValue formulas compile cleanly into stat_program and cover all 24 Crate_Fishing_* items across rarities 0..5 (144 rows).
+	if got := scalarInt(t, db, `SELECT COUNT(DISTINCT x.expr_id) FROM item_sell_value_expr x JOIN ab_expr e ON e.id = x.expr_id WHERE e.program >= 0 AND e.error = ''`); got != 8 {
+		t.Errorf("%d compiled fish crate base-value formulas in item_sell_value_expr, want 8", got)
+	}
+	if got := scalarInt(t, db, `SELECT COUNT(DISTINCT x.item_guid) FROM item_sell_value_expr x JOIN item i ON i.guid = x.item_guid WHERE i.name LIKE 'Crate_Fishing_%'`); got != 24 {
+		t.Errorf("%d Crate_Fishing_* items in item_sell_value_expr, want 24", got)
+	}
+	if got := scalarInt(t, db, `SELECT COUNT(*) FROM item_sell_value_expr x JOIN ab_expr e ON e.id = x.expr_id WHERE e.program < 0`); got != 0 {
+		t.Errorf("%d item_sell_value_expr rows failed to compile", got)
 	}
 	if got := scalarInt(t, db, `SELECT COUNT(*) FROM ab_expr WHERE program < 0`); got != 185 {
 		t.Errorf("%d expressions do not compile, want 185 (6 fewer with GetRewardQuantity and GetNodeToPlayerReputationRank: ab_expr 2122, 2123, 2125, 2278, 2279, 2500 compile now; previously 191: one fewer with the one-argument `GetAbilityHitCount(<hit>)`: the Rogue's Throw's damage formula compiles now and was the only expression that used it; one fewer in version 48 with integer division: the Ranger's Thorns `GetCharacterLevel(GetInstigator()) / 3` compiles now; one more in version 50: the Emberspring PvP protection's requirement !IsCombatant(GetOwner()) && !IsCorrupted(GetOwner()), which the PvP rules apply in the world server; one fewer in version 51 with the consumed-item fold: GetAbilityItemInstance and GetItemInstanceStat of it compile to the consumed-item operation, so a potion's HealingMod reads its own Health; 300 in version 12: 24 compile now on the gathering reads, 79 more on GetPlayerProfessionLevel(GetPlayer(), ...), and the Quality formula of the Hunting prototype variation, new in version 13, does not; 43 more in version 28 on GetNarrativeContentLevel, the quests' experience and Glint; 2 fewer in version 33 on HasValidEquipment, the Drop Crate requirement among them; 13 fewer in version 35: 32 of the 153 compile with the reactions' functions, GetEffect (22), GetStatBase (6) and GetEffectRecordByName among them, and the reactions' closure brings 19 expressions that do not, GetPrimaryArchetype (6) among them; 8 more in version 38, all on GetPrimaryArchetype: the class resources and apply conditions of the consumables; 1 more in version 39: the burn aura's ExtensionAmount reads GetTerm outside a formula; 25 more in version 41 with the attacks of every creature family (from PR #10 by MrJambix), all on functions of the creatures' own AI: GetBlackboardInt (15), GetBlackboardGuid (2), GetBlackboardBool, IsUsingAnyAbility (2), IsSeason (2), IsDead (2) and RandBool; 19 more with the node boons' effects, whose stat changes and requirements read a player held in a variable)", got)

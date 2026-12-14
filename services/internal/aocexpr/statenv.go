@@ -902,6 +902,18 @@ func AbilityEnv(ctx AbilityContext, curves CurveSource) *Env {
 		}
 		return ctx.HostFn(HostRewardQuantity, "", nil), nil
 	}
+	env.Funcs["GetFishWeight"] = func(args []Value) (Value, error) {
+		if len(args) != 0 {
+			return nil, fmt.Errorf("takes no arguments, got %d", len(args))
+		}
+		return ctx.HostFn(HostFishWeight, "", nil), nil
+	}
+	env.Funcs["GetFishLength"] = func(args []Value) (Value, error) {
+		if len(args) != 0 {
+			return nil, fmt.Errorf("takes no arguments, got %d", len(args))
+		}
+		return ctx.HostFn(HostFishLength, "", nil), nil
+	}
 	addNodeFuncs(env, ctx)
 	addGatherFuncs(env, ctx)
 	return env

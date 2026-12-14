@@ -95,7 +95,7 @@ func TestSaveInventoryPassesEveryFieldToTheStore(t *testing.T) {
 		t.Fatalf("the store got %q and %d items", st.gotID, len(st.gotItems))
 	}
 	for i, want := range items {
-		if got := st.gotItems[i]; got != want {
+		if got := st.gotItems[i]; !reflect.DeepEqual(got, want) {
 			t.Errorf("item %d reached the store as %+v, want %+v", i, got, want)
 		}
 	}
@@ -170,7 +170,7 @@ func TestCreateCharacterStartsWithTheClassKit(t *testing.T) {
 	if len(kits.asked) != 1 || kits.asked[0] != 7 {
 		t.Errorf("the kit was made for classes %v, want [7]", kits.asked)
 	}
-	if len(st.gotNew.Items) != 3 || st.gotNew.Items[1] != items[1] {
+	if len(st.gotNew.Items) != 3 || !reflect.DeepEqual(st.gotNew.Items[1], items[1]) {
 		t.Errorf("the store was given %+v, want the kit", st.gotNew.Items)
 	}
 	if got := resp.GetCharacter().GetItems(); len(got) != 3 || !proto.Equal(got[1], protoItems[1]) {
@@ -314,7 +314,7 @@ func TestResourceItemsCrossTheGrpcBoundaryBothWays(t *testing.T) {
 		t.Fatalf("SaveInventory = %v, %v", resp, err)
 	}
 	for i, w := range items {
-		if st.gotItems[i] != w {
+		if !reflect.DeepEqual(st.gotItems[i], w) {
 			t.Errorf("item %d reached the store as %+v, want %+v", i, st.gotItems[i], w)
 		}
 	}

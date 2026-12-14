@@ -295,6 +295,11 @@ void PlayerSession::on_vendor_purchase(Connection& conn, const repl::ClientRpc& 
 int64_t PlayerSession::town_shop_of(const world::WorldActor& npc) const {
     const vendor::TownShops* shops = world_ ? world_->town_shops() : nullptr;
     if (!shops || npc.kind != world::ActorKind::Npc || npc.npc.is_gm_vendor) return 0;
+    // Dedicated crate/commodity/sportfishing vendor ICDs bind their shop inventory via InteractableComponentDef
+    // rather than npc_vendor_link; check the ICD mapping first so legacy asset links never override them.
+    if (const vendor::CrateVendorIcdInfo* info = vendor::crate_vendor_icd_info(npc.npc.interactable_def)) {
+        if (info->shop_vendor != 0 && shops->is_open(info->shop_vendor)) return info->shop_vendor;
+    }
     return shops->shop_of(npc.npc.instance_guid, npc.npc.asset_guid);
 }
 
@@ -307,6 +312,7 @@ void PlayerSession::buy_from_town_shop(Connection& conn, const repl::VendorPurch
     const vendor::TownShops* shops = world_ ? world_->town_shops() : nullptr;
     const content::ContentDb* db = world_ ? world_->content() : nullptr;
     if (!shops || !db) return refuse("worldd has no town shops");
+    if (!shops->is_open(vendor_def_)) return refuse("this vendor does not sell items");
     // the shop's predicates: the node the player stands in, the node the shopkeeper stands in and the account's citizenship node
     const GoodPosition at = checker_.good();
     const world::WorldActor* keeper = registry_ ? registry_->find(vendor_actor_) : nullptr;
@@ -571,6 +577,7 @@ void PlayerSession::sell_to_town_shop(Connection& conn, const repl::VendorTransa
     const vendor::TownShops* shops = world_ ? world_->town_shops() : nullptr;
     const content::ContentDb* db = world_ ? world_->content() : nullptr;
     if (!shops || !db) return refuse("worldd has no town shops");
+    if (!shops->is_open(vendor_def_)) return refuse("this vendor does not sell items");
     if (cart.instances.empty() || cart.instances.size() > vendor::kMaxShopCartLines) return refuse("a sale of " + std::to_string(cart.instances.size()) + " items");
     // every item first: it is the character's, in a bag, one the shop buys; the whole stack is sold
     std::vector<svc::InventoryItem> sold;
@@ -642,6 +649,7 @@ void PlayerSession::repair_at_town_shop(Connection& conn, const repl::VendorTran
     const vendor::TownShops* shops = world_ ? world_->town_shops() : nullptr;
     const content::ContentDb* db = world_ ? world_->content() : nullptr;
     if (!shops || !db) return refuse("worldd has no town shops");
+    if (!shops->is_open(vendor_def_)) return refuse("this vendor does not sell items");
     if (cart.instances.empty() || cart.instances.size() > vendor::kMaxShopCartLines) return refuse("a repair of " + std::to_string(cart.instances.size()) + " items");
     // Node citizenship: contributed by MrJambix in #19.
     const world::WorldActor* keeper = registry_ ? registry_->find(vendor_actor_) : nullptr;

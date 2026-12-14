@@ -348,7 +348,7 @@ static BunchWriter item_used_bunch(uint8_t storage_loc, int32_t slot, const repl
     params.values[4] = repl::Value::i64(static_cast<int32_t>(item_guid.b));
     params.values[5] = repl::Value::i64(static_cast<int32_t>(item_guid.c));
     params.values[6] = repl::Value::i64(static_cast<int32_t>(item_guid.d));
-    params.values[7] = repl::Value::u64(0xFFFFFFFFu);
+    params.values[7] = repl::Value::i64(static_cast<int32_t>(0xFFFFFFFFu));
     return client_actor_rpc(pawn, "ServerItemUsed", params);
 }
 
@@ -1733,6 +1733,49 @@ static void test_queued_save_flush_pickup_refusal_and_reload_retry() {
     }
 }
 
+// ============================================================================
+//  Scenario 11: ServerItemUsed on Equipment|53 (RMB Unequip CargoHold) refused
+// ============================================================================
+static void test_unequip_cargo_hold_refused() {
+    std::printf("11. ServerItemUsed on Equipment|53 (RMB Unequip CargoHold) refused: crate, custom_data, MoveSpeedMult, and effect stay intact\n");
+    WorldFixture f;
+    svc::InventoryItem crate = make_crate_item(1101, /*quality=*/1, /*durability=*/64.5f);
+    crate.custom_data = {
+        {svc::kCustomDataFishLength, "37.43"},
+        {svc::kCustomDataFishWeight, "3.34"},
+    };
+    TestClient alice(*f.world, make_player(kAliceId, "Alice", 0.0, 0.0, 100.0, {crate}), f.now, f.world_s, 1);
+    alice.phase_in(f.now);
+    f.step({&alice}, 6);
+
+    const auto crate_guid = items::guid_of(crate.instance_guid);
+    CHECK(crate_guid.has_value() && alice.s->inventory().at(ItemContainer::Equipment, items::equip::CargoHold) != nullptr,
+          "Alice starts carrying crate with custom_data in Equipment slot 53");
+    const size_t refused_before = alice.s->item_requests_refused();
+
+    // Send live client wire RPC ServerItemUsed targeting Equipment (location 1), slot 53 (CargoHold).
+    alice.send_to_server(
+        alice.client.actor(alice.pawn_ch,
+                           item_used_bunch(static_cast<uint8_t>(repl::ItemLocation::Equipment), items::equip::CargoHold, *crate_guid),
+                           true),
+        f.now);
+    f.step({&alice}, 6);
+
+    const svc::InventoryItem* still_worn = alice.s->inventory().at(ItemContainer::Equipment, items::equip::CargoHold);
+    const auto stats_after = alice.s->bootstrap().current_stats();
+    const auto spd_after = stats_after.find(kMoveSpeedMultStat);
+    CHECK(alice.s->item_requests_refused() == refused_before + 1, "ServerItemUsed on Equipment|53 increments item_requests_refused");
+    CHECK(still_worn != nullptr && still_worn->instance_guid == crate.instance_guid &&
+              still_worn->custom_data == crate.custom_data,
+          "carried crate and its custom_data remain intact in Equipment slot 53");
+    CHECK(alice.s->inventory().count(ItemContainer::Backpack) == 0,
+          "zero items moved into Backpack on refused CargoHold unequip");
+    CHECK(spd_after != stats_after.end() && std::fabs(spd_after->second - 0.5f) < 0.02f,
+          "MoveSpeedMult remains halved (~0.5) after refused CargoHold unequip");
+    CHECK(alice.mirror.has_effect(kCrateEffectGuid),
+          "Player_CrateEquipped_Effect remains active after refused CargoHold unequip");
+}
+
 int main() {
     auto sink = std::make_shared<spdlog::sinks::ostream_sink_mt>(g_log);
     spdlog::set_default_logger(std::make_shared<spdlog::logger>("test_ground_crates", sink));
@@ -1748,6 +1791,7 @@ int main() {
     test_logout_inflight_and_relog_barrier();
     test_concurrent_bag_writers_and_death_blocked_during_crate_op();
     test_queued_save_flush_pickup_refusal_and_reload_retry();
+    test_unequip_cargo_hold_refused();
 
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;

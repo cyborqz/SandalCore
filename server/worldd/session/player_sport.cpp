@@ -75,6 +75,16 @@ size_t pick(const double* weights, size_t n, double u) {
     return n - 1;
 }
 
+/// Formats a fish length (cm) or weight (kg) as a plain numeric string (no units) for FItemInstance::CustomData
+/// so both client tooltips (@this.FishWeight@kg / @this.FishLength@cm) and numeric parsing agree cleanly.
+std::string format_fish_measure(double v) {
+    if (!std::isfinite(v) || v < 0.0) v = 0.0;
+    std::string s = fmt::format("{:.2f}", v);
+    while (!s.empty() && s.back() == '0') s.pop_back();
+    if (!s.empty() && s.back() == '.') s.pop_back();
+    return s.empty() ? std::string("0") : s;
+}
+
 }  // namespace
 
 bool PlayerSession::sport_takes_trigger(Connection& conn, int64_t ability, int32_t client_instance, const std::optional<nav::Vec3>& place, int32_t item_slot, uint32_t item_location,
@@ -604,7 +614,7 @@ void PlayerSession::sport_end(Connection& conn, Clock::time_point now, const cha
             }
         }
         if (landed) {
-            catch_made = sport_catch(conn, now, run.fish_actor, run.species, run.size);
+            catch_made = sport_catch(conn, now, run.fish_actor, run.species, run.size, run.length, run.weight);
             sport_last_catch_ = catch_made ? run.fish_actor : 0;
         }
         if (sw && !catch_made) sw->despawn_fish(run.fish_actor);
@@ -733,7 +743,7 @@ bool PlayerSession::sport_answer(Connection& conn, const sportfish::Answer& answ
     return true;
 }
 
-bool PlayerSession::sport_catch(Connection& conn, Clock::time_point now, uint64_t fish_actor, int species, int size) {
+bool PlayerSession::sport_catch(Connection& conn, Clock::time_point now, uint64_t fish_actor, int species, int size, double length, double weight) {
     (void)conn;
     sportfish::SportWorld* sw = world_ ? world_->sport() : nullptr;
     combat::Aftermath* after = npc_world_ ? npc_world_->aftermath() : nullptr;
@@ -755,6 +765,8 @@ bool PlayerSession::sport_catch(Connection& conn, Clock::time_point now, uint64_
     ctx.loot_max_level = progress_.level;
     ctx.rng = g ? &g->rng() : &fallback;
     const combat::Rolled rolled = book->roll({table}, ctx);
+    const std::string length_text = format_fish_measure(length);
+    const std::string weight_text = format_fish_measure(weight);
     std::vector<combat::LootStack> stacks;
     for (const std::vector<combat::RolledItem>* list : {&rolled.loot, &rolled.direct}) {
         for (const combat::RolledItem& it : *list) {
@@ -763,7 +775,9 @@ bool PlayerSession::sport_catch(Connection& conn, Clock::time_point now, uint64_
             s.variation = it.variation;
             s.quantity = it.quantity;
             s.quality = it.quality > 0 ? std::clamp(it.quality, items::kMinQuality, items::kMaxQuality) : std::max(1, world_->item_quality(it.item));
-            if (s.quantity > 0) stacks.push_back(s);
+            s.custom_data.push_back({svc::kCustomDataFishLength, length_text});
+            s.custom_data.push_back({svc::kCustomDataFishWeight, weight_text});
+            if (s.quantity > 0) stacks.push_back(std::move(s));
         }
     }
     const repl::GuidValue me{pb_.setup().character_guid[0], pb_.setup().character_guid[1], pb_.setup().character_guid[2], pb_.setup().character_guid[3]};

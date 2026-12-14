@@ -11,6 +11,7 @@ package charactergrpc
 import (
 	"context"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -82,7 +83,7 @@ func TestSaveInventoryAndNodePassesEverythingTheRequestNamesAndAnswersTheVersion
 	if st.asked != 1 || g.CharacterID != grpcChar || g.ActionKey != "join:42" || !g.WriteBags {
 		t.Errorf("the store was asked %d times for %q, key %q, write_bags %v", st.asked, g.CharacterID, g.ActionKey, g.WriteBags)
 	}
-	if len(g.Items) != 3 || g.Items[0] != items[0] || g.Items[2] != items[2] {
+	if len(g.Items) != 3 || !reflect.DeepEqual(g.Items[0], items[0]) || !reflect.DeepEqual(g.Items[2], items[2]) {
 		t.Errorf("the store got the items %+v, want the request's", g.Items)
 	}
 	if len(g.Wallet) != 1 || g.Wallet[0].Amount != 900 || len(g.KnownRecipes) != 2 || g.KnownRecipes[1] != 6 || len(g.Warehouse) != 1 || g.Warehouse[0].ContainerGUID != 77 || g.Warehouse[0].Item.InstanceGUID != guidOf(0xd4) {

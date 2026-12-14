@@ -69,7 +69,10 @@ inline constexpr const char* kOpenShops[] = {"Marketplace_Vendor", "Node_Vendor_
                                              "ServiceBuilding_TextileMill_Tailoring_Vendor", "ServiceBuilding_Hideworks_Leatherworking_Vendor", "ServiceBuilding_Smithy_Armorsmithing_Vendor",
                                              "ServiceBuilding_Woodshop_Carpentry_Vendor", "ServiceBuilding_Woodshop_Lumberjacking_Vendor", "ServiceBuilding_Stoneworks_Jeweler_Vendor",
                                              "ServiceBuilding_Stoneworks_Mining_Vendor", "ServiceBuilding_Laboratory_Scribe_Vendor", "ServiceBuilding_Cookhouse_Fishing_Vendor",
-                                             "ServiceBuilding_Cookhouse_Hunting_Vendor", "ServiceBuilding_AgriculturalSupply_Herbalism_Vendor"};
+                                             "ServiceBuilding_Cookhouse_Hunting_Vendor", "ServiceBuilding_AgriculturalSupply_Herbalism_Vendor",
+                                             "Node_Vendor_MarketCommodities_VendorDef", "Node_Vendor_CitizenCommodities_VendorDef", "Node_Vendor_GuildCommodities_VendorDef",
+                                             "Node_Vendor_NodeCommodities_VendorDef", "Node_Vendor_HarborCommodities_VendorDef", "Node_Vendor_SmugglersCommodities_VendorDef",
+                                             "Node_Vendor_StarterCommodities_VendorDef", "Harbor_Sportfishing_Lures"};
 
 /// How far the shopkeeper may be from the player, in cm, in three dimensions, for the shop to open and for a purchase to go through (12 m).
 inline constexpr double kShopRangeCm = 1200.0;

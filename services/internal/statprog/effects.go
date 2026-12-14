@@ -182,7 +182,7 @@ func (h *TableHost) HostFn(fn int, name string, args []float64) float64 {
 		return 1
 	}
 	v := h.Fns[strconv.Itoa(fn)+"|"+name]
-	if fn == aocexpr.HostNodeToPlayerReputationRank {
+	if fn == aocexpr.HostNodeToPlayerReputationRank || fn == aocexpr.HostFishWeight || fn == aocexpr.HostFishLength {
 		return v
 	}
 	if fn >= aocexpr.HostNodeBiome && fn <= aocexpr.HostNodeLast {

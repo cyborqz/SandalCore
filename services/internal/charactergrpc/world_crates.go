@@ -32,10 +32,15 @@ func toProtoWorldCrate(c character.WorldCrate) *characterv1.WorldCrate {
 		DroppedAtMs:        c.DroppedAtMs,
 		PublicAtMs:         c.PublicAtMs,
 		ExpiresAtMs:        c.ExpiresAtMs,
+		CustomData:         toProtoCustomData(c.CustomData),
 	}
 }
 
-func fromProtoWorldCrate(p *characterv1.WorldCrate) character.WorldCrate {
+func fromProtoWorldCrate(p *characterv1.WorldCrate) (character.WorldCrate, error) {
+	cd, err := fromProtoCustomData(p.GetCustomData())
+	if err != nil {
+		return character.WorldCrate{}, err
+	}
 	return character.WorldCrate{
 		CrateGUID:          p.GetCrateGuid(),
 		ItemRecordID:       p.GetItemRecordId(),
@@ -53,7 +58,8 @@ func fromProtoWorldCrate(p *characterv1.WorldCrate) character.WorldCrate {
 		DroppedAtMs:        p.GetDroppedAtMs(),
 		PublicAtMs:         p.GetPublicAtMs(),
 		ExpiresAtMs:        p.GetExpiresAtMs(),
-	}
+		CustomData:         cd,
+	}, nil
 }
 
 func worldCratePickupOutcomeOf(o character.WorldCratePickupOutcome) characterv1.WorldCratePickupOutcome {
@@ -88,9 +94,13 @@ func (s *Server) DropWorldCrate(ctx context.Context, r *characterv1.DropWorldCra
 	if err != nil {
 		return nil, err
 	}
+	crate, err := fromProtoWorldCrate(r.GetCrate())
+	if err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
+	}
 	res, err := ws.DropWorldCrate(ctx, character.DropWorldCrateRequest{
 		CharacterID: r.GetCharacterId(),
-		Crate:       fromProtoWorldCrate(r.GetCrate()),
+		Crate:       crate,
 		Bags:        bags,
 	})
 	if err != nil {

@@ -167,7 +167,7 @@ void test_rso_shops_are_open_and_priced() {
     CHECK(lab && lab->name == "ArtisanshipPOI_Laboratory_Vendor" && stone && stone->name == "ArtisanshipPOI_Stoneworks_Vendor", "the Laboratory vendor and the Stoneworks vendor are in the data");
     if (!lab || !stone) return;
     CHECK(shops.is_open(rso::kLaboratory) && shops.is_open(rso::kStoneworks), "both shops are switched on");
-    CHECK(shops.open_shops().size() == 22, "twenty-two shops are open: the four of the towns, the six of the artisan outposts, the citizen vendor of the Town Halls and the eleven of the artisan buildings");
+    CHECK(shops.open_shops().size() == 30, "thirty shops are open: the four of the towns, the six of the artisan outposts, the citizen vendor of the Town Halls, the eleven of the artisan buildings, the seven commodity vendors and Harbor_Sportfishing_Lures");
     CHECK(!lab->blacklisted && !stone->blacklisted && (lab->operations & 1) && (stone->operations & 1), "both sell (neither is blacklisted)");
     CHECK(lab->inventories.size() == 3 && stone->inventories.size() == 3, "each has three tabs (Alchemy, Arcane Engineering and Scribe; Jeweler, Mining and Stonemasonry)");
 

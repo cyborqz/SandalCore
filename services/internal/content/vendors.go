@@ -28,6 +28,8 @@ import (
 //	item_vendor            (contentc version 19, the selling step) per item: whether a shop may buy it (Vendorable, Blacklisted) and the range its rarity is held inside
 //	item_sell_value        (version 19) per item with a base value (vendorable or not), rarity and currency: the item's base value for a sale or a repair, per unit, rounded up
 //	                       (the record's own sale expressions when it overrides them, else its buy expressions); the def's modifiers are applied by the reader
+//	item_sell_value_expr   per item, rarity and currency whose base value expression depends on per-instance fish weight or length (GetFishWeight / GetFishLength): points to ab_expr.id
+//	                       compiled into stat_program so worldd evaluates the formula against the carried item's custom_data at sale time
 //
 // A tag query (filter) is {"tok": [..], "tags": [..]}: the query's token stream (version, a non-empty flag, then the expression tree: an expression type, and for a tag
 // set the number of tags and their indexes into tags, for an expression set the number of sub-expressions) and the tag dictionary.
@@ -128,11 +130,18 @@ CREATE TABLE item_sell_value (
     price         INTEGER NOT NULL,    -- the item's base value for a sale or a repair at that rarity, per unit, rounded up, before the def's modifiers
     PRIMARY KEY (item_guid, rarity, currency_guid)
 ) WITHOUT ROWID;
+CREATE TABLE item_sell_value_expr (
+    item_guid     INTEGER NOT NULL,
+    rarity        INTEGER NOT NULL,    -- the item's rarity ordinal
+    currency_guid INTEGER NOT NULL,    -- the currency tier
+    expr_id       INTEGER NOT NULL,    -- ab_expr.id compiled into stat_program for per-instance fish weight/length pricing
+    PRIMARY KEY (item_guid, rarity, currency_guid)
+) WITHOUT ROWID;
 `
 
 // VendorTables are the tables VendorsDDL creates, in the DDL's order.
 var VendorTables = []string{"npc_vendor_link", "vendor_def_data", "vendor_def_modifier", "vendor_def_sell_filter", "vendor_modifier", "vendor_sell_filter",
-	"base_item_value", "item_base_value", "vendor_offer", "vendor_availability", "vendor_price", "item_vendor", "item_sell_value"}
+	"base_item_value", "item_base_value", "vendor_offer", "vendor_availability", "vendor_price", "item_vendor", "item_sell_value", "item_sell_value_expr"}
 
 func createVendors(db *sql.DB) error {
 	if _, err := db.Exec(VendorsDDL); err != nil {

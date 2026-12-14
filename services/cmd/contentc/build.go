@@ -55,7 +55,8 @@ import (
 // 62 added item_offered_quest, the quest the use of each of the 32 OfferQuest items offers (the first entry of the item's OfferedQuests that names a quest)
 // 63 the effect-spawn export (ab_effect_spawn: the creatures an effect brings into the world, from its SpawnNPCsIds) so the Frost Spiders' Spawn Spiderlings can be played
 // 64 Added GetRewardQuantity and GetNodeToPlayerReputationRank expression host functions
-const Version = "64"
+// 65 Compiled GetFishWeight fish crate BaseItemValue formulas into content.db
+const Version = "65"
 
 // Options say what Build reads and writes.
 type Options struct {

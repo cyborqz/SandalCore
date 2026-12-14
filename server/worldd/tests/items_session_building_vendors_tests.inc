@@ -100,7 +100,7 @@ void test_abv_shops_are_open_and_priced() {
         five_tabs += d && d->inventories.size() == 5 ? 1 : 0;
     }
     CHECK(found == 11 && open == 11 && sells == 11 && five_tabs == 11, "the eleven building vendor defs are in the data, open, selling (not blacklisted) and have five tabs each");
-    CHECK(shops.open_shops().size() == 22, "twenty-two shops are open: the eleven of before and the eleven building vendors");
+    CHECK(shops.open_shops().size() == 30, "thirty shops are open: the eleven of before, the eleven building vendors, the seven commodity vendors and Harbor_Sportfishing_Lures");
     CHECK(shops.is_open(abv::kSmithyDef) && shops.shop_of(abv::kSmithyInstance, 0) == abv::kSmithyDef && shops.shop_of(0, abv::kSmithyAsset) == abv::kSmithyDef,
           "the Smithy building's shopkeeper opens its shop by its instance's link and by its asset's");
 

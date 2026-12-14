@@ -63,6 +63,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <process.h>
 #include <filesystem>
 #include <fstream>
@@ -2660,6 +2661,36 @@ static void test_catch_and_loot(const char* path) {
         return;
     }
     CHECK(corpse->loot.size() == 1 && corpse->loot[0].item == id2::kCrateSmallFreshWalleye && corpse->loot[0].quantity == 1, "its loot is one Small Walleye crate (the kill table's)");
+    const auto fish_measure_of = [](const std::vector<svc::ItemCustomData>& cd, uint8_t type, double& out) -> bool {
+        for (const svc::ItemCustomData& d : cd) {
+            if (d.type != type) continue;
+            if (d.text.empty()) return false;
+            char* end = nullptr;
+            out = std::strtod(d.text.c_str(), &end);
+            return end == d.text.c_str() + d.text.size() && std::isfinite(out) && out > 0.0;
+        }
+        return false;
+    };
+    const auto wire_measure_of = [](const std::vector<repl::PersistedCustomData>& cd, uint8_t type, double& out) -> bool {
+        for (const repl::PersistedCustomData& d : cd) {
+            if (d.type != type) continue;
+            if (d.text.empty()) return false;
+            char* end = nullptr;
+            out = std::strtod(d.text.c_str(), &end);
+            return end == d.text.c_str() + d.text.size() && std::isfinite(out) && out > 0.0;
+        }
+        return false;
+    };
+    const repl::Value* rolled_len_v = fish0 ? fish0->actor.obj.state.get(spawns::sport_fish_schema(), "SportFishInfo.FishLength") : nullptr;
+    const repl::Value* rolled_wt_v = fish0 ? fish0->actor.obj.state.get(spawns::sport_fish_schema(), "SportFishInfo.FishWeight") : nullptr;
+    const double rolled_len = rolled_len_v && rolled_len_v->get_if<float>() ? *rolled_len_v->get_if<float>() : -1.0;
+    const double rolled_wt = rolled_wt_v && rolled_wt_v->get_if<float>() ? *rolled_wt_v->get_if<float>() : -1.0;
+    double loot_len = -1.0, loot_wt = -1.0;
+    CHECK(corpse->loot.size() == 1 &&
+              fish_measure_of(corpse->loot[0].custom_data, svc::kCustomDataFishLength, loot_len) &&
+              fish_measure_of(corpse->loot[0].custom_data, svc::kCustomDataFishWeight, loot_wt) &&
+              std::fabs(loot_len - rolled_len) < 0.02 && std::fabs(loot_wt - rolled_wt) < 0.02,
+          "the landed catch's loot carries plain numeric FishLength (type 6) and FishWeight (type 7) custom_data matching SportFishInfo");
     CHECK(corpse->rights.size() == 1 && corpse->rights.count(p.s->bootstrap().setup().guids.pawn.ObjectId) == 1, "only its fisher may take it");
     CHECK(p.s->sport_last_catch() == fish_actor && fish_health_in_registry(rig, fish_actor) == 0.0f, "its Health is 0");
     CHECK(effect_count(*fish, id2::kCautious) == 0, "(it carries no stun)");
@@ -2824,6 +2855,12 @@ static void test_catch_and_loot(const char* path) {
     if (m.loot_windows.size() != windows0 + 1) return;
     const repl::LootPayload win = m.loot_windows.back();
     CHECK(win.actor == fish->actor.guid && win.data.storage.size() == 1 && win.data.storage[0].item.record_id == static_cast<uint64_t>(id2::kCrateSmallFreshWalleye), "the window names the fish and holds the crate");
+    double win_len = -1.0, win_wt = -1.0;
+    CHECK(win.data.storage.size() == 1 &&
+              wire_measure_of(win.data.storage[0].item.custom_data, svc::kCustomDataFishLength, win_len) &&
+              wire_measure_of(win.data.storage[0].item.custom_data, svc::kCustomDataFishWeight, win_wt) &&
+              std::fabs(win_len - rolled_len) < 0.02 && std::fabs(win_wt - rolled_wt) < 0.02,
+          "the loot window wire item carries FishLength and FishWeight custom_data");
     {   // A21: while the catch's loot is open, the fisher's distance to it is logged once a second
         const size_t open0 = count_in_log("loot open");
         world_run(rig, 3.0);
@@ -2845,17 +2882,29 @@ static void test_catch_and_loot(const char* path) {
     world_run(rig, 0.3);
     const svc::InventoryItem* crate = p.s->inventory().at(Worn, 53);
     CHECK(crate && crate->item_record_id == id2::kCrateSmallFreshWalleye && crate->quantity == 1, "the crate is on his back: the cargo slot, equipment 53");
+    double worn_len = -1.0, worn_wt = -1.0;
+    CHECK(crate &&
+              fish_measure_of(crate->custom_data, svc::kCustomDataFishLength, worn_len) &&
+              fish_measure_of(crate->custom_data, svc::kCustomDataFishWeight, worn_wt) &&
+              std::fabs(worn_len - rolled_len) < 0.02 && std::fabs(worn_wt - rolled_wt) < 0.02,
+          "Equipment slot 53 preserves FishLength and FishWeight custom_data after looting");
     CHECK(held_of(p, id2::kCrateSmallFreshWalleye) == 1, "(one crate, and none in the bags)");
-    bool added = false, callout = false;
+    bool added = false, callout = false, added_custom_data = false;
     for (size_t i = events0; i < m.storage_events.size(); ++i) {
         const repl::ItemStorageEvent& e = m.storage_events[i].e;
         if (e.type == static_cast<uint8_t>(repl::StorageEventType::Add) && e.item.record_id == static_cast<uint64_t>(id2::kCrateSmallFreshWalleye) && !e.targets.empty() && e.targets[0].object == setup.guids.equipment &&
             !e.targets[0].slots.empty() && e.targets[0].slots[0].slot == 53) {
             added = true;
             callout = callout || e.callout.has_value();
+            double ev_len = -1.0, ev_wt = -1.0;
+            added_custom_data = added_custom_data ||
+                                (wire_measure_of(e.item.custom_data, svc::kCustomDataFishLength, ev_len) &&
+                                 wire_measure_of(e.item.custom_data, svc::kCustomDataFishWeight, ev_wt) &&
+                                 std::fabs(ev_len - rolled_len) < 0.02 && std::fabs(ev_wt - rolled_wt) < 0.02);
         }
     }
     CHECK(added, "the client was sent the Add of the crate into the Equipment's slot 53");
+    CHECK(added_custom_data, "the Add storage event carries FishLength and FishWeight custom_data on the wire");
     CHECK(callout, "with the callout (Acquired ...)");
     bool crate_effect = false;
     for (size_t i = effects0; i < m.effects_added.size(); ++i) crate_effect = crate_effect || m.effects_added[i].guid == id2::kCrateEquipped;
@@ -2868,10 +2917,20 @@ static void test_catch_and_loot(const char* path) {
     const size_t saves = rig.sink.inventories.size();
     p.s->finish("test");
     bool saved = false;
+    bool saved_custom_data = false;
     if (rig.sink.inventories.size() > saves) {
-        for (const svc::InventoryItem& it : rig.sink.inventories.back().second) saved = saved || (it.container == Worn && it.slot == 53 && it.item_record_id == id2::kCrateSmallFreshWalleye);
+        for (const svc::InventoryItem& it : rig.sink.inventories.back().second) {
+            if (it.container == Worn && it.slot == 53 && it.item_record_id == id2::kCrateSmallFreshWalleye) {
+                saved = true;
+                double sv_len = -1.0, sv_wt = -1.0;
+                saved_custom_data = fish_measure_of(it.custom_data, svc::kCustomDataFishLength, sv_len) &&
+                                    fish_measure_of(it.custom_data, svc::kCustomDataFishWeight, sv_wt) &&
+                                    std::fabs(sv_len - rolled_len) < 0.02 && std::fabs(sv_wt - rolled_wt) < 0.02;
+            }
+        }
     }
     CHECK(saved, "the saved inventory holds the crate in slot 53");
+    CHECK(saved_custom_data, "the saved inventory preserves FishLength and FishWeight custom_data on the slot-53 crate");
 }
 
 /// A second catch with a crate on the back: the take is refused and the crate stays in the catch; it goes when its time is out; he can still take it back after dropping the first.

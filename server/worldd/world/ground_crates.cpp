@@ -404,6 +404,7 @@ svc::InventoryItem inventory_item_of_crate(const svc::WorldCrate& crate) {
     item.durability = crate.durability;
     item.created_at_ms = crate.created_at_ms;
     item.origin_node_id = crate.origin_node_id;
+    item.custom_data = crate.custom_data;
     return item;
 }
 

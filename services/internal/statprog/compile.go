@@ -1695,6 +1695,17 @@ func (f *fnc) call(e aocexpr.Call) (val, error) {
 			return val{}, err
 		}
 		return f.hostCall(e, aocexpr.HostRewardQuantity, "", tNum, args[0])
+	case "GetFishWeight", "GetFishLength":
+		if err := check(); err != nil {
+			return val{}, err
+		}
+		fn := aocexpr.HostFishWeight
+		if e.Name == "GetFishLength" {
+			fn = aocexpr.HostFishLength
+		}
+		v, err := f.hostCall(e, fn, "", tNum)
+		v.float = true
+		return v, err
 	case "DoesNPCContainTag":
 		if err := check(tStr); err != nil {
 			return val{}, err

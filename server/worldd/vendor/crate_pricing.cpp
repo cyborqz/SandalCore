@@ -8,13 +8,17 @@
 // ============================================================================
 #include "vendor/crate_pricing.h"
 
+#include "stats/stat_engine.h"
+
 #include <nlohmann/json.hpp>
 #include <sqlite3.h>
 #include <zlib.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <set>
 #include <string>
@@ -26,13 +30,26 @@ namespace aoc::worldd::vendor {
 namespace {
 
 constexpr CrateVendorIcdInfo kCrateVendorIcds[] = {
-    {6064633962143220779ll, 6064634103419175033ll, 6064634127687352350ll, kVendorMarketCommodities},
-    {6064633962143220786ll, 6064634103382540406ll, 6064634127567945755ll, kVendorCitizenCommodities},
-    {6064633962143220607ll, 6064634103391256695ll, 6064634127623782428ll, kVendorGuildCommodities},
-    {6064633962143220788ll, 6064634103422255226ll, 6064634127704064031ll, kVendorNodeCommodities},
-    {6064633962143220784ll, 6064634103400169592ll, 6064634127676080157ll, kVendorHarborCommodities},
-    {6064633962143220760ll, 6064634103425269883ll, 6064634127708192800ll, kVendorSmugglersCommodities},
-    {6064634556897820845ll, 6064634694382323005ll, 6064634556881961131ll, kVendorStarterCommodities},
+    {6064633962143220779ll, 6064634103419175033ll, 6064634127687352350ll, kVendorMarketCommodities, kVendorMarketCommodities, true},
+    {6064633962143220786ll, 6064634103382540406ll, 6064634127567945755ll, kVendorCitizenCommodities, kVendorCitizenCommodities, true},
+    {6064633962143220607ll, 6064634103391256695ll, 6064634127623782428ll, kVendorGuildCommodities, kVendorGuildCommodities, true},
+    {6064633962143220788ll, 6064634103422255226ll, 6064634127704064031ll, kVendorNodeCommodities, kVendorNodeCommodities, true},
+    {6064633962143220784ll, 6064634103400169592ll, 6064634127676080157ll, kVendorHarborCommodities, kVendorHarborCommodities, true},
+    {6064633962143220760ll, 6064634103425269883ll, 6064634127708192800ll, kVendorSmugglersCommodities, kVendorSmugglersCommodities, true},
+    {6064634556897820845ll, 6064634694382323005ll, 6064634556881961131ll, kVendorStarterCommodities, kVendorStarterCommodities, true},
+    {kIcdHarborSportfishing, kPidHarborSportfishingSell, kPidHarborSportfishingLures, kVendorHarborSportfishing, kVendorHarborSportfishingLures, false},
+};
+
+class FishCrateExprHost final : public stats::ExprHost {
+public:
+    double weight_kg = 0.0;
+    double length_cm = 0.0;
+
+    double host_fn(int fn, const std::string&, const double*, int) override {
+        if (fn == stats::kHostFishWeight) return weight_kg;
+        if (fn == stats::kHostFishLength) return length_cm;
+        return 0.0;
+    }
 };
 
 constexpr double kDistanceFactorNumerator = 44.80716915;
@@ -115,8 +132,47 @@ bool is_commodity_crate_vendor(int64_t vendor_def) {
     }
 }
 
+bool is_sportfishing_vendor(int64_t vendor_def) {
+    return vendor_def == kVendorHarborSportfishing;
+}
+
 bool is_crate_vendor(int64_t vendor_def) {
-    return is_commodity_crate_vendor(vendor_def);
+    return is_commodity_crate_vendor(vendor_def) || is_sportfishing_vendor(vendor_def);
+}
+
+bool is_sportfish_crate_tags(const std::set<std::string>& lower_tags) {
+    return lower_tags.count("item.crate.sportfish") != 0;
+}
+
+double parse_fish_custom_data(const std::vector<svc::ItemCustomData>& custom_data, uint8_t type) {
+    for (const svc::ItemCustomData& d : custom_data) {
+        if (d.type != type) continue;
+        size_t first = 0;
+        while (first < d.text.size() && std::isspace(static_cast<unsigned char>(d.text[first]))) ++first;
+        size_t last = d.text.size();
+        while (last > first && std::isspace(static_cast<unsigned char>(d.text[last - 1]))) --last;
+        if (first >= last) return 0.0;
+        const std::string trimmed = d.text.substr(first, last - first);
+        bool saw_digit = false;
+        bool saw_dot = false;
+        bool valid = true;
+        for (const char ch : trimmed) {
+            if (ch >= '0' && ch <= '9') {
+                saw_digit = true;
+            } else if (ch == '.' && !saw_dot) {
+                saw_dot = true;
+            } else {
+                valid = false;
+                break;
+            }
+        }
+        if (!valid || !saw_digit) return 0.0;
+        char* end = nullptr;
+        const double val = std::strtod(trimmed.c_str(), &end);
+        if (end != trimmed.c_str() + trimmed.size() || !std::isfinite(val) || val < 0.0) return 0.0;
+        return val;
+    }
+    return 0.0;
 }
 
 bool is_construction_crate_tags(const std::set<std::string>& lower_tags) {
@@ -131,6 +187,14 @@ const CrateVendorIcdInfo* crate_vendor_icd_info(int64_t icd_guid) {
     return nullptr;
 }
 
+int64_t crate_vendor_icd_for_shop(int64_t shop_vendor) {
+    if (shop_vendor == 0) return 0;
+    for (const CrateVendorIcdInfo& e : kCrateVendorIcds) {
+        if (e.shop_vendor == shop_vendor) return e.icd;
+    }
+    return 0;
+}
+
 int64_t sell_crate_pid_for_icd(int64_t icd_guid) {
     const CrateVendorIcdInfo* info = crate_vendor_icd_info(icd_guid);
     return info ? info->sell_pid : 0;
@@ -143,9 +207,17 @@ int64_t crate_vendor_for_icd(int64_t icd_guid) {
 
 int64_t resolve_crate_currency_tier(const content::ItemSaleFacts& facts, int64_t quality, int64_t preferred_tier) {
     const int rarity = facts.rarity_of(quality);
-    if (preferred_tier > 0 && facts.values.count({rarity, preferred_tier}) != 0) return preferred_tier;
+    if (preferred_tier > 0 &&
+        (facts.values.count({rarity, preferred_tier}) != 0 || facts.value_expr_programs.count({rarity, preferred_tier}) != 0)) {
+        return preferred_tier;
+    }
     int64_t first = 0;
     for (const auto& [key, price] : facts.values) {
+        if (key.first != rarity) continue;
+        if (key.second == items::kMoneyTier) return items::kMoneyTier;
+        if (first == 0) first = key.second;
+    }
+    for (const auto& [key, prog] : facts.value_expr_programs) {
         if (key.first != rarity) continue;
         if (key.second == items::kMoneyTier) return items::kMoneyTier;
         if (first == 0) first = key.second;
@@ -317,8 +389,38 @@ SaleQuote quote_crate_sale(const content::VendorData& vendor_data, const content
 
     const int64_t currency_tier = in.currency_tier > 0 ? in.currency_tier : resolve_crate_currency_tier(facts, in.quality);
     const int rarity = facts.rarity_of(in.quality);
-    const auto base = facts.values.find({rarity, currency_tier});
-    if (base == facts.values.end()) return refuse("the crate has no value in that currency at its rarity");
+    double v = 0.0;
+    if (const auto base = facts.values.find({rarity, currency_tier}); base != facts.values.end()) {
+        v = static_cast<double>(base->second);
+    } else if (const auto expr_it = facts.value_expr_programs.find({rarity, currency_tier}); expr_it != facts.value_expr_programs.end()) {
+        if (!in.stat_bundle) return refuse("the crate pricing program has no stat bundle");
+        stats::StatInputs si;
+        si.level = std::clamp(in.character_level, 1, stats::kMaxLevel);
+        stats::StatState st;
+        stats::StatResult sr;
+        sr.values.assign(in.stat_bundle->stats.size(), 0.0);
+        stats::ExprEvaluator eval(*in.stat_bundle, si, st, sr);
+        if (!eval.ok()) return refuse("the crate pricing evaluator failed: " + eval.error());
+        FishCrateExprHost host;
+        // Narrow parsed fish measures through float32 to match client crate-sell preview arithmetic to the single copper.
+        host.weight_kg = (std::isfinite(in.fish_weight_kg) && in.fish_weight_kg >= 0.0)
+                             ? static_cast<double>(static_cast<float>(in.fish_weight_kg))
+                             : 0.0;
+        host.length_cm = (std::isfinite(in.fish_length_cm) && in.fish_length_cm >= 0.0)
+                             ? static_cast<double>(static_cast<float>(in.fish_length_cm))
+                             : 0.0;
+        double raw = 0.0;
+        std::string eval_err;
+        if (!eval.eval(expr_it->second, host, raw, eval_err)) {
+            return refuse("the crate pricing formula failed: " + eval_err);
+        }
+        if (eval.faults() > 0 || !std::isfinite(raw) || raw < 0.0 || raw > 1e15) {
+            return refuse("the crate pricing formula gave no valid price");
+        }
+        v = std::ceil(raw);
+    } else {
+        return refuse("the crate has no value in that currency at its rarity");
+    }
 
     PriceFacts f;
     f.rarity = rarity;
@@ -334,7 +436,6 @@ SaleQuote quote_crate_sale(const content::VendorData& vendor_data, const content
         return false;
     };
 
-    double v = static_cast<double>(base->second);
     if (!apply_chain(vendor_data, def->second.modifiers, kSellBit, currency_tier, f, v, why)) return refuse(why);
     const double rounded = std::ceil(std::max(v, 0.0));
     if (!(rounded < 1e15)) return refuse("the crate payout is out of range");

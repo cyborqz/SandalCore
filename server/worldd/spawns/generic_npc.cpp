@@ -458,9 +458,11 @@ const OpenTemplate* GenericNpcs::without_crate_sale(const OpenTemplate& open, co
         if (const auto it = made_.find(key); it != made_.end()) return &it->second;
         OpenTemplate t = open;
         ParsedBlock& dst = t.blocks[static_cast<size_t>(at)];
-        // All 7 Commodity Vendors use a 3-input UInteractableComponent ([0] Sell Crate, [1] Inventory, [2] OpenDialogueV2).
-        // When spawned on a 1-input archetype (e.g. Kaelar_Male_Citizen), borrow the 3-input donor first so Inventory & Dialogue stay intact.
-        if (info->inventory_pid != 0 && commodity_vendor_ && active_input_count(dst) < 3) {
+        // Commodity Vendors use a 3-input UInteractableComponent ([0] Sell Crate, [1] Inventory, [2] OpenDialogueV2);
+        // Harbor Sportfishing Vendor uses a 2-input component ([0] Sell Crate, [1] Lures shop, no dialogue).
+        // When spawned on a 1-input archetype (e.g. Kaelar_Male_Citizen), borrow the 3-input donor first so all needed inputs exist.
+        const size_t want_inputs = info->has_dialogue ? 3u : (info->inventory_pid != 0 ? 2u : 1u);
+        if (info->inventory_pid != 0 && commodity_vendor_ && active_input_count(dst) < want_inputs) {
             dst = *commodity_vendor_;
         }
         const bool ok = dst.schema && dst.state.state.set(*dst.schema, "ComponentDefId.Guid", repl::Value::i64(own));
@@ -469,9 +471,11 @@ const OpenTemplate* GenericNpcs::without_crate_sale(const OpenTemplate& open, co
         if (arr && !arr->elements.empty()) {
             repl::ArrayValue copy = *arr;
             copy.elements[0].values[6] = repl::Value::i64(info->sell_pid);   // InteractionInputData[0].PlayerInteractDefinition.Guid
-            if (info->inventory_pid != 0 && copy.elements.size() >= 3) {
-                copy.elements[1].values[6] = repl::Value::i64(info->inventory_pid);         // InteractionInputData[1] (*_Inventory)
-                copy.elements[2].values[6] = repl::Value::i64(kOpenDialogueInteraction);    // InteractionInputData[2] (OpenDialogueV2)
+            if (info->inventory_pid != 0 && copy.elements.size() >= 2) {
+                copy.elements[1].values[6] = repl::Value::i64(info->inventory_pid);   // InteractionInputData[1] (*_Inventory / Harbor_Lure_Vendor)
+            }
+            if (copy.elements.size() >= 3) {
+                copy.elements[2].values[6] = repl::Value::i64(info->has_dialogue ? kOpenDialogueInteraction : 0);   // InteractionInputData[2]
             }
             if (dst.state.state.set(*dst.schema, "InteractionInputData", repl::Value(std::move(copy)))) {
                 return &made_.emplace(key, std::move(t)).first->second;

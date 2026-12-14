@@ -474,6 +474,40 @@ static void test_two_handers() {
     const Inv before2 = inv;
     o = inv.use(Worn, 2, guid_n(1), kAny, catalog);
     CHECK(!o.ok && o.refusal.find("bag is full") != std::string::npos && unchanged_by(before2, inv), "taking off into a full bag is refused");
+
+    // CargoHold (slot 53) anti-exploit: a carried crate cannot be unequipped into Backpack or displaced by equipping another crate.
+    {
+        constexpr int64_t kCrateRec = 6064634627031826433ll;
+        FakeCatalog crate_cat = fixture_catalog();
+        crate_cat.add(kCrateRec, {items::equip::CargoHold});
+
+        svc::InventoryItem carried = make_item(Worn, items::equip::CargoHold, kCrateRec, 901);
+        carried.custom_data = {
+            {svc::kCustomDataFishLength, "37.43"},
+            {svc::kCustomDataFishWeight, "3.34"},
+        };
+        Inv cargo_inv = inventory_of({carried});
+        const Inv cargo_before = cargo_inv;
+        const items::Outcome un = cargo_inv.use(Worn, items::equip::CargoHold, guid_n(901), kAny, crate_cat);
+        CHECK(!un.ok && un.events.empty() && !un.equipment_changed &&
+                  un.refusal.find("carried crate cannot be unequipped") != std::string::npos &&
+                  unchanged_by(cargo_before, cargo_inv) &&
+                  cargo_inv.at(Worn, items::equip::CargoHold) != nullptr &&
+                  cargo_inv.at(Worn, items::equip::CargoHold)->custom_data == carried.custom_data &&
+                  cargo_inv.count(Bag) == 0,
+              "unequipping a carried crate from CargoHold (slot 53) into Backpack is refused with slot 53 and custom_data untouched");
+
+        svc::InventoryItem second = make_item(Bag, 0, kCrateRec, 902);
+        Inv disp_inv = inventory_of({carried, second});
+        const Inv disp_before = disp_inv;
+        const items::Outcome eq = disp_inv.use(Bag, 0, guid_n(902), items::equip::CargoHold, crate_cat);
+        CHECK(!eq.ok && eq.events.empty() && !eq.equipment_changed &&
+                  eq.refusal.find("carried crate cannot be displaced") != std::string::npos &&
+                  unchanged_by(disp_before, disp_inv) &&
+                  disp_inv.at(Worn, items::equip::CargoHold)->instance_guid == guid_n(901) &&
+                  disp_inv.count(Bag) == 1,
+              "equipping another crate while CargoHold (slot 53) is occupied is refused without displacing the carried crate into Backpack");
+    }
 }
 
 static void test_refusals() {
