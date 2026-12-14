@@ -1018,6 +1018,24 @@ void AbilityContent::modify_cooldowns(std::vector<ModifyCooldownRow>& out) const
     }
 }
 
+void AbilityContent::modify_effects(std::vector<ModifyEffectRow>& out) const {
+    out.clear();
+    if (!reactions_) return;
+    std::string error;
+    constexpr const char* sql = "SELECT guid, name, delta_expr, target_effects FROM ab_modify_effect";
+    if (!run(db_, sql, nullptr, [&](sqlite3_stmt* s) {
+            ModifyEffectRow r;
+            r.guid = col_i64(s, 0);
+            r.name = col_text(s, 1);
+            r.delta_expr = col_i64(s, 2);
+            r.target_effects = col_text(s, 3);
+            out.push_back(std::move(r));
+            return true;
+        }, error)) {
+        out.clear();
+    }
+}
+
 bool AbilityContent::guids(Table table, std::vector<int64_t>& out, std::string& error) const {
     out.clear();
     if (table == Table::Reaction && !reactions_) return true;

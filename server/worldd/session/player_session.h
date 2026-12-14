@@ -1958,6 +1958,8 @@ private:
     size_t combat_logged_ = 0;
     size_t combat_empty_logged_ = 0;
     size_t reply_sent_logged_ = 0;
+    /// Shifts the remaining duration of matching effects on this player applied by `instigator` (ab_modify_effect).
+    void modify_player_effect(int64_t effect_guid, uint64_t instigator, double delta, double at);
     // Members of the features added after the split: one file each, session/members/<feature>.inc, listed in session/members_registered.inc
 #include "session/members_registered.inc"
 };

@@ -490,10 +490,15 @@ void PlayerSession::flush_abilities(Connection& conn) {
 void PlayerSession::run_abilities(Connection& conn, Clock::time_point now) {
     AbilityRuntime* runtime = ability_runtime(now);
     if (!runtime) return;
-    runtime->tick(ability_seconds(now));
+    const double sec = ability_seconds(now);
+    runtime->tick(sec);
     if (pipeline_) {
-        pipeline_->tick(ability_seconds(now));
+        pipeline_->tick(sec);
         drain_combat(conn, now);
+    }
+    if (stats_ && stats_->moving() && (dead_ || (!mounted() && !runtime->moving(sec)) || (pipeline_ && !pipeline_->is_moving()))) {
+        stats_->set_moving(false);
+        if (pipeline_) pipeline_->set_moving(false);
     }
     take_ability_events();
     take_resurrect_request(now);   // (a Resurrection's hit on a dead player: his session is asked, or he is revived)
@@ -901,6 +906,12 @@ void PlayerSession::receive_player_shield(double, double, double) {
 void PlayerSession::remove_player_effects(const abilities::HitDef& hit, double at) {
     if (!pipeline_ || dead_) return;
     pipeline_->apply_ally_removal(hit, at - pb_.setup().world_time);
+    take_ability_events();
+}
+
+void PlayerSession::modify_player_effect(int64_t effect_guid, uint64_t instigator, double delta, double at) {
+    if (!pipeline_ || dead_) return;
+    pipeline_->modify_effect_duration(effect_guid, instigator, delta, at - pb_.setup().world_time);
     take_ability_events();
 }
 

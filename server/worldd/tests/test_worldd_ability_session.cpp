@@ -5123,6 +5123,104 @@ static void test_level_up_in_the_tick_of_the_death() {
     }
 }
 
+static void test_player_is_moving_sync() {
+    std::printf("player CharacterStats::moving stays synced across accepted, stale, refused, CC'd and dead states\n");
+    svc::Character rec = bard25_bagged();
+    std::vector<uint64_t> wolves;
+    uint64_t far_wolf = 0, next_actor_id = 5100000;
+    bool ground = false;
+    auto prepare = [&](PlayerWorld& w) { spawn_wolves(w, wolves, far_wolf, 1, 24, 800, ground, next_actor_id); };
+    Run r(0, true, &rec, prepare);
+    CHECK(r.h.s->character_stats() != nullptr && r.h.s->pipeline() != nullptr && r.h.fx.world && r.h.fx.world->combat(),
+          "session has stats, pipeline, and combat world");
+    if (!r.h.s->character_stats() || !r.h.s->pipeline() || !r.h.fx.world || !r.h.fx.world->combat()) return;
+    const abilities::Catalog* cat = r.h.fx.world->ability_catalog();
+    const abilities::EffectDef* rooted = cat ? cat->effect_named("Status_Rooted") : nullptr;
+    const abilities::EffectDef* stunned = cat ? cat->effect_named("Status_Stunned") : nullptr;
+    CHECK(rooted != nullptr && stunned != nullptr, "Status_Rooted and Status_Stunned are in the catalog");
+    if (!rooted || !stunned) return;
+
+    // 1. Accepted moving ServerMovePacked sets stats->moving() true.
+    r.tick(true);
+    r.tick(true);
+    CHECK(r.h.s->character_stats()->moving(), "accepted moving move sets CharacterStats::moving() true");
+
+    // 2. Idle staleness (> 0.75 s without ServerMovePacked) clears stats->moving() to false.
+    for (int i = 0; i < 10; ++i) {
+        r.h.step(milliseconds(100));
+        r.absorb();
+    }
+    CHECK(!r.h.s->character_stats()->moving() && !r.h.s->pipeline()->is_moving(),
+          "idle staleness (> 0.75 s) clears CharacterStats::moving() to false");
+
+    // 3. Refused move (!verdict.accepted) clears stats->moving() immediately.
+    r.tick(true);
+    CHECK(r.h.s->character_stats()->moving(), "(moving true again before refused move)");
+    const size_t refused_before = r.h.s->moves_refused();
+    r.ts += 0.1f;
+    r.h.client_sends({r.h.client.actor(r.h.pawn_ch, client_move(move_at(r.ts, r.x + 50000.0, true)), /*reliable=*/false)});
+    r.h.step(milliseconds(100));
+    r.absorb();
+    CHECK(r.h.s->moves_refused() == refused_before + 1 && !r.h.s->character_stats()->moving() && !r.h.s->pipeline()->is_moving(),
+          "refused speed-hack move clears CharacterStats::moving() immediately");
+
+    // 4. Rooted (kCcRoot) and Stunned (kCcNoAbilities) clear stats->moving() and block zero-displacement WASD input.
+    const uint64_t pawn = r.h.s->bootstrap().setup().guids.pawn.ObjectId;
+    combat::PlayerPort* port = r.h.fx.world->combat()->find_player(pawn);
+    CHECK(port != nullptr, "combat world knows the player");
+    if (!port) return;
+    for (const abilities::EffectDef* cc_eff : {rooted, stunned}) {
+        r.tick(true);
+        CHECK(r.h.s->character_stats()->moving(), "(moving true before CC lands)");
+        combat::IncomingHit cc_hit;
+        cc_hit.instigator = pawn + 1;
+        cc_hit.from_player = true;
+        cc_hit.at = r.now();
+        effects::Applied a;
+        a.def = cc_eff;
+        a.stacks = 1;
+        a.duration = 2.0;
+        a.in_place_limit = 1;
+        cc_hit.effects.push_back(a);
+        port->receive_hit(cc_hit, r.now());
+        r.h.step(milliseconds(100));
+        r.absorb();
+        CHECK(!r.h.s->character_stats()->moving() && !r.h.s->pipeline()->is_moving(),
+              "applying Root/Stun clears CharacterStats::moving() immediately");
+        // Send accepted zero-displacement WASD move while CC'd -> stays false!
+        const size_t ack_before = r.h.s->moves_acknowledged();
+        r.ts += 0.1f;
+        r.h.client_sends({r.h.client.actor(r.h.pawn_ch, client_move(move_at(r.ts, r.x, true)), /*reliable=*/false)});
+        r.h.step(milliseconds(100));
+        r.absorb();
+        CHECK(r.h.s->moves_acknowledged() > ack_before && !r.h.s->character_stats()->moving(),
+              "zero-displacement WASD input while rooted/stunned keeps CharacterStats::moving() false");
+        // Let the 2 s CC expire before testing the next state.
+        for (int i = 0; i < 25; ++i) {
+            r.h.step(milliseconds(100));
+            r.absorb();
+        }
+    }
+
+    // 5. Player death clears stats->moving() immediately and stays false on subsequent move packets while dead.
+    r.tick(true);
+    CHECK(r.h.s->character_stats()->moving(), "(moving true right before death)");
+    combat::IncomingHit lethal;
+    lethal.instigator = wolves.empty() ? pawn + 1 : wolves[0];
+    lethal.hit_guid = 1;
+    lethal.mods.push_back({1, content::kGuidHealth, -1.0e9});
+    lethal.at = r.now();
+    port->receive_hit(lethal, r.now());
+    r.h.step(milliseconds(100));
+    r.absorb();
+    CHECK(r.h.s->dead() && !r.h.s->character_stats()->moving() && !r.h.s->pipeline()->is_moving(),
+          "player death clears CharacterStats::moving() immediately");
+    r.tick(true);
+    CHECK(!r.h.s->character_stats()->moving() && !r.h.s->pipeline()->is_moving(),
+          "move packets while dead keep CharacterStats::moving() false");
+    CHECK(!r.h.s->abilities_failed() && r.m.unreadable == 0, "(session remained healthy with zero ability failures)");
+}
+
 #include "weaponsmithing_fight_tests.inc"
 #include "tailoring_fight_tests.inc"
 #include "ability_session_shared_data_tests.inc"
@@ -5210,6 +5308,7 @@ int main() {
         RUN_HERE(test_e1_death_without_loss());
         RUN_HERE(test_level_up_of_a_dead_player());
         RUN_HERE(test_level_up_in_the_tick_of_the_death());
+        RUN_HERE(test_player_is_moving_sync());
     } else {
         std::printf("no content.db at %s: the plan D2 session tests are skipped\n", ability_rig::real_db_path().c_str());
     }

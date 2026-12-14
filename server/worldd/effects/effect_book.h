@@ -203,6 +203,27 @@ public:
         return false;
     }
 
+    /// Shifts a finite instance's end time by `delta` seconds (ModifyEffectRecordBase: negative shortens, positive extends).
+    /// When the new end falls at or before `now`, sets `expired = true` without mutating the instance so the caller can end it
+    /// cleanly (end_of + Expire/End hits) on the same tick.  Returns false if the key is absent, the effect is infinite, or delta is 0.
+    bool modify_duration(int64_t key, double delta, double now, Changes& out, bool& expired) {
+        expired = false;
+        if (!std::isfinite(delta) || delta == 0.0) return false;
+        for (Instance& e : items_) {
+            if (e.key != key) continue;
+            if (std::isinf(e.end)) return false;
+            const double next_end = e.end + delta;
+            if (next_end <= now) {
+                expired = true;
+                return true;
+            }
+            e.end = next_end;
+            note_changed(e, out);
+            return true;
+        }
+        return false;
+    }
+
     /// The instance ticked at `at`: its next tick is a period later.  False when there is none with that key.
     bool ticked(int64_t key, double at, Instance& copy) {
         for (Instance& e : items_) {
@@ -289,11 +310,13 @@ public:
 
     /// The stacks of an effect record that one instigator put on the holder (0: he put none): the instances of two casters do not mix, and a pet's
     /// instance counts for its owner (the instigator is the owner; `pet` names the pet that put it).
-    int stacks_from(int64_t effect_guid, uint64_t instigator) const {
+    int stacks_from(int64_t effect_guid, uint64_t instigator, double now = -1.0) const {
         int n = 0;
         if (instigator == 0) return 0;
         for (const Instance& e : items_) {
-            if (e.def->row.guid == effect_guid && e.instigator == instigator) n += e.stacks;
+            if (e.def->row.guid != effect_guid || e.instigator != instigator) continue;
+            if (now >= 0.0 && !std::isinf(e.end) && e.end <= now) continue;
+            n += e.stacks;
         }
         return n;
     }

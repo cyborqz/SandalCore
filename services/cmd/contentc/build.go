@@ -57,7 +57,8 @@ import (
 // 64 Added GetRewardQuantity and GetNodeToPlayerReputationRank expression host functions
 // 65 Compiled GetFishWeight fish crate BaseItemValue formulas into content.db
 // 66 Exported crate_record and item_crate packed/cargo_loot metadata into content.db
-const Version = "66"
+// 67 Exported ab_modify_effect, EffectRemovalFilter target GUIDs, and EssenceHarvest trigger fix into content.db
+const Version = "67"
 
 // Options say what Build reads and writes.
 type Options struct {

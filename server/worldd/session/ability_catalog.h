@@ -72,6 +72,8 @@ struct HitDef {
     /// contentc version 42: the tag a filter that asks only EffectHasTag(GetEffect(), "<tag>") names (Air Strike's "Debuff.Snared"); a hit with one takes off the effects that carry the tag (or a tag below it).
     /// Empty for a hit with another kind of filter.
     std::string                        removal_tag;
+    /// EffectRemovalFilterIds: explicit effect GUIDs matched by a pure GetEffect() == $#...:GUID$ (or ||-disjunction) filter (e.g., Rogue_Throw_Explosive_DispelTarget).
+    std::vector<int64_t>               removal_filter_effects;
     /// Whether the effect carries the tag or a tag below it ("Debuff.Snared" matches "Debuff.Snared" and "Debuff.Snared.Hard").
     static bool carries_tag(const EffectDef& e, const std::string& want) {
         const auto has = [&](const std::vector<std::string>& tags) {
@@ -88,7 +90,11 @@ struct HitDef {
             case Removal::Unknown:
             case Removal::Debuff: return debuff;
             case Removal::Buff: return e.row.category.find("EFFECT_Buff") != std::string::npos;
-            case Removal::Other: return !removal_tag.empty() && carries_tag(e, removal_tag);
+            case Removal::Other:
+                if (!removal_filter_effects.empty()) {
+                    return std::find(removal_filter_effects.begin(), removal_filter_effects.end(), e.row.guid) != removal_filter_effects.end();
+                }
+                return !removal_tag.empty() && carries_tag(e, removal_tag);
             default: return false;
         }
     }
@@ -113,6 +119,7 @@ struct HitDef {
     std::vector<int64_t>               reactions;
     std::vector<content::RecursiveHitRow> recursive;
     std::vector<int64_t>               modify_cooldowns;   // extra's ModifyCooldownsIds
+    std::vector<int64_t>               modify_effects;     // extra's ModifyEffectsIds
 };
 
 /// A reaction (contentc version 35): when an event of the kinds it is bound to happens to its holder and its trigger is true, it applies its hits.
@@ -162,6 +169,16 @@ public:
         const auto it = modify_cooldowns_.find(guid);
         return it == modify_cooldowns_.end() ? nullptr : &it->second;
     }
+    /// ab_modify_effect's record, with its target effect GUIDs read.
+    struct ModifyEffectDef {
+        std::string          name;
+        int64_t              delta_expr = 0;
+        std::vector<int64_t> target_effects;
+    };
+    const ModifyEffectDef* modify_effect(int64_t guid) const {
+        const auto it = modify_effects_.find(guid);
+        return it == modify_effects_.end() ? nullptr : &it->second;
+    }
     /// A hit by its record name (the tooltip's `hit:Name` tokens name hits so; plan E1, stage 3 fix, Part C).
     const HitDef*     hit_named(std::string_view name) const;
     /// A lingering zone (ab_zone: its lifetime and tick rate; the hits are the ones the abilities list).
@@ -200,6 +217,7 @@ private:
     std::map<int64_t, HitDef>             hits_;
     std::map<int64_t, ReactionDef>        reactions_;
     std::map<int64_t, ModifyCooldownDef>  modify_cooldowns_;
+    std::map<int64_t, ModifyEffectDef>    modify_effects_;
     std::map<int64_t, content::ZoneRow>   zones_;
     std::map<int64_t, content::ProjectileRow> projectiles_;
     std::map<int64_t, content::TargetingDefRow> targeting_defs_;   // every targeting record a RecursiveHit names

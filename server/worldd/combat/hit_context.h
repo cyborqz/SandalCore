@@ -73,9 +73,12 @@ struct HitContext {
     bool                        active_in_hit = false;      // ... is among the targets of the hit
     bool                        target_is_closest = false;  // the target is the one of the hit nearest the caster (GetClosestTargetToActorInHit)
     const TargetEffects*        target_effects = nullptr;   // the effects the target holds (null: the target's effect list is not known here and reads as empty)
-    /// The actors of the two other roles, for the reads that name who applied an effect: the hit's caster (the one it is from) and the target (0: unknown, and such a read answers 0).
+    /// The actors of the roles, for the reads that name who applied an effect or who owns a pet: the hit's caster (the one it is from), the target,
+    /// the caster's owner (a pet's owner: GetCreatureOwner(GetInstigator())), and the effect's instigator (GetEffectInstigator()) (0: unknown).
     uint64_t                    instigator_actor = 0;
     uint64_t                    target_actor = 0;
+    uint64_t                    caster_owner_actor = 0;
+    uint64_t                    effect_instigator_actor = 0;
     /// The effect whose numbers are being worked out (its duration, requirement, stack limit, the values of its stat mods): what EffectHasTag(GetEffect(), tag) and
     /// GetEffect() == <effect> ask.  0: none in progress, and those two are left to whoever runs the cast.
     int64_t                     effect_guid = 0;

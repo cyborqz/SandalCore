@@ -558,13 +558,15 @@ void test_reactions2_heartseeker_and_bullseye(Fixture& f) {
 }
 
 // The Rogue's bomb: the effect sits on the creature and its being-hit reaction fires when a finisher strikes that creature: the explosion hurts it and the
-// enemies within 5 m.  The removal of the bomb itself is the data's own effect-filter, which the exported hit does not name: it stays (said in the report).
+// enemies within 5 m, and Rogue_Throw_Explosive_DispelTarget removes the bomb debuff immediately so a second finisher cannot explode it twice.
 void test_reactions2_the_rogue_bomb_explodes(Fixture& f) {
-    std::printf("the Rogue's bomb on a creature explodes at a finisher that strikes it\n");
+    std::printf("the Rogue's bomb on a creature explodes at a finisher and removes itself\n");
     const abilities::EffectDef* bomb = f.catalog->effect_named("Rogue_Throw_Explosive");
     const abilities::HitDef* blast = f.catalog->hit_named("Rogue_Shuriken_Explosive_Damage");
-    CHECK(bomb != nullptr && blast != nullptr, "the bomb effect and its explosion hit are in the data");
-    if (!bomb || !blast) return;
+    const abilities::HitDef* dispel = f.catalog->hit_named("Rogue_Throw_Explosive_DispelTarget");
+    CHECK(bomb != nullptr && blast != nullptr && dispel != nullptr, "the bomb effect, explosion hit and dispel hit are in the data");
+    if (!bomb || !blast || !dispel) return;
+    CHECK(dispel->removes(*bomb), "Rogue_Throw_Explosive_DispelTarget matches Rogue_Throw_Explosive via EffectRemovalFilterIds");
     Forge g(f, 5, {});
     CHECKF(g.ok(), "the Rogue and the world: %s%s", g.rig.problem.c_str(), g.w.problem.c_str());
     if (!g.ok()) return;
@@ -583,61 +585,143 @@ void test_reactions2_the_rogue_bomb_explodes(Fixture& f) {
     wake(g.world, near, g.player.actor_id(), t0 - 1.0);
     const double hurt = g.world.max_health_of(wolf) - g.world.health_of(wolf);
     const double near_hurt = g.world.max_health_of(near) - g.world.health_of(near);
-    const double t_before = g.world.health_of(near);
     int32_t id = 600;
     finish_axe(g.rig, id, t0, wolf);
     CHECKF(g.world.max_health_of(wolf) - g.world.health_of(wolf) > hurt + 1.0, "the Wolf the bomb was on took the explosion (%.1f over %.1f)",
            g.world.max_health_of(wolf) - g.world.health_of(wolf), hurt);
     CHECKF(g.world.max_health_of(near) - g.world.health_of(near) > near_hurt + 1.0, "the Wolf within 5 m took it too (%.1f over %.1f)",
            g.world.max_health_of(near) - g.world.health_of(near), near_hurt);
-    bool dealt = false;
-    for (const combat::DealtHit& h : g.player.dealt) dealt = dealt || h.hit_guid == blast->row.guid;
-    CHECKF(dealt, "the explosion's damage was shown to the Rogue's client");
-    CHECKF(g.world.effect_stacks(wolf, bomb->row.guid) == 1, "(the bomb stays: the exported hit names no effect to remove)");
+    size_t blasts = 0;
+    for (const combat::DealtHit& h : g.player.dealt) blasts += h.hit_guid == blast->row.guid ? 1 : 0;
+    CHECKF(blasts >= 1, "the explosion's damage was shown to the Rogue's client (%zu)", blasts);
+    CHECKF(g.world.effect_stacks(wolf, bomb->row.guid) == 0, "the bomb debuff is removed immediately on explosion (stacks=%d)",
+           g.world.effect_stacks(wolf, bomb->row.guid));
+    // Verify replicated CurrentEffects on the Wolf no longer carries the bomb
+    bool bomb_replicated = false;
+    if (const world::WorldActor* wa = g.w.registry.find(wolf)) {
+        for (const combat::EffectItemWrite& item : combat::read_effect_items(*wa)) {
+            if (item.item.effect_guid == bomb->row.guid) bomb_replicated = true;
+        }
+    }
+    CHECKF(!bomb_replicated, "CurrentEffects no longer lists Rogue_Throw_Explosive on the Wolf");
+    // A second finisher must NOT trigger a second explosion
+    const double near_after_first = g.world.health_of(near);
+    const size_t blasts_before_second = blasts;
+    finish_axe(g.rig, id, t0 + 3.0, wolf);
+    size_t blasts_after_second = 0;
+    for (const combat::DealtHit& h : g.player.dealt) blasts_after_second += h.hit_guid == blast->row.guid ? 1 : 0;
+    CHECKF(blasts_after_second == blasts_before_second && reactions2::near(g.world.health_of(near), near_after_first, 0.1),
+           "a second finisher does not explode the removed bomb again (%zu vs %zu, near HP %.1f vs %.1f)",
+           blasts_after_second, blasts_before_second, g.world.health_of(near), near_after_first);
     CHECK(g.rig.pawn.broken.empty(), "(the pawn took every change)");
 }
 
-// The Summoner's Hex: the reaction fires on the Hexed creature, but its only hit changes the Hex's duration (ModifyEffectsIds), which this server does not
-// read: the effect is unchanged.  The check is the data's shape (no number, no effect, no removal) and the effect still there (the report's reason).
+// The Summoner's Hex: own finishers shorten only the hitter's Hex by 2 s (Summoner_Hex_2s), pet & own attacks shorten it by 1 s (Summoner_Hex_1s),
+// another Summoner's Hex on the same target is untouched, CurrentEffects replicates the reduced duration, and reaching <= 0 detonates on the same tick.
 void test_reactions2_the_hex_fires_and_changes_nothing(Fixture& f) {
-    std::printf("the Summoner's Hex reaction fires but its duration change is not served\n");
+    std::printf("the Summoner's Hex duration reduction (-2s finisher, -1s pet/own hit, instigator isolation, same-tick detonation)\n");
     const abilities::EffectDef* hex = f.catalog->effect_named("Summoner_Hex");
     const abilities::HitDef* reduc = f.catalog->hit_named("Summoner_Hex_DurReduc");
-    CHECK(hex != nullptr && reduc != nullptr, "the Hex effect and its reaction hit are in the data");
-    if (!hex || !reduc) return;
+    const abilities::HitDef* pet_hit = f.catalog->hit_named("Summoner_Pet_Guardian_Attack_Hit_Single");
+    const abilities::HitDef* shred_hit = f.catalog->hit_named("Summoner_SpiritShred_Damage");
+    const abilities::HitDef* detonate = f.catalog->hit_named("Summoner_Hex_Detonate");
+    CHECK(hex && reduc && pet_hit && shred_hit && detonate, "Hex effect, DurReduc, pet attack, SpiritShred and Detonate hits are in the data");
+    if (!hex || !reduc || !pet_hit || !shred_hit || !detonate) return;
     CHECK(reduc->mods.empty() && reduc->effects.empty() && reduc->remove_effects.empty() && reduc->recursive.empty() && reduc->fires.empty(),
-          "the hit carries no number, effect, removal, projectile or child: only the duration change the server does not read");
-    Forge g(f, 6, {});
-    CHECKF(g.ok(), "the Summoner and the world: %s%s", g.rig.problem.c_str(), g.w.problem.c_str());
-    if (!g.ok()) return;
-    const uint64_t wolf = g.wolf(600, 0);
+          "the hit carries no number, effect, removal, projectile or child: only its ab_modify_effect duration change");
+    CHECKF(!reduc->modify_effects.empty() && f.catalog->modify_effect(reduc->modify_effects.front()) != nullptr,
+           "Summoner_Hex_DurReduc carries ab_modify_effect Summoner_Hex_2s");
+    CHECKF(!pet_hit->modify_effects.empty() && !shred_hit->modify_effects.empty(),
+           "pet attack and SpiritShred_Damage carry ab_modify_effect Summoner_Hex_1s");
+
+    Duo d(f, 6, 6);
+    CHECKF(d.ok(), "two Summoners and the world: %s%s", d.a.problem.c_str(), d.w.problem.c_str());
+    if (!d.ok()) return;
+    d.pa.guid = {1u, 0u, 0u, 1u};
+    d.pb.guid = {2u, 0u, 0u, 2u};
+    const uint64_t wolf = d.wolf(600, 0);
     if (wolf == 0) return;
-    g.rig.know({"WeaponCombo_Melee_1H_Axe"});
+    d.a.know({"WeaponCombo_Melee_1H_Axe"});
+    d.b.know({"WeaponCombo_Melee_1H_Axe"});
+
     const double t0 = 100.0;
     effects::Applied a;
     a.def = hex;
     a.stacks = 1;
     a.duration = 20.0;
     a.in_place_limit = 1;
-    g.world.apply_effects(wolf, g.player.actor_id(), {a}, t0 - 0.5);
-    CHECKF(g.world.effect_stacks(wolf, hex->row.guid) == 1, "(the Hex is on the Wolf)");
-    const double left = g.world.effect_remaining(wolf, hex->row.guid, t0 - 0.4);
+    d.world.apply_effects(wolf, d.pa.actor_id(), {a}, t0 - 0.5);
+    d.world.apply_effects(wolf, d.pb.actor_id(), {a}, t0 - 0.5);
+    CHECKF(d.world.effect_stacks(wolf, hex->row.guid) == 2 && d.world.effect_stacks_from(wolf, hex->row.guid, d.pa.actor_id()) == 1 &&
+               d.world.effect_stacks_from(wolf, hex->row.guid, d.pb.actor_id()) == 1,
+           "(both Summoners hold independent Hex instances on the Wolf)");
+
+    const auto wire_duration_of = [&](const std::array<uint32_t, 4>& applier) -> double {
+        const world::WorldActor* wa = d.w.registry.find(wolf);
+        if (!wa) return -1.0;
+        for (const combat::EffectItemWrite& item : combat::read_effect_items(*wa)) {
+            if (item.item.effect_guid == hex->row.guid && item.applier == applier) return static_cast<double>(item.item.duration);
+        }
+        return -1.0;
+    };
+    CHECKF(near(wire_duration_of(d.pa.guid), 20.0, 0.05) && near(wire_duration_of(d.pb.guid), 20.0, 0.05),
+           "(both replicated Hex durations start at 20.0 s: A=%.2f B=%.2f)", wire_duration_of(d.pa.guid), wire_duration_of(d.pb.guid));
+
+    // Summoner A lands a weapon combo finisher -> A's Hex drops 20 -> 18 s; B's Hex stays 20 s!
     int32_t id = 600;
-    finish_axe(g.rig, id, t0, wolf);
-    CHECKF(g.world.effect_stacks(wolf, hex->row.guid) == 1 && near(g.world.effect_remaining(wolf, hex->row.guid, t0 + 1.0), left - 1.4, 0.6),
-           "the Hex is still on the Wolf with its own time left: the -2 s modify effect is not read (%.2f over %.2f)", g.world.effect_remaining(wolf, hex->row.guid, t0 + 1.0), left);
+    finish_axe(d.a, id, t0, wolf);
+    CHECKF(near(wire_duration_of(d.pa.guid), 18.0, 0.05), "Summoner A finisher reduced A's replicated Hex duration by 2 s (%.2f)", wire_duration_of(d.pa.guid));
+    CHECKF(near(wire_duration_of(d.pb.guid), 20.0, 0.05), "Summoner A finisher left Summoner B's Hex untouched (%.2f)", wire_duration_of(d.pb.guid));
+
+    // Summoner A's pet hits with Summoner_Pet_Guardian_Attack_Hit_Single (Summoner_Hex_1s) -> A's Hex drops 18 -> 17 s; B's stays 20 s!
+    const uint64_t pet_a = d.wolf(500, 100);
+    CHECK(pet_a != 0, "(Summoner A's pet spawned)");
+    if (pet_a != 0) {
+        d.world.modify_effects_on_npc(wolf, d.pa.actor_id(), pet_a, *pet_hit, t0 + 2.0);
+        CHECKF(near(wire_duration_of(d.pa.guid), 17.0, 0.05), "Summoner A pet attack reduced A's Hex by 1 s via GetCreatureOwner (%.2f)", wire_duration_of(d.pa.guid));
+        CHECKF(near(wire_duration_of(d.pb.guid), 20.0, 0.05), "Summoner A pet attack left Summoner B's Hex untouched (%.2f)", wire_duration_of(d.pb.guid));
+    }
+
+    // Summoner A's own hit (Summoner_SpiritShred_Damage, Summoner_Hex_1s) -> A's Hex drops 17 -> 16 s; B's stays 20 s!
+    d.world.modify_effects_on_npc(wolf, d.pa.actor_id(), 0, *shred_hit, t0 + 2.2);
+    CHECKF(near(wire_duration_of(d.pa.guid), 16.0, 0.05), "Summoner A SpiritShred reduced A's Hex by 1 s (%.2f)", wire_duration_of(d.pa.guid));
+    CHECKF(near(wire_duration_of(d.pb.guid), 20.0, 0.05), "Summoner A SpiritShred left Summoner B's Hex untouched (%.2f)", wire_duration_of(d.pb.guid));
+
+    // Reverse-direction isolation: Summoner B lands a finisher -> B's Hex drops 20 -> 18 s; A's stays 16 s!
+    finish_axe(d.b, id, t0 + 4.0, wolf);
+    CHECKF(near(wire_duration_of(d.pb.guid), 18.0, 0.05), "Summoner B finisher reduced B's replicated Hex duration by 2 s (%.2f)", wire_duration_of(d.pb.guid));
+    CHECKF(near(wire_duration_of(d.pa.guid), 16.0, 0.05), "Summoner B finisher left Summoner A's Hex untouched (%.2f)", wire_duration_of(d.pa.guid));
+
+    // Same-tick detonation: a short Hex (1.8 s) on a fresh Wolf reduced by 2 s on Summoner A's finisher expires & detonates immediately on the same tick!
+    const uint64_t wolf2 = d.wolf(650, 150);
+    if (wolf2 != 0) {
+        effects::Applied short_hex = a;
+        short_hex.duration = 2.6;   // applied at t=110.0; finisher lands around t=110.88 -> 1.72 s left - 2.0 s <= 0 -> detonates same tick!
+        d.world.apply_effects(wolf2, d.pa.actor_id(), {short_hex}, 110.0);
+        const size_t notes_before = d.pa.effect_notes.size();
+        finish_axe(d.a, id, 110.0, wolf2);
+        CHECKF(d.world.effect_stacks(wolf2, hex->row.guid) == 0, "Hex reduced to <= 0 remaining expires immediately on the same tick (stacks=%d)",
+               d.world.effect_stacks(wolf2, hex->row.guid));
+        bool detonated = false;
+        for (size_t i = notes_before; i < d.pa.effect_notes.size(); ++i) {
+            if (d.pa.effect_notes[i].hit_guid == detonate->row.guid) detonated = true;
+        }
+        CHECKF(detonated, "Summoner_Hex_Detonate fired on the same tick when Hex reached <= 0 remaining");
+    }
 }
 
-// The Mage's Earth finisher: the reaction fires and its hit shows only its FX (a confirmation with the target and no numbers); the EssenceHarvest reaction's
-// trigger does not compile in the data, so it can never fire (the report's reason).
+// The Mage's Earth finisher shows its FX hit, and Weapon_Proc_EssenceHarvest now compiles cleanly and grants Weapon_Proc_EssenceHarvest_Buff on a proc'd finisher.
 void test_reactions2_mage_earth_and_essence_harvest(Fixture& f) {
-    std::printf("the Mage's Earth finisher shows its FX hit; the EssenceHarvest trigger does not compile\n");
+    std::printf("the Mage's Earth finisher shows its FX hit; EssenceHarvest compiles and grants its buff on a proc'd finisher\n");
     const abilities::EffectDef* earth = f.catalog->effect_named("Mage_EE_Earth");
     const abilities::HitDef* fx = f.catalog->hit_named("Mage_EE_Earth_Damage");
+    const abilities::EffectDef* harvest_carrier = f.catalog->effect_named("Weapon_Proc_EssenceHarvest");
+    const abilities::EffectDef* harvest_buff = f.catalog->effect_named("Weapon_Proc_EssenceHarvest_Buff");
     const abilities::ReactionDef* harvest = f.catalog->reaction(record_guid(real_db_path(), "ReactionRecordBase", "Weapon_Proc_EssenceHarvest"));
-    CHECK(earth && fx, "the Earth carrier and its hit are in the data");
-    CHECKF(harvest && f.catalog->program(harvest->row.trigger_expr) < 0, "the EssenceHarvest trigger does not compile, so it stays inert");
-    if (!earth || !fx) return;
+    CHECK(earth && fx && harvest_carrier && harvest_buff, "the Earth carrier, FX hit, and EssenceHarvest carrier/buff are in the data");
+    CHECKF(harvest && f.catalog->program(harvest->row.trigger_expr) >= 0, "the EssenceHarvest trigger compiles cleanly (program=%d)",
+           harvest ? f.catalog->program(harvest->row.trigger_expr) : -1);
+    if (!earth || !fx || !harvest_carrier || !harvest_buff) return;
     Forge g(f, 8, {});
     CHECKF(g.ok(), "the Mage and the world: %s%s", g.rig.problem.c_str(), g.w.problem.c_str());
     if (!g.ok()) return;
@@ -646,20 +730,23 @@ void test_reactions2_mage_earth_and_essence_harvest(Fixture& f) {
     g.rig.know({"WeaponCombo_Melee_1H_Axe"});
     const double t0 = 100.0;
     CHECK(grant(g.rig, earth->row.guid, 1, t0 - 0.5), "(the Mage holds the Earth enchant)");
+    CHECK(grant(g.rig, harvest_carrier->row.guid, 1, t0 - 0.5), "(the Mage holds Weapon_Proc_EssenceHarvest)");
     const size_t fired = g.rig.pipe->reactions_fired();
     const size_t from = g.rig.log.size();
     int32_t id = 600;
     finish_axe(g.rig, id, t0, wolf);
     const auto hits = confirms_of(g.rig, fx->row.guid, from);
-    CHECKF(g.rig.pipe->reactions_fired() > fired && hits.size() == 1 && hits[0].targets.size() == 1, "the Earth reaction fired and its FX hit was confirmed on the Wolf (%zu over %zu, %zu hits)",
-           g.rig.pipe->reactions_fired() - fired, fired, hits.size());
+    CHECKF(g.rig.pipe->reactions_fired() >= fired + 2 && hits.size() == 1 && hits[0].targets.size() == 1,
+           "both Earth and EssenceHarvest fired on the proc'd finisher (%zu reactions, %zu Earth hits)",
+           g.rig.pipe->reactions_fired() - fired, hits.size());
     CHECKF(hits.size() == 1 && hits[0].targets[0].component.ObjectId == wolf && hits[0].targets[0].mods.empty(), "the FX hit names the Wolf and carries no number");
+    CHECKF(g.rig.pawn.effect(harvest_buff->row.guid) != nullptr, "Weapon_Proc_EssenceHarvest_Buff is active on the caster after the proc'd finisher");
     CHECK(g.rig.pawn.broken.empty(), "(the pawn took every change)");
 }
 
-// The 65 finisher reactions the milestone names, by their guids: every one is in the catalog, and the data's shapes are the groups the report counts.
+// The 65 finisher reactions the milestone names, by their guids: every one is in the catalog and every single trigger compiles (0 broken).
 void test_reactions2_the_65_finisher_reactions(Fixture& f) {
-    std::printf("the 65 finisher reactions: 2 being-hit, 2 cast by the hit's source or instigator, 5 that only fire a further hit, 1 that does not compile\n");
+    std::printf("the 65 finisher reactions: 2 being-hit, 2 cast by the hit's source or instigator, 4 that only fire a further hit, 0 broken\n");
     static const int64_t kReactions[] = {
         6064632077112575721ll, 6064632077134726891ll, 6064630775794307814ll, 6064632469023570856ll, 6064631238524207273ll, 6064631091496884132ll, 6064631194143725961ll,
         6064631159496049287ll, 6064631159634202679ll, 109196139255421ll,   6064632734569202506ll, 6064632734821852105ll, 6064630491990524149ll, 6064629975657632027ll,
@@ -689,8 +776,8 @@ void test_reactions2_the_65_finisher_reactions(Fixture& f) {
         for (const int64_t hit_guid : row.hits) {
             const abilities::HitDef* hit = f.catalog->hit(hit_guid);
             if (!hit) continue;
-            content = content || !hit->mods.empty() || !hit->effects.empty() || !hit->remove_effects.empty() || !hit->fires.empty() || !hit->modify_cooldowns.empty() ||
-                              hit->row.has_fx;
+            content = content || !hit->mods.empty() || !hit->effects.empty() || !hit->remove_effects.empty() || !hit->removal_filter_effects.empty() ||
+                              !hit->fires.empty() || !hit->modify_cooldowns.empty() || !hit->modify_effects.empty() || hit->row.has_fx;
             child = child || !hit->recursive.empty();
         }
         if (!content && child) {
@@ -702,9 +789,9 @@ void test_reactions2_the_65_finisher_reactions(Fixture& f) {
     CHECKF(found == 65, "every one of the 65 reactions is in the catalog (%zu)", found);
     CHECKF(being_hit == 2, "2 are bound to the holder being hit (the Rogue's bomb and the Summoner's Hex: a creature carries them) (%zu)", being_hit);
     CHECKF(from_source == 2, "2 are cast from the hit's own source or instigator (Heartseeker's removal and Bullseye) (%zu)", from_source);
-    CHECKF(broken == 1, "1 trigger does not compile (EssenceHarvest) (%zu)", broken);
-    CHECKF(further_only == 5, "5 hits only fire a further hit (the three melodies, the Fighter's Momentum and the Rogue's explosion) (%zu)", further_only);
-    CHECKF(other == 59, "the other 59 carry a number, an effect, a removal, a cooldown or a FX (%zu)", other);
+    CHECKF(broken == 0, "0 triggers fail to compile (EssenceHarvest is fixed) (%zu)", broken);
+    CHECKF(further_only == 4, "4 hits only fire a further hit (the three melodies and Fighter's Momentum) (%zu)", further_only);
+    CHECKF(other == 61, "the other 61 carry a number, an effect, a removal, a cooldown, an effect-duration modification or a FX (%zu)", other);
 }
 
 // ---- being hit ------------------------------------------------------------------------------------------------------------------------------
@@ -891,6 +978,682 @@ void test_reactions2_a_reconnected_ally_is_still_healed(Fixture& f) {
     CHECK(d.a.pawn.broken.empty() && c.pawn.broken.empty(), "(both pawns took every change)");
 }
 
+// Rogue Caltrops: ground-aimed throw confirms Rogue_Caltrops_Spawn on landing (dist / 3000 cm/s) and opens the 10 s zone on impact;
+// moving enemies take Rogue_Caltrops_Tick damage + Status_Snared + Rogue_Caltrops_CD, stationary enemies take 0 ticks, and enemy mounts roll Spooked.
+void test_s2_rogue_caltrops_throw_zone_and_moving(Fixture& f) {
+    std::printf("Rogue Caltrops: arcing throw confirms Rogue_Caltrops_Spawn, opens zone on landing, hits moving mobs and mounts only\n");
+    const abilities::AbilityDef* caltrops = f.catalog->ability_named("Rogue_Caltrops");
+    const abilities::HitDef* spawn_hit = f.catalog->hit_named("Rogue_Caltrops_Spawn");
+    const abilities::HitDef* tick_hit = f.catalog->hit_named("Rogue_Caltrops_Tick");
+    const abilities::EffectDef* snared = f.catalog->effect_named("Status_Snared");
+    const abilities::EffectDef* rooted = f.catalog->effect_named("Status_Rooted");
+    const abilities::EffectDef* cd_eff = f.catalog->effect_named("Rogue_Caltrops_CD");
+    const abilities::EffectDef* spooked_chance = f.catalog->effect_named("Rogue_Caltrops_Spooked_Chance");
+    CHECK(caltrops && spawn_hit && tick_hit && snared && rooted && cd_eff && spooked_chance,
+          "Rogue_Caltrops ability, Spawn/Tick hits and Snared/CD/Spooked_Chance effects are in the data");
+    if (!caltrops || !spawn_hit || !tick_hit || !snared || !rooted || !cd_eff || !spooked_chance) return;
+
+    Forge g(f, 5, {});
+    CHECKF(g.ok(), "the Rogue and the world: %s%s", g.rig.problem.c_str(), g.w.problem.c_str());
+    if (!g.ok()) return;
+    g.rig.know({"Rogue_Caltrops"});
+
+    const uint64_t wolf_moving = g.wolf(1050, 0);
+    const uint64_t wolf_still = g.wolf(1200, 120);
+    const uint64_t wolf_mount = g.wolf(1050, -120);
+    CHECK(wolf_moving != 0 && wolf_still != 0 && wolf_mount != 0, "(three Wolves spawned near the aim point)");
+    if (!wolf_moving || !wolf_still || !wolf_mount) return;
+    // Make combatants with zero threat so wolf_still stays genuinely idle/stationary while wolf_moving and wolf_mount follow order_move.
+    CHECK(g.world.fighter_of(wolf_moving) != nullptr && g.world.fighter_of(wolf_still) != nullptr && g.world.fighter_of(wolf_mount) != nullptr,
+          "(all three Wolves initialized as combatants)");
+
+    // Mark wolf_mount's CharacterType stat (6064630798183235705) as 1.1 (mount) so Caltrops rolls Spooked_Chance on it.
+    if (combat::Fighter* mf = g.world.fighter_of(wolf_mount)) {
+        mf->stats().set_max_override(6064630798183235705ll, 1.1f);
+    }
+
+    const double t0 = 100.0;
+    g.rig.clock = t0;
+    const size_t from = g.rig.log.size();
+    TriggerInfo info;
+    info.place = AimPlace{1200.0, 0.0, 1098.0};   // 1200 cm away at 3000 cm/s -> 0.400 s flight after cost (0.299 s) => lands at t0 + 0.699 s
+    CHECK(g.rig.pipe->trigger(caltrops->row.guid, 701, t0, info) == Refusal::None, "Rogue_Caltrops cast accepted");
+
+    // Before landing (t0 + 0.50 s): neither Rogue_Caltrops_Spawn confirmation nor the zone actor has opened yet.
+    g.rig.run_to(t0 + 0.50);
+    CHECKF(confirms_of(g.rig, spawn_hit->row.guid, from).empty(), "no Rogue_Caltrops_Spawn confirmation before projectile lands");
+    bool zone_before = false;
+    for (size_t i = from; i < g.rig.log.size(); ++i) {
+        for (const bootstrap::ZoneOp& z : g.rig.log[i].zones) {
+            if (z.kind == bootstrap::ZoneOp::Kind::Open && z.zone == 6064632785703993450ll) zone_before = true;
+        }
+    }
+    CHECKF(!zone_before, "Rogue_Caltrops zone does not open before projectile lands");
+
+    // After landing (t0 + 0.75 s): Rogue_Caltrops_Spawn confirmed from projectile 6064632994363474676 with null HitComp, and zone opens at {1200, 0}.
+    g.rig.run_to(t0 + 0.75);
+    const auto spawns = confirms_of(g.rig, spawn_hit->row.guid, from);
+    CHECKF(spawns.size() == 1 && spawns[0].source_type == content::kSourceTypeProjectile && spawns[0].source_guid == 6064632994363474676ll &&
+               spawns[0].targets.size() == 1 && !spawns[0].targets[0].component.is_valid(),
+           "Rogue_Caltrops_Spawn confirmed on landing from projectile 6064632994363474676 with null HitComp (%zu confirms)", spawns.size());
+    bool zone_opened = false;
+    for (size_t i = from; i < g.rig.log.size(); ++i) {
+        for (const bootstrap::ZoneOp& z : g.rig.log[i].zones) {
+            if (z.kind == bootstrap::ZoneOp::Kind::Open && z.zone == 6064632785703993450ll && near(z.x, 1200.0, 1.0)) zone_opened = true;
+        }
+    }
+    CHECKF(zone_opened, "Rogue_Caltrops zone opened on landing at the aimed location");
+
+    // Walk wolf_moving and wolf_mount across the caltrops field while wolf_still stays stationary.
+    g.w.npcs->note_player(g.player.actor_id(), 0, 0, t0 + 0.75);
+    CHECK(g.w.npcs->order_move(wolf_moving, {1450.0, 0.0, 1000.0}, 200.0), "(moving Wolf ordered across Caltrops)");
+    CHECK(g.w.npcs->order_move(wolf_mount, {1450.0, -120.0, 1000.0}, 200.0), "(moving mount-stat Wolf ordered across Caltrops)");
+    const double hp_moving_before = g.world.health_of(wolf_moving);
+    const double hp_still_before = g.world.health_of(wolf_still);
+    const double hp_mount_before = g.world.health_of(wolf_mount);
+    bool saw_cd = false, saw_snared = false, saw_spooked_chance = false;
+    for (int step = 1; step <= 20; ++step) {
+        const double now = t0 + 0.75 + step * 0.1;
+        g.w.npcs->note_player(g.player.actor_id(), 0, 0, now);
+        g.w.npcs->tick(now);
+        g.world.tick(now);
+        g.rig.run_to(now);
+        if (g.world.effect_stacks(wolf_moving, cd_eff->row.guid) > 0) saw_cd = true;
+        if (g.world.effect_stacks(wolf_moving, snared->row.guid) > 0) saw_snared = true;
+        if (g.world.effect_stacks(wolf_mount, spooked_chance->row.guid) > 0) saw_spooked_chance = true;
+    }
+    CHECKF(g.world.health_of(wolf_moving) < hp_moving_before - 1.0, "moving Wolf took Rogue_Caltrops_Tick damage (%.1f -> %.1f)",
+           hp_moving_before, g.world.health_of(wolf_moving));
+    CHECKF(saw_snared && saw_cd, "moving Wolf received Status_Snared (%d) and Rogue_Caltrops_CD (%d)", saw_snared ? 1 : 0, saw_cd ? 1 : 0);
+    CHECKF(near(g.world.health_of(wolf_still), hp_still_before, 0.01) && g.world.effect_stacks(wolf_still, snared->row.guid) == 0,
+           "stationary Wolf took 0 ticks and 0 Status_Snared (HP %.1f vs %.1f)", g.world.health_of(wolf_still), hp_still_before);
+    CHECKF(g.world.health_of(wolf_mount) < hp_mount_before - 1.0 && saw_spooked_chance,
+           "moving enemy mount took damage (%.1f -> %.1f) and received Rogue_Caltrops_Spooked_Chance (%d)",
+           hp_mount_before, g.world.health_of(wolf_mount), saw_spooked_chance ? 1 : 0);
+
+    // Rooted NPC must report IsMoving == 0 even while holding an active move order.
+    g.w.npcs->order_move(wolf_moving, {1050.0, 0.0, 1000.0}, 200.0);
+    effects::Applied root_a;
+    root_a.def = rooted;
+    root_a.stacks = 1;
+    root_a.duration = 5.0;
+    root_a.in_place_limit = 1;
+    g.world.apply_effects(wolf_moving, g.player.actor_id(), {root_a}, t0 + 3.0);
+    g.world.tick(t0 + 3.1);
+    if (combat::Fighter* f_mov = g.world.fighter_of(wolf_moving)) {
+        std::string err;
+        auto ev = f_mov->stats().evaluation(f_mov->worn(), err, true);
+        CHECKF(ev != nullptr, "(evaluation built for rooted Wolf)");
+        // Verify StatState moving flag was synced false while rooted via tick_hit's IsMoving check (or direct evaluation).
+        const double hp_rooted_before = g.world.health_of(wolf_moving);
+        for (int step = 1; step <= 10; ++step) {
+            const double now = t0 + 3.1 + step * 0.1;
+            g.w.npcs->tick(now);
+            g.world.tick(now);
+            g.rig.run_to(now);
+        }
+        CHECKF(near(g.world.health_of(wolf_moving), hp_rooted_before, 0.01), "rooted Wolf takes 0 Caltrops ticks while immobilized (HP %.1f vs %.1f)",
+               g.world.health_of(wolf_moving), hp_rooted_before);
+    }
+    CHECK(g.rig.pawn.broken.empty(), "(the pawn took every change)");
+}
+
+// Mage Frostbolt 2nd Shard: gated on BOTH Mage_Passive_Frostbolt_Shard AND Debuff.Shocked on the struck target;
+// splinters homing Mage_Frostbolt_Shard projectiles (4000 cm/s) within 500 cm LOS sphere to original + nearby enemies, never beyond 500 cm.
+void test_s2_mage_frostbolt_second_shard(Fixture& f) {
+    std::printf("Mage Frostbolt 2nd Shard: requires talent + Debuff.Shocked, splinters within 500 cm LOS sphere\n");
+    const abilities::AbilityDef* frostbolt = f.catalog->ability_named("Mage_Frostbolt");
+    const abilities::HitDef* bolt_hit = f.catalog->hit_named("Mage_Frostbolt_Hit");
+    const abilities::HitDef* spawn_proj = f.catalog->hit_named("Mage_Frostbolt_Shard_SpawnProj");
+    const abilities::HitDef* shard_hit = f.catalog->hit_named("Mage_Frostbolt_Hit_Shard");
+    const abilities::EffectDef* shocked = f.catalog->effect_named("Status_Shocked");
+    CHECK(frostbolt && bolt_hit && spawn_proj && shard_hit && shocked,
+          "Mage_Frostbolt, Hit, Shard_SpawnProj, Hit_Shard and Status_Shocked are in the data");
+    if (!frostbolt || !bolt_hit || !spawn_proj || !shard_hit || !shocked) return;
+
+    const auto cast_frostbolt = [&](Forge& g, uint64_t target, double t0, int32_t cid) {
+        g.rig.clock = t0;
+        TriggerInfo info;
+        info.target_count = 1;
+        info.target_actors = {target};
+        CHECK(g.rig.pipe->trigger(frostbolt->row.guid, cid, t0, info) == Refusal::None, "(Mage_Frostbolt cast accepted)");
+        g.rig.run_to(t0 + 2.2);
+        g.rig.pipe->branch_request(cid, 6064628890262700041ll, t0 + 2.2);
+        g.rig.take();
+        g.rig.run_to(t0 + 5.5);
+    };
+
+    // Case 1: Shocked target, NO talent -> 0 shard
+    {
+        Forge g(f, 8, {});
+        CHECKF(g.ok(), "Mage without talent: %s%s", g.rig.problem.c_str(), g.w.problem.c_str());
+        if (!g.ok()) return;
+        g.rig.know({"Mage_Frostbolt"});
+        const uint64_t w1 = g.wolf(1200, 0);
+        const uint64_t w2 = g.wolf(1450, 0);
+        effects::Applied s{shocked, 1, 20.0, 1};
+        g.world.apply_effects(w1, g.player.actor_id(), {s}, 99.5);
+        wake(g.world, w2, g.player.actor_id(), 99.5);
+        const size_t from = g.rig.log.size();
+        cast_frostbolt(g, w1, 100.0, 801);
+        CHECKF(confirms_of(g.rig, bolt_hit->row.guid, from).size() == 1 &&
+                   confirms_of(g.rig, spawn_proj->row.guid, from).empty() &&
+                   confirms_of(g.rig, shard_hit->row.guid, from).empty(),
+               "without Mage_Passive_Frostbolt_Shard: bolt lands once and 0 shards fire");
+    }
+
+    // Case 2: With talent, NOT Shocked -> 0 shard
+    {
+        Forge g(f, 8, {"Mage_Passive_Frostbolt_Shard"});
+        CHECKF(g.ok(), "Mage with talent, unshocked target: %s%s", g.rig.problem.c_str(), g.w.problem.c_str());
+        if (!g.ok()) return;
+        g.rig.know({"Mage_Frostbolt"});
+        const uint64_t w1 = g.wolf(1200, 0);
+        const uint64_t w2 = g.wolf(1450, 0);
+        wake(g.world, w1, g.player.actor_id(), 99.5);
+        wake(g.world, w2, g.player.actor_id(), 99.5);
+        const size_t from = g.rig.log.size();
+        cast_frostbolt(g, w1, 100.0, 802);
+        CHECKF(confirms_of(g.rig, bolt_hit->row.guid, from).size() == 1 &&
+                   confirms_of(g.rig, spawn_proj->row.guid, from).empty() &&
+                   confirms_of(g.rig, shard_hit->row.guid, from).empty(),
+               "without Debuff.Shocked on target: bolt lands once and 0 shards fire");
+    }
+
+    // Case 3: With talent AND Shocked target -> splinters to original + nearby enemy within 500 cm, NOT enemy at 800 cm!
+    {
+        Forge g(f, 8, {"Mage_Passive_Frostbolt_Shard"});
+        CHECKF(g.ok(), "Mage with talent + Shocked target: %s%s", g.rig.problem.c_str(), g.w.problem.c_str());
+        if (!g.ok()) return;
+        g.rig.know({"Mage_Frostbolt"});
+        const uint64_t w1 = g.wolf(1200, 0);
+        const uint64_t w2 = g.wolf(1450, 0);   // 250 cm from w1 (inside 500 cm sphere)
+        const uint64_t w3 = g.wolf(2000, 0);   // 800 cm from w1 (outside 500 cm sphere)
+        effects::Applied s{shocked, 1, 20.0, 1};
+        g.world.apply_effects(w1, g.player.actor_id(), {s}, 99.5);
+        wake(g.world, w2, g.player.actor_id(), 99.5);
+        wake(g.world, w3, g.player.actor_id(), 99.5);
+        const double w2_before = g.world.health_of(w2);
+        const double w3_before = g.world.health_of(w3);
+        const size_t from = g.rig.log.size();
+        cast_frostbolt(g, w1, 100.0, 803);
+        const auto bolts = confirms_of(g.rig, bolt_hit->row.guid, from);
+        const auto spawns = confirms_of(g.rig, spawn_proj->row.guid, from);
+        const auto shards = confirms_of(g.rig, shard_hit->row.guid, from);
+        CHECKF(bolts.size() == 1, "Mage_Frostbolt_Hit landed once (%zu)", bolts.size());
+        CHECKF(spawns.size() == 1 && spawns[0].source_is_actor && spawns[0].source && spawns[0].source->ObjectId == w1 && spawns[0].targets.size() == 2,
+               "Mage_Frostbolt_Shard_SpawnProj confirmed with source=struck Wolf, source_is_actor=1, targeting 2 enemies in 500 cm (%zu spawns, %zu targets)",
+               spawns.size(), spawns.empty() ? 0 : spawns[0].targets.size());
+        CHECKF(shards.size() == 2, "Mage_Frostbolt_Hit_Shard landed on both original and nearby enemy (%zu)", shards.size());
+        bool hit_w1 = false, hit_w2 = false, hit_w3 = false;
+        for (const bootstrap::HitConfirm& c : shards) {
+            CHECKF(c.source_type == content::kSourceTypeProjectile && c.source_guid == 6064631523047841673ll,
+                   "shard confirmation sourced by Mage_Frostbolt_Shard projectile");
+            for (const bootstrap::HitTargetOut& o : c.targets) {
+                if (o.component.ObjectId == w1) hit_w1 = true;
+                if (o.component.ObjectId == w2) hit_w2 = true;
+                if (o.component.ObjectId == w3) hit_w3 = true;
+            }
+        }
+        CHECKF(hit_w1 && hit_w2 && !hit_w3, "shards hit original Wolf (%d) and nearby Wolf within 500 cm (%d), not far Wolf at 800 cm (%d)",
+               hit_w1 ? 1 : 0, hit_w2 ? 1 : 0, hit_w3 ? 1 : 0);
+        CHECKF(g.world.health_of(w2) < w2_before - 1.0, "nearby Wolf took shard damage (%.1f -> %.1f)", w2_before, g.world.health_of(w2));
+        CHECKF(near(g.world.health_of(w3), w3_before, 0.01), "far Wolf outside 500 cm took 0 damage (%.1f vs %.1f)", g.world.health_of(w3), w3_before);
+        CHECK(g.rig.pawn.broken.empty(), "(the pawn took every change)");
+    }
+
+    // Case 4: Living Shocked primary + 5 nearby Wolves within 500 cm -> MaxTargetsPerHit caps shards at 4 (primary + 3 nearest).
+    {
+        Forge g(f, 8, {"Mage_Passive_Frostbolt_Shard"});
+        CHECKF(g.ok(), "Mage max-4 living cap: %s%s", g.rig.problem.c_str(), g.w.problem.c_str());
+        if (!g.ok()) return;
+        g.rig.know({"Mage_Frostbolt"});
+        const uint64_t primary = g.wolf(1200, 0);
+        const uint64_t n1 = g.wolf(1320, 0);    // 120 cm
+        const uint64_t n2 = g.wolf(1380, 0);    // 180 cm
+        const uint64_t n3 = g.wolf(1440, 0);    // 240 cm
+        const uint64_t n4 = g.wolf(1520, 0);    // 320 cm
+        const uint64_t n5 = g.wolf(1600, 0);    // 400 cm
+        effects::Applied s{shocked, 1, 20.0, 1};
+        g.world.apply_effects(primary, g.player.actor_id(), {s}, 99.5);
+        for (const uint64_t u : {n1, n2, n3, n4, n5}) wake(g.world, u, g.player.actor_id(), 99.5);
+        const double hp4_before = g.world.health_of(n4), hp5_before = g.world.health_of(n5);
+        const size_t from = g.rig.log.size();
+        cast_frostbolt(g, primary, 100.0, 804);
+        const auto spawns = confirms_of(g.rig, spawn_proj->row.guid, from);
+        const auto shards = confirms_of(g.rig, shard_hit->row.guid, from);
+        CHECKF(spawns.size() == 1 && spawns[0].targets.size() == 4 && shards.size() == 4,
+               "living Shocked primary + 5 nearby mobs caps shards at 4 (%zu spawns, %zu targets, %zu shards)",
+               spawns.size(), spawns.empty() ? 0 : spawns[0].targets.size(), shards.size());
+        CHECKF(near(g.world.health_of(n4), hp4_before, 0.01) && near(g.world.health_of(n5), hp5_before, 0.01),
+               "the 4th and 5th farther nearby mobs stay untouched under max-4 cap");
+        CHECK(g.rig.pawn.broken.empty(), "(the pawn took every change)");
+    }
+
+    // Case 5: Lethal primary Frostbolt hit (primary Shocked Wolf at 1 HP) + 5 nearby Wolves within 500 cm -> still splinters, capped at 4 nearest living mobs!
+    {
+        Forge g(f, 8, {"Mage_Passive_Frostbolt_Shard"});
+        CHECKF(g.ok(), "Mage lethal primary + 5 nearby: %s%s", g.rig.problem.c_str(), g.w.problem.c_str());
+        if (!g.ok()) return;
+        g.rig.know({"Mage_Frostbolt"});
+        const uint64_t primary = g.wolf(1200, 0);
+        const uint64_t n1 = g.wolf(1320, 0);    // 120 cm
+        const uint64_t n2 = g.wolf(1380, 0);    // 180 cm
+        const uint64_t n3 = g.wolf(1440, 0);    // 240 cm
+        const uint64_t n4 = g.wolf(1520, 0);    // 320 cm
+        const uint64_t n5 = g.wolf(1600, 0);    // 400 cm
+        effects::Applied s{shocked, 1, 20.0, 1};
+        g.world.apply_effects(primary, g.player.actor_id(), {s}, 99.5);
+        for (const uint64_t u : {n1, n2, n3, n4, n5}) wake(g.world, u, g.player.actor_id(), 99.5);
+        // Bring primary down to 1 HP so Mage_Frostbolt_Hit is lethal and clears effects on death.
+        const double cur_hp = g.world.health_of(primary);
+        if (cur_hp > 1.0) {
+            combat::Resolved chip;
+            chip.mods.push_back({1, content::kGuidHealth, -(cur_hp - 1.0)});
+            g.world.apply_hit_to_npc(primary, g.player.actor_id(), chip, 99.6);
+        }
+        CHECKF(g.world.health_of(primary) > 0.0 && g.world.health_of(primary) <= 2.0, "(primary Shocked Wolf lowered to ~1 HP: %.1f)", g.world.health_of(primary));
+        const double hp1_before = g.world.health_of(n1), hp4_before = g.world.health_of(n4), hp5_before = g.world.health_of(n5);
+        const size_t from = g.rig.log.size();
+        cast_frostbolt(g, primary, 100.0, 805);
+        const auto spawns = confirms_of(g.rig, spawn_proj->row.guid, from);
+        const auto shards = confirms_of(g.rig, shard_hit->row.guid, from);
+        CHECKF(g.world.health_of(primary) <= 0.0, "primary Shocked Wolf was killed by Mage_Frostbolt_Hit");
+        CHECKF(spawns.size() == 1 && spawns[0].targets.size() == 4 && shards.size() == 4,
+               "lethal Frostbolt on Shocked primary still splinters and caps at 4 living nearby mobs (%zu spawns, %zu targets, %zu shards)",
+               spawns.size(), spawns.empty() ? 0 : spawns[0].targets.size(), shards.size());
+        CHECKF(g.world.health_of(n1) < hp1_before - 1.0 && g.world.health_of(n4) < hp4_before - 1.0,
+               "nearest 4 living mobs took shard damage after lethal primary hit");
+        CHECKF(near(g.world.health_of(n5), hp5_before, 0.01), "5th farthest nearby mob stays untouched under max-4 cap (%.1f vs %.1f)",
+               g.world.health_of(n5), hp5_before);
+        CHECK(g.rig.pawn.broken.empty(), "(the pawn took every change)");
+    }
+}
+
+// Rogue Caltrops hardening: NaN TargetTransforms refused cleanly (zero casts_ leak), out-of-range (> 3000 cm) refused,
+// 0 cm drop safe (zero divide-by-zero), spoofed Targets cannot hijack confirmation or zone location, and mid-flight caster death cleans up cleanly.
+void test_s2_caltrops_validation_and_edge_cases(Fixture& f) {
+    std::printf("Rogue Caltrops validation: NaN, >3000 cm range, 0 cm drop, spoofed Targets precedence, mid-flight death\n");
+    const abilities::AbilityDef* caltrops = f.catalog->ability_named("Rogue_Caltrops");
+    const abilities::HitDef* spawn_hit = f.catalog->hit_named("Rogue_Caltrops_Spawn");
+    CHECK(caltrops && spawn_hit, "Rogue_Caltrops and Rogue_Caltrops_Spawn are in the data");
+    if (!caltrops || !spawn_hit) return;
+    constexpr int64_t kCaltropsZone = 6064632785703993450ll;
+
+    auto count_zone_opens = [&](const Rig& rig, size_t from) {
+        size_t n = 0;
+        for (size_t i = from; i < rig.log.size(); ++i)
+            for (const bootstrap::ZoneOp& z : rig.log[i].zones)
+                if (z.kind == bootstrap::ZoneOp::Kind::Open && z.zone == kCaltropsZone) ++n;
+        return n;
+    };
+
+    // 1. NaN TargetTransforms -> refused cleanly (Refusal::BadTarget), zero casts_ leak, zero mana/CD spent, ClientEndAbility sent, zero zone.
+    {
+        Forge g(f, 5, {});
+        CHECKF(g.ok(), "Rogue NaN place: %s%s", g.rig.problem.c_str(), g.w.problem.c_str());
+        if (!g.ok()) return;
+        g.rig.know({"Rogue_Caltrops"});
+        const double t0 = 100.0;
+        const float mana0 = g.rig.pawn.stat(content::kGuidMana);
+        const size_t ends0 = g.rig.pawn.ends.size(), from = g.rig.log.size();
+        TriggerInfo bad;
+        bad.place = AimPlace{std::numeric_limits<double>::quiet_NaN(), 0.0, 1098.0};
+        CHECKF(g.rig.pipe->trigger(caltrops->row.guid, 901, t0, bad) == Refusal::BadTarget, "NaN TargetTransforms is refused with BadTarget");
+        g.rig.take();
+        g.rig.run_to(t0 + 2.0);
+        CHECKF(!g.rig.pipe->casting(), "refused NaN cast leaves zero entries in casts_");
+        CHECKF(g.rig.pawn.ends.size() == ends0 + 1 && g.rig.pawn.ends.back() == 901, "ClientEndAbility sent for refused NaN cast");
+        CHECKF(near(g.rig.pawn.stat(content::kGuidMana), mana0, 0.01) && g.rig.pawn.cooldowns.empty(), "zero mana or cooldown spent on refused NaN cast");
+        CHECKF(count_zone_opens(g.rig, from) == 0 && confirms_of(g.rig, spawn_hit->row.guid, from).empty(), "zero zone or confirmation for refused NaN cast");
+    }
+
+    // 2. Out-of-range (> 3000 cm) -> refused cleanly (Refusal::OutOfRange), zero mana/CD spent, ClientEndAbility sent, zero zone.
+    {
+        Forge g(f, 5, {});
+        CHECKF(g.ok(), "Rogue out-of-range place: %s%s", g.rig.problem.c_str(), g.w.problem.c_str());
+        if (!g.ok()) return;
+        g.rig.know({"Rogue_Caltrops"});
+        const double t0 = 100.0;
+        const float mana0 = g.rig.pawn.stat(content::kGuidMana);
+        const size_t ends0 = g.rig.pawn.ends.size(), from = g.rig.log.size();
+        TriggerInfo far_info;
+        far_info.place = AimPlace{3500.0, 0.0, 1098.0};   // 3500 cm > 3000 cm area_range
+        CHECKF(g.rig.pipe->trigger(caltrops->row.guid, 902, t0, far_info) == Refusal::OutOfRange, "out-of-range (> 3000 cm) Caltrops is refused with OutOfRange");
+        g.rig.take();
+        g.rig.run_to(t0 + 2.0);
+        CHECKF(!g.rig.pipe->casting() && g.rig.pawn.ends.size() == ends0 + 1 && g.rig.pawn.ends.back() == 902,
+               "out-of-range cast leaves no cast and sends ClientEndAbility");
+        CHECKF(near(g.rig.pawn.stat(content::kGuidMana), mana0, 0.01) && g.rig.pawn.cooldowns.empty(), "zero mana or cooldown spent on out-of-range cast");
+        CHECKF(count_zone_opens(g.rig, from) == 0 && confirms_of(g.rig, spawn_hit->row.guid, from).empty(), "zero zone or confirmation on out-of-range cast");
+    }
+
+    // 3. 0 cm drop (exact caster position) -> safe, zero divide-by-zero, confirms Rogue_Caltrops_Spawn with null HitComp and opens zone at caster.
+    {
+        Forge g(f, 5, {});
+        CHECKF(g.ok(), "Rogue 0 cm drop: %s%s", g.rig.problem.c_str(), g.w.problem.c_str());
+        if (!g.ok()) return;
+        g.rig.know({"Rogue_Caltrops"});
+        const double t0 = 100.0;
+        const combat::Vec3 self_pos = g.player.fighter().position();
+        const size_t from = g.rig.log.size();
+        TriggerInfo drop;
+        drop.place = AimPlace{self_pos.x, self_pos.y, self_pos.z};
+        CHECKF(g.rig.pipe->trigger(caltrops->row.guid, 903, t0, drop) == Refusal::None, "0 cm Caltrops drop is accepted");
+        g.rig.run_to(t0 + 1.0);
+        const auto spawns = confirms_of(g.rig, spawn_hit->row.guid, from);
+        CHECKF(spawns.size() == 1 && spawns[0].targets.size() == 1 && !spawns[0].targets[0].component.is_valid(),
+               "0 cm Caltrops drop confirms Rogue_Caltrops_Spawn with null HitComp (%zu)", spawns.size());
+        CHECKF(count_zone_opens(g.rig, from) == 1, "0 cm Caltrops drop opens exactly 1 zone");
+        CHECK(g.rig.pawn.broken.empty(), "(the pawn took every change)");
+    }
+
+    // 4. Spoofed friendly Targets entry alongside TargetTransforms cannot suppress Rogue_Caltrops_Spawn or hijack the zone location.
+    {
+        Duo d(f, 5, 2);
+        CHECKF(d.ok(), "Rogue spoofed Targets duo: %s%s", d.a.problem.c_str(), d.w.problem.c_str());
+        if (!d.ok()) return;
+        d.a.know({"Rogue_Caltrops"});
+        const double t0 = 100.0;
+        const size_t from = d.a.log.size();
+        TriggerInfo spoof;
+        spoof.target_count = 1;
+        spoof.target_actors = {d.pb.actor_id()};   // friendly actor at {300, 0, 1098}
+        spoof.place = AimPlace{1200.0, 0.0, 1098.0};
+        CHECKF(d.a.pipe->trigger(caltrops->row.guid, 904, t0, spoof) == Refusal::None, "Caltrops with spoofed friendly Targets accepted");
+        d.a.run_to(t0 + 1.0);
+        const auto spawns = confirms_of(d.a, spawn_hit->row.guid, from);
+        CHECKF(spawns.size() == 1 && spawns[0].targets.size() == 1 && !spawns[0].targets[0].component.is_valid() &&
+                   near(spawns[0].targets[0].impact_location.x, 1200.0, 1.0),
+               "spoofed Targets cannot suppress Rogue_Caltrops_Spawn or move its impact location (%zu)", spawns.size());
+        bool opened_at_aim = false;
+        for (size_t i = from; i < d.a.log.size(); ++i) {
+            for (const bootstrap::ZoneOp& z : d.a.log[i].zones) {
+                if (z.kind == bootstrap::ZoneOp::Kind::Open && z.zone == kCaltropsZone && near(z.x, 1200.0, 1.0)) opened_at_aim = true;
+            }
+        }
+        CHECKF(opened_at_aim, "spoofed Targets cannot hijack Caltrops zone away from aimed place {1200, 0}");
+        CHECK(d.a.pawn.broken.empty(), "(the pawn took every change)");
+    }
+
+    // 5. Mid-flight caster death cleans up the in-flight Caltrops cast cleanly (zero confirmation, zero zone).
+    {
+        Forge g(f, 5, {});
+        CHECKF(g.ok(), "Rogue mid-flight death: %s%s", g.rig.problem.c_str(), g.w.problem.c_str());
+        if (!g.ok()) return;
+        g.rig.know({"Rogue_Caltrops"});
+        const double t0 = 100.0;
+        const size_t from = g.rig.log.size();
+        TriggerInfo info;
+        info.place = AimPlace{1200.0, 0.0, 1098.0};   // lands at t0 + 0.699 s
+        CHECKF(g.rig.pipe->trigger(caltrops->row.guid, 905, t0, info) == Refusal::None, "Caltrops cast started before death");
+        g.rig.run_to(t0 + 0.45);
+        g.rig.pipe->set_dead(true);
+        g.rig.take();
+        CHECKF(!g.rig.pipe->casting(), "caster death drops in-flight Caltrops cast cleanly");
+        g.rig.run_to(t0 + 2.0);
+        CHECKF(confirms_of(g.rig, spawn_hit->row.guid, from).empty() && count_zone_opens(g.rig, from) == 0,
+               "dead caster emits zero Rogue_Caltrops_Spawn confirmation and opens zero zone");
+        CHECK(g.rig.pawn.broken.empty(), "(the pawn took every change)");
+    }
+}
+
+// Blocker #3 + Polish #4 regression: AbilityPipeline::modify_effect_duration snapshots keys and emits effects_changed
+// strictly before any effect_expires (zero stale keys / zero skipped or double-applied deltas), and CombatWorld's
+// player branch supplies ctx.target_effects + honors non-instigator-scoped expressions cleanly.
+void test_s2_modify_effect_duration_reentrant_safety(Fixture& f) {
+    std::printf("AbilityPipeline::modify_effect_duration snapshot/emit-order safety and player-target ctx.target_effects\n");
+    const abilities::EffectDef* rupture = f.catalog->effect_named("Fighter_Rupture");
+    const abilities::EffectDef* reveal_fx = f.catalog->effect_named("Mage_ArcaneEye_Reveal");
+    const abilities::HitDef* reveal_hit = f.catalog->hit_named("Mage_ArcaneEye_Reveal");
+    const abilities::EffectDef* hex = f.catalog->effect_named("Summoner_Hex");
+    const abilities::HitDef* reduc = f.catalog->hit_named("Summoner_Hex_DurReduc");
+    CHECK(rupture && reveal_fx && reveal_hit && hex && reduc, "Fighter_Rupture, ArcaneEye reveal FX/hit, and Summoner_Hex are in the data");
+    if (!rupture || !reveal_fx || !reveal_hit || !hex || !reduc) return;
+
+    Duo d(f, 6, 8);
+    CHECKF(d.ok(), "two players for modify_effect_duration: %s%s", d.a.problem.c_str(), d.w.problem.c_str());
+    if (!d.ok()) return;
+
+    const double t0 = 100.0;
+    d.b.clock = t0;
+    d.b.pipe->tick(t0);
+    d.b.take();
+
+    auto put_on_b = [&](const abilities::EffectDef* def, uint64_t from, double dur) {
+        combat::IncomingHit in;
+        in.instigator = from;
+        in.from_player = true;
+        in.at = t0;
+        effects::Applied a;
+        a.def = def;
+        a.stacks = 1;
+        a.duration = dur;
+        a.in_place_limit = 1;
+        in.effects.push_back(a);
+        d.b.pipe->receive_hit(in, t0);
+        d.b.take();
+    };
+
+    // Put 4 separate Fighter_Rupture (STACK_StackSeperate with Expire hit) instances on player B:
+    //   [0] instigator A, 10.0 s (updated -> 8.0 s)
+    //   [1] instigator A, 1.5 s  (expires <= 0 and runs Fighter_Rupture_EndHit)
+    //   [2] instigator A, 12.0 s (after the expiring entry: updated -> 10.0 s, neither skipped nor double-decremented!)
+    //   [3] instigator 9999, 15.0 s (non-matching instigator: untouched at 15.0 s!)
+    put_on_b(rupture, d.pa.actor_id(), 10.0);
+    put_on_b(rupture, d.pa.actor_id(), 1.5);
+    put_on_b(rupture, d.pa.actor_id(), 12.0);
+    put_on_b(rupture, 9999ull, 15.0);
+    CHECKF(d.b.pipe->stacks_of(rupture->row.guid) == 4 && d.b.pawn.broken.empty(),
+           "(player B holds 4 separate Fighter_Rupture instances cleanly: %d)", d.b.pipe->stacks_of(rupture->row.guid));
+
+    d.b.pipe->modify_effect_duration(rupture->row.guid, d.pa.actor_id(), -2.0, t0);
+    d.b.take();
+    CHECKF(d.b.pawn.broken.empty(), "modify_effect_duration with mixed update + expire emits valid key order (broken='%s')", d.b.pawn.broken.c_str());
+    CHECKF(d.b.pipe->stacks_of(rupture->row.guid) == 3, "exactly 1 expiring Fighter_Rupture removed, 3 remain (%d)", d.b.pipe->stacks_of(rupture->row.guid));
+
+    std::vector<double> durs;
+    for (const auto& [k, item] : d.b.pawn.effects) {
+        if (item.effect_guid == rupture->row.guid) durs.push_back(static_cast<double>(item.duration));
+    }
+    std::sort(durs.begin(), durs.end());
+    CHECKF(durs.size() == 3 && near(durs[0], 8.0, 0.05) && near(durs[1], 10.0, 0.05) && near(durs[2], 15.0, 0.05),
+           "replicated durations are exactly {8.0, 10.0, 15.0} (got %zu: %.2f, %.2f, %.2f)",
+           durs.size(), durs.size() > 0 ? durs[0] : -1.0, durs.size() > 1 ? durs[1] : -1.0, durs.size() > 2 ? durs[2] : -1.0);
+
+    // Player-target CombatWorld::modify_effects_on_npc with ctx.target_effects:
+    // Mage_ArcaneEye_Reveal extends Mage_ArcaneEye_Reveal_FX by Max(0, 1.0 - GetEffectRemainingDuration(GetTarget(), ...)),
+    // regardless of which instigator applied it. Starting at 0.3 s must extend by +0.7 s to 1.0 s (NOT +1.0 s to 1.3 s!).
+    put_on_b(reveal_fx, 9999ull, 0.3);
+    d.world.modify_effects_on_npc(d.pb.actor_id(), d.pa.actor_id(), 0, *reveal_hit, t0);
+    const double reveal_after = d.b.pipe->effect_remaining(reveal_fx->row.guid, t0);
+    CHECKF(near(reveal_after, 1.0, 0.05) && d.b.pawn.broken.empty(),
+           "player-branch modify_effects_on_npc supplies ctx.target_effects and extends non-instigator effect 0.3 -> 1.0 s (got %.2f s)", reveal_after);
+
+    // Instigator-scoped Summoner_Hex_DurReduc on a player target still respects instigator ownership.
+    put_on_b(hex, d.pa.actor_id(), 10.0);
+    d.world.modify_effects_on_npc(d.pb.actor_id(), d.pa.actor_id(), 0, *reduc, t0);
+    CHECKF(near(d.b.pipe->effect_remaining(hex->row.guid, t0), 8.0, 0.05) && d.b.pawn.broken.empty(),
+           "player-branch Summoner_Hex_2s reduces player B's Hex from A 10 -> 8 s (got %.2f s)", d.b.pipe->effect_remaining(hex->row.guid, t0));
+}
+
+// One finishing hit of the Dual-Wield Daggers weapon combo (WeaponCombo_Daggers_DW_Hit6_2: ability.weaponcombo + ComboStep.End).
+Finish finish_daggers_dw(Rig& rig, int32_t& id, double t, uint64_t wolf) {
+    Finish out;
+    const abilities::AbilityDef* combo = rig.catalog ? rig.catalog->ability_named("WeaponCombo_Melee_DW_Daggers") : nullptr;
+    const abilities::HitDef* finisher = rig.catalog ? rig.catalog->hit_named("WeaponCombo_Daggers_DW_Hit6_2") : nullptr;
+    if (!combo || !finisher || wolf == 0) return out;
+    int64_t targeting = content::kTargetingDefaultSelf;
+    for (const content::AbilityHitRow& h : combo->hits) {
+        if (h.hit_guid != finisher->row.guid || h.source != "hit") continue;
+        for (const content::TargetingRow& tg : combo->targetings) {
+            if (tg.key == h.key) targeting = tg.guid;
+        }
+    }
+    rig.clock = t;
+    TriggerInfo info;
+    info.animation_index = 6;
+    info.target_count = 1;
+    info.target_actors = {wolf};
+    out.accepted = rig.pipe->trigger(combo->row.guid, id++, t, info) == Refusal::None;
+    rig.run_to(t + 0.4);
+    rig.pipe->hit_request(combo->row.guid, targeting, finisher->row.guid, 1, 0, t + 0.8, {wolf});
+    for (const Seen& s : rig.run_to(t + 1.8)) {
+        for (const bootstrap::HitConfirm& c : s.confirmations) {
+            out.landed += c.record_guid == finisher->row.guid && c.source_type == content::kSourceTypeAbility ? 1 : 0;
+        }
+    }
+    return out;
+}
+
+// End-to-end Rogue_Throw + Unstable Compound (Rogue_Passive_Shuriken):
+//  1) 1 target alone with talent: gets Rogue_Throw_First + Status_Bleeding, NO Rogue_Throw_Explosive.
+//  2) 2 targets within 10 m (pool.empty() terminal) with talent: Target 1 has no bomb; Target 2 gets Rogue_Throw_Explosive (10 s).
+//  3) 3 targets within 10 m (depth >= max_bounces terminal) with talent: Targets 1 & 2 have no bomb; Target 3 gets Rogue_Throw_Explosive (10 s);
+//     DW Daggers finisher (WeaponCombo_Daggers_DW_Hit6_2) detonates Rogue_Shuriken_Explosive_Damage AoE + immediately dispels bomb; 2nd finisher causes 0 explosions.
+//  4) 3 targets WITHOUT Rogue_Passive_Shuriken: 0 targets get Rogue_Throw_Explosive.
+void test_s2_rogue_throw_unstable_compound(Fixture& f) {
+    std::printf("Rogue_Throw Unstable Compound: solo no-bomb, 2-target pool.empty, 3-target max_bounces + DW Daggers detonation/dispel, untalented 0 bombs\n");
+    const abilities::AbilityDef* throw_ab = f.catalog->ability_named("Rogue_Throw");
+    const abilities::EffectDef* throw_first = f.catalog->effect_named("Rogue_Throw_First");
+    const abilities::EffectDef* bleed = f.catalog->effect_named("Status_Bleeding");
+    const abilities::EffectDef* bomb = f.catalog->effect_named("Rogue_Throw_Explosive");
+    const abilities::HitDef* blast = f.catalog->hit_named("Rogue_Shuriken_Explosive_Damage");
+    CHECK(throw_ab && throw_first && bleed && bomb && blast,
+          "Rogue_Throw, Rogue_Throw_First, Status_Bleeding, Rogue_Throw_Explosive, and Rogue_Shuriken_Explosive_Damage are in the data");
+    if (!throw_ab || !throw_first || !bleed || !bomb || !blast) return;
+
+    auto cast_throw = [&](Forge& g, uint64_t target, int32_t cid, double t0) {
+        g.rig.clock = t0;
+        TriggerInfo info;
+        info.target_count = 1;
+        info.target_actors = {target};
+        CHECK(g.rig.pipe->trigger(throw_ab->row.guid, cid, t0, info) == Refusal::None, "(Rogue_Throw cast accepted)");
+    };
+
+    auto wire_bomb_duration = [&](Forge& g, uint64_t actor) -> double {
+        const world::WorldActor* wa = g.w.registry.find(actor);
+        if (!wa) return -1.0;
+        for (const combat::EffectItemWrite& item : combat::read_effect_items(*wa)) {
+            if (item.item.effect_guid == bomb->row.guid) return static_cast<double>(item.item.duration);
+        }
+        return -1.0;
+    };
+
+    // Case 1: 1 target alone with Rogue_Passive_Shuriken -> gets Rogue_Throw_First + Status_Bleeding, NO Rogue_Throw_Explosive!
+    {
+        Forge g(f, 5, {"Rogue_Passive_Shuriken"});
+        CHECKF(g.ok(), "Rogue solo throw: %s%s", g.rig.problem.c_str(), g.w.problem.c_str());
+        if (!g.ok()) return;
+        g.rig.know({"Rogue_Throw"});
+        const uint64_t w1 = g.wolf(400, 0);
+        if (!w1) return;
+        wake(g.world, w1, g.player.actor_id(), 99.5);
+        cast_throw(g, w1, 950, 100.0);
+        g.rig.run_to(100.6);
+        CHECKF(g.world.effect_stacks_from(w1, throw_first->row.guid, g.player.actor_id(), 100.6) == 1,
+               "solo target received Rogue_Throw_First from the Rogue (%d)",
+               g.world.effect_stacks_from(w1, throw_first->row.guid, g.player.actor_id(), 100.6));
+        CHECKF(g.world.effect_stacks(w1, bleed->row.guid) >= 1, "solo target received Status_Bleeding");
+        g.rig.run_to(101.8);
+        CHECKF(g.world.effect_stacks(w1, bomb->row.guid) == 0 && wire_bomb_duration(g, w1) < 0.0,
+               "solo target with 0 bounces must NOT receive Rogue_Throw_Explosive (stacks=%d)", g.world.effect_stacks(w1, bomb->row.guid));
+        CHECK(g.rig.pawn.broken.empty(), "(the pawn took every change)");
+    }
+
+    // Case 2: 2 targets within 10 m (pool.empty() terminal) with Rogue_Passive_Shuriken -> Target 1 has no bomb; Target 2 gets Rogue_Throw_Explosive (10 s)!
+    {
+        Forge g(f, 5, {"Rogue_Passive_Shuriken"});
+        CHECKF(g.ok(), "Rogue 2-target throw: %s%s", g.rig.problem.c_str(), g.w.problem.c_str());
+        if (!g.ok()) return;
+        g.rig.know({"Rogue_Throw"});
+        const uint64_t w1 = g.wolf(400, 0);
+        const uint64_t w2 = g.wolf(350, 180);
+        if (!w1 || !w2) return;
+        wake(g.world, w1, g.player.actor_id(), 99.5);
+        wake(g.world, w2, g.player.actor_id(), 99.5);
+        cast_throw(g, w1, 951, 100.0);
+        g.rig.run_to(101.8);
+        CHECKF(g.world.effect_stacks(w1, bleed->row.guid) >= 1 && g.world.effect_stacks(w2, bleed->row.guid) >= 1,
+               "both targets received Rogue_Throw Status_Bleeding");
+        CHECKF(g.world.effect_stacks(w1, bomb->row.guid) == 0, "Target 1 has NO Rogue_Throw_Explosive (stacks=%d)", g.world.effect_stacks(w1, bomb->row.guid));
+        CHECKF(g.world.effect_stacks(w2, bomb->row.guid) == 1 && near(wire_bomb_duration(g, w2), 10.0, 0.1),
+               "Target 2 (pool.empty() terminal) received Rogue_Throw_Explosive with 10 s duration (stacks=%d, dur=%.2f)",
+               g.world.effect_stacks(w2, bomb->row.guid), wire_bomb_duration(g, w2));
+        CHECK(g.rig.pawn.broken.empty(), "(the pawn took every change)");
+    }
+
+    // Case 3: 3 targets within 10 m (depth >= max_bounces terminal) with Rogue_Passive_Shuriken -> Target 3 gets bomb (10 s);
+    // DW Daggers finisher detonates AoE + dispels bomb immediately; 2nd finisher causes 0 explosions!
+    {
+        Forge g(f, 5, {"Rogue_Passive_Shuriken"});
+        CHECKF(g.ok(), "Rogue 3-target throw + DW Daggers detonation: %s%s", g.rig.problem.c_str(), g.w.problem.c_str());
+        if (!g.ok()) return;
+        g.rig.know({"Rogue_Throw", "WeaponCombo_Melee_DW_Daggers"});
+        const uint64_t w1 = g.wolf(400, 0);
+        const uint64_t w2 = g.wolf(350, 180);   // 187 cm from w1, 260 cm from w3 (inside 5 m blast!)
+        const uint64_t w3 = g.wolf(250, 420);   // 446 cm from w1, 260 cm from w2, 489 cm from caster
+        if (!w1 || !w2 || !w3) return;
+        for (const uint64_t u : {w1, w2, w3}) wake(g.world, u, g.player.actor_id(), 99.5);
+        cast_throw(g, w1, 952, 100.0);
+        g.rig.run_to(101.8);
+        CHECKF(g.world.effect_stacks(w1, bleed->row.guid) >= 1 && g.world.effect_stacks(w2, bleed->row.guid) >= 1 && g.world.effect_stacks(w3, bleed->row.guid) >= 1,
+               "all 3 targets received Rogue_Throw Status_Bleeding across the bounce chain");
+        CHECKF(g.world.effect_stacks(w1, bomb->row.guid) == 0 && g.world.effect_stacks(w2, bomb->row.guid) == 0,
+               "Targets 1 & 2 have NO Rogue_Throw_Explosive (%d, %d)",
+               g.world.effect_stacks(w1, bomb->row.guid), g.world.effect_stacks(w2, bomb->row.guid));
+        CHECKF(g.world.effect_stacks(w3, bomb->row.guid) == 1 && near(wire_bomb_duration(g, w3), 10.0, 0.1),
+               "Target 3 (depth >= max_bounces terminal) received Rogue_Throw_Explosive with 10 s duration (stacks=%d, dur=%.2f)",
+               g.world.effect_stacks(w3, bomb->row.guid), wire_bomb_duration(g, w3));
+
+        // Detonate via DW Daggers weapon combo finisher (WeaponCombo_Daggers_DW_Hit6_2)
+        const double w2_before_blast = g.world.health_of(w2);
+        int32_t cid = 960;
+        const Finish fin1 = finish_daggers_dw(g.rig, cid, 102.0, w3);
+        CHECKF(fin1.accepted && fin1.landed == 1, "DW Daggers finisher landed on Target 3 (%d)", fin1.landed);
+        size_t blasts1 = 0;
+        for (const combat::DealtHit& h : g.player.dealt) blasts1 += h.hit_guid == blast->row.guid ? 1 : 0;
+        CHECKF(blasts1 >= 1, "DW Daggers finisher detonated Rogue_Shuriken_Explosive_Damage (%zu blasts)", blasts1);
+        CHECKF(g.world.health_of(w2) < w2_before_blast - 1.0,
+               "explosion AoE damaged nearby Target 2 within 5 m (%.1f -> %.1f)", w2_before_blast, g.world.health_of(w2));
+        CHECKF(g.world.effect_stacks(w3, bomb->row.guid) == 0 && wire_bomb_duration(g, w3) < 0.0,
+               "Rogue_Throw_Explosive was immediately dispelled from Target 3 and CurrentEffects (stacks=%d)",
+               g.world.effect_stacks(w3, bomb->row.guid));
+
+        // Second DW Daggers finisher must cause 0 additional explosions!
+        const double w2_after_blast1 = g.world.health_of(w2);
+        const Finish fin2 = finish_daggers_dw(g.rig, cid, 105.0, w3);
+        CHECKF(fin2.accepted && fin2.landed == 1, "(second DW Daggers finisher landed: %d)", fin2.landed);
+        size_t blasts2 = 0;
+        for (const combat::DealtHit& h : g.player.dealt) blasts2 += h.hit_guid == blast->row.guid ? 1 : 0;
+        CHECKF(blasts2 == blasts1 && near(g.world.health_of(w2), w2_after_blast1, 0.1),
+               "second DW Daggers finisher caused 0 additional explosions (%zu vs %zu, w2 HP %.1f vs %.1f)",
+               blasts2, blasts1, g.world.health_of(w2), w2_after_blast1);
+        CHECK(g.rig.pawn.broken.empty(), "(the pawn took every change)");
+    }
+
+    // Case 4: 3 targets WITHOUT Rogue_Passive_Shuriken -> 0 targets get Rogue_Throw_Explosive!
+    {
+        Forge g(f, 5, {});
+        CHECKF(g.ok(), "Rogue untalented 3-target throw: %s%s", g.rig.problem.c_str(), g.w.problem.c_str());
+        if (!g.ok()) return;
+        g.rig.know({"Rogue_Throw"});
+        const uint64_t w1 = g.wolf(400, 0);
+        const uint64_t w2 = g.wolf(350, 180);
+        const uint64_t w3 = g.wolf(250, 420);
+        if (!w1 || !w2 || !w3) return;
+        for (const uint64_t u : {w1, w2, w3}) wake(g.world, u, g.player.actor_id(), 99.5);
+        cast_throw(g, w1, 953, 100.0);
+        g.rig.run_to(101.8);
+        CHECKF(g.world.effect_stacks(w1, bleed->row.guid) >= 1 && g.world.effect_stacks(w2, bleed->row.guid) >= 1 && g.world.effect_stacks(w3, bleed->row.guid) >= 1,
+               "untalented Rogue_Throw still bounced and applied Status_Bleeding to all 3 targets");
+        CHECKF(g.world.effect_stacks(w1, bomb->row.guid) == 0 && g.world.effect_stacks(w2, bomb->row.guid) == 0 && g.world.effect_stacks(w3, bomb->row.guid) == 0,
+               "without Rogue_Passive_Shuriken, 0 targets receive Rogue_Throw_Explosive (%d, %d, %d)",
+               g.world.effect_stacks(w1, bomb->row.guid), g.world.effect_stacks(w2, bomb->row.guid), g.world.effect_stacks(w3, bomb->row.guid));
+        CHECK(g.rig.pawn.broken.empty(), "(the pawn took every change)");
+    }
+}
+
 }  // namespace reactions2
 
 using reactions2::test_reactions2_cheerful_heals_the_injured_ally;
@@ -911,6 +1674,11 @@ using reactions2::test_reactions2_the_rogue_bomb_explodes;
 using reactions2::test_reactions2_the_same_finisher_twice;
 using reactions2::test_reactions2_two_bards_each_heal;
 using reactions2::test_reactions2_two_creatures_hit_the_tank_at_once;
+using reactions2::test_s2_rogue_caltrops_throw_zone_and_moving;
+using reactions2::test_s2_mage_frostbolt_second_shard;
+using reactions2::test_s2_caltrops_validation_and_edge_cases;
+using reactions2::test_s2_modify_effect_duration_reentrant_safety;
+using reactions2::test_s2_rogue_throw_unstable_compound;
 
 AOC_REGISTER_TEST(test_reactions2_cheerful_heals_the_injured_ally);
 AOC_REGISTER_TEST(test_reactions2_cheerful_picks_the_hurt_ally);
@@ -930,6 +1698,11 @@ AOC_REGISTER_TEST(test_reactions2_tank_reflect_on_a_creatures_hit);
 AOC_REGISTER_TEST(test_reactions2_tank_reflect_on_another_players_hit);
 AOC_REGISTER_TEST(test_reactions2_two_creatures_hit_the_tank_at_once);
 AOC_REGISTER_TEST(test_reactions2_a_reconnected_ally_is_still_healed);
+AOC_REGISTER_TEST(test_s2_rogue_caltrops_throw_zone_and_moving);
+AOC_REGISTER_TEST(test_s2_mage_frostbolt_second_shard);
+AOC_REGISTER_TEST(test_s2_caltrops_validation_and_edge_cases);
+AOC_REGISTER_TEST(test_s2_modify_effect_duration_reentrant_safety);
+AOC_REGISTER_TEST(test_s2_rogue_throw_unstable_compound);
 
 #pragma pop_macro("CHECKF")
 #pragma pop_macro("CHECK")

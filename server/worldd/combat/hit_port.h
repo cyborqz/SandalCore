@@ -37,6 +37,8 @@ public:
     virtual void apply_effects(uint64_t /*target_actor*/, const std::vector<effects::Applied>& /*effects*/, double /*now*/, bool /*helpful*/ = false) {}
     /// What a hit takes off the target (its EffectsToRemoveIds, or its filter), and every instance of one effect (Dimensional Bolt's mark).
     virtual void remove_effects(uint64_t /*target_actor*/, const abilities::HitDef& /*hit*/, double /*now*/, bool /*helpful*/ = false) {}
+    /// Shifts the remaining duration of matching effects on the target (ab_hit.ModifyEffectsIds -> ab_modify_effect).
+    virtual void modify_effects(uint64_t /*target_actor*/, const abilities::HitDef& /*hit*/, double /*now*/) {}
     virtual void remove_effect(uint64_t /*target_actor*/, int64_t /*effect_guid*/, double /*now*/) {}
     /// ... and every instance of one effect that one instigator put on the target (what a lingering zone's infinite effect is when its target leaves the zone).
     virtual void remove_effect_from(uint64_t /*target_actor*/, int64_t /*effect_guid*/, uint64_t /*instigator*/, double /*now*/) {}
@@ -113,6 +115,9 @@ public:
         if (world_.player_pawn(target_actor)) return world_.remove_effects_from_player(target_actor, self_.id(), hit, world_time(now), helpful);
         world_.remove_effects_from_npc(target_actor, hit, world_time(now));
     }
+    void modify_effects(uint64_t target_actor, const abilities::HitDef& hit, double now) override {
+        world_.modify_effects_on_npc(target_actor, self_.id(), 0, hit, world_time(now));
+    }
     void remove_effect(uint64_t target_actor, int64_t effect_guid, double now) override { world_.remove_npc_effect(target_actor, effect_guid, world_time(now)); }
     void remove_effect_from(uint64_t target_actor, int64_t effect_guid, uint64_t instigator, double now) override {
         world_.remove_npc_effect_from(target_actor, effect_guid, instigator, world_time(now));
@@ -128,7 +133,7 @@ public:
     }
     double effect_remaining(uint64_t target_actor, int64_t effect_guid, double now) const override { return world_.effect_remaining(target_actor, effect_guid, world_time(now)); }
     double effect_stacks_from(uint64_t target_actor, int64_t effect_guid, uint64_t instigator, double now) const override {
-        return world_.effect_stacks_from(target_actor, effect_guid, instigator);
+        return world_.effect_stacks_from(target_actor, effect_guid, instigator, world_time(now));
     }
     /// The world's clock for a time of the runtime's.
     double world_time(double runtime_now) const { return runtime_now + clock_offset_; }

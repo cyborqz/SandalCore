@@ -2154,6 +2154,7 @@ void CombatWorld::kill(Npc& n, uint64_t killer, double now, bool gm) {
     n.killer = killer;
     n.ai.kill();
     n.cs->set_in_combat(false);
+    n.cs->set_moving(false);
     n.cs->set_current(content::kGuidHealth, 0.0f);
     write_stat(registry_, n.actor_id, content::kGuidHealth, 0.0f);
     write_combat(registry_, n.actor_id, false, true, 0);
@@ -2475,12 +2476,20 @@ void CombatWorld::apply_effects(uint64_t npc_actor, uint64_t instigator, const s
 
 double CombatWorld::effect_remaining(uint64_t npc_actor, int64_t effect_guid, double now) const {
     const auto it = npcs_.find(npc_actor);
-    return it == npcs_.end() ? 0.0 : it->second->book.remaining(effect_guid, now);
+    if (it != npcs_.end()) return it->second->book.remaining(effect_guid, now);
+    for (const PlayerPort* p : players_) {
+        if (p->actor_id() == npc_actor) return p->effect_remaining(effect_guid, now);
+    }
+    return 0.0;
 }
 
-int CombatWorld::effect_stacks_from(uint64_t npc_actor, int64_t effect_guid, uint64_t instigator) const {
+int CombatWorld::effect_stacks_from(uint64_t npc_actor, int64_t effect_guid, uint64_t instigator, double now) const {
     const auto it = npcs_.find(npc_actor);
-    return it == npcs_.end() ? 0 : it->second->book.stacks_from(effect_guid, instigator);
+    if (it != npcs_.end()) return it->second->book.stacks_from(effect_guid, instigator, now);
+    for (const PlayerPort* p : players_) {
+        if (p->actor_id() == npc_actor) return p->effect_stacks_from(effect_guid, instigator, now);
+    }
+    return 0;
 }
 
 int CombatWorld::effect_stacks(uint64_t npc_actor, int64_t effect_guid) const {
@@ -2621,6 +2630,8 @@ void CombatWorld::run_effect_hits(Npc& n, const effects::Instance& e, const char
         // the lockouts' hits name the lockout effect they put on again (taken off after it went on, it would be gone at once). The effects of such a hit read nothing of what it takes off (no stack count), where
         // an ability's hit on a creature works its effects out first (AbilityPipeline::apply_hit_on_targets). A filter that an older content.db does not say is not served
         if (!hit->remove_effects.empty() || (hit->max_remove > 0 && hit->removal != abilities::HitDef::Removal::Unknown)) remove_effects_from_npc(n.actor_id, *hit, at);
+        if (n.dead) return;
+        if (!hit->modify_effects.empty()) modify_effects_on_npc(n.actor_id, e.instigator, e.pet, *hit, at);
         if (n.dead) return;
         // the effects the hit puts on the creature in its turn (the burn's damage keeps its aura on, its last step ends the chain)
         Resolved gate;
@@ -3082,9 +3093,24 @@ void CombatWorld::think(Npc& n, double now) {
 }
 // Cyb + C-O-A
 
+bool CombatWorld::npc_is_moving(const Npc& n) const {
+    if (n.dead || !npcs_world_) return false;
+    if (npcs_world_->displaced(n.actor_id)) return true;
+    if (npcs_world_->root_motion_active(n.actor_id) && !npcs_world_->root_motion_obstructed(n.actor_id)) return true;
+    if ((n.cc.flags & (content::kCcRoot | content::kCcNoAbilities)) != 0) return false;
+    if (npcs_world_->orbiting(n.actor_id)) return true;
+    const npc::Mover* m = npcs_world_->mover(n.actor_id);
+    return m != nullptr && m->moving();
+}
+
 void CombatWorld::tick(double now) {
     now_ = now;
     if (!cfg_.enabled) return;
+    if (npcs_world_) {
+        for (const auto& [id, n] : npcs_) {
+            if (n->cs) n->cs->set_moving(npc_is_moving(*n));
+        }
+    }
     // The hits a tick delivers open the creatures' zones, inside the loops of the tick: the actors of those zones are only queued there, and enter the registry (and fade out and leave it) here, when
     // every loop is over, on every way out of the tick.
     struct ZoneActorsFlush {

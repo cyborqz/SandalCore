@@ -32,6 +32,7 @@ package content
 //	ab_hit_recursive,
 //	ab_targeting_def     a hit's RecursiveHit children and the targeting records that aim them
 //	ab_modify_cooldown   the cooldown modifiers hits list
+//	ab_modify_effect     the effect-duration modifiers hits list
 //	ab_expr              every expression of the tables above once (the same text and terms share a row): the text and, after
 //	                     contentc has compiled the stat program, the program (an index in the bundle of stat_program, listed in
 //	                     its Exprs) or the reason it does not compile
@@ -332,5 +333,12 @@ CREATE TABLE ab_modify_cooldown (
     delta_expr   INTEGER NOT NULL,
     trigger_expr INTEGER NOT NULL,     -- ShouldTriggerCooldown
     abilities    TEXT NOT NULL         -- JSON array of ability guids (0 for a name no ability has)
+);
+-- A ModifyEffectRecord a hit lists: the durations of the target effects (guids; resolved from GetEffectRecordByName or $#type:guid$) change by delta_expr seconds.
+CREATE TABLE ab_modify_effect (
+    guid           INTEGER PRIMARY KEY,
+    name           TEXT NOT NULL,
+    delta_expr     INTEGER NOT NULL,
+    target_effects TEXT NOT NULL       -- JSON array of effect guids (0 for a name no effect has)
 );
 `

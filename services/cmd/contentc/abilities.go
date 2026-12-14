@@ -208,7 +208,7 @@ type abBuilder struct {
 
 	abilities, effects, hits, mods, projectiles, zones map[int64]*designdb.Row
 	targetingNames                                     map[int64]string
-	reactions, cooldowns, targetingRows                map[int64]*designdb.Row
+	reactions, cooldowns, modifyEffects, targetingRows map[int64]*designdb.Row
 	groups                                             map[int64]*designdb.Row // contentc version 38: the EffectGroup rows, and the ones written to ab_effect_group
 	groupsWritten                                      map[int64]bool
 	ccWritten                                          map[int64]bool // contentc version 42: the crowd-control records written to ab_crowd_control (the knock-back export reads the ones that push)
@@ -319,6 +319,10 @@ func jsonOf(v any) string {
 
 // C Y B / C O A
 
+func init() {
+	keep["ModifyEffectRecordBase"] = true
+}
+
 // buildAbilities fills the ab_* tables (and meta's ab.* counts).
 func buildAbilities(w *writer, src *source, opt *Options, meta map[string]string) error {
 	for _, schema := range []string{"ProjectileRecordBase", "LingeringEffectRecordBase", "AbilityTargetingRecordBase", "StatTypeDefRecordBase", "ReactionRecordBase", "ModifyCooldownRecordBase"} {
@@ -341,6 +345,7 @@ func buildAbilities(w *writer, src *source, opt *Options, meta map[string]string
 		zones:         indexRows(src.rows["LingeringEffectRecordBase"]),
 		reactions:     indexRows(src.rows["ReactionRecordBase"]),
 		cooldowns:     indexRows(src.rows["ModifyCooldownRecordBase"]),
+		modifyEffects: indexRows(src.rows["ModifyEffectRecordBase"]),
 		targetingRows: indexRows(src.rows["AbilityTargetingRecordBase"]),
 		groups:        indexRows(src.rows["EffectGroupRecordBase"]),
 		groupsWritten: map[int64]bool{},
@@ -544,7 +549,7 @@ func buildAbilities(w *writer, src *source, opt *Options, meta map[string]string
 	}
 	// reactions (version 35): an effect, a hit or an ability that carries one brings it, the hits it applies and what those reach; a hit's cooldown
 	// modifiers and the targeting records of its recursive hits come with it
-	reactionSet, cooldownSet := map[int64]bool{}, map[int64]bool{}
+	reactionSet, cooldownSet, modifyEffectSet := map[int64]bool{}, map[int64]bool{}, map[int64]bool{}
 	addReaction := func(g int64) error {
 		if g == 0 || reactionSet[g] {
 			return nil
@@ -570,6 +575,16 @@ func buildAbilities(w *writer, src *source, opt *Options, meta map[string]string
 			return fmt.Errorf("no ModifyCooldown row %d", g)
 		}
 		cooldownSet[g] = true
+		return nil
+	}
+	addModifyEffect := func(g int64) error {
+		if g == 0 || modifyEffectSet[g] {
+			return nil
+		}
+		if b.modifyEffects[g] == nil {
+			return fmt.Errorf("no ModifyEffect row %d", g)
+		}
+		modifyEffectSet[g] = true
 		return nil
 	}
 	for _, g := range sortedBools(abilitySeed) {
@@ -737,6 +752,11 @@ func buildAbilities(w *writer, src *source, opt *Options, meta map[string]string
 					return err
 				}
 			}
+			for _, mg := range refGuids(hf, "ModifyEffectsIds") {
+				if err := addModifyEffect(mg); err != nil {
+					return err
+				}
+			}
 			for i, v := range hf.list("RecursiveHit") {
 				s, ok := v.(designdb.Struct)
 				if !ok {
@@ -840,7 +860,10 @@ func buildAbilities(w *writer, src *source, opt *Options, meta map[string]string
 	if err := b.writeEffectSpawns(opt, meta, sortedBools(effectSet)); err != nil { // the creatures an effect brings into the world: it adds no expression
 		return err
 	}
-	return b.writeMaxHits(sortedBools(hitSet)) // after every other table, so that no existing expression id moves
+	if err := b.writeMaxHits(sortedBools(hitSet)); err != nil { // after every other table, so that no existing expression id moves
+		return err
+	}
+	return b.writeModifyEffects(opt, meta, sortedBools(modifyEffectSet)) // appended after writeMaxHits so no earlier expression id shifts
 }
 
 // [CoA ~ C_Y_B]
@@ -1158,6 +1181,10 @@ func (b *abBuilder) writeHit(r *designdb.Row) error {
 	// version 42: a filter that asks only for a tag (EffectHasTag(GetEffect(), "Debuff.Snared")) names the tag: the hit takes off the effects that carry it (Air Strike lifts a creature's snares)
 	if tag := effectRemovalTag(f.str("EffectRemovalFilter")); tag != "" {
 		extra["EffectRemovalTag"] = tag
+	}
+	// A filter that asks purely for explicit effect records (GetEffect() == $#...:GUID$, or a ||-disjunction of them) exports the matched GUIDs so worldd removes those effects directly.
+	if filterIDs := effectRemovalFilterIds(f.str("EffectRemovalFilter")); len(filterIDs) > 0 {
+		extra["EffectRemovalFilterIds"] = filterIDs
 	}
 	// Plan E1, stage 3: what the damage rules read of a hit besides its mods: its event tags (the element, Melee, ComboStep.End ...), the rates that
 	// override the stats' crit, block and miss chances (expressions, 0 for the default), what it forces and the life states it applies to.
@@ -1553,6 +1580,10 @@ func (b *abBuilder) writeReaction(r *designdb.Row) error {
 	mask, global, perInstigator := f.int("TargetsBitmask"), f.int("GlobalProcLimit"), f.int("InstigatorProcLimit")
 	evalApplying, onApply := f.boolean("bEvaluateApplyingHit"), f.boolean("ProcReactOnApply")
 	trigger := f.str("ReactTrigger")
+	// Documented data fix: Weapon_Proc_EssenceHarvest (6064631940814015993) omits && between its first two clauses.
+	if r.Guid == 6064631940814015993 {
+		trigger = fixEssenceHarvestTrigger(trigger)
+	}
 	hits := refGuids(f, "ReactHitsIds")
 	if f.err != nil {
 		return f.err
@@ -1582,6 +1613,91 @@ var abilityByName = regexp.MustCompile(`GetAbilityRecordByName\(\s*"([^"]+)"\s*\
 
 // abilityByRef matches the other form TargetCooldownAbility is written in, a reference: $#<type>:<guid>$.
 var abilityByRef = regexp.MustCompile(`^\s*\$#\d+:(\d+)\$\s*$`)
+
+// effectByName matches GetEffectRecordByName("Name") in a ModifyEffectRecord's TargetEffect.
+var effectByName = regexp.MustCompile(`GetEffectRecordByName\(\s*"([^"]+)"\s*\)`)
+
+// effectRemovalRef matches one GetEffect()==$#<type>:<guid>$ clause after comments and whitespace are stripped.
+var effectRemovalRef = regexp.MustCompile(`^GetEffect\(\)==\$#\d+:(\d+)\$$`)
+
+// essenceHarvestMissingAnd matches the missing && between != GetReactionTypeId()) and HitHasTag( in Weapon_Proc_EssenceHarvest.
+var essenceHarvestMissingAnd = regexp.MustCompile(`(!=\s*GetReactionTypeId\(\)\))(\s+)(HitHasTag\()`)
+
+func fixEssenceHarvestTrigger(s string) string {
+	return essenceHarvestMissingAnd.ReplaceAllString(s, "${1} &&${2}${3}")
+}
+
+// effectRemovalFilterIds returns the target effect GUIDs when filter (after stripping // comments and whitespace) is a pure GetEffect()==$#...:GUID$ expression or ||-disjunction of them.
+func effectRemovalFilterIds(filter string) []int64 {
+	var code strings.Builder
+	for _, line := range strings.Split(filter, "\n") {
+		if i := strings.Index(line, "//"); i >= 0 {
+			line = line[:i]
+		}
+		code.WriteString(strings.Join(strings.Fields(line), ""))
+	}
+	s := code.String()
+	if s == "" {
+		return nil
+	}
+	parts := strings.Split(s, "||")
+	var out []int64
+	seen := map[int64]bool{}
+	for _, p := range parts {
+		m := effectRemovalRef.FindStringSubmatch(p)
+		if m == nil {
+			return nil
+		}
+		g, err := strconv.ParseInt(m[1], 10, 64)
+		if err != nil || g == 0 {
+			return nil
+		}
+		if !seen[g] {
+			seen[g] = true
+			out = append(out, g)
+		}
+	}
+	return out
+}
+
+// writeModifyEffects writes the ab_modify_effect rows referenced by hits' ModifyEffectsIds (after writeMaxHits so no earlier expression id shifts).
+func (b *abBuilder) writeModifyEffects(opt *Options, meta map[string]string, guids []int64) error {
+	for _, g := range guids {
+		r := b.modifyEffects[g]
+		f := newFields(fmt.Sprintf("ModifyEffect %s (%d)", r.Name, r.Guid), r.Fields)
+		delta := f.str("DeltaSeconds")
+		names := f.list("TargetEffect")
+		if f.err != nil {
+			return f.err
+		}
+		targets := []int64{}
+		for i, v := range names {
+			s, ok := v.(string)
+			if !ok {
+				return fmt.Errorf("%s: TargetEffect[%d] is %T", f.where, i, v)
+			}
+			tg := int64(0)
+			if m := effectByName.FindStringSubmatch(s); m != nil {
+				tg = b.exprs.named["Effect"][m[1]]
+			} else if m := abilityByRef.FindStringSubmatch(s); m != nil {
+				if parsed, err := strconv.ParseInt(m[1], 10, 64); err == nil && b.effects[parsed] != nil {
+					tg = parsed
+				}
+			}
+			targets = append(targets, tg)
+		}
+		did, err := b.exprs.id(delta, nil)
+		if err != nil {
+			return err
+		}
+		if err := b.w.exec(`INSERT INTO ab_modify_effect (guid, name, delta_expr, target_effects) VALUES (?, ?, ?, ?)`, r.Guid, r.Name, did, jsonOf(targets)); err != nil {
+			return err
+		}
+	}
+	meta["ab.modify_effects"] = strconv.Itoa(len(guids))
+	opt.logf("ab_modify_effect: %d effect modifiers (%d expressions in all)", len(guids), b.exprs.next)
+	return nil
+}
 
 // writeModifyCooldown writes a ModifyCooldownRecordBase: the abilities it names (the design data writes them as GetAbilityRecordByName("Name")) are
 // resolved to guids.

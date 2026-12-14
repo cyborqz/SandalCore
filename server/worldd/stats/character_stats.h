@@ -131,6 +131,7 @@ public:
     /// Whether the character moves and whether it is in combat, as the formulas that ask read them (IsMoving, IsInCombat: the regeneration
     /// is five times faster out of combat, Stamina's stops while a Sprint is on and the player moves). Out of combat and standing by default.
     void set_moving(bool moving) { moving_ = moving; }
+    bool moving() const { return moving_; }
     void set_in_combat(bool in_combat) { in_combat_ = in_combat; }
     bool in_combat() const { return in_combat_; }
     /// Plan E1, stage 3: this is an NPC (class_enum of an NPC profile, stats/stat_program.h kNpcClassBase): its elite rank and stat distribution.

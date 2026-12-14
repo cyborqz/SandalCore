@@ -45,8 +45,9 @@ func TestRealAbilityTables(t *testing.T) {
 		// the node boons' effects come into the tables (181 more effects, ab_effect 1,528 -> 1,709, 4 more hits, ab_hit 2,389 -> 2,393, with the reaction and the 231 stat changes they carry) with 140 more
 		// expressions of the abilities' (ab.exprs 1,976 -> 2,116; ab_expr 2,573 -> 2,712), and one text the reward tables used to add is met among them first (loot.exprs 534 -> 533);
 		// sportfish crate pricing appends the 8 Commodity_Fish_Crate_*_BaseValue formulas (GetFishWeight) after every ability/loot/gather expression (ab_expr 2,712 -> 2,720; no earlier id moves)
-		"ab_ability": 1410, "ab_hit": 2393, "ab_projectile": 309, "ab_zone": 109, "ab_effect": 1709, "ab_expr": 2720, "ab_effect_control": 1709,
-		"ab_hit_impulse": 30, "ab_crowd_push": 7, "ab_teleport": 5,
+		// ab_modify_effect appends 6 effect-duration modifier formulas after writeMaxHits (ab_expr 2,720 -> 2,726; no earlier ability/loot/gather id moves)
+		"ab_ability": 1410, "ab_hit": 2393, "ab_projectile": 309, "ab_zone": 109, "ab_effect": 1709, "ab_expr": 2726, "ab_effect_control": 1709,
+		"ab_hit_impulse": 30, "ab_crowd_push": 7, "ab_teleport": 5, "ab_modify_effect": 6,
 		// the effect-spawn export: the 67 spawn records of the 43 written effects that bring creatures into the world (the Frost Spiders' two among them)
 		"ab_effect_spawn": 67,
 	} {
@@ -55,7 +56,7 @@ func TestRealAbilityTables(t *testing.T) {
 		}
 	}
 	for key, want := range map[string]string{"ab.abilities": "1410", "ab.hits": "2393", "ab.effects": "1709", "ab.projectiles": "309", "ab.zones": "109", "ab.exprs": "2116", "loot.exprs": "533", "gather.exprs": "35",
-		"ab.hit_impulses": "30", "ab.crowd_pushes": "7", "ab.teleports": "5", "ab.spawning_effects": "43", "ab.effect_spawns": "67"} {
+		"ab.hit_impulses": "30", "ab.crowd_pushes": "7", "ab.teleports": "5", "ab.spawning_effects": "43", "ab.effect_spawns": "67", "ab.modify_effects": "6"} {
 		if meta[key] != want {
 			t.Errorf("meta %s = %q, want %q", key, meta[key], want)
 		}
@@ -282,5 +283,44 @@ func TestRealMaxHitsGlobally(t *testing.T) {
 	}
 	if !strings.Contains(text, "GetSkillPurchased") || !strings.Contains(text, "5, 2") {
 		t.Errorf("MaxHitsExpr %d is %q, want the Ricochet formula", int64(id), text)
+	}
+}
+
+func TestRealModifyEffectsRemovalAndEssenceHarvest(t *testing.T) {
+	db := builtDB(t)
+	// ab_modify_effect: Summoner_Hex_2s and Summoner_Hex_1s both point to Summoner_Hex (6064633498678330350) and compile cleanly
+	for _, tc := range []struct {
+		guid int64
+		name string
+	}{
+		{6064634160833708079, "Summoner_Hex_2s"},
+		{6064633533119271241, "Summoner_Hex_1s"},
+	} {
+		var name, targets, errText string
+		var program int64
+		if err := db.SQL().QueryRow(`SELECT m.name, m.target_effects, e.program, e.error FROM ab_modify_effect m JOIN ab_expr e ON e.id = m.delta_expr WHERE m.guid = ?`, tc.guid).
+			Scan(&name, &targets, &program, &errText); err != nil {
+			t.Fatalf("ab_modify_effect %d (%s): %v", tc.guid, tc.name, err)
+		}
+		if name != tc.name || targets != "[6064633498678330350]" || program < 0 || errText != "" {
+			t.Errorf("ab_modify_effect %d = (%q, %s, prog=%d, err=%q)", tc.guid, name, targets, program, errText)
+		}
+	}
+	// Rogue_Throw_Explosive_DispelTarget exports EffectRemovalFilterIds for Rogue_Throw_Explosive (6064632739418147926)
+	var extra string
+	if err := db.SQL().QueryRow(`SELECT extra FROM ab_hit WHERE guid = 6064632739565672714`).Scan(&extra); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(extra, `"EffectRemovalFilterIds":[6064632739418147926]`) {
+		t.Errorf("Rogue_Throw_Explosive_DispelTarget extra = %s, want EffectRemovalFilterIds:[6064632739418147926]", extra)
+	}
+	// Weapon_Proc_EssenceHarvest (6064631940814015993) compiles with empty error
+	var hProg int64
+	var hErr string
+	if err := db.SQL().QueryRow(`SELECT e.program, e.error FROM ab_reaction r JOIN ab_expr e ON e.id = r.trigger_expr WHERE r.guid = 6064631940814015993`).Scan(&hProg, &hErr); err != nil {
+		t.Fatal(err)
+	}
+	if hProg < 0 || hErr != "" {
+		t.Errorf("Weapon_Proc_EssenceHarvest trigger: program=%d, error=%q; want compiled", hProg, hErr)
 	}
 }

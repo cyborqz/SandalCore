@@ -37,7 +37,7 @@ flowchart LR
 | 🧙 **Your character** | ✅ | **4 · Stats** | Fully implemented |
 | | ✅ | **5 · Mounts** | Fully implemented |
 | | ✅ | **6 · Progression and items** | Fully implemented |
-| | 🛠️ | **7 · Combat and abilities** | The Caltrops' effect, the Frostbolt's second bolt, the Hex's shorter time and the Rogue's bomb ending after it explodes, mobs attacking slower when Weakened or Dazed, the Summoner pets' knockbacks, and the Embersprings' map markers and siege, war and corruption respawns |
+| | 🛠️ | **7 · Combat and abilities** | The weapon procs' area auras, mobs attacking slower when Weakened or Dazed, the Summoner pets' knockbacks, and the Embersprings' map markers and siege, war and corruption respawns |
 | 🌍 **The world** | 🛠️ | **8 · Gathering and professions** | The fish tank, the sea grounds and the "Critical Catch!" bonus, freeholds, the recipes of other biomes and of the Befallen Anvil relic, and the materials that have no source in the world yet (all 22 professions already work at their first tier, the Journeyman recipes work in the finished artisan buildings of a node, and sport fishing works in the Riverlands) |
 | | 🛠️ | **9 · Living world** | Mob damage checked against the game, flying mobs and the mob moves still held back (a few summons, blinks and dashes, and the attacks whose conditions the server does not read yet), mobs that come and go at dawn and dusk and with the seasons, wild mobs that change with the node's level, lava, weather, treasure hunts and the rest of the open world's camp props (the red goblin banners, Oakenbane Back and Front, caches and doors) |
 | | 🛠️ | **10 · City nodes** | Acquiring and releasing vassals, and the towns' doors and stairs |

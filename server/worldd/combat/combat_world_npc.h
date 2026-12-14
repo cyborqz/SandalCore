@@ -46,7 +46,10 @@ public:
     }
     bool   alive() const override { return !dead; }
     const std::vector<int64_t>& alignments() const override { return aligns; }
-    stats::CharacterStats&      stats() override { return *cs; }
+    stats::CharacterStats&      stats() override {
+        if (cs && world.npcs_world_) cs->set_moving(world.npc_is_moving(*this));
+        return *cs;
+    }
 
     double health() const {
         const stats::StatValue* v = cs ? cs->find(content::kGuidHealth) : nullptr;

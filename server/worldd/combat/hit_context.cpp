@@ -142,8 +142,27 @@ bool HitContext::host_fn(int fn, const std::string& name, const double* args, in
                 out = 0;
                 return true;
             }
+            if (a == b) {
+                out = 1.0;
+                return true;
+            }
+            if (a == stats::kRoleEffectInstigator || b == stats::kRoleEffectInstigator ||
+                a == stats::kRoleCasterOwner || b == stats::kRoleCasterOwner) {
+                const auto actor_of = [&](int role) -> uint64_t {
+                    switch (role) {
+                        case stats::kRoleCaster: return instigator_actor;
+                        case stats::kRoleTarget: return target_actor;
+                        case stats::kRoleCasterOwner: return caster_owner_actor;
+                        case stats::kRoleEffectInstigator: return effect_instigator_actor;
+                        default: return 0;
+                    }
+                };
+                const uint64_t ia = actor_of(a), ib = actor_of(b);
+                out = (ia != 0 && ia == ib) ? 1.0 : 0.0;
+                return true;
+            }
             const auto pair = [&](int x, int y) { return (a == x && b == y) || (a == y && b == x); };
-            if (a == b || target == nullptr) out = 1.0;
+            if (target == nullptr) out = 1.0;
             else if (pair(stats::kRoleActiveHarm, stats::kRoleTarget)) out = active_is_target ? 1.0 : 0.0;
             else if (pair(stats::kRoleClosestInHit, stats::kRoleTarget)) out = target_is_closest ? 1.0 : 0.0;
             else out = 0.0;

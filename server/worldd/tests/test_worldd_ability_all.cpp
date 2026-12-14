@@ -291,7 +291,6 @@ const Known kKnown[] = {
     {"Ranger_ScatterShot", 312, "EFF:missing Ranger_Dash_Remove", R_UNRES},
     {"Ranger_ScatterShot", 312, "COST:mana", R_MOD},
     {"Ranger_ScatterShot", 313, "EFF:missing Ranger_Dash_Remove", R_UNRES},
-    {"Rogue_Caltrops", 408, "CONF:missing Rogue_Caltrops_Spawn", R_CONFM},
     {"Rogue_ShadowCascade", 422, "refused:", R_SEQ},
     {"Rogue_Stealth", 430, "EFF:differs Rogue_Advantage", R_UNRES},
     {"General_Guard", 516, "CONF:extra General_Stamina_StamRegenDisable_EndHit", R_A7},

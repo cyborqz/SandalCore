@@ -73,6 +73,9 @@ public:
     }
     void receive_player_shield(double amount, double seconds, double now) override { s_.receive_player_shield(amount, seconds, now); }
     void remove_player_effects(const abilities::HitDef& hit, double now) override { s_.remove_player_effects(hit, now); }
+    void modify_player_effect(int64_t effect_guid, uint64_t instigator, double delta, double now) override {
+        s_.modify_player_effect(effect_guid, instigator, delta, now);
+    }
     bool in_party_with(uint64_t actor) const override { return s_.in_party_with(actor); }
     void set_in_combat(bool in_combat, double) override { wants_in_combat = in_combat; }
     std::array<uint32_t, 4> character_guid() const override { return s_.pb_.setup().character_guid; }
@@ -94,6 +97,12 @@ public:
         if (effect_refusals.size() < 64) effect_refusals.push_back(refusal);
     }
     bool holds_effect(int64_t effect_guid) const override { return s_.pipeline_ && s_.pipeline_->stacks_of(effect_guid) > 0; }
+    double effect_remaining(int64_t effect_guid, double now) const override {
+        return s_.pipeline_ ? s_.pipeline_->effect_remaining(effect_guid, now - s_.pb_.setup().world_time) : 0.0;
+    }
+    int effect_stacks_from(int64_t effect_guid, uint64_t instigator, double now = -1.0) const override {
+        return s_.pipeline_ ? s_.pipeline_->effect_stacks_from(effect_guid, instigator, now >= 0.0 ? now - s_.pb_.setup().world_time : -1.0) : 0;
+    }
     combat::StealthState stealth() const override { return stealth_state_of(s_.pipeline_ ? &*s_.pipeline_ : nullptr, s_.stats_ ? &*s_.stats_ : nullptr); }
     // abilities between players (combat/combat_players.cpp): the party is the key two members share
     // Abilities between players: contributed by MrJambix in #23.

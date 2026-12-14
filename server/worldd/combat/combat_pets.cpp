@@ -243,6 +243,25 @@ void CombatWorld::remove_npc_effect_from(uint64_t npc_actor, int64_t effect_guid
 
 namespace {
 
+/// Minimal ExprHost for ab_modify_effect delta expressions (reads HitContext actor identity and target effect remaining time).
+class ModifyEffectHost final : public ContextHost {
+public:
+    explicit ModifyEffectHost(stats::SplitMix& rng) : rng_(rng) {}
+    double rand_double() override { return rng_.rand_double(); }
+
+protected:
+    double other_fn(int fn, const std::string&, const double* args, int) override {
+        if (fn == stats::kHostRandIntRange) {
+            const double lo = std::floor(args[0]), hi = std::floor(args[1]);
+            return hi < lo ? lo : lo + std::floor(rng_.rand_double() * (hi - lo + 1.0));
+        }
+        return 0.0;
+    }
+
+private:
+    stats::SplitMix& rng_;
+};
+
 /// What a creature holds, for the reads of a hit that lands on it (GetEffectRemainingDuration(GetTarget(), effect), GetEffectCountByRecordAndInstigator).
 class HeldView final : public TargetEffects {
 public:
@@ -257,6 +276,105 @@ private:
 };
 
 }  // namespace
+
+void CombatWorld::modify_effects_on_npc(uint64_t target_actor, uint64_t instigator_owner, uint64_t via_pet, const abilities::HitDef& hit, double now) {
+    if (hit.modify_effects.empty()) return;
+    PlayerPort* owner_port = player(instigator_owner);
+    if (!owner_port) return;
+    // Another player pawn: evaluate the delta for this instigator and forward to the target player's session.
+    if (PlayerPort* target_player = player_pawn(target_actor)) {
+        if (!target_player->fighter().alive()) return;
+        std::string err;
+        auto a = owner_port->fighter().stats().evaluation(owner_port->fighter().worn(), err, true);
+        auto t = target_player->fighter().stats().evaluation(target_player->fighter().worn(), err, true);
+        if (!a || !t || !a->set_actor(stats::kRoleTarget, *t, err)) return;
+        const EvalView av(*a), tv(*t);
+        const HeldView held_view(*this, target_actor, now);
+        for (const int64_t mod_guid : hit.modify_effects) {
+            const abilities::Catalog::ModifyEffectDef* mod = catalog_.modify_effect(mod_guid);
+            if (!mod || mod->delta_expr == 0 || mod->target_effects.empty()) continue;
+            const content::ExprRow* expr = catalog_.expr(mod->delta_expr);
+            if (!expr || expr->program < 0) continue;
+            const bool instigator_scoped = expr->text.find("GetEffectInstigator") != std::string::npos;
+            HitContext ctx;
+            ctx.profile = &data_.profile();
+            ctx.instigator = &av;
+            ctx.target = &tv;
+            ctx.target_effects = &held_view;
+            ctx.instigator_actor = via_pet != 0 ? via_pet : instigator_owner;
+            ctx.caster_owner_actor = via_pet != 0 ? instigator_owner : 0;
+            ctx.target_actor = target_actor;
+            ctx.effect_instigator_actor = instigator_scoped ? instigator_owner : 0;
+            ModifyEffectHost host(rng_);
+            host.set_context(&ctx);
+            double delta = 0.0;
+            const bool ran = a->eval(expr->program, host, delta, err);
+            host.set_context(nullptr);
+            if (!ran || !std::isfinite(delta) || delta == 0.0) continue;
+            for (const int64_t eff_guid : mod->target_effects) {
+                target_player->modify_player_effect(eff_guid, instigator_scoped ? instigator_owner : 0, delta, now);
+            }
+        }
+        a->clear_actors();
+        return;
+    }
+    const auto found = npcs_.find(target_actor);
+    if (found == npcs_.end() || found->second->dead || found->second->book.empty()) return;
+    std::string err;
+    auto a = owner_port->fighter().stats().evaluation(owner_port->fighter().worn(), err, true);
+    auto t = found->second->stats().evaluation(found->second->worn(), err, true);
+    if (!a || !t || !a->set_actor(stats::kRoleTarget, *t, err)) return;
+    const EvalView av(*a), tv(*t);
+    const HeldView held_view(*this, target_actor, now);
+    static const char* const kModExpirePhases[] = {"Expire", "End"};
+    for (const int64_t mod_guid : hit.modify_effects) {
+        const abilities::Catalog::ModifyEffectDef* mod = catalog_.modify_effect(mod_guid);
+        if (!mod || mod->delta_expr == 0 || mod->target_effects.empty()) continue;
+        const content::ExprRow* expr = catalog_.expr(mod->delta_expr);
+        if (!expr || expr->program < 0) continue;
+        const auto cur_it = npcs_.find(target_actor);
+        if (cur_it == npcs_.end() || cur_it->second->dead) break;
+        const std::vector<effects::Instance> snapshot = cur_it->second->book.instances();
+        for (const effects::Instance& e : snapshot) {
+            if (!e.def) continue;
+            if (std::find(mod->target_effects.begin(), mod->target_effects.end(), e.def->row.guid) == mod->target_effects.end()) continue;
+            const auto n_it = npcs_.find(target_actor);
+            if (n_it == npcs_.end() || n_it->second->dead) break;
+            Npc& n = *n_it->second;
+            HitContext ctx;
+            ctx.profile = &data_.profile();
+            ctx.instigator = &av;
+            ctx.target = &tv;
+            ctx.target_effects = &held_view;
+            ctx.instigator_actor = via_pet != 0 ? via_pet : instigator_owner;
+            ctx.caster_owner_actor = via_pet != 0 ? instigator_owner : 0;
+            ctx.target_actor = target_actor;
+            ctx.effect_instigator_actor = e.instigator;
+            ModifyEffectHost host(rng_);
+            host.set_context(&ctx);
+            double delta = 0.0;
+            const bool ran = a->eval(expr->program, host, delta, err);
+            host.set_context(nullptr);
+            if (!ran || !std::isfinite(delta) || delta == 0.0) continue;
+            effects::Book::Changes changes;
+            bool expired = false;
+            if (!n.book.modify_duration(e.key, delta, now, changes, expired)) continue;
+            if (expired) {
+                effects::Instance gone;
+                effects::Book::Changes end_changes;
+                if (n.book.end_of(e.key, gone, end_changes)) {
+                    send_effects(n, end_changes);
+                    if (gone.def) remove_effect_shields(n, gone.def->row.guid);
+                    if (gone.by_creature) refresh_creature_stats(n);
+                    run_effect_hits(n, gone, kModExpirePhases, 2, now);
+                }
+            } else {
+                send_effects(n, changes);
+            }
+        }
+    }
+    a->clear_actors();
+}
 
 /// Where a hit a player's pet or reaction lands comes from.
 struct CombatWorld::LandSource {
@@ -388,7 +506,8 @@ void CombatWorld::land_for_player(uint64_t by, uint64_t target, const abilities:
     }
     if (d.applied && !r.miss() && !d.lethal) {
         if (hit.max_remove > 0 || !hit.remove_effects.empty()) remove_effects_from_npc(target, hit, now);
-        land_effects_of_hit(n, *port, hit, meta, now, src.pet);   // (what a pet's hit puts on the creature is marked with the pet: it ends when the pet does)
+        if (!n.dead && !hit.modify_effects.empty()) modify_effects_on_npc(target, by, src.pet, hit, now);
+        if (!n.dead) land_effects_of_hit(n, *port, hit, meta, now, src.pet);   // (what a pet's hit puts on the creature is marked with the pet: it ends when the pet does)
     }
     if (src.children) land_children(by, target, hit, src, now, depth);
 }
@@ -480,6 +599,21 @@ void CombatWorld::holder_reacts(uint64_t holder, const HolderEvent& event, doubl
             const bool on_hit = event.origin && (row.bind_hit & hit_bit) != 0;
             const bool on_death = hit_bit == 2 && event.lethal && (row.bind_stat & 2) != 0;
             if (!on_hit && !on_death) continue;
+            // Reactions whose hits only modify effects (Summoner_Hex's finisher reduction) apply to each instigator's own instance:
+            // when another player lands the hit, skip instances left by someone else so two Summoners' Hexes stay independent.
+            if (on_hit && hit_bit == 2 && event.attacker != 0 && by != event.attacker && !row.hits.empty()) {
+                bool only_modify_effects = true;
+                for (const int64_t hg : row.hits) {
+                    const abilities::HitDef* hd = catalog_.hit(hg);
+                    if (!hd || hd->modify_effects.empty() || !hd->mods.empty() || !hd->effects.empty() || !hd->remove_effects.empty() ||
+                        !hd->recursive.empty() || !hd->fires.empty() || !hd->modify_cooldowns.empty() || !hd->removal_filter_effects.empty() ||
+                        !hd->zones.empty()) {
+                        only_modify_effects = false;
+                        break;
+                    }
+                }
+                if (only_modify_effects) continue;
+            }
             // who casts it: the one who left the effect or the one whose hit this is.  A player's port runs its stats and its hits; a creature's own effect (an alert's rage, a Fire
             // Shield) casts it from the creature's stats, and its hits land on the creature's side or on the player whose hit raised it.
             const uint64_t caster = row.instigator == "HitInstigator" ? event.attacker : by;
@@ -511,13 +645,18 @@ void CombatWorld::holder_reacts(uint64_t holder, const HolderEvent& event, doubl
                 if (!a || !t || !a->set_actor(stats::kRoleTarget, *t, err)) continue;
                 HitContext ctx;
                 ctx.profile = &data_.profile();
+                ctx.instigator_actor = caster;
+                ctx.effect_instigator_actor = by;
+                ctx.target_actor = holder;
                 if (event.origin) {
                     if (event.origin->hit) ctx.tags = event.origin->hit->tags;
                     ctx.tags.insert(ctx.tags.end(), event.origin->ability_tags.begin(), event.origin->ability_tags.end());
                     ctx.source_type = event.origin->source_type;
                 }
                 ctx.hit.flags = event.flags;
-                EventHost host(rng_, event, caster);
+                // On OwnerIsHit reactions, GetEffectCountByRecordAndInstigator(..., GetInstigator()) asks about the player who landed the hit.
+                const uint64_t hit_instigator = (on_hit && hit_bit == 2 && event.attacker != 0) ? event.attacker : caster;
+                EventHost host(rng_, event, hit_instigator);
                 host.set_context(&ctx);
                 double v = 0;
                 const bool ran = a->eval(e->program, host, v, err);
@@ -1109,6 +1248,9 @@ void CombatWorld::tick_pets(double now) {
                     dealt.effective.push_back(d.effective[i]);
                 }
                 if (!dealt.mods.empty() || hit->row.has_fx || r.miss()) owner->hit_dealt(dealt, now);
+            }
+            if (d.applied && !r.miss() && !d.lethal && !hit->modify_effects.empty()) {
+                modify_effects_on_npc(target_id, owner_id, id, *hit, now);
             }
         }
         if (fight.swinging && now >= fight.end_at) {

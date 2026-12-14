@@ -669,3 +669,77 @@ func TestExprSetSharesTextAndTerms(t *testing.T) {
 		}
 	}
 }
+
+func TestEffectRemovalFilterIds(t *testing.T) {
+	for _, tc := range []struct {
+		filter string
+		want   []int64
+	}{
+		{"", nil},
+		{"IsDebuff(GetEffect())", nil},
+		{`EffectHasTag(GetEffect(), "Debuff.Snared")`, nil},
+		{"// comment\r\nGetEffect() == $#3377240744094973029:6064632739418147926$", []int64{6064632739418147926}},
+		{"// a comment\n//GetEffectInstigator() == GetInstigator()\n//&&\nGetEffect() == $#3377240744094973029:6064632739418147926$", []int64{6064632739418147926}},
+		{"GetEffect() == $#3377240744094973029:101$ ||\r\nGetEffect() == $#3377240744094973029:202$", []int64{101, 202}},
+		{"GetEffect() == $#3377240744094973029:101$ && GetEffectInstigator() == GetInstigator()", nil},
+		{"const skill = true;\nskill && GetEffect() == $#3377240744094973029:101$", nil},
+	} {
+		got := effectRemovalFilterIds(tc.filter)
+		if fmt.Sprint(got) != fmt.Sprint(tc.want) {
+			t.Errorf("effectRemovalFilterIds(%q) = %v, want %v", tc.filter, got, tc.want)
+		}
+	}
+}
+
+func TestFixEssenceHarvestTrigger(t *testing.T) {
+	broken := "(GetRecordTypeId(GetHitSourceRecord(GetHitEvent())) != GetReactionTypeId())\r\nHitHasTag(GetHitEvent(),\"ComboStep.End\") &&\r\nHitHasTag(GetHitEvent(),\"ComboStep.ProcHit\")"
+	fixed := fixEssenceHarvestTrigger(broken)
+	if !strings.Contains(fixed, "!= GetReactionTypeId()) &&") {
+		t.Fatalf("fixEssenceHarvestTrigger did not insert &&: %q", fixed)
+	}
+	// idempotent when already fixed
+	if again := fixEssenceHarvestTrigger(fixed); again != fixed {
+		t.Errorf("fixEssenceHarvestTrigger is not idempotent: %q", again)
+	}
+}
+
+func TestModifyEffectExport(t *testing.T) {
+	src := abilitySource()
+	const modGuid int64 = abBase + 950
+	src.rows["ModifyEffectRecordBase"] = []designdb.Row{{
+		Guid: modGuid, Name: "Test_Shorten_Tick",
+		Fields: designdb.Struct{
+			"DeltaSeconds": "-2 * SelectInt(GetEffectInstigator() == GetInstigator(), 1, 0)",
+			"DeltaStacks":  "",
+			"TargetEffect": list{fmt.Sprintf("$#%d:%d$", content.TypeEffect, abEffTick)},
+		},
+	}}
+	for i := range src.rows["AbilityHitRecordBase"] {
+		if r := &src.rows["AbilityHitRecordBase"][i]; r.Guid == abHitTick {
+			r.Fields["ModifyEffectsIds"] = list{designdb.Struct{"Guid": modGuid, "TypeId": int64(1), "Name": "None"}}
+			r.Fields["EffectRemovalFilter"] = fmt.Sprintf("// strip comment\nGetEffect() == $#%d:%d$", content.TypeEffect, abEffTick)
+		}
+	}
+	db, meta, err := buildAbilitySynthetic(t, src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if meta["ab.modify_effects"] != "1" {
+		t.Errorf("meta ab.modify_effects = %q, want 1", meta["ab.modify_effects"])
+	}
+	mods, err := db.ModifyEffects()
+	if err != nil || len(mods) != 1 || mods[0].Guid != modGuid || mods[0].Name != "Test_Shorten_Tick" {
+		t.Fatalf("ModifyEffects = %+v, %v", mods, err)
+	}
+	if mods[0].TargetEffects != fmt.Sprintf("[%d]", abEffTick) || mods[0].DeltaExpr == 0 {
+		t.Errorf("ModifyEffect row = %+v", mods[0])
+	}
+	h, err := db.HitRow(abHitTick)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantFilter := fmt.Sprintf(`"EffectRemovalFilterIds":[%d]`, abEffTick)
+	if !strings.Contains(h.Extra, wantFilter) {
+		t.Errorf("hit extra = %s, want %s", h.Extra, wantFilter)
+	}
+}

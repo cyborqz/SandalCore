@@ -205,6 +205,8 @@ public:
     virtual void receive_player_shield(double /*amount*/, double /*seconds*/, double /*now*/) {}
     /// What another player's hit takes off this player (its EffectsToRemoveIds or filter).
     virtual void remove_player_effects(const abilities::HitDef& /*hit*/, double /*now*/) {}
+    /// Shifts remaining duration of matching effects on this player (ab_modify_effect; only instances applied by `instigator`).
+    virtual void modify_player_effect(int64_t /*effect_guid*/, uint64_t /*instigator*/, double /*delta*/, double /*now*/) {}
     /// Whether this player is of `actor`'s party (the caster's own actor: true).
     virtual bool in_party_with(uint64_t actor) const { return actor == actor_id(); }
     /// The player enters or leaves combat (the first exchange, 6 s after the last): the session sets its stats' flag (the out-of-combat regeneration
@@ -229,6 +231,9 @@ public:
     virtual void effect_refused(const EffectRefusal& /*refusal*/, double /*now*/) {}
     /// Whether the player carries an effect record (his session's effect state): what a creature's "its target carries effect E" condition asks.  The default: none.
     virtual bool holds_effect(int64_t /*effect_guid*/) const { return false; }
+    /// Seconds left of an effect record on this player (0: not held), and stacks left by one instigator (0: any).
+    virtual double effect_remaining(int64_t /*effect_guid*/, double /*now*/) const { return 0.0; }
+    virtual int    effect_stacks_from(int64_t /*effect_guid*/, uint64_t /*instigator*/, double /*now*/ = -1.0) const { return 0; }
     /// The player's stealth (the effects that stealth him and the two stats the rule reads): what a creature's sight asks before it notices or targets him.
     /// The default: not stealthed.
     virtual StealthState stealth() const { return {}; }
@@ -565,7 +570,7 @@ public:
     /// Seconds left of an effect record on an NPC (0: it is not on).
     double effect_remaining(uint64_t npc_actor, int64_t effect_guid, double now) const;
     /// The stacks of an effect record that one instigator put on an NPC (0: he put none on it): GetEffectCountByRecordAndInstigator(GetTarget(), effect, GetInstigator()).
-    int    effect_stacks_from(uint64_t npc_actor, int64_t effect_guid, uint64_t instigator) const;
+    int    effect_stacks_from(uint64_t npc_actor, int64_t effect_guid, uint64_t instigator, double now = -1.0) const;
     /// How many stacks of an effect record an NPC holds, and how many instances of effects it holds in all (for the tests and the log).
     int    effect_stacks(uint64_t npc_actor, int64_t effect_guid) const;
     size_t effect_count(uint64_t npc_actor) const;
@@ -581,6 +586,8 @@ public:
     /// ... the same for the instances that one instigator put on it (a lingering zone's infinite effect, when the creature leaves the zone).
     void remove_npc_effect_from(uint64_t npc_actor, int64_t effect_guid, uint64_t instigator, double now);
     void remove_effects_from_npc(uint64_t npc_actor, const abilities::HitDef& hit, double now);
+    /// Evaluates hit.modify_effects (ab_modify_effect) on target_actor (NPC or player), shortening/extending matching effect durations and expiring at <= 0 on the same tick.
+    void modify_effects_on_npc(uint64_t target_actor, uint64_t instigator_owner, uint64_t via_pet, const abilities::HitDef& hit, double now);
     /// Whether an NPC or a player carries an effect record now: a creature's own effects (the ones its abilities put on it and its Blueprint's from spawn) and the effects the world
     /// keeps on it, or a player's own effect state.  What a tree's "carries effect E" condition asks about the creature and its target.
     bool holds_effect(uint64_t actor_id, int64_t effect_guid, double now) const;
@@ -1080,6 +1087,8 @@ private:
     void  launch(Npc& n, uint64_t target, const abilities::AbilityDef& ability, const PlannedFire& fire, double now);
     void  advance_flights(double now);
     void  kill(Npc& n, uint64_t killer, double now, bool gm = false);
+    /// Whether an NPC is currently moving (chasing, wandering, patrolling, returning home, orbiting, displaced, or under unobstructed root motion; false when dead or rooted/stunned).
+    bool  npc_is_moving(const Npc& n) const;
     /// Pack aggro (combat/combat_pack_aggro.cpp): a creature that began a fight of its own fights `target`; the creatures of its side within its link radius join it in the same step.
     void  link_pack(Npc& noticer, uint64_t target, double now);
     /// Whether the Blueprint's creatures are hostile to players (looked at once for each Blueprint).

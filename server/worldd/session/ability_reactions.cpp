@@ -76,7 +76,8 @@ void AbilityPipeline::set_reaction_carriers(std::vector<int64_t> effect_guids) {
 }
 
 void AbilityPipeline::fire_carried_reactions(AbilityChange& c, const HitEvent& ev, double t) {
-    if (!reactions_enabled_ || carried_depth_ >= 2 || !catalog_ || !ev.hit || ev.hit->reactions.empty() || (ev.targets.empty() && !ev.on_self)) return;
+    if (!reactions_enabled_ || carried_depth_ >= 2 || !catalog_ || !ev.hit || ev.hit->reactions.empty() ||
+        (ev.targets.empty() && !ev.on_self && ev.src.source_actor == 0)) return;
     ReactionContext rc;
     rc.hit = &ev;
     for (const int64_t guid : ev.hit->reactions) {
@@ -105,6 +106,15 @@ void AbilityPipeline::fire_carried_reactions(AbilityChange& c, const HitEvent& e
             if (!hit) continue;
             if ((row.targets_mask & (kTargetOwner | kTargetInstigator)) != 0) apply_hit_here(c, *hit, t, true, src);   // (the caster's: its own mask speaks of whoever casts it)
             if ((row.targets_mask & kTargetTargets) != 0 && !ev.targets.empty()) apply_hit_on_targets(c, *hit, ev.targets, t, src, nullptr);
+            if ((row.targets_mask & kTargetHitSource) != 0 && ev.src.source_actor != 0) {
+                HitSource hit_src = src;
+                hit_src.reach_free = true;
+                if (combat_ && ev.src.source_actor == combat_->self().id()) {
+                    apply_hit_here(c, *hit, t, true, hit_src);
+                } else {
+                    apply_hit_on_targets(c, *hit, {ev.src.source_actor}, t, hit_src, nullptr);
+                }
+            }
             if ((row.targets_mask & kTargetInstigatorsPet) != 0 && combat_) {
                 if (const uint64_t pet = combat_->own_pet()) apply_hit_on_targets(c, *hit, {pet}, t, src, nullptr);
             }

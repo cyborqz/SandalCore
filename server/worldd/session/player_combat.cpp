@@ -294,8 +294,12 @@ void PlayerSession::die(Connection& conn, Clock::time_point now) {
     cancel_quick_make(&conn, "the player died");   // Crafting, step 3
     cancel_gather(&conn, "the player died", Interrupt::Death);   // Gathering stage 2
     cancel_crate_pickup(&conn, "the player died");
+    if (stats_) stats_->set_moving(false);
     if (pipeline_) pipeline_->set_dead(true);
-    if (abilities_) abilities_->on_death(ability_seconds(now));
+    if (abilities_) {
+        abilities_->on_death(ability_seconds(now));
+        abilities_->set_moving(false, ability_seconds(now));
+    }
     // the death ends the fight's state and puts the draw away: the death update below carries bIsDead 1 with bInCombat 0 (as retail's death frame does) and bIsTargeting 0 (modelled:
     // nothing records the draw), and the pawn the other players are shown takes them in the same update (sync_shown_death and sync_shown_stance)
     if (combat_side_) combat_side_->wants_in_combat = false;   // (the world's timer is gone with the death: nothing else would clear the flag)

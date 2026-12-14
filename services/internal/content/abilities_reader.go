@@ -520,6 +520,32 @@ func (d *DB) Zone(guid int64) (ZoneRow, error) {
 	return z, rows.Err()
 }
 
+// ModifyEffectRow is an ab_modify_effect row: the target effect guids whose remaining durations a hit shifts by DeltaExpr seconds.
+type ModifyEffectRow struct {
+	Guid          int64
+	Name          string
+	DeltaExpr     int64
+	TargetEffects string // JSON array of effect guids
+}
+
+// ModifyEffects returns every ab_modify_effect row in guid order.
+func (d *DB) ModifyEffects() ([]ModifyEffectRow, error) {
+	rows, err := d.sql.Query(`SELECT guid, name, delta_expr, target_effects FROM ab_modify_effect ORDER BY guid`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ModifyEffectRow
+	for rows.Next() {
+		var m ModifyEffectRow
+		if err := rows.Scan(&m.Guid, &m.Name, &m.DeltaExpr, &m.TargetEffects); err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
 func (d *DB) int64s(query string, args ...any) ([]int64, error) {
 	rows, err := d.sql.Query(query, args...)
 	if err != nil {

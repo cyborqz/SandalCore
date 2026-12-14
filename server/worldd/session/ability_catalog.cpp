@@ -126,6 +126,22 @@ std::optional<Catalog> Catalog::load(const std::string& path, const stats::StatB
             c.modify_cooldowns_.emplace(row.guid, std::move(def));
         }
     }
+    {
+        std::vector<content::ModifyEffectRow> rows;
+        db->modify_effects(rows);
+        for (content::ModifyEffectRow& row : rows) {
+            ModifyEffectDef def;
+            def.name = std::move(row.name);
+            def.delta_expr = row.delta_expr;
+            const nlohmann::json list = nlohmann::json::parse(row.target_effects, nullptr, false);
+            if (list.is_array()) {
+                for (const auto& v : list) {
+                    if (v.is_number_integer() && v.get<int64_t>() != 0) def.target_effects.push_back(v.get<int64_t>());
+                }
+            }
+            c.modify_effects_.emplace(row.guid, std::move(def));
+        }
+    }
     std::vector<int64_t> guids;
     if (!db->guids(content::AbilityContent::Table::Effect, guids, error)) return std::nullopt;
     for (const int64_t g : guids) {
@@ -196,6 +212,12 @@ std::optional<Catalog> Catalog::load(const std::string& path, const stats::StatB
             if (rd != extra.end() && rd->is_boolean()) d.remove_as_dispel = rd->get<bool>();
             const auto rt = extra.find("EffectRemovalTag");   // contentc version 42: a filter that asks for one tag names it
             if (rt != extra.end() && rt->is_string()) d.removal_tag = rt->get<std::string>();
+            const auto rf = extra.find("EffectRemovalFilterIds");
+            if (rf != extra.end() && rf->is_array()) {
+                for (const auto& v : *rf) {
+                    if (v.is_number_integer() && v.get<int64_t>() != 0) d.removal_filter_effects.push_back(v.get<int64_t>());
+                }
+            }
             const auto zs = extra.find("LingeringZonesIds");
             if (zs != extra.end() && zs->is_array()) {
                 for (const auto& v : *zs) {
@@ -233,6 +255,7 @@ std::optional<Catalog> Catalog::load(const std::string& path, const stats::StatB
         if (db->has_reactions()) {
             reaction_ids_of(d.row.extra, d.reactions);
             ids_of(d.row.extra, "ModifyCooldownsIds", d.modify_cooldowns);
+            ids_of(d.row.extra, "ModifyEffectsIds", d.modify_effects);
             if (!db->hit_recursive(g, d.recursive, error)) return std::nullopt;
         }
         if (db->has_knockback()) {   // contentc version 42: the velocity change this hit gives its target, and the teleport it names

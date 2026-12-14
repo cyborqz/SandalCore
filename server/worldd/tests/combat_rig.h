@@ -126,6 +126,16 @@ public:
         rig_.pipe->apply_ally_removal(hit, now);
         rig_.take();
     }
+    void modify_player_effect(int64_t effect_guid, uint64_t instigator, double delta, double now) override {
+        rig_.pipe->modify_effect_duration(effect_guid, instigator, delta, now);
+        rig_.take();
+    }
+    double effect_remaining(int64_t effect_guid, double now) const override {
+        return rig_.pipe ? rig_.pipe->effect_remaining(effect_guid, now) : 0.0;
+    }
+    int effect_stacks_from(int64_t effect_guid, uint64_t instigator, double now = -1.0) const override {
+        return rig_.pipe ? rig_.pipe->effect_stacks_from(effect_guid, instigator, now) : 0;
+    }
     std::vector<int64_t> ally_lands;   // the hit records another player's ability landed on this pawn
     size_t               ally_effects = 0;
     size_t               ally_removals = 0;   // the times another player's hit took effects off this pawn

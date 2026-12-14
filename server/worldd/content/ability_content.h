@@ -392,6 +392,12 @@ struct ModifyCooldownRow {
     std::string name, abilities;   // abilities: JSON, the ability guids
 };
 
+/// ab_modify_effect: what a hit does to the remaining durations of target effects (delta_expr: seconds, added to what is left).
+struct ModifyEffectRow {
+    int64_t     guid = 0, delta_expr = 0;
+    std::string name, target_effects;   // target_effects: JSON, the target effect guids
+};
+
 class AbilityContent {
 public:
     /// Opens `path` read-only. nullopt, with `error`, when the file is missing, is no content.db of this schema version, was built
@@ -452,6 +458,8 @@ public:
     bool hit_recursive(int64_t hit, std::vector<RecursiveHitRow>& out, std::string& error) const;
     /// Every row of ab_modify_cooldown (empty without the reaction tables, or in a file older than the table).
     void modify_cooldowns(std::vector<ModifyCooldownRow>& out) const;
+    /// Every row of ab_modify_effect (empty without the reaction tables, or in a file older than the table).
+    void modify_effects(std::vector<ModifyEffectRow>& out) const;
 
     /// contentc version 39: the crowd-control, ability-disable and fragility records the effects name (nullopt, with `error`, for a guid the tables do not have).
     std::optional<CrowdControlRow>   crowd_control(int64_t guid, std::string& error) const;

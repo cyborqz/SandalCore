@@ -422,6 +422,7 @@ constexpr SteerCast kSteerCasts[] = {
     {6064629658684309292ll, 100, 20, 0, 35, 35, 0, 60},       // Cleric_Mend_Projectile4
     {6064629658684374829ll, 100, 20, 0, 35, 35, 0, 60},       // Cleric_Mend_Projectile5
     {6064628889634930690ll, 135, 0, 0, 30, -30, 80, 0},      // Mage_Frostbolt
+    {6064631523047841673ll, 135, 0, 0, 0, 0, 0, 0},          // Mage_Frostbolt_Shard
     {6064633102456433473ll, 500, 0, 0, 0, 0, 0, 0},          // Ranger_Salvo
 };
 constexpr double kSteerPi = 3.14159265358979323846;
@@ -494,13 +495,11 @@ void trace_end(const FlightTrace& t, bool arrived, double since_launch, const fl
                  TraceFormat::pos(target), TraceFormat::cm(distance), TraceFormat::cm(radius), TraceFormat::pos(view));
 }
 
-// Where the projectile starts and which way it goes: the caster's origin plus the record's spawn offset (x forward, y right, z up, turned by the way the caster faces), and the
-// fire rotation (the caster's facing plus the record's yaw, pitched by the record's pitch; a positive pitch is upwards, as the record's fire rotation takes it).
-flight::Flight make_flight(const combat::Fighter& caster, const content::ProjectileRow& p, const SteerCast& row, const FlightTrace& trace) {
-    const double facing = caster.facing_degrees() * kSteerPi / 180.0;
-    const double yaw = (caster.facing_degrees() + row.yaw_deg) * kSteerPi / 180.0;
+// Where the projectile starts and which way it goes from an arbitrary origin and facing.
+flight::Flight make_flight_from(const combat::Vec3& at, double facing_degrees, const content::ProjectileRow& p, const SteerCast& row, const FlightTrace& trace) {
+    const double facing = facing_degrees * kSteerPi / 180.0;
+    const double yaw = (facing_degrees + row.yaw_deg) * kSteerPi / 180.0;
     const double pitch = row.pitch_deg * kSteerPi / 180.0;
-    const combat::Vec3 at = caster.position();
     flight::Flight f;
     f.pos = {at.x + row.spawn_x * std::cos(facing) - row.spawn_y * std::sin(facing), at.y + row.spawn_x * std::sin(facing) + row.spawn_y * std::cos(facing), at.z + row.spawn_z};
     const double flat = std::cos(pitch);
@@ -511,6 +510,12 @@ flight::Flight make_flight(const combat::Fighter& caster, const content::Project
     f.trace = projectile_trace_on();
     if (f.trace) trace_launch(trace, f);
     return f;
+}
+
+// Where the projectile starts and which way it goes: the caster's origin plus the record's spawn offset (x forward, y right, z up, turned by the way the caster faces), and the
+// fire rotation (the caster's facing plus the record's yaw, pitched by the record's pitch; a positive pitch is upwards, as the record's fire rotation takes it).
+flight::Flight make_flight(const combat::Fighter& caster, const content::ProjectileRow& p, const SteerCast& row, const FlightTrace& trace) {
+    return make_flight_from(caster.position(), caster.facing_degrees(), p, row, trace);
 }
 
 // Hits that fire a bounce (see BounceRule, bounce_from). Their parent hit lands, the child hit (no damage of its own) is confirmed on the next enemy, and the projectile it fires flies from the enemy just hit to that
@@ -796,7 +801,12 @@ private:
 class AbilityPipeline::Host final : public combat::ContextHost {
 public:
     explicit Host(AbilityPipeline& p, const Cast* cast = nullptr) : p_(p), rc_(p.active_reaction_), cast_(cast) {}
-    double effect_count_by_instigator(const stats::RecordRef& r) override { return p_.stacks_of(r.guid); }
+    double effect_count_by_instigator(const stats::RecordRef& r) override {
+        if (rc_ && rc_->hit && rc_->hit->src.source_actor != 0 && p_.combat_ && rc_->hit->src.source_actor != p_.combat_->self().id()) {
+            return p_.combat_->effect_stacks_from(rc_->hit->src.source_actor, r.guid, p_.combat_->self().id(), p_.clock_);
+        }
+        return p_.stacks_of(r.guid);
+    }
     double rand_double() override { return p_.rng_.rand_double(); }
     double ability_progress(const std::string& group) override { return p_.progress_of(group); }
     /// The event a reaction's expression runs for.
@@ -1280,8 +1290,19 @@ bool AbilityPipeline::break_stealth_on_action(double now) {
     return any;
 }
 
-void AbilityPipeline::set_moving(bool moving) {
+bool AbilityPipeline::immobilized() const {
+    for (const EffectInst& e : effects_) {
+        if (e.def && e.def->cc && (e.def->cc->applied_status & (content::kCcRoot | content::kCcNoAbilities)) != 0) return true;
+    }
+    return false;
+}
+
+void AbilityPipeline::set_moving(bool moving, bool displaced) {
+    const bool immob = immobilized();
+    if (dead_ || (immob && !displaced)) moving = false;
     moving_ = moving;
+    moving_displaced_ = moving && immob && displaced;
+    if (moving) moving_at_ = now_;
     stats_.set_moving(moving);
     if (moving) {
         for (size_t i = casts_.size(); i-- > 0;) {
@@ -1373,6 +1394,28 @@ std::optional<double> AbilityPipeline::effect_end(int64_t effect_guid) const {
         if (e.def->row.guid == effect_guid) return e.end;
     }
     return std::nullopt;
+}
+
+double AbilityPipeline::effect_remaining(int64_t effect_guid, double now) const {
+    const double at = std::max(now, now_);
+    double best = 0.0;
+    for (const EffectInst& e : effects_) {
+        if (!e.def || e.def->row.guid != effect_guid) continue;
+        if (std::isinf(e.end)) return std::numeric_limits<double>::infinity();
+        best = std::max(best, std::max(0.0, e.end - at));
+    }
+    return best;
+}
+
+int AbilityPipeline::effect_stacks_from(int64_t effect_guid, uint64_t instigator, double now) const {
+    int total = 0;
+    for (const EffectInst& e : effects_) {
+        if (!e.def || e.def->row.guid != effect_guid) continue;
+        if (now >= 0.0 && !std::isinf(e.end) && e.end <= now) continue;
+        const uint64_t owner = e.from_player != 0 ? e.from_player : e.instigator;
+        if (instigator == 0 || owner == instigator) total += e.stacks;
+    }
+    return total;
 }
 
 bool AbilityPipeline::keeps(const EffectInst& e) const {
@@ -1733,6 +1776,11 @@ void AbilityPipeline::restore_stacks(AbilityChange& c, const EffectDef& def, int
 
 void AbilityPipeline::sync_engine_effects() {
     drop_evaluation();
+    if (moving_ && (dead_ || (immobilized() && !moving_displaced_))) {
+        moving_ = false;
+        moving_displaced_ = false;
+        stats_.set_moving(false);
+    }
     if (stats_.started()) stats_.set_effects(engine_effects());
 }
 
@@ -2185,6 +2233,7 @@ void AbilityPipeline::apply_hit_on_targets(AbilityChange& c, const HitDef& hit, 
             // what the hit takes off its target: the effects it names, or the debuffs or buffs its filter names, up to its limit (the creature's own book decides which of them it holds); a filter that
             // an older content.db does not say is not served here, as it is not on the character
             if (!hit.remove_effects.empty() || (hit.max_remove > 0 && hit.removal != HitDef::Removal::Unknown)) combat_->remove_effects(id, hit, t, !hostile);
+            if (!d.lethal && !hit.modify_effects.empty()) combat_->modify_effects(id, hit, t);
             if (gated && !gate.effects.empty()) combat_->apply_effects(id, gate.effects, t, !hostile);
         }
     }
@@ -2464,6 +2513,45 @@ void AbilityPipeline::apply_ally_removal(const abilities::HitDef& hit, double no
     emit({std::move(c), std::nullopt, at, "another player's hit takes effects off the character"});
 }
 
+void AbilityPipeline::modify_effect_duration(int64_t effect_guid, uint64_t instigator, double delta, double now) {
+    if (!std::isfinite(delta) || delta == 0.0) return;
+    const double at = std::max(now, now_);
+    // Snapshot matching unique EffectInst::key values before mutating so re-entrant OnExpire hits cannot
+    // invalidate indices, skip entries, double-apply deltas, or emit effects_changed after a removal.
+    std::vector<int64_t> matched_keys;
+    matched_keys.reserve(effects_.size());
+    for (const EffectInst& e : effects_) {
+        if (!e.def || e.def->row.guid != effect_guid || std::isinf(e.end)) continue;
+        const uint64_t owner = e.from_player != 0 ? e.from_player : e.instigator;
+        if (instigator != 0 && owner != instigator) continue;
+        matched_keys.push_back(e.key);
+    }
+    if (matched_keys.empty()) return;
+
+    AbilityChange pending;
+    auto flush_pending = [&]() {
+        if (!pending.empty()) {
+            emit({std::move(pending), std::nullopt, at, "an effect duration is modified"});
+            pending = AbilityChange{};
+        }
+    };
+    for (const int64_t key : matched_keys) {
+        const auto it = std::find_if(effects_.begin(), effects_.end(), [key](const EffectInst& e) { return e.key == key; });
+        if (it == effects_.end() || !it->def || std::isinf(it->end)) continue;
+        if (it->end + delta <= at) {
+            // Flush any queued effects_changed BEFORE invoking effect_expires so re-entrant removal
+            // inside OnExpire can never invalidate an already-queued effects_changed key.
+            flush_pending();
+            const auto live = std::find_if(effects_.begin(), effects_.end(), [key](const EffectInst& e) { return e.key == key; });
+            if (live != effects_.end()) effect_expires(static_cast<size_t>(live - effects_.begin()), at);
+            continue;
+        }
+        it->end += delta;
+        pending.effects_changed.push_back(effect_item(*it));
+    }
+    flush_pending();
+}
+
 void AbilityPipeline::confirm_hit_on(const combat::IncomingHit& in, double now, const protocol::emit::FIntrepidNetworkGUID& target,
                                      const protocol::emit::FIntrepidNetworkGUID& cylinder, double taken, bool lethal) {
     advance(now);
@@ -2738,6 +2826,9 @@ double AbilityPipeline::movement_allowance(double now) const {
 void AbilityPipeline::set_dead(bool dead) {
     dead_ = dead;
     if (dead) {
+        moving_ = false;
+        moving_displaced_ = false;
+        stats_.set_moving(false);
         // a new life starts the weapon combos over: no accepted swing and no step of the last one counts
         swing_records_.clear();
         swing_steps_.clear();
@@ -2866,6 +2957,11 @@ double AbilityPipeline::next_due() const {
 
 void AbilityPipeline::advance(double now) {
     if (now < now_) now = now_;   // the clock never goes back
+    if (moving_ && (dead_ || (immobilized() && !moving_displaced_) || now - moving_at_ > AbilityRuntime::kMovingStale)) {
+        moving_ = false;
+        moving_displaced_ = false;
+        stats_.set_moving(false);
+    }
     // a stall does not owe more than a few regeneration ticks
     if (now - next_regen_ > kMaxRegenSteps * kRegenInterval) next_regen_ = now - (kMaxRegenSteps - 1) * kRegenInterval;
     for (size_t guard = 0; guard < kMaxStepsPerAdvance; ++guard) {   // (every due thing moves its own time on: the bound is for data that does not)
@@ -2874,6 +2970,11 @@ void AbilityPipeline::advance(double now) {
         run_due(t);
     }
     now_ = now;
+    if (moving_ && (dead_ || (immobilized() && !moving_displaced_) || now_ - moving_at_ > AbilityRuntime::kMovingStale)) {
+        moving_ = false;
+        moving_displaced_ = false;
+        stats_.set_moving(false);
+    }
     prune_records(now);
 }
 
@@ -4411,6 +4512,18 @@ Refusal AbilityPipeline::trigger(int64_t ability, int32_t client_id, double now,
         if (marked || stacks_of(pets::kBoltLockout) > 0 || stacks_of(pets::kBoltLockout2) > 0) return refused(Refusal::Busy, " (its lockout)");
     }
 
+    // Validate ground-targeted aim location before creating a cast or spending resources:
+    // reject non-finite coordinates for any ability and enforce area_range on ground-targeted (applicable_targets == 0) casts.
+    if (info.place && (!std::isfinite(info.place->x) || !std::isfinite(info.place->y) || !std::isfinite(info.place->z))) {
+        return refused(Refusal::BadTarget, " (non-finite target location)");
+    }
+    if (info.place && row.area_range > 0 && row.applicable_targets == 0 && combat_) {
+        const combat::Vec3 from = combat_->self().position();
+        const double dx = info.place->x - from.x, dy = info.place->y - from.y, dz = info.place->z - from.z;
+        const double dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+        if (!std::isfinite(dist) || dist > row.area_range) return refused(Refusal::OutOfRange);
+    }
+
     // the formulas
     Cast cast;
     cast.client_id = client_id;
@@ -4637,20 +4750,42 @@ Refusal AbilityPipeline::trigger(int64_t ability, int32_t client_id, double now,
     if (!cast.end_due && abilities::resurrect_hit_of(*catalog_, *def)) cast.end_due = *cast.cost_due + kRequestWindow;
     if (!loop) {
         bool direct = false, projectile = false;
+        bool ground_zone_projectile = false;
+        int64_t ground_zone_proj_guid = 0;
         const bool aimed = !cast.target_actors.empty();
         for (const content::AbilityHitRow& h : def->hits) {
             const HitDef* hit = catalog_->hit(h.hit_guid);
             if (!hit) continue;
+            if (h.source == "projectile" && hit->row.applicable_targets == 0 && !hit->zones.empty() && hit->row.has_fx) {
+                ground_zone_projectile = true;
+                ground_zone_proj_guid = h.owner_guid;
+                projectile = true;
+                continue;
+            }
             const bool others = aimed && (hit->row.applicable_targets & (2 | 4 | 8 | 16)) != 0;
             if (!hits_caster(hit->row) && !others) continue;
             if (h.source == "hit" && hit->row.net_type.find("ServerVerify") == std::string::npos) direct = true;   // NET_ServerOnly: the server's own
             if (h.source == "projectile" && ((cast.target && cast.self_reachable) || aimed)) projectile = true;
         }
+        cast.ground_zone_projectile = ground_zone_projectile;
         if (direct) cast.hit_due = *cast.cost_due + (hit_delay >= 0 ? hit_delay : has_montage ? kHitDelay : 0.0);
         if (projectile) {
-            cast.projectile_due = *cast.cost_due + kProjectileDelay;
+            if (cast.ground_zone_projectile) {
+                double delay = kGroundThrowDelay;
+                if (cast.place && combat_) {
+                    if (const content::ProjectileRow* p = catalog_->projectile(ground_zone_proj_guid); p && p->speed > 0) {
+                        const combat::Vec3 from = combat_->self().position();
+                        const double dx = cast.place->x - from.x, dy = cast.place->y - from.y, dz = cast.place->z - from.z;
+                        const double dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+                        if (std::isfinite(dist)) delay = std::clamp(dist / p->speed, 0.0, kMaxShotFlight);
+                    }
+                }
+                cast.projectile_due = *cast.cost_due + delay;
+            } else {
+                cast.projectile_due = *cast.cost_due + kProjectileDelay;
+            }
             // where the recordings show when a projectile of the ability first changed Health, its hit lands then, never before the cost step (a branched, a looped and a gathering cast keep their own tables)
-            if (table_hit >= 0 && !cast.branched && !cast.looped && !cast.gathered && !is_weapon_combo(row)) cast.projectile_due = std::max(*cast.cost_due, t + table_hit);
+            if (table_hit >= 0 && !cast.branched && !cast.looped && !cast.gathered && !cast.ground_zone_projectile && !is_weapon_combo(row)) cast.projectile_due = std::max(*cast.cost_due, t + table_hit);
             if (cast.branched) {   // a volley: each missile lands at its own time after the cost step
                 for (const content::AbilityHitRow& h : def->hits) {
                     if (h.source != "projectile") continue;
@@ -4691,7 +4826,7 @@ Refusal AbilityPipeline::trigger(int64_t ability, int32_t client_id, double now,
             // A ranged weapon swing does the same where its step has a row (kShotCasts, kNoteCasts): its arrow, bolt or page leaves at the montage's notify and lands when it gets to the target. A beam step, a melee
             // swing and a swing at nobody keep the plain delay.
             const bool swing = is_weapon_combo(row);
-            const bool plain = cast.projectile_due && !cast.branched && !cast.looped && !cast.gathered && !cast.timed && !cast.toggle_off && (!swing || (aimed && swing_flies(row.name, cast.animation_index)));
+            const bool plain = cast.projectile_due && !cast.ground_zone_projectile && !cast.branched && !cast.looped && !cast.gathered && !cast.timed && !cast.toggle_off && (!swing || (aimed && swing_flies(row.name, cast.animation_index)));
             if ((aimed || at_caster) && plain) {
                 // the row of the montage the client named; an index no row names (the client may send any) takes the ability's first row, so that the Firebolt still throws one projectile (a swing has the row of its
                 // step or none)
@@ -4840,8 +4975,10 @@ Refusal AbilityPipeline::trigger(int64_t ability, int32_t client_id, double now,
     // [R: the retail capture: Maddening +362 (item +328), Nimble +300 (+300), Mesmerizing +389 (+324), Shielding +462 (+331)]; what their overlap hits put on the
     // caster at the cost step belongs to them, and the cast's record takes the client's requests for their ticks while they live
     // (the Magma Field's field comes with the end of its bar: the cost step, which the client's request for the bar's end moves sooner)
-    const bool zones_follow_bar = cast.branched && !cast.branched->cost_first && !cast.branched->no_jump && !cast.held && cast.cost_due && zone_follows_bar(row.name);
-    spawn_zones(cast, zones_follow_bar ? *cast.cost_due : t + (zone_delay >= 0 ? zone_delay : (has_montage ? item_delay : cost_delay) + kZoneOpenDelay), zone_end >= 0 ? t + zone_end : -1.0, zones_follow_bar);
+    if (!cast.ground_zone_projectile) {
+        const bool zones_follow_bar = cast.branched && !cast.branched->cost_first && !cast.branched->no_jump && !cast.held && cast.cost_due && zone_follows_bar(row.name);
+        spawn_zones(cast, zones_follow_bar ? *cast.cost_due : t + (zone_delay >= 0 ? zone_delay : (has_montage ? item_delay : cost_delay) + kZoneOpenDelay), zone_end >= 0 ? t + zone_end : -1.0, zones_follow_bar);
+    }
     // an accepted press ends a held cast the key has not released (the client chose another ability): nothing of it happens, since its cost comes after its jump.
     // A press the server refuses changes nothing, and a released or a charged held cast has gone out and is left alone. A held channel's cost is already paid:
     // its ticks stop, and the cost stays.
@@ -5257,6 +5394,21 @@ void AbilityPipeline::launch_note(Cast& cast, const Cast::Missile& fly, double t
     // A projectile whose record limits its turn leaves along its fire rotation and turns toward the target (kSteerCasts): its flight is a Steer step, and it lands through the
     // ordinary Land path when it gets there (or when its life ends without it getting there).
     if (const SteerCast* steer = steer_of(fly.projectile)) {
+        if (fly.from_source) {
+            const flight::Vec3 start{fly.x, fly.y, fly.z};
+            const flight::Vec3 dest{info.position.x, info.position.y, info.position.z};
+            if (flight::arrived(start, dest, info.radius_cm, info.half_height_cm, p->sphere_radius)) {
+                Cast::Missile land;
+                land.kind = Cast::Missile::Kind::Land;
+                land.projectile = fly.projectile;
+                land.target = fly.target;
+                land.index = fly.index;
+                land.depth = fly.depth;
+                land.due = (!cast.looped && cast.cost_due) ? std::max(t, *cast.cost_due) : t;
+                cast.missiles.push_back(land);
+                return;
+            }
+        }
         Cast::Missile m;
         m.kind = Cast::Missile::Kind::Steer;
         m.projectile = fly.projectile;
@@ -5264,7 +5416,13 @@ void AbilityPipeline::launch_note(Cast& cast, const Cast::Missile& fly, double t
         m.index = fly.index;
         m.depth = fly.depth;
         m.due = t + kSteerStep;
-        m.steer = make_flight(combat_->self(), *p, *steer, {cast.def->row.name, fly.index, fly.depth, t - cast.trigger_at, fly.target, info});
+        if (fly.from_source) {
+            const double dx = info.position.x - fly.x, dy = info.position.y - fly.y;
+            const double facing_deg = (dx * dx + dy * dy > 1e-9) ? std::atan2(dy, dx) * 180.0 / kSteerPi : combat_->self().facing_degrees();
+            m.steer = make_flight_from({fly.x, fly.y, fly.z}, facing_deg, *p, *steer, {cast.def->row.name, fly.index, fly.depth, t - cast.trigger_at, fly.target, info});
+        } else {
+            m.steer = make_flight(combat_->self(), *p, *steer, {cast.def->row.name, fly.index, fly.depth, t - cast.trigger_at, fly.target, info});
+        }
         m.steer_launch = t;
         m.steer_at = t;
         m.steer_deadline = t + (p->life_time > 0 ? p->life_time : 10.0);
@@ -5375,6 +5533,23 @@ void AbilityPipeline::bounce_from(AbilityChange& c, Cast& cast, const HitDef& hi
             if (child->row.name == b.child_hit) rule = &b;
         }
         if (!rule) continue;
+        // Fire reactions carried on the bounce child hit (e.g. Rogue_Throw_Bounce -> Rogue_Unstable_Affliction)
+        // when the chain terminates with 0 further targets (depth >= max_bounces or pool.empty()).
+        auto fire_terminal = [&]() {
+            if (child->reactions.empty()) return;
+            const combat::TargetInfo ti = combat_->inspect(target);
+            if (!ti.exists || !ti.alive) return;
+            HitEvent ev;
+            ev.hit = child;
+            ev.ability = cast.def;
+            ev.src.type = content::kSourceTypeProjectile;
+            ev.src.guid = projectile;
+            ev.src.actor = false;
+            ev.src.confirm = false;
+            ev.src.source_actor = target;
+            ev.on_self = false;
+            fire_carried_reactions(c, ev, t);
+        };
         // the data's ceiling for the whole cast (MaxHitsGlobally: 2, or 5 with the Rogue's Ricochet) when the rule lets it speak; else the rule's fallback
         int max_bounces = rule->max_bounces;
         if (rule->data_limit && child->max_hits_expr != 0) {
@@ -5382,7 +5557,10 @@ void AbilityPipeline::bounce_from(AbilityChange& c, Cast& cast, const HitDef& hi
             std::string why;
             if (eval(child->max_hits_expr, v, why) && v >= 1) max_bounces = static_cast<int>(std::min(v, 16.0));
         }
-        if (depth >= max_bounces) continue;
+        if (depth >= max_bounces) {
+            fire_terminal();
+            continue;
+        }
         const content::ProjectileRow* flying = catalog_->projectile(child->fires.front());
         const combat::TargetInfo from = combat_->inspect(target);
         if (!flying || !(flying->speed > 0) || !from.exists) continue;
@@ -5407,6 +5585,7 @@ void AbilityPipeline::bounce_from(AbilityChange& c, Cast& cast, const HitDef& hi
         }
         if (pool.empty()) {
             spdlog::info("[abilities] {}: no enemy within {:.0f} m of the one just hit: no bounce", cast.def->row.name, rule->radius / 100.0);
+            fire_terminal();
             continue;
         }
         const uint64_t pick = rule->random ? pool[static_cast<size_t>(bounce_rng_() % pool.size())] : nearest;
@@ -5432,6 +5611,87 @@ void AbilityPipeline::bounce_from(AbilityChange& c, Cast& cast, const HitDef& hi
         fly.y = from.position.y;
         fly.z = from.position.z;
         cast.missiles.push_back(fly);
+    }
+}
+
+bool AbilityPipeline::eval_source_filter(int64_t expr_id, uint64_t source_actor) {
+    if (expr_id == 0 || !combat_ || !catalog_) return true;
+    const content::ExprRow* er = catalog_->expr(expr_id);
+    if (!er || er->program < 0) return false;
+    combat::Fighter* from_f = combat_->fighter(source_actor);
+    if (!from_f) return false;
+    std::string err;
+    auto eval = from_f->stats().evaluation(from_f->worn(), err, true);
+    if (!eval) return false;
+    Host host(*this);
+    double v = 0.0;
+    return eval->eval(er->program, host, v, err) && v != 0.0;
+}
+
+void AbilityPipeline::splinter_frostbolt_shard(AbilityChange& c, Cast& cast, const HitDef& hit, int64_t projectile, uint64_t target, int depth,
+                                               bool pre_checked_filter, bool pre_filter_ok, double t) {
+    if (!combat_ || !catalog_ || depth > 0) return;
+    constexpr int64_t kFrostboltShardSpawnProj = 6064631522366259247ll;
+    for (const content::RecursiveHitRow& r : hit.recursive) {
+        if (r.child_hit != kFrostboltShardSpawnProj) continue;
+        const HitDef* child = catalog_->hit(r.child_hit);
+        if (!child || child->fires.empty()) continue;
+        bool has_skill = true;
+        std::string why;
+        if (!eval_bool(child->row.requirement_expr, true, has_skill, why) || !has_skill) continue;
+        const content::TargetingDefRow* tdef = catalog_->targeting_def(r.targeting);
+        const int64_t filter_expr = (tdef && !tdef->sorting.empty()) ? tdef->sorting.front().filter : 0;
+        if (filter_expr != 0) {
+            const bool ok = pre_checked_filter ? pre_filter_ok : eval_source_filter(filter_expr, target);
+            if (!ok) continue;
+        }
+        const int64_t shard_proj = child->fires.front();
+        const content::ProjectileRow* flying = catalog_->projectile(shard_proj);
+        const combat::TargetInfo from = combat_->inspect(target);
+        if (!flying || !(flying->speed > 0) || !from.exists) continue;
+        const double radius = (tdef && tdef->radius > 0) ? tdef->radius : (r.radius_cm > 0 ? r.radius_cm : 500.0);
+        // MaxTargetsPerHit from the shard's landing hit (Mage_Frostbolt_Hit_Shard: 4 = original + up to 3 nearby enemies).
+        size_t max_targets = 4;
+        if (!flying->hits.empty()) {
+            if (const HitDef* land_hit = catalog_->hit(flying->hits.front()); land_hit && land_hit->row.max_targets_expr != 0) {
+                double mv = 0.0;
+                if (eval(land_hit->row.max_targets_expr, mv, why) && mv >= 1.0) max_targets = static_cast<size_t>(std::min(mv, 32.0));
+            }
+        }
+        const double reach = combat_->reach_cm(false) + combat_->data().activation_leeway_cm();
+        std::vector<uint64_t> picks;
+        // enemies_around returns living enemies in the LOS sphere around from.position, already sorted nearest-first (matching Score = -GetDistanceBetween(GetSource(), GetTarget())).
+        for (const combat::GatheredTarget& e : combat_->enemies_around(from.position, radius, 32)) {
+            if (picks.size() >= max_targets) break;
+            const combat::TargetInfo ti = combat_->inspect(e.actor);
+            if (!ti.exists || !ti.alive || ti.surface_distance_cm > reach) continue;
+            picks.push_back(e.actor);
+        }
+        if (picks.empty()) continue;
+        HitSource src;
+        src.type = content::kSourceTypeProjectile;
+        src.guid = projectile;
+        src.actor = true;
+        src.confirm = true;
+        src.simulated = false;
+        src.autonomous = false;
+        src.source_actor = target;
+        apply_hit_on_targets(c, *child, picks, t, src, cast.def, nullptr, nullptr, nullptr, nullptr, &cast);
+        int idx = 1;
+        for (const uint64_t pick : picks) {
+            Cast::Missile fly;
+            fly.kind = Cast::Missile::Kind::Fly;
+            fly.due = t;
+            fly.projectile = shard_proj;
+            fly.target = pick;
+            fly.index = idx++;
+            fly.depth = depth + 1;
+            fly.x = from.position.x;
+            fly.y = from.position.y;
+            fly.z = from.position.z;
+            fly.from_source = true;
+            cast.missiles.push_back(fly);
+        }
     }
 }
 
@@ -6031,8 +6291,16 @@ void AbilityPipeline::spawn_zones(const Cast& cast, double open_at, double end_a
         // for it (the client's own cast effect is the visual), so no zone actor is sent.
         const bool lament = row->name == "Bard_Song_Lament_Linger";
         if (lament) z.visible = false;
+        const bool ground_aimed = cast.ground_zone_projectile || (cast.def->row.applicable_targets == 0 && cast.place.has_value());
         if (lament) {
             // (neither the target a cast named nor the place it was aimed at moves it: it opens at the caster, where place_zone puts a zone with no anchor)
+        } else if (ground_aimed) {
+            if (cast.place) {
+                z.x = cast.place->x;
+                z.y = cast.place->y;
+                z.z = cast.place->z;
+                z.placed = true;
+            }
         } else if (!cast.target_actors.empty()) {
             z.anchor = cast.target_actors.front();
         } else if (cast.place) {
@@ -6586,10 +6854,47 @@ void AbilityPipeline::step_hits(Cast& cast, double t, const char* which, int dep
             src.reach_free = cast.ball != nullptr && h.owner_guid == cast.ball_flight.projectile;   // (the ball's own hits: it hurts what it touches, wherever the caster stands)
         }
         bool landed = false;
+        std::vector<uint64_t> connected;
+        // Snapshot Debuff.Shocked filter on the struck target BEFORE apply_hit_on_targets in case Mage_Frostbolt_Hit is lethal and kill() clears effects.
+        bool pre_checked_shard_filter = false;
+        bool pre_shard_filter_ok = false;
+        if (depth == 0 && std::string_view(which) == "projectile" && cast.target_actors.size() == 1 && !hit->recursive.empty()) {
+            for (const content::RecursiveHitRow& r : hit->recursive) {
+                if (r.child_hit == 6064631522366259247ll) {
+                    const content::TargetingDefRow* tdef = catalog_->targeting_def(r.targeting);
+                    const int64_t fexpr = (tdef && !tdef->sorting.empty()) ? tdef->sorting.front().filter : 0;
+                    pre_checked_shard_filter = true;
+                    pre_shard_filter_ok = eval_source_filter(fexpr, cast.target_actors.front());
+                    break;
+                }
+            }
+        }
         // A projectile that landed on the Caster himself (the Saga's first burst, its once-solo target) lands through the ordinary self path, with the
         // projectile as its source: the allies are the other players of the world, which the CombatWorld's hit path serves.
         const uint64_t self_actor = combat_ ? combat_->self().id() : 0;
-        if (std::string_view(which) == "projectile" && hit->row.applicable_targets == 0 && !hit->zones.empty() && !cast.target_actors.empty()) {
+        if (std::string_view(which) == "projectile" && cast.ground_zone_projectile && hit->row.applicable_targets == 0 && !hit->zones.empty() && hit->row.has_fx) {
+            // A ground-aimed throw projectile whose landing hit carries an impact FX and spawns a lingering zone (Rogue_Caltrops_Spawn).
+            // Checked BEFORE !cast.target_actors.empty() so a spoofed Targets entry can never suppress confirmation or hijack the zone location.
+            bootstrap::HitConfirm confirm;
+            confirm.record_guid = hit->row.guid;
+            confirm.source_type = content::kSourceTypeProjectile;
+            confirm.source_guid = h.owner_guid;
+            confirm.source_is_actor = false;
+            confirm.predicted_autonomous = true;
+            confirm.predicted_simulated = true;
+            confirm.response = false;
+            bootstrap::HitTargetOut out;
+            // Ground-impact hit uses a null HitComp (0000...) matching the captured confirmation shape.
+            if (cast.place) {
+                out.has_impact = true;
+                out.impact_location = {cast.place->x, cast.place->y, cast.place->z};
+                out.impact_normal = {0, 0, 1};
+            }
+            confirm.targets.push_back(std::move(out));
+            confirmations_.push_back(std::move(confirm));
+            spawn_zones(cast, t, -1.0, false);
+            landed = true;
+        } else if (std::string_view(which) == "projectile" && hit->row.applicable_targets == 0 && !hit->zones.empty() && !cast.target_actors.empty()) {
             // a projectile's landing that only opens a zone where it lands (the Silent Pantheon's blessing zones): the hit reaches no actor by its mask, and the
             // zone's own overlap hits are what a stander takes
             spawn_hit_zones(*hit, &def, cast.target_actors.front(), t);
@@ -6597,11 +6902,16 @@ void AbilityPipeline::step_hits(Cast& cast, double t, const char* which, int dep
         } else if (std::string_view(which) == "projectile" && !cast.target_actors.empty() && cast.target_actors.size() == 1 && cast.target_actors.front() == self_actor) {
             apply_hit(c, *hit, t, true, src);
         } else if (!cast.target_actors.empty() && (hit->row.applicable_targets & (2 | 4 | 8 | 16)) != 0) {
-            apply_hit_on_targets(c, *hit, cast.target_actors, t, src, &def, &landed, nullptr, nullptr, nullptr, &cast);
+            apply_hit_on_targets(c, *hit, cast.target_actors, t, src, &def, &landed, nullptr, nullptr, nullptr, &cast, &connected);
         }
         // a hit that fires a bounce when it lands (the Discordance's notes, the Throw): the projectile flies on from this enemy to another near it. A hit that landed on nobody (the enemy
         // an earlier note killed) fires none; a hit that killed its enemy did land and does
-        if (landed && std::string_view(which) == "projectile" && !hit->recursive.empty() && cast.target_actors.size() == 1) bounce_from(c, cast, *hit, h.owner_guid, cast.target_actors.front(), depth, t);
+        if (landed && std::string_view(which) == "projectile" && !hit->recursive.empty() && cast.target_actors.size() == 1) {
+            bounce_from(c, cast, *hit, h.owner_guid, cast.target_actors.front(), depth, t);
+            if (std::find(connected.begin(), connected.end(), cast.target_actors.front()) != connected.end()) {
+                splinter_frostbolt_shard(c, cast, *hit, h.owner_guid, cast.target_actors.front(), depth, pre_checked_shard_filter, pre_shard_filter_ok, t);
+            }
+        }
         // A projectile flies to its target: its hits land on the actor it reaches, the caster only when the cast aimed at nobody else (Jest on oneself).
         // Mock lists the Quick Wit projectile too (both abilities list both: Mockery and Quick Wit), and its Bard_QuickWit_Apply heal names Self and Ally
         // [R: the retail capture line 295, Mock at another actor: Bard_Mockery_Apply alone is confirmed, no Bard_QuickWit_Apply, no Glee; the user's run of

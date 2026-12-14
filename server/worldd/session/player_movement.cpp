@@ -183,12 +183,21 @@ void PlayerSession::on_move(Connection& conn, const repl::ClientRpc& rpc, const 
     }
     if (verdict.accepted) {
         pending_fix_.reset();   // the client is where the server has it now: an earlier refusal of this datagram needs no correction
-        if (!on_mount && is_moving(before, move)) moved_at_ = now;   // Gathering stage 3: a tree is not cut while walking
+        const bool immobilized = pipeline_ && pipeline_->immobilized();
+        const bool displaced = [&] {
+            if (!before.has_time_stamp) return false;
+            const double dt = static_cast<double>(move.time_stamp) - static_cast<double>(before.time_stamp);
+            if (!(dt > 0)) return false;
+            const repl::Vec3d at = move.location_cm();
+            return std::hypot(at.x - before.x, at.y - before.y) / dt > kMovingSpeed;
+        }();
+        const bool moving = !dead_ && (immobilized ? displaced : is_moving(before, move));
+        if (!on_mount && moving) moved_at_ = now;   // Gathering stage 3: a tree is not cut while walking
         // #14 review: the presence sync (the other players' views follow the pawn) is not called from here any more: tick_logic does it once a tick, after the moves and the teleports of the tick.
+        if (stats_) stats_->set_moving(moving);
         if (AbilityRuntime* abilities = ability_runtime(now)) {
-            const bool moving = is_moving(before, move);
             abilities->set_moving(moving, ability_seconds(now));
-            if (pipeline_) pipeline_->set_moving(moving);
+            if (pipeline_) pipeline_->set_moving(moving, displaced);
             if (!on_mount) tally_speed(before, checker_.good(), abilities->sprinting(), abilities->evading());
         }
         // the answer: at once, or (PlayerWorld::move_ack_gap, the original server's pace) the latest good move's at the tick (session/player_move_ack.cpp)
@@ -198,6 +207,9 @@ void PlayerSession::on_move(Connection& conn, const repl::ClientRpc& rpc, const 
 // C O A and Cyb
 
     // Not plausible: the client is put back at the last good position, measured from there again with its next move.
+    if (stats_) stats_->set_moving(false);
+    if (abilities_) abilities_->set_moving(false, ability_seconds(now));
+    if (pipeline_) pipeline_->set_moving(false);
     ++moves_refused_;
     if (moves_refused_ == 10 || moves_refused_ == 100 || moves_refused_ == 1000 || moves_refused_ == 10000) {
         spdlog::info("[session] {}: {} moves refused so far", name(), moves_refused_);

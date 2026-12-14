@@ -318,6 +318,8 @@ public:
     static constexpr double kHitDelay = 0.035;
     /// A projectile that reaches the caster lands this long after the cost step.
     static constexpr double kProjectileDelay = 0.340;
+    /// A ground-targeted zone-spawning throw without an explicit aim location lands this long after its cost step (3 m at 3,000 cm/s).
+    static constexpr double kGroundThrowDelay = 0.100;
     /// Health and Mana regeneration: every second of the clock, at most this many ticks at once after a stall.
     static constexpr double kRegenInterval = 1.0;
     static constexpr int    kMaxRegenSteps = 5;
@@ -568,6 +570,8 @@ public:
     /// What another player's hit takes off this character (the three Blessings of the Pantheon that the fourth one removes): its EffectsToRemoveIds or
     /// its filter, as the hit's own record says.  The change is an event.
     void apply_ally_removal(const abilities::HitDef& hit, double now);
+    /// Shifts the remaining duration of matching finite effects on this character applied by `instigator` (ab_modify_effect); expires on the same tick if <= 0.
+    void modify_effect_duration(int64_t effect_guid, uint64_t instigator, double delta, double now);
     /// A hit that landed on the character's mount: the rider's own effects that listen to being hit react to it (the numbers went to the mount; the
     /// event reads them as the hit's).  The change is an event.
     void raise_hit_taken(const combat::IncomingHit& hit, double now);
@@ -686,7 +690,10 @@ public:
     bool break_stealth_on_action(double now);
 
     /// The character moves or stands, as the formulas that ask read it.
-    void set_moving(bool moving);
+    void set_moving(bool moving, bool displaced = false);
+    bool is_moving() const { return moving_; }
+    /// Whether an active effect holds a Root or NoAbilities crowd-control status (kCcRoot | kCcNoAbilities).
+    bool immobilized() const;
     /// The character's effect state, ranks or level changed (a level-up, a purchase): the engine's inputs are the session's; this re-runs the
     /// stats with the effects the pipeline holds and sends the stats that changed (an event), as an equip does.
     /// Without `with_stats` the stats are not run and not sent: the caller's own run (a class change's, which diffs against what the client has)
@@ -709,6 +716,9 @@ public:
     int    stacks_of(int64_t effect_guid) const;
     /// The instance of an effect record: its end time on the pipeline's clock (infinity for an infinite one); nullopt when it is not on.
     std::optional<double> effect_end(int64_t effect_guid) const;
+    /// Seconds left of an effect record on this character (0: not held), and stacks left by one instigator (0: any).
+    double effect_remaining(int64_t effect_guid, double now) const;
+    int    effect_stacks_from(int64_t effect_guid, uint64_t instigator, double now = -1.0) const;
 
     // ---- buffs that stay through a logout (migration 0038) --------------------------------------------------------------------------------------------
     /// One effect the character keeps through a logout, with its times as seconds from the pipeline's clock now, never as a number of that clock (it restarts with the world).
@@ -894,6 +904,7 @@ private:
             int      index = 0;
             double   x = 0, y = 0, z = 0;
             int      depth = 0;
+            bool     from_source = false;      // a Fly/Steer launched from (x, y, z) instead of the caster's position (Mage_Frostbolt_Shard)
             flight::Flight steer;             // a Steer: where it is, which way it goes, how fast and how far it may turn each second
             double   steer_launch = 0;        // ... when it left
             double   steer_at = 0;            // ... the time its flight state is at (a step catches up to `due` in 5 ms sub-steps)
@@ -927,6 +938,7 @@ private:
         std::vector<const abilities::EffectDef*> notified_effects;
         std::optional<double>                 held_release_due;   // a release heard before the held effect's delayed start
         bool                                  toggle_off = false;   // the ability is a loop that is on: this trigger ends it
+        bool                                  ground_zone_projectile = false;   // ground-aimed projectile that confirms impact and spawns its lingering zone on landing (Rogue_Caltrops)
         int64_t                               chain_owner = 0;      // a chain (Cleric_Mend's five projectiles that fire one hit): the one projectile this cast fires
         int64_t                               instance = -1;
         int32_t                               animation_index = 0;
@@ -1083,6 +1095,12 @@ private:
 void   step_multi_hit(Cast& cast, double t);
     /// A hit that fires further hits when it lands (RecursiveHit, kBounces): the child hit is confirmed on another enemy near the one just hit, and the projectile it fires flies there (a Fly step).
     void   bounce_from(bootstrap::AbilityChange& c, Cast& cast, const abilities::HitDef& hit, int64_t projectile, uint64_t target, int depth, double t);
+    /// Evaluates a targeting filter expression whose GetSource() role refers to `source_actor` (e.g., Debuff.Shocked check on a struck target).
+    bool   eval_source_filter(int64_t expr_id, uint64_t source_actor);
+    /// Mage_Frostbolt_Hit recursive splinter (Mage_Frostbolt_Shard_SpawnProj): when the passive is purchased and the struck target carries Debuff.Shocked,
+    /// launches homing Mage_Frostbolt_Shard projectiles at up to MaxTargetsPerHit enemies in the 500 cm LOS sphere around the struck target.
+    void   splinter_frostbolt_shard(bootstrap::AbilityChange& c, Cast& cast, const abilities::HitDef& hit, int64_t projectile, uint64_t target, int depth,
+                                    bool pre_checked_filter, bool pre_filter_ok, double t);
     /// A hit that names itself in its RecursiveHit (Chain Lightning): the same hit is applied to the nearest enemy within the recursive targeting's sphere of the one just hit,
     /// again from each enemy it reaches, up to the rule's number of enemies in all; none of them twice (ability_pipeline_chain.inc has the table and the evidence).
     void   chain_from(bootstrap::AbilityChange& c, const abilities::HitDef& hit, const std::vector<uint64_t>& first, double t, const HitSource& src, const abilities::AbilityDef* ability);
@@ -1448,6 +1466,8 @@ void   step_multi_hit(Cast& cast, double t);
     /// A cost of `amount` of `stat` after the GM's scalars: Health, Mana and Stamina are scaled, Stamina is free while it is infinite, anything else is as the data says.
     double gm_cost(int64_t stat, double amount) const;
     bool                      moving_ = false;                      // the host's IsAnyMovementKeyPressed
+    bool                      moving_displaced_ = false;            // true when moving_ came from physical displacement while immobilized
+    double                    moving_at_ = -1e9;                    // last time set_moving(true) was heard on the pipeline clock
     std::map<int64_t, int>    last_max_charges_;                    // the charges each ability had when last cast (GetRemainingAbilityCharges of an idle one)
     std::deque<std::pair<double, double>> losses_;                  // (time, Health lost) of the last minute: GetStatDeltaOverTime
     double remaining_charges(int64_t ability) const;
