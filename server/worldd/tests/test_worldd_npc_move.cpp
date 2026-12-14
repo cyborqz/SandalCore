@@ -555,6 +555,7 @@ static void test_service() {
     CHECK(w.is_ordered(1000), "it stays ordered (the AI's) until released");
     // home: it walks back at its run speed
     CHECK(w.order_return_home(1000), "an order home is accepted (it is across the wall: a path round it)");
+    CHECK(w.returning_home(1000) && !w.returning_home(7777), "it is on its way home (an unknown NPC is not)");
     double max_home_speed = 0;
     t = run(w, t, 60, 1000, 1000, [&](double) {
         const Rm r = read_rm(*reg.find(1000));
@@ -562,6 +563,7 @@ static void test_service() {
     });
     CHECK(max_home_speed > 390 && max_home_speed < 410, "it ran at its run speed (400 cm/s)");
     CHECK(dist2(*reg.find(1000), {1000, 1000, 0}) < 5.0 && !w.is_ordered(1000), "it is home, and its own behaviour (standing) has it again");
+    CHECK(!w.returning_home(1000), "and it is no longer on its way home");
     // an unreachable destination
     const double x1 = reg.find(1000)->x;
     CHECK(!w.order_move(1000, {-8400, 6600, 1000}, 300), "a point in the closed pen: refused");
@@ -623,6 +625,17 @@ static void test_service() {
         CHECK(w.release(1004) && !w.release(1004), "released once");
         t = run(w, t + 0.3, 40, 1000, -3000, [&](double) { most = std::max(most, std::hypot(reg.find(1004)->x - sx, reg.find(1004)->y - sy)); });
         CHECK(most > 20.0, "and it wanders again");
+    }
+    // the end of a walk home that has no way: the NPC is put at its home, standing as it stood
+    {
+        reg.add(make_npc(1006, 3000, -3000, 1096));
+        w.add(1006, s);
+        CHECK(w.set_home(1006, {-8400, 6600, 1000}), "an NPC on the plain has its home inside the closed pen");
+        CHECK(!w.order_return_home(1006) && !w.returning_home(1006), "no way home: the order is refused and it is not on its way");
+        CHECK(w.stand_at_home(1006) && dist2(*reg.find(1006), {-8400, 6600, 0}) < 1.0 && !w.returning_home(1006), "it is put at its home, standing");
+        CHECK(!w.stand_at_home(7777), "an unknown NPC is refused");
+        w.stand_here(1006);
+        CHECK(w.stand_at_home(1006) && dist2(*reg.find(1006), {-8400, 6600, 0}) < 1.0, "again, from standing (a creature the AI holds): still at home");
     }
     // stop short
     CHECK(w.order_move(1000, {-1000, 3000, 1000}, 400, 300.0), "a walk that stops 300 cm short of its point");

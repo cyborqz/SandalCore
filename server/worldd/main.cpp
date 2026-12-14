@@ -305,6 +305,13 @@ int main(int argc, char** argv) {
         ->envname("AOC_TOWN_PLATFORMS")
         ->capture_default_str();
     app.add_flag("--no-npc-movement", no_npc_movement, "NPCs stand still where the data puts them (stage 1's behaviour)");
+    // Living World, the mobs' attacks: the meshes' line of sight (world/sight.h), read in the background from the file the navmesh is built from
+    std::string area_geom_path = "dist/content/area_geom.bin";
+    bool no_sight_meshes = false;
+    app.add_option("--area-geom", area_geom_path, "the area's placed collision meshes tools/mapc builds the navmesh from (a missing file: a mob's line of sight is the walking map's line)")
+        ->envname("AOC_AREA_GEOM")
+        ->capture_default_str();
+    app.add_flag("--no-sight-meshes", no_sight_meshes, "a mob's line of sight is the walking map's line, not the meshes' (a mob throws at a player behind a wall again)")->envname("AOC_NO_SIGHT_MESHES");
     // plan E1, stage 2 fix: the NPCs no retail capture opened are made from their Blueprints (spawns/generic_npc.h)
     bool no_generic_npcs = false;
     std::string npc_exclude;
@@ -841,6 +848,10 @@ int main(int argc, char** argv) {
                 std::string ground_error;
                 if (!players.load_ground(area_nav_path, npc_motion_path, ground_error)) {
                     spdlog::error("[nav] no ground, the NPCs stand where the data puts them and do not move: {} (build it: dotnet tools/mapc/bin/Release/net8.0/mapc.dll build)", ground_error);
+                } else if (no_sight_meshes) {
+                    spdlog::info("[sight] --no-sight-meshes: a mob's line of sight is the walking map's line");
+                } else {
+                    players.start_sight(area_geom_path);   // (on a thread of its own: nothing waits for it)
                 }
             }
         }

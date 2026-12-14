@@ -9,6 +9,7 @@
 #include "ability_rig.h"
 #include "bootstrap/constants.h"
 #include "combat_rig.h"
+#include "nav_chunk_fixture.h"
 #include "test_registry.h"
 #include "combat/combat_data.h"
 #include "combat/hit_resolver.h"
@@ -44,6 +45,7 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #ifndef NPC_MOTION_PATH

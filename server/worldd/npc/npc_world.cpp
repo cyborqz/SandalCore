@@ -1065,6 +1065,34 @@ bool NpcWorld::order_return_home(uint64_t id) {
     return true;
 }
 
+bool NpcWorld::returning_home(uint64_t id) const {
+    const auto it = npcs_.find(id);
+    return it != npcs_.end() && it->second.mode == Mode::Return && it->second.mover.moving();
+}
+
+bool NpcWorld::stand_at_home(uint64_t id) {
+    const auto it = npcs_.find(id);
+    world::WorldActor* a = registry_.find(id);
+    if (it == npcs_.end() || !a) return false;
+    Npc& n = it->second;
+    if (n.pending_ground || !nav_->ready_at(n.home.x, n.home.y)) return false;
+    if (n.rm) finish_root_motion(n, now_);
+    end_displacement(n);
+    n.orbit.reset();
+    n.turning = false;
+    n.pursue = nullptr;
+    n.track = nullptr;
+    n.mover.stop();
+    n.mover.place(n.home.x, n.home.y, n.home.z, n.mover.yaw_degrees());
+    n.grounded = true;
+    n.data_feet = n.home.z;
+    n.ground_dz = 0;
+    go_idle(n);
+    commit(n, now_, true);
+    registry_.touch(*a, world::Change::State);   // (a reliable change: a view that holds it dormant or as a snapshot is sent it again)
+    return true;
+}
+
 bool NpcWorld::in_freeze_box(double cx, double cy, double yaw_degrees, double distance, double wide, double bx, double by, double body) {
     if (!std::isfinite(cx) || !std::isfinite(cy) || !std::isfinite(bx) || !std::isfinite(by)) return false;
     constexpr double kPi = 3.14159265358979323846;

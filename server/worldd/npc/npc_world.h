@@ -321,6 +321,12 @@ public:
     bool root_motion_obstructed(uint64_t actor_id) const;
     /// Orders a walk home at the NPC's run speed; its behaviour takes over on arrival.  False when no path.
     bool order_return_home(uint64_t actor_id);
+    /// Whether the NPC is on its way home now: a walk `order_return_home` (or its own decision, when it stands too far from home) began that has not come to its end.  False when the walk was refused, was
+    /// stopped short (blocked, or the map under it was taken away) or is over.
+    bool returning_home(uint64_t actor_id) const;
+    /// Puts the NPC at its home now, on the ground there, standing as it stood before its fight (it wanders again, or stands): the end of a walk home that has no way.  False for an unknown NPC, one that is
+    /// waiting for its ground, and one whose home has no ground in the window now (nothing is changed then).
+    bool stand_at_home(uint64_t actor_id);
     const Mover* mover(uint64_t actor_id) const;
     /// Whether the last grounding of the NPC put it on another floor than the data's height pointed at (its first floor was closed: Mover::walking_floor), and the heights of the two.
     bool         floor_swap_of(uint64_t actor_id, double* from, double* to) const;

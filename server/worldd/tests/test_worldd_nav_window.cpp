@@ -750,6 +750,87 @@ static void test_edge() {
     std::filesystem::remove(path, ec);
 }
 
+// ---- the mobs' sight ----------------------------------------------------------------------------------------------------------------------
+
+/// Living World, the mobs' attacks: PlayerWorld::start_sight reads the area's placed meshes on a thread of its own.  It returns at once, the world's tick asks for the finished world with an atomic read, a
+/// file that is missing or damaged ends the read with one line and leaves the walking map's line, and a world that is destroyed while the thread reads waits for it to stop, not to end.
+static void test_sight_start() {
+    std::printf("the mobs' sight: the read of the meshes starts at once, the world's poll never waits for it, a missing file is said once, a stop does not wait for the end\n");
+    namespace fs = std::filesystem;
+    const std::string nav_path = navfix::write_chunk_file("sight");
+    std::string err;
+    auto n = AreaNav::load(nav_path, &err);
+    if (!n) { CHECK(false, "the fixture opens"); return; }
+    const fs::path dir = fs::temp_directory_path() / "aoc_sight_start_test";
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    const std::string small = (dir / "area_geom.bin").string();
+    {
+        const std::vector<uint8_t> bytes = nav::serialize_geometry(navfix::chunk_geometry(true));
+        std::ofstream out(small, std::ios::binary);
+        out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    }
+    spdlog::set_level(spdlog::level::off);
+    bool real_read = false;
+    Clock::time_point let_go{};
+    {
+        aoc::protocol::ServerGuidAllocator guids{60, 0x6ee87ee4u};
+        PlayerWorld w(nullptr, "no content.db in this test", bootstrap::GameStateMode::Tier2, 60, guids);
+        CHECK(w.adopt_ground(std::move(n), err), "the world adopts the chunked ground");
+        CHECK(!w.sight_loading(), "a world that is never asked to read the meshes reads none (the switch off, and a test world)");
+        w.poll_sight();
+        CHECK(!w.sight_loading(), "... and its poll does nothing");
+        // a small file
+        const auto t0 = Clock::now();
+        w.start_sight(small);
+        const double started = ms_since(t0);
+        CHECK(w.sight_loading() && started < 250.0, "start_sight returns at once with the read going on");
+        std::printf("  [measure] start_sight returned after %.2f ms\n", started);
+        for (int i = 0; i < 2000 && w.sight_loading(); ++i) {
+            w.poll_sight();
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        CHECK(!w.sight_loading(), "the poll took the finished world and the loader is gone");
+        // a file that is not there
+        w.start_sight((dir / "none.bin").string());
+        CHECK(w.sight_loading(), "a second read can be started once the first is over");
+        for (int i = 0; i < 2000 && w.sight_loading(); ++i) {
+            w.poll_sight();
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        CHECK(!w.sight_loading(), "a missing file ends the read: the loader is gone and the world goes on with the walking map's line");
+        // the real file, when it is there: the poll costs next to nothing while the thread reads it, and the world's end does not wait for the read's end
+        const char* env = std::getenv("AOC_AREA_GEOM");
+        const std::string real = env && *env ? env : "dist/content/area_geom.bin";
+        if (fs::exists(real)) {
+            const auto r0 = Clock::now();
+            w.start_sight(real);
+            const double real_started = ms_since(r0);
+            double worst_poll = 0;
+            int polls = 0;
+            while (w.sight_loading() && ms_since(r0) < 200.0) {
+                const auto p0 = Clock::now();
+                w.poll_sight();
+                worst_poll = std::max(worst_poll, ms_since(p0));
+                ++polls;
+            }
+            std::printf("  [measure] the real file: start_sight %.2f ms; %d polls in %.0f ms while it reads, the longest %.4f ms\n", real_started, polls, ms_since(r0), worst_poll);
+            CHECK(real_started < 250.0 && worst_poll < 5.0, "with the real file's read going on, start_sight and every poll take well under 5 ms");
+            real_read = w.sight_loading();   // (the world is destroyed at the end of this block, with the thread still reading: its loader is stopped, not waited for)
+        } else {
+            std::printf("  [skip] %s: no meshes to read\n", real.c_str());
+        }
+        let_go = Clock::now();
+    }
+    if (real_read) {
+        const double stopped = ms_since(let_go);
+        std::printf("  [measure] the world was destroyed %.0f ms after the read began, and it took %.0f ms\n", 200.0, stopped);
+        CHECK(stopped < 2000.0, "a world that is destroyed while the thread reads the real file waits well under two seconds for it");
+    }
+    fs::remove_all(dir, ec);
+    std::filesystem::remove(nav_path, ec);
+}
+
 // ---- the real ground -----------------------------------------------------------------------------------------------------------------
 
 static void test_real() {
@@ -911,6 +992,7 @@ int main() {
     test_read_failure();
     test_npcs();
     test_edge();
+    test_sight_start();
     test_real();
     std::printf("test_worldd_nav_window: %d passed, %d failed (%.1f s)\n", g_pass, g_fail, ms_since(t0) / 1000.0);
     return g_fail == 0 ? 0 : 1;

@@ -16,11 +16,13 @@
 #include "content/content_db.h"
 #include "npc/area_npcs.h"
 #include "spawns/generic_npc.h"
+#include "world/sight.h"
 
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -801,6 +803,19 @@ constexpr double kAlertCastLogSeconds = 1.0;
 /// only a first value for that.
 constexpr double kCcAnimEndMargin = 1.4;
 
+/// The second line of sight goes to the top of the target's capsule, for a target within this far (80 m); a player's capsule is 88 cm from its centre to its top.
+constexpr double kSightTopLineCm = 8000.0;
+constexpr double kPlayerHalfHeightCm = 88.0;
+/// A creature that goes after a target it does not see walks up to this far from its body (its own radius and the target's besides).
+constexpr double kSightApproachCm = 50.0;
+
+/// A creature that gave up and is not on its way home is sent again no oftener than this many seconds.  It is put at its home after kHomeNoWaySeconds with no way there (the map under it is there), or when it has not
+/// come kHomeProgressCm from the place it was last noted at for kHomeStuckSeconds, whether its walk counts as running or is ordered again and again.  How long its way is, or how long its walk has gone on, is never asked.
+constexpr double kHomeAskSeconds = 1.0;
+constexpr double kHomeNoWaySeconds = 5.0;
+constexpr double kHomeStuckSeconds = 10.0;
+constexpr double kHomeProgressCm = 100.0;
+
 /// The angle between two directions in degrees, 0 to 180.
 double angle_between_degrees(double a, double b) {
     double d = std::fmod(a - b, 360.0);
@@ -868,7 +883,7 @@ bool CombatWorld::tree_context(Npc& n, const Fighter* target, CondContext& ctx, 
         ctx.angle = angle;
         ctx.centre_distance = std::sqrt((at.x - w->x) * (at.x - w->x) + (at.y - w->y) * (at.y - w->y) + (at.z - w->z) * (at.z - w->z));
         const Vec3 from{w->x, w->y, w->z};
-        ctx.sees = [this, from, at]() { return line_clear(from, at); };
+        ctx.sees = [this, &n, from, at, who = target->id()]() { return sees_target(n, who, from, at); };
     }
     ctx.health_fraction = n.max_health() > 0 ? std::clamp(n.health() / n.max_health(), 0.0, 1.0) : 1.0;
     ctx.fight_seconds = std::max(0.0, now_ - n.fight_began);
@@ -1006,6 +1021,13 @@ CombatWorld::Attack CombatWorld::choose_animated(Npc& n, const Fighter* target, 
             }
         }
         if (!holds) continue;
+        // A throw whose targeting record asks for a line of sight (it is asked again at the notify) is not picked while the creature does not see its target: the tree's walks run instead and bring it to
+        // where it sees it (it is asked last, after the tree's own conditions, so that the lines are traced only for a move that would have been played).
+        if (attack && target && sight_ && ctx.sees && throw_needs_sight(*d) && !ctx.sees()) {
+            ++sight_stats_.refused_picks;
+            if (why) why->no_sight = true;
+            continue;
+        }
         a.ability = d;
         a.task = &t;
         // the task's utility-score selectors picked their candidates while its conditions were asked: the winner is the move's target when its task reads the
@@ -1023,6 +1045,61 @@ bool CombatWorld::line_clear(const Vec3& from, const Vec3& to) const {
     const nav::Vec3 p = to_nav(from), q = to_nav(to);
     if (!nav_->on_navmesh(p, 150, 300) || !nav_->on_navmesh(q, 150, 300)) return true;   // off the navmesh the ground says nothing
     return nav_->line_of_sight(p, q);
+}
+
+void CombatWorld::set_sight(std::shared_ptr<const nav::SightWorld> sight) { sight_ = std::move(sight); }
+
+bool CombatWorld::sees(const Vec3& from, const Vec3& to, double half_height_cm) const {
+    if (!sight_) return line_clear(from, to);
+    ++sight_stats_.questions;
+    const auto ask = [this](const nav::Vec3& a, const nav::Vec3& b) {
+        const auto began = std::chrono::steady_clock::now();
+        const bool clear = sight_->clear(a, b);
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count();
+        ++sight_stats_.rays;
+        sight_stats_.total_ms += ms;
+        sight_stats_.max_ray_ms = std::max(sight_stats_.max_ray_ms, ms);
+        return clear;
+    };
+    const nav::Vec3 a = to_nav(from), b = to_nav(to);
+    bool seen = ask(a, b);
+    // the second line goes to the top of the target's capsule, and only for a target within 80 m
+    if (!seen && distance_cm(from, to) <= kSightTopLineCm) seen = ask(a, nav::Vec3{to.x, to.y, to.z + half_height_cm});
+    if (!seen) ++sight_stats_.blocked;
+    return seen;
+}
+
+bool CombatWorld::sees_target(Npc& n, uint64_t target_id, const Vec3& from, const Vec3& to) {
+    if (!sight_) return line_clear(from, to);
+    if (n.sight_at == now_ && n.sight_target == target_id) return n.sight_seen;
+    n.sight_seen = sees(from, to, kPlayerHalfHeightCm);
+    n.sight_at = now_;
+    n.sight_target = target_id;
+    return n.sight_seen;
+}
+
+bool CombatWorld::fire_asks_sight(const abilities::AbilityDef& def, int key) const {
+    const BiteArea* area = anim_ ? anim_->area_of(def.row.guid, key) : nullptr;
+    return area && area->los_check;
+}
+
+bool CombatWorld::throw_needs_sight(const abilities::AbilityDef& def) {
+    const auto known = throw_sight_.find(def.row.guid);
+    if (known != throw_sight_.end()) return known->second;
+    bool needs = false;
+    if (anim_) {
+        for (const content::MontageRow& m : def.montages) {
+            const MontageData* md = m.soft_path.empty() ? nullptr : anim_->montage(m.soft_path);
+            if (!md) continue;
+            for (const MontageData::Fire& f : md->fires) {
+                bool flies = false;   // (a fire flies when the ability has a projectile row of its key whose record is in the data: plan_cast's rule)
+                for (const content::AbilityHitRow& r : def.hits) flies = flies || (r.source == "projectile" && r.key == f.key && catalog_.projectile(r.owner_guid));
+                if (flies && fire_asks_sight(def, f.key)) needs = true;
+            }
+        }
+    }
+    throw_sight_[def.row.guid] = needs;
+    return needs;
 }
 
 bool CombatWorld::hit_reaches(const Npc& n, const Fighter& body, const BiteArea& area, bool is_target, const Pending* cast) const {
@@ -1262,6 +1339,7 @@ bool CombatWorld::plan_cast(Npc& n, const abilities::AbilityDef& def, CastPlan& 
             fire.projectile = r.owner_guid;
             if (std::find(fire.hits.begin(), fire.hits.end(), r.hit_guid) == fire.hits.end()) fire.hits.push_back(r.hit_guid);
         }
+        fire.needs_sight = fire_asks_sight(def, f.key);
         if (fire.projectile != 0 && catalog_.projectile(fire.projectile)) out.fires.push_back(std::move(fire));
     }
     // the montage's hit-window notify states (the game lands their hit on every tick of the state) and the montage the ability enters when a body obstructs the cast's root motion, whose hits land then
@@ -1734,6 +1812,11 @@ void CombatWorld::launch(Npc& n, uint64_t target, const abilities::AbilityDef& a
     const world::WorldActor* w = registry_.find(n.actor_id);
     PlayerPort* port = player(target);
     if (!record || !w || !port || !port->fighter().alive() || !(record->speed > 0)) return;
+    // The line of sight is asked again at the notify, where it lets the projectile go: a target that stepped behind cover during the windup is not shot at.  What is already in the air lands as before.
+    if (fire.needs_sight && sight_ && !sees_target(n, target, Vec3{w->x, w->y, w->z}, port->fighter().position())) {
+        ++sight_stats_.refused_launches;
+        return;
+    }
     Flight f;
     f.npc = n.actor_id;
     f.target = target;
@@ -2634,7 +2717,71 @@ void CombatWorld::begin_reset(Npc& n, double now) {
     // its own effects are of the fight: a reset takes them off, except the ones its Blueprint gave it from spawn (the records are infinite and persist through death)
     for (auto it = n.own_effects.begin(); it != n.own_effects.end();) it = n.starting_effects.count(it->first) == 0 ? n.own_effects.erase(it) : std::next(it);
     set_flags(n, false, 0);
-    if (npcs_world_) npcs_world_->order_return_home(n.actor_id);
+    n.home_order_at = now;
+    n.home_no_way_since = -1;
+    n.home_noted_at = -1;
+    if (npcs_world_) {
+        const world::WorldActor* a = registry_.find(n.actor_id);
+        const bool map_there = !nav_ || !a || nav_->ready_at(a->x, a->y);
+        if (a) {   // (the 10 s of a walk that gets it nowhere count from the place it gave up at)
+            n.home_noted_x = a->x;
+            n.home_noted_y = a->y;
+            n.home_noted_at = now;
+        }
+        if (!npcs_world_->order_return_home(n.actor_id) && map_there) {
+            n.home_no_way_since = now;   // (no way with the map there: the 5 s count of keep_going_home begins; with the map gone no clock runs, the order is given again when it is back)
+        }
+    }
+}
+
+bool CombatWorld::feet_held(const Npc& n, double now) const {
+    // what takes its steps from a creature on its way home: crowd control that roots, stuns or freezes it, or a snare that leaves it no speed; a throw or a push that moves it; a montage that carries it; the move of
+    // its tree that it stands for (the leash move that plays before the walk home)
+    if ((n.cc.flags & content::kCcRoot) != 0 || n.cc.snare >= 1.0 || now < n.hold_until) return true;
+    return npcs_world_ && (npcs_world_->displaced(n.actor_id) || npcs_world_->root_motion_active(n.actor_id));
+}
+
+void CombatWorld::keep_going_home(Npc& n, double now) {
+    if (!npcs_world_ || n.dead) return;
+    const world::WorldActor* a = registry_.find(n.actor_id);
+    if (!a) return;
+    // No clock runs while it cannot walk: no ground under it (the last player left and the part of the map it stands on is out of the window: its walk waits for the map), or its feet are held.  The
+    // counts begin again from where it stands when it is free.
+    if ((nav_ && !nav_->ready_at(a->x, a->y)) || feet_held(n, now)) {
+        n.home_no_way_since = -1;
+        n.home_noted_x = a->x;
+        n.home_noted_y = a->y;
+        n.home_noted_at = now;
+        return;
+    }
+    // A creature that gets along is never late, however long its way is: coming kHomeProgressCm from the place it was last noted at is progress, and that place moves to where it is.  An order that is accepted
+    // is no progress.
+    if (n.home_noted_at < 0 || std::hypot(a->x - n.home_noted_x, a->y - n.home_noted_y) >= kHomeProgressCm) {
+        n.home_noted_x = a->x;
+        n.home_noted_y = a->y;
+        n.home_noted_at = now;
+    }
+    const bool stuck = now - n.home_noted_at >= kHomeStuckSeconds;
+    if (!stuck) {
+        if (npcs_world_->returning_home(n.actor_id)) {
+            n.home_no_way_since = -1;
+            return;   // on its way
+        }
+        if (now - n.home_order_at < kHomeAskSeconds) return;
+        n.home_order_at = now;
+        if (npcs_world_->order_return_home(n.actor_id)) {   // (refused before, or its walk ended short of home: it is sent again)
+            n.home_no_way_since = -1;
+            return;
+        }
+        if (n.home_no_way_since < 0) n.home_no_way_since = now;
+        if (now - n.home_no_way_since < kHomeNoWaySeconds) return;
+    }
+    // no way home for 5 s on a map that is there, or no progress for 10 s: it is at its home, ready to fight
+    if (npcs_world_->stand_at_home(n.actor_id)) {
+        spdlog::info("[combat] {} ({}) {}: put at its home", n.actor_id, log_name(n.actor_id, n.archetype, n.leaf), stuck ? "got no nearer home for 10 s" : "had no way home");
+        n.home_no_way_since = -1;
+        n.home_noted_at = -1;
+    }
 }
 
 bool CombatWorld::pursue(Npc& n, uint64_t target, double speed_cm_s, double stop_distance_cm) {
@@ -2719,7 +2866,7 @@ bool CombatWorld::walk_by_tree(Npc& n, PlayerPort& port, const Attack* picked, d
         }
         // a walk to the target: how near it brings the creature, and the nearest it goes while it does not see the target
         double arrival = m.arrival_cm;
-        if (m.check_los && !line_clear(me, at)) arrival = std::min(arrival, m.no_los_cm);
+        if (m.check_los && !sees_target(n, aim->actor_id(), me, at)) arrival = std::min(arrival, m.no_los_cm);
         if (gap > arrival + 5.0) {
             chase(aim->actor_id(), speed, std::max(0.0, arrival) + n.radius_cm() + aim->fighter().radius_cm());
             take(m, false);
@@ -2805,6 +2952,8 @@ void CombatWorld::think(Npc& n, double now) {
         begin_reset(n, now);
         play_leash_form(n, "first", now);   // (the tree's move on the way home that comes before the walk: the Animated Armor drops out of blast mode)
     }
+    // a creature the AI has in its reset is on its way home or gets there (it takes no threat meanwhile): a walk that was refused or stopped short is ordered again, and with no way, or no progress, it is put at its home
+    if (n.ai.state() == npc::ai::State::Reset && !o.began_reset && !o.reset_done) keep_going_home(n, now);
     if (o.reset_done) {
         n.returning = false;
         if (npcs_world_) npcs_world_->release(n.actor_id);
@@ -2865,7 +3014,14 @@ void CombatWorld::think(Npc& n, double now) {
             } else if (port && !have_pick) {
                 allowed = false;
                 const Vec3 at = port->fighter().position();
-                if (why.off_angle) {
+                if (why.no_sight) {
+                    // A throw its tree would have played was left out because the target is out of sight, and none of its walks applies (a creature with no walk of its own, or one whose walks ask for something else):
+                    // it goes after its target as one that is too far away does, up to where it sees it.  One that has come as near as that and still sees nothing has no way to its target: the game's 5 s count
+                    // of an unreachable target runs for it (a chase that finds no path counts as well), and the fight is reset when it is up.
+                    const double stop = n.radius_cm() + port->fighter().radius_cm() + kSightApproachCm;
+                    chase(o.target, n.ai.params().chase_speed_cm_s, stop);
+                    if (distance_xy_cm(Vec3{a->x, a->y, a->z}, at) <= stop + 5.0) n.ai.no_path_to_target(now);
+                } else if (why.off_angle) {
                     npcs_world_->turn_toward(n.actor_id, at.x, at.y);
                 } else if (n.moves) {
                     // a creature whose tree has walks has walked as they say (or the tree allows none now): no attack's reach pulls it in, and no stand-off draws it

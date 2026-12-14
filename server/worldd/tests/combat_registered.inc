@@ -8,3 +8,5 @@
 // ============================================================================
 #include "combat_walk_timers_tests.inc"
 #include "combat_mob_throws_tests.inc"
+#include "combat_mob_sight_tests.inc"
+#include "combat_mob_reset_tests.inc"

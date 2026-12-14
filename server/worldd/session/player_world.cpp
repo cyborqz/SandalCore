@@ -1598,6 +1598,26 @@ void PlayerWorld::check_towns(double now_seconds) {
     }
 }
 
+void PlayerWorld::start_sight(const std::string& path) {
+    if (sight_loader_ || !nav_) return;
+    sight_loader_ = std::make_unique<nav::SightLoader>(path, &nav_->file().terrain);
+    spdlog::info("[sight] reading {} in the background: until it is in (and if it cannot be), a mob's line of sight is the walking map's", path);
+}
+
+void PlayerWorld::poll_sight() {
+    if (!sight_loader_ || !sight_loader_->done()) return;
+    const std::shared_ptr<const nav::SightWorld> world = sight_loader_->take();
+    if (world) {
+        const nav::SightWorld::Stats& s = world->stats();
+        spdlog::info("[sight] {} meshes ({} triangles), {} placements, {:.0f} MB, read in {:.1f} s: a mob sees by them from now on{}", s.meshes, s.triangles, s.placements, static_cast<double>(s.bytes) / 1048576.0,
+                     s.seconds, combat_ ? "" : " (the fights are off, so nothing asks)");
+        if (combat_) combat_->set_sight(world);
+    } else {
+        spdlog::warn("[sight] {}: {}: a mob's line of sight stays the walking map's (run tools/mapc: mapc build)", sight_loader_->path(), sight_loader_->error());
+    }
+    sight_loader_.reset();
+}
+
 void PlayerWorld::start_combat() {
     if (!combat_config_.enabled) {
         spdlog::info("[combat] OFF (--no-combat): the NPCs do not fight and take no hits");
@@ -1716,6 +1736,7 @@ void PlayerWorld::tick_world(double now_seconds) {
     const double npcs_ms = ms(t);
     window_cost_.max_npcs_ms = std::max(window_cost_.max_npcs_ms, npcs_ms);
     t = std::chrono::steady_clock::now();
+    if (sight_loader_) poll_sight();   // (an atomic read until the meshes are in)
     if (combat_) combat_->tick(now_seconds);
     if (duel_book_) duel_book_->tick(now_seconds);   // PvP: the requests' lapse, the countdowns, the radius, the longest duel   // #23 (MrJambix)
     if (trade_book_) trade_book_->tick(now_seconds);

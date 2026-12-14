@@ -129,6 +129,20 @@ add_executable(aoc_navbuild nav/navbuild_main.cpp)
 target_link_libraries(aoc_navbuild PRIVATE worldd_nav unofficial::sqlite3::sqlite3)
 set_target_properties(aoc_navbuild PROPERTIES FOLDER "Servers")
 
+# ── sight: whether one point sees another through the landscape and the placed collision meshes (world/sight.h), read from the same area_geom.bin the navmesh is built from.  A library of its own
+#    (nothing of it is in worldd_nav, which aoc_navbuild links) with its test, which needs nothing but the nav fixture.
+add_library(worldd_sight STATIC
+    world/sight.cpp
+    world/sight.h
+)
+target_include_directories(worldd_sight PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(worldd_sight PUBLIC worldd_nav)
+set_target_properties(worldd_sight PROPERTIES FOLDER "Servers/worldd")
+
+add_executable(test_worldd_sight tests/test_worldd_sight.cpp)
+target_link_libraries(test_worldd_sight PRIVATE worldd_sight worldd_nav)
+set_target_properties(test_worldd_sight PROPERTIES FOLDER "Tests/worldd")
+
 # ── ability_content: the ability tables of content.db (plan D2), a connection of its own ───────────────────
 add_library(worldd_ability_content STATIC
     content/ability_content.cpp
@@ -401,6 +415,7 @@ target_include_directories(worldd_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(worldd_core PUBLIC
     aocnet
     worldd_nav
+    worldd_sight
     worldd_protos
     worldd_stats
     worldd_ability_content

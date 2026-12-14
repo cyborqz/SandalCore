@@ -108,6 +108,7 @@
 #include "world/node_wire.h"
 #include "world/places.h"
 #include "world/roads.h"
+#include "world/sight.h"
 #include "world/town_floor.h"
 #include "world/town_platform.h"
 #include "world/world_clock.h"
@@ -469,6 +470,14 @@ public:
     /// are not placed (populate is load_ground's); a test adds its own to `npcs()`. False, with `error`, when there is one already.
     bool                         adopt_ground(std::unique_ptr<nav::AreaNav> nav, std::string& error);
     const nav::AreaNav*          nav() const { return nav_.get(); }
+    /// Living World, the mobs' attacks: starts reading the area's meshes (`path`: area_geom.bin, tools/mapc) on a thread of its own, for the mobs' true line of sight (world/sight.h).  It returns at once; tick_world
+    /// hands the world to the fights when it is read (one line in the log), or logs once why it could not.  Until then, and for good when it cannot, a mob's sight is the walking map's line.  Call after
+    /// load_ground (the landscape it asks is the walking map's own); once, and not at all with --no-sight-meshes.
+    void                         start_sight(const std::string& path);
+    /// Whether the read of the meshes is still going on.
+    bool                         sight_loading() const { return sight_loader_ != nullptr; }
+    /// tick_world's part of the read (a test calls it by itself): when the thread is done, the finished world goes to the fights and the loader is gone; an atomic read until then.
+    void                         poll_sight();
     npc::NpcWorld*               npcs() { return npcs_.get(); }
     const npc::GroundReport*     ground_report() const { return ground_report_ ? &*ground_report_ : nullptr; }
     /// The world clock the last tick set (seconds): what the aftermath's corpses and respawns run on.
@@ -1014,6 +1023,7 @@ private:
     ActorView::Config                    view_config_;
     Clock::duration                      move_ack_gap_{};
     std::unique_ptr<nav::AreaNav>        nav_;
+    std::unique_ptr<nav::SightLoader>    sight_loader_;   // after nav_: the thread asks its landscape, and ends before it goes (the world it makes is handed to the fights, which end before the ground does)
     npc::MotionTable                     motion_;
     bool                                 motion_loaded_ = false;
     spawns::GenericConfig                generic_config_;

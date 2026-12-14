@@ -107,6 +107,7 @@ test_worldd_resource                 PASS exit=0
 test_worldd_rewards                  PASS exit=0
 test_worldd_services                 PASS exit=0
 test_worldd_session                  PASS exit=0
+test_worldd_sight                    PASS exit=0
 test_worldd_spawn_filter             PASS exit=0
 test_worldd_stats                    PASS exit=0
 test_worldd_talents                  PASS exit=0

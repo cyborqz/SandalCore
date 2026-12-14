@@ -373,9 +373,9 @@ void test_mob_throws_a_skeleton_throws_only_without_its_shield(Fixture& f) {
 AOC_REGISTER_TEST(test_mob_throws_a_skeleton_throws_only_without_its_shield);
 
 // R4: a throw stops with its mob.  The Skeleton's Rib Toss lets go 1.58 s into its cast.  A mob that dies 1 s into the cast, or is reset then, lets nothing go.  A bolt that is already in the air when
-// its mob dies lands (the flight belongs to the world, not to the mob).  And what a throw does behind a wall is measured: the world lands a mob's projectile when it arrives, whatever stands between
-// (the known issue of the arsonists' fire bolts), so a throw let go without a line of sight lands; the 32 of the 93 projectile moves of the mobs whose targeting record asks for sight would stop
-// there if the launch asked for it, the goblin shamans' bombs, the archers' shots and the book mages' bolts among them, and that is not this slice's to change.
+// its mob dies lands (the flight belongs to the world, not to the mob).  And what a throw does behind a wall is measured in the world as this slice left it, one that has not read the area's meshes
+// (they come in on a thread of their own, or not at all with --no-sight-meshes): it lands a mob's projectile when it arrives, whatever stands between, so a throw let go without a line of sight lands.
+// With the meshes in a throw whose record asks for sight is held back at its notify: combat_mob_sight_tests.inc runs these fights both ways.
 void test_mob_throws_stop_when_the_mob_dies_or_is_reset(Fixture& f) {
     std::printf("a throw stops when the mob dies or is reset before the notify; a bolt in the air lands; what a throw does behind the wall is measured\n");
     combat::NpcAbilityData tables;
@@ -447,8 +447,8 @@ void test_mob_throws_stop_when_the_mob_dies_or_is_reset(Fixture& f) {
                 for (const combat::IncomingHit& h : o.hits) leaked += (h.source_type == content::kSourceTypeProjectile && h.at > leaves && h.at <= leaves + 2.0) ? 1 : 0;
             }
             THR_MEASURE("Rib Toss behind the wall: %zu throws, %zu let go with a line of sight, %zu without it; %zu projectile hits landed from the ones without it\n", o.throws.size(), open, blocked, leaked);
-            // (A mob's projectile does not look for sight once it is let go: the world lands it when it arrives, as the known issue of the arsonists' fire bolts says, so a throw let go behind the wall lands.
-            // That is the rule of every projectile of the mobs today and this slice does not change it: the line is a measure, not a check.  The cast itself needs no sight: the Skeleton's tree asks none.)
+            // (Without the meshes a throw is let go whether the mob sees its target or not, and a projectile that is let go lands when it arrives: a throw let go behind the wall lands.  The line is a measure,
+            // not a check, here; the same fight with the meshes in is in combat_mob_sight_tests.inc.  The cast itself needs no sight: the Skeleton's tree asks none.)
             THR(blocked + open == o.throws.size(), "every throw is let go either with or without a line of sight (%zu of %zu)", blocked + open, o.throws.size());
         }
     }

@@ -51,6 +51,10 @@
 #include <unordered_map>
 #include <vector>
 
+namespace aoc::worldd::nav {
+class SightWorld;
+}
+
 namespace aoc::worldd::combat {
 
 /// Whether an NPC may start a fight by noticing a player (retest 3): it is hostile to players, and its data does not switch its aggro off (the instance overrides the radius with 0: a Timid
@@ -520,6 +524,23 @@ public:
     bool ground_height(double x, double y, double z_hint, double* z) const;
     /// Whether the ground between two places is clear (the walking map's line: off the map the ground says nothing and it is clear).
     bool line_clear(const Vec3& from, const Vec3& to) const;
+    /// The meshes and the landscape's true line of sight (world/sight.h), handed over finished by the world's thread (PlayerWorld reads it on a thread of its own); null: every question of `sees` is
+    /// the walking map's line, as before it came, and no throw looks for sight.
+    void set_sight(std::shared_ptr<const nav::SightWorld> sight);
+    bool has_sight() const { return sight_ != nullptr; }
+    /// Whether a creature at `from` sees a body whose capsule centre is `to` and whose capsule is `half_height_cm` high above it: the question (a line from centre to centre, then to the top of
+    /// the target's capsule when that one is blocked, for a target within 80 m).  Without the meshes: `line_clear`.
+    bool sees(const Vec3& from, const Vec3& to, double half_height_cm = 88.0) const;
+    /// What the meshes' line of sight was asked and what it cost (for the logs and the tests); all zero without the meshes.
+    struct SightStats {
+        uint64_t questions = 0;         // `sees` asked with the meshes in
+        uint64_t rays = 0;              // lines traced (a question that is blocked asks a second)
+        uint64_t blocked = 0;           // questions answered "no"
+        uint64_t refused_picks = 0;     // throws left out of a creature's pick for want of sight
+        uint64_t refused_launches = 0;  // projectiles not let go at their notify for want of sight
+        double   total_ms = 0, max_ray_ms = 0;
+    };
+    const SightStats& sight_stats() const { return sight_stats_; }
     /// The ObjectId of the NPC target's collision cylinder: what the ability items name as Targets and the confirmations export as the actor's
     /// "CollisionCylinder" (NpcInfo::collision_cylinder, the actor's + 4 as retail mints it); 0 for an actor that has none.
     uint64_t hit_component_of(uint64_t actor_id) const;
@@ -692,6 +713,7 @@ private:
         double               delay = 0;
         int64_t              projectile = 0;
         std::vector<int64_t> hits;
+        bool                 needs_sight = false;   // the fire's targeting record asks for a line of sight (it is asked again at the notify): the projectile is not let go at a target out of sight
     };
     /// The place a cast's dash goes to (the montage's velocity-to-location state): what the snapshot notify stored, shared between the cast's pending attack, which fills it, and the creature's root motion, which asks.
     struct DashPlace {
@@ -761,8 +783,9 @@ private:
     /// `reach_cm` is the shortest reach of the ready attacks that stopped for the distance (an attack that needs the target a minimum distance away, a gap closer, does not count): the creature walks up to it.
     /// `waits_on_timers`: the tree allowed none, and every attack the creature can play is shut by the fight clock or the creature's health alone (the fight is too young, its health is not yet where
     /// the attack wants it), whatever the range, the angle, the cooldowns and the rolls say.
+    /// `no_sight`: a throw that the tree would have played was left out because its target is out of the creature's sight (its record asks for it): the creature goes after the target like one that is too far.
     struct TreeWhy {
-        bool   too_far = false, off_angle = false, waits_on_timers = false;
+        bool   too_far = false, off_angle = false, waits_on_timers = false, no_sight = false;
         double reach_cm = -1;
     };
     /// How an attack with its own animation plays: the montage, how long it runs and the hits it lands (seconds after it starts, hit record).
@@ -794,6 +817,13 @@ private:
     /// `single_swing`: the attack every creature had before the trees (its kit's, else the generic slash), whatever animation the creature has.
     Attack choose_attack(Npc& n, bool single_swing = false);
     Attack choose_animated(Npc& n, const Fighter* target, TreeWhy* why = nullptr);
+    /// Whether the fire notify with this key of the ability flies a projectile whose targeting record asks for a line of sight (los_check): the record of the fire's own key, else the ability's own.
+    bool fire_asks_sight(const abilities::AbilityDef& def, int key) const;
+    /// Whether a fire of any of the ability's montages asks for one: such a throw is not picked while its creature does not see its target (cached for the ability).
+    bool throw_needs_sight(const abilities::AbilityDef& def);
+    /// `sees` for the creature `n` and the target `target_id`: asked once for each tick (a creature asks it at its pick, at its walk and at its throw), and the walking map's line, unasked of the cache,
+    /// without the meshes.
+    bool sees_target(Npc& n, uint64_t target_id, const Vec3& from, const Vec3& to);
     /// What the tree's conditions are asked about for `n` and its `target` (null: the creature only stands ready): its distance, facing, health, clocks, effects, rolls and selectors, as `choose_animated`
     /// and the walks ask them.  `distance` and `angle` are the surface distance to the target and how far off the creature's facing it stands.  False when the creature has no place in the world.
     bool  tree_context(Npc& n, const Fighter* target, CondContext& ctx, double& distance, double& angle);
@@ -1181,6 +1211,13 @@ private:
     /// Everything the player applied goes (he left the area or died).
     void  drop_effects_of(uint64_t instigator);
     void  begin_reset(Npc& n, double now);
+    /// A creature whose fight is reset is on its way home, or gets there: when its walk was refused (the map under it had been taken away as the last player left) or came to an end short of home, the way
+    /// is ordered again a second later, once the map is there.  With the map there it is put at its home when no way home exists for 5 s, or when it has not come 1 m from the place it was last noted at for
+    /// 10 s (its walk counts as running, or is ordered again and again).  A creature that gets along is never put there, however long its way is, and no clock runs while the map under it is gone or its feet
+    /// are held (`feet_held`).  Called at every look of a creature the AI has in its reset (`think`).
+    void  keep_going_home(Npc& n, double now);
+    /// Whether nothing of the creature's own walk can take a step now: it is rooted, stunned or frozen (or snared to no speed), thrown or pushed, carried by a montage, or standing for a move of its tree.
+    bool  feet_held(const Npc& n, double now) const;
     // ---- creatures that bring other creatures into the world (combat/combat_summons.inc)
     /// The effect of the ability's hit that brings creatures the world plays (summon.h kPlayedSummonEffects); null for an ability that has none.
     const abilities::EffectDef* summon_effect_of(Npc& n, const abilities::AbilityDef& def);
@@ -1237,6 +1274,9 @@ private:
     world::ActorRegistry&  registry_;
     npc::NpcWorld*         npcs_world_;
     const nav::AreaNav*    nav_;
+    std::shared_ptr<const nav::SightWorld> sight_;   // the world's thread only: PlayerWorld hands it over once, finished (set_sight)
+    mutable SightStats     sight_stats_;
+    std::map<int64_t, bool> throw_sight_;            // an ability's guid -> whether a fire of its montages asks for sight (throw_needs_sight)
     const CombatData&      data_;
     const abilities::Catalog& catalog_;
     const NpcStatBook&     book_;
