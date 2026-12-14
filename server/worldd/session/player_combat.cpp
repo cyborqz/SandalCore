@@ -493,6 +493,11 @@ void PlayerSession::open_loot(Connection& conn, const combat::Corpse& corpse, co
     if (!corpse.is_pile && !corpse.rights.count(pb_.setup().guids.pawn.ObjectId)) return ignore("the player did not fight it");
     const GoodPosition at = checker_.good();
     if (std::hypot(actor.x - at.x, actor.y - at.y) > kInteractRangeCm) return ignore("it is " + std::to_string(static_cast<int>(std::hypot(actor.x - at.x, actor.y - at.y) / 100.0)) + " m away");
+    if (loot_slots_listed(corpse) == 0) {   // stacks are left, none of them is his: the game's window lists none and closes itself, so none is sent and no window of his is open here
+        if (loot_actor_ == corpse.npc) loot_actor_ = 0;
+        say_loot_not_yours();
+        return ignore("nothing in it is his yet");
+    }
     const content::ContentDb* db = world_ ? world_->content() : nullptr;
     if (!db || !room_for(2)) return;
     break_stealth_for_action(conn, now);
@@ -519,7 +524,7 @@ void PlayerSession::open_loot(Connection& conn, const combat::Corpse& corpse, co
             slot.item = items::to_instance(it);
             slot.slot = static_cast<int32_t>(i);
             slot.check_loot_permission = true;
-            slot.loot_permission.push_back(me);
+            slot.loot_permission.push_back(loot_permission_of(s, me));   // (the opener's GUID for a stack he may take, the holder's for another member's)
         }
         data.storage.push_back(std::move(slot));
     }
@@ -528,6 +533,7 @@ void PlayerSession::open_loot(Connection& conn, const combat::Corpse& corpse, co
     ++loot_opens_;
     spdlog::log(level_for(loot_logged_), "[session] {}: opens the loot of {} ({} stack(s))", name(), corpse.name, corpse.remaining());
     queue("ClientReceiveLootStoragePayload", [loot_actor_guid, data](bootstrap::PlayerBootstrap& pb) { return pb.loot_payload(loot_actor_guid, data); }, conn, /*must_build=*/true);
+    note_loot_window(corpse.npc);   // (so that a take of another player's reaches this window too)
 }
 
 void PlayerSession::on_loot_request(Connection& conn, const repl::ClientRpc& rpc, Clock::time_point now) {
@@ -568,6 +574,7 @@ void PlayerSession::on_loot_request(Connection& conn, const repl::ClientRpc& rpc
     // An event that fails is skipped and the others are taken (the game's server judges each event of a request on its own); a request with no event left is refused.
     std::vector<size_t> slots;
     size_t skipped = 0;
+    bool belongs_to_another = false;   // an event named a stack that is another member's
     std::string first_why;
     const auto skip = [&](const std::string& why) {
         ++skipped;
@@ -579,6 +586,7 @@ void PlayerSession::on_loot_request(Connection& conn, const repl::ClientRpc& rpc
         if (s.slot < 0 || static_cast<size_t>(s.slot) >= corpse->loot.size()) { skip("an event names a slot that is none"); continue; }
         const size_t slot = static_cast<size_t>(s.slot);
         if (corpse->loot[slot].taken) { skip("a stack was taken already"); continue; }
+        if (!loot_may_take(corpse->loot[slot])) { skip("that stack belongs to another member of the group"); belongs_to_another = true; continue; }   // (its claim, at this moment)
         if (!e.item.has_item || e.item.record_id != static_cast<uint64_t>(corpse->loot[slot].item) || !(e.item.guid == loot_guid(corpse->npc, slot))) {
             skip("an event's item is not the stack of its slot");
             continue;
@@ -586,7 +594,10 @@ void PlayerSession::on_loot_request(Connection& conn, const repl::ClientRpc& rpc
         if (std::find(slots.begin(), slots.end(), slot) != slots.end()) { skip("a slot twice"); continue; }
         slots.push_back(slot);
     }
-    if (slots.empty()) return refuse(first_why.empty() ? std::string("no event can be taken") : first_why);
+    if (slots.empty()) {
+        if (belongs_to_another) say_loot_not_yours();   // (nothing is left of the request: he reads one system line)
+        return refuse(first_why.empty() ? std::string("no event can be taken") : first_why);
+    }
     if (skipped > 0) spdlog::log(level_for(loot_logged_), "[session] {}: {} event(s) of the loot request are skipped ({}); the other {} are taken", name(), skipped, first_why, slots.size());
     // the bag takes each stack or leaves it (a full bag leaves the rest in the corpse)
     std::vector<bootstrap::LootRemoval> removed;
@@ -678,10 +689,11 @@ void PlayerSession::on_loot_request(Connection& conn, const repl::ClientRpc& rpc
         sync_cargo(conn, now);
     }
     spdlog::log(level_for(loot_logged_), "[session] {}: takes {} stack(s) from {}: {} storage event(s) into the bag", name(), removed.size(), corpse->name, all.events.size());
-    if (corpse->remaining() == 0) {
+    loot_taken_here(*corpse, *actor, removed);   // (the other players at this corpse lose the stacks from their windows too, and the last take closes them all)
+    if (corpse->remaining() == 0 || loot_slots_listed(*corpse) == 0) {   // (the corpse is empty, or nothing left in it is his: the window closes, and the corpse stays when stacks are left)
         const FIntrepidNetworkGUID loot_actor_guid = actor->actor.guid;
         queue("ClientRemoveListenerFromStorage", [loot_actor_guid](bootstrap::PlayerBootstrap& pb) { return pb.loot_listener_removed(loot_actor_guid); }, conn, /*must_build=*/true);
-        after->emptied(corpse->npc, npc_world_->world_clock());
+        if (corpse->remaining() == 0) after->emptied(corpse->npc, npc_world_->world_clock());
         loot_actor_ = 0;
     }
     quest_notified(conn, "LootItem", static_cast<int64_t>(removed.size()), now);   // the Destiny task that asks for loot: each stack taken (the corpse and the window are done with)

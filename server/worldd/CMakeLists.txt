@@ -378,10 +378,17 @@ add_library(worldd_core STATIC
     world/ground_crates.cpp
     world/ground_crates.h
     session/player_group_lines.cpp
+    session/player_group_loot.cpp
+    session/group_loot_hook.h
     world/group_chat.cpp
     world/group_chat.h
     world/group_info.cpp
     world/group_info.h
+    world/group_loot.cpp
+    world/group_loot.h
+    world/loot_claim.h
+    world/loot_vote.cpp
+    world/loot_vote.h
     world/guild_wars.cpp
     world/guild_wars.h
     world/actor_registry.cpp
@@ -816,7 +823,8 @@ target_sources(test_worldd_combat PRIVATE
     tests/combat_reg_cultists_fights.cpp
     tests/combat_reg_area_spells.cpp
     tests/combat_reg_spawn_levels.cpp
-    tests/combat_reg_cast_turning.cpp)
+    tests/combat_reg_cast_turning.cpp
+    tests/combat_reg_damage_count.cpp)
 
 # what follows a death (plan E1, stage 3, part 2): the experience, the loot, the corpse and the respawn on the real content.db
 worldd_add_test(test_worldd_aftermath)
@@ -879,6 +887,9 @@ target_compile_definitions(test_worldd_ground_crates PRIVATE
 
 # party, raid and squad chat: the routing of a group line and the texts of the group's info lines (no session in either)
 worldd_add_test(test_worldd_group_chat)
+
+# the loot rules of a party and a raid: the claims of a corpse's stacks, the turn, whose kill it is and the vote on a change of the rules (no session in any of them)
+worldd_add_test(test_worldd_group_loot)
 
 # construction and commodity crate selling (pricing, filters, Crate Sell Window, carried-crate cleanup)
 worldd_add_test(test_worldd_crate_sell)

@@ -36,6 +36,15 @@ public:
         std::vector<GroupSquad>     squads;             // a raid's non-empty squads, in number order; a party's is built
         uint64_t                    shout_privilege = 2;   // RaidSettings.ShoutPrivilege of a raid
         bool                        member_shouts = true;  // PartySettings.bEnableMemberShouts: a party's "Enable Party Member Shouts" (a new party starts with it on)
+        // ---- the group's loot (session/player_group_loot.cpp) ----
+        group_loot::Rules           loot_party;             // the party's loot rules; a new party has the game's own starting rules
+        group_loot::Rules           loot_raid;              // the raid's own: a party that becomes a raid copies its rules here
+        bool                        loot_use_party = false; // the raid's "Use Party Loot Rules" box: ticked, the party's rules count in the raid
+        size_t                      loot_turn = 0;          // where the turn stands: an index into `members` (group_loot::decide)
+        std::optional<group_loot::Vote> loot_vote;          // the vote on a change of the rules that is running, if one is
+        bool                        loot_vote_raid = false; // ... for the raid's rules (the raid leader's call) or the party's
+        /// The rules a corpse is shared by: a raid's own, or the party's (a party's, and a raid's that uses the party's).
+        const group_loot::Rules& loot_rules() const { return raid && !loot_use_party ? loot_raid : loot_party; }
     };
 
     /// True when the session is in a group.

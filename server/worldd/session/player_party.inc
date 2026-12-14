@@ -234,6 +234,9 @@ bootstrap::GroupClientData party_frame_data(const PlayerSession::PartyGroup& gro
     data.group_type = group.raid ? 1 : 0;
     data.shout_privilege = group.shout_privilege;
     data.party_member_shouts = group.member_shouts;
+    data.party_rules = group.loot_party;
+    data.raid_rules = group.loot_raid;
+    data.use_party_rules = group.loot_use_party;
     for (PlayerSession* member : group.members) {
         if (!member) continue;
         data.members.push_back(party_member_of(*member));
@@ -304,6 +307,14 @@ std::optional<bool> party_call_bool(const repl::ClientRpc& rpc, const char* path
 }
 
 }  // namespace
+
+PlayerSession::PartyGroup* PlayerSession::party_group_by_key(uint64_t key) {
+    if (key == 0) return nullptr;
+    for (const auto& group : party_groups()) {
+        if (reinterpret_cast<uintptr_t>(group.get()) == key) return group.get();   // (the key is only compared with the groups there are: a key that names none is none)
+    }
+    return nullptr;
+}
 
 void PlayerSession::start_party() {
     auto group = std::make_unique<PartyGroup>();
@@ -402,6 +413,9 @@ void PlayerSession::send_party_settings(PlayerSession& to, const PartyGroup& gro
     settings.party_member_shouts = group.member_shouts;
     settings.raid_shout_privilege = group.shout_privilege;
     settings.squad_member_shouts = group.raid ? true : group.member_shouts;   // (a party's squad shouts follow the party's setting; a raid member's squad holds its own)
+    settings.party_rules = group.loot_party;
+    settings.raid_rules = group.loot_raid;
+    settings.use_party_rules = group.loot_use_party;
     if (const GroupSquad* squad = to.own_squad()) settings.squad_member_shouts = squad->member_shouts;
     to.queue("ClientUpdateGroupSettings", [settings](bootstrap::PlayerBootstrap& pb) { return pb.group_settings(settings); }, *conn);
 }
@@ -457,7 +471,9 @@ void PlayerSession::remove_from_party(PlayerSession& who, GroupExit how, const c
     }
     const bool was_leader = is_party_leader(*group, who);
     const bool was_master_looter = party_same_guid(group->master_looter_guid, party_guid_of(who));
+    const std::array<uint32_t, 4> who_guid = party_guid_of(who);
     const GroupNews news = leaving_news(*group, who, how);   // the names, the kind and the receivers, before the group changes (it may be erased below)
+    group->loot_turn = group_loot::turn_after_removal(group->loot_turn, static_cast<size_t>(at - group->members.begin()));   // (a holder who leaves does not stop the turn)
     group->members.erase(at);
     if (group->raid) remove_from_squad(*group, who);
     who.party_group_ = nullptr;
@@ -486,6 +502,8 @@ void PlayerSession::remove_from_party(PlayerSession& who, GroupExit how, const c
     }
     send_party_frame(*group, why);
     send_group_news(news);
+    if (was_leader) end_loot_vote(*group);   // (the leader changed: a vote of the old one is over, with no result)
+    else loot_vote_member_left(*group, who_guid);   // (the vote counts again, and may pass or fail on it)
 }
 
 void PlayerSession::clear_pending_invitations() {
@@ -509,6 +527,7 @@ void PlayerSession::leave_party_on_finish() {
 }
 
 void PlayerSession::forget_party() {
+    forget_group_loot();   // (the corpses' windows lose this session too)
     clear_pending_invitations();
     PartyGroup* group = party_group_;
     party_group_ = nullptr;
@@ -517,6 +536,8 @@ void PlayerSession::forget_party() {
     if (at == group->members.end()) return;
     const bool was_leader = is_party_leader(*group, *this);
     const bool was_master_looter = party_same_guid(group->master_looter_guid, party_guid_of(*this));
+    group->loot_turn = group_loot::turn_after_removal(group->loot_turn, static_cast<size_t>(at - group->members.begin()));
+    end_loot_vote(*group);   // (a session that is destroyed counts for no vote: the vote ends with no result)
     group->members.erase(at);
     if (group->raid) remove_from_squad(*group, *this);
     if (group->members.empty()) {
@@ -536,6 +557,7 @@ void PlayerSession::forget_party() {
 
 void PlayerSession::run_party(Connection& conn, Clock::time_point now) {
     send_group_lines(conn, now);   // (the next info line, when its turn has come)
+    run_group_loot(conn, now);     // (the clock of the vote on a change of the loot rules, of this player's own group)
     std::vector<PartyGroup*> due;
     for (const auto& group : party_groups()) {
         for (const GroupInvite& invite : group->invitations) {
@@ -709,6 +731,7 @@ void PlayerSession::on_party_transfer(Connection& conn, const repl::ClientRpc& r
         return;
     }
     party_group_->leader_guid = party_guid_of(*target);
+    end_loot_vote(*party_group_);   // (the leader changed: the vote of the old one is over, with no result)
     // a party's one squad is built from the leader, so there is no squad leader to move; a raid's squad marks stay as they are
     send_party_frame(*party_group_, "the leader changed");
     if (!party_group_->raid) send_party_settings(*party_group_);

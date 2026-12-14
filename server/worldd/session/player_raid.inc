@@ -32,6 +32,9 @@ void PlayerSession::party_to_raid(PartyGroup& group) {
     squad.member_shouts = true;
     group.squads.push_back(std::move(squad));
     group.shout_privilege = 2;   // (the party's own member shouts setting is not touched: a raid's shouts are its squads' and this privilege, and the party's setting is back in force if the raid becomes a party again)
+    group.loot_raid = group.loot_party;   // the raid starts with a copy of the party's loot rules and its own, the box off
+    group.loot_use_party = false;
+    end_loot_vote(group);   // (a vote on the rules ends with no result)
     send_party_frame(group, "the party became a raid");
     announce_all(group.members, group_info::Line::PartyToRaid);
     spdlog::log(level_for(party_logged_, 20), "[party] {}: the party became a raid ({} member(s))", name(), group.members.size());
@@ -51,6 +54,7 @@ void PlayerSession::raid_to_party(PartyGroup& group) {
     group.raid = false;
     group.squads.clear();
     group.shout_privilege = 2;   // (the party's own member shouts setting is not touched: it was kept while the group was a raid and is the party's again)
+    end_loot_vote(group);   // (a vote on the rules ends with no result; the party's loot rules were kept while it was a raid and are the party's again)
     send_party_frame(group, "the raid became a party");
     announce_all(group.members, group_info::Line::RaidToParty);
     spdlog::log(level_for(party_logged_, 20), "[party] {}: the raid became a party ({} member(s))", name(), group.members.size());

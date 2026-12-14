@@ -41,6 +41,12 @@ enum class Line : uint8_t {
     RaidToParty,          // our wording
     PartyDisbanded,       // our wording
     RaidDisbanded,        // recorded
+    NewPartyMasterLooter,       // our wording
+    NewRaidMasterLooter,        // our wording
+    PartyLootRulesChanged,      // our wording
+    RaidLootRulesChanged,       // our wording
+    PartyLootRulesDeclined,     // our wording
+    RaidLootRulesDeclined,      // our wording
 };
 
 /// One row of the table: the string table key, the English text ("{0}" where the player's name goes), the chat category the client files it under, whether the

@@ -330,7 +330,8 @@ struct DeathEvent {
     std::string            archetype;         // the Blueprint's archetype path (the mob display name table's key)
     const world::NpcInfo*  info = nullptr;    // valid during the call
     const npc::MotionStats* motion = nullptr; // the Blueprint's row (its reward tables ...), null when the table has none
-    std::set<uint64_t>     attackers;         // everyone with threat on it: who may loot and gets XP
+    std::set<uint64_t>     attackers;         // everyone with threat on it: who gets XP, and who may loot unless a side is chosen (aftermath.h)
+    std::vector<std::pair<uint64_t, double>> damage;   // what each player's hits took from its Health and shields (CombatWorld::land_hit), in the order of the first hit that did damage
     bool                   gm = false;        // a game master killed it (CombatWorld::gm_kill): nobody fought it
 };
 
@@ -455,6 +456,8 @@ public:
     void player_died(uint64_t actor_id, uint64_t killer = 0, double now = 0);
     /// The port of the player whose pawn is `actor_id` (null: none joined).
     PlayerPort* find_player(uint64_t actor_id) { return player(actor_id); }
+    /// What the hits of `player` (an actor id) took from the creature `npc_actor`'s Health and shields in the fight it is in, without what went past 0 (0: none, or no such creature).
+    double damage_dealt(uint64_t npc_actor, uint64_t player) const;
     const std::vector<PlayerPort*>& players() const { return players_; }
     /// The joined players' pawns that are no pet, with their Health and whether they are of `self`'s party (the caster included: self), for the
     /// targeting of an ally hit (a Bard's Saga).

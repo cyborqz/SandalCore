@@ -721,6 +721,7 @@ void test_kill_reward_carries_the_elite_rank(Fixture& f) {
 #include "aftermath_poi_gear_tests.inc"
 #include "aftermath_summon_tests.inc"
 #include "aftermath_minotaur_tests.inc"
+#include "aftermath_group_loot_tests.inc"
 
 int main() {
     if (!real_db_present()) {
@@ -766,6 +767,7 @@ int main() {
     test_poi_gear_level_gap_through_the_module(f);
     test_a_spiderlings_kill_gives_no_experience_and_no_loot_and_its_corpse_closes_by_itself(f);
     test_a_summoners_wolf_and_raven_give_no_experience_and_no_loot_called_or_standing(f);
+    test_group_loot_side_hook(f);
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

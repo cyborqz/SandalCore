@@ -74,6 +74,7 @@
 #include "protocol/repl/market_rpc.h"
 #include "protocol/repl/trade_rpc.h"
 #include "protocol/repl/guild_war_rpc.h"
+#include "world/group_loot.h"
 
 #include <array>
 #include <map>
@@ -223,16 +224,22 @@ struct GroupClientData {
     uint64_t                  group_type = 0;
     uint64_t                  shout_privilege = 2;
     bool                      party_member_shouts = true;   // PartySettings.bEnableMemberShouts: the party's "Enable Party Member Shouts"
+    group_loot::Rules         party_rules;                  // PartySettings.LootAllocationMethods: the party's loot rules (the game's starting rules for a new party)
+    group_loot::Rules         raid_rules;                   // RaidSettings.LootAllocationMethods: the raid's own
+    bool                      use_party_rules = false;      // RaidSettings.bOverridePartyLootSettings: the raid's "Use Party Loot Rules" box
     std::vector<GroupMember>  members;
     std::vector<GroupSquadData> squads;
 };
 
 /// The settings a ClientUpdateGroupSettings carries to one member: the party's member shouts, the raid's shout privilege (0 everybody, 1 squad leaders, 2 raid leader only)
-/// and the member shouts of the squad he is in.  The loot methods are the party frame's defaults.
+/// the member shouts of the squad he is in, and the group's loot rules (the party's, the raid's and the raid's "Use Party Loot Rules" box).
 struct GroupSettings {
-    bool     party_member_shouts = true;
-    uint64_t raid_shout_privilege = 2;
-    bool     squad_member_shouts = true;
+    bool              party_member_shouts = true;
+    uint64_t          raid_shout_privilege = 2;
+    bool              squad_member_shouts = true;
+    group_loot::Rules party_rules;
+    group_loot::Rules raid_rules;
+    bool              use_party_rules = false;
 };
 
 /// One member of a group as ClientUpdateGroup's squad element carries it: the name, the character GUID, the class, the nine PlayerStats values and the online flag
@@ -756,8 +763,13 @@ public:
     std::optional<Send> group_invite(const std::array<uint32_t, 4>& group_guid, const std::string& inviter_name, uint64_t group_type);
     /// ClientRequestConvertToRaid(InvitedPlayer): the 9th invitation's ask to the leader; his yes is ServerAcceptConvertToRaid.
     std::optional<Send> convert_to_raid_request(const std::string& invited_player);
-    /// ClientUpdateGroupSettings with `settings` (the group's own; a new party's are member shouts on, the raid's privilege 2) and the loot methods of the party frame.
+    /// ClientUpdateGroupSettings with `settings` (the group's own; a new party's are member shouts on, the raid's privilege 2 and the game's starting loot rules).
     std::optional<Send> group_settings(const GroupSettings& settings = GroupSettings{});
+    /// ClientRequestGroupLootAllocationMethodsApproval(RequestingPlayer, Methods): the leader `requesting_player` proposes `rules` and the member is asked; his answer is
+    /// ServerApproveGroupLootAllocationMethods or ServerRejectGroupLootAllocationMethods with the same rules.
+    std::optional<Send> loot_vote_request(const std::string& requesting_player, const group_loot::Rules& rules);
+    /// ClientUpdatePartyMasterLooter(MasterLooter): the master looter of the group is the character `guid`.
+    std::optional<Send> master_looter_update(const std::array<uint32_t, 4>& guid);
     /// ClientPromptResurrect(InstigatorGuid): the dead player is asked whether `instigator` (the Cleric's character GUID) raises him.  Social, seeing other
     /// players: their death (the three calls are the generated schema's, AAoCPlayerController; no recording of the path exists).
     std::optional<Send> resurrect_prompt(const std::array<uint32_t, 4>& instigator);

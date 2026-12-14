@@ -185,6 +185,7 @@ void test_creature_burn(Fixture& f) {
     double sum = 0;
     for (const Tick& tk : ticks) sum += tk.value;
     CHECKF(near(world.max_health_of(wolf) - world.health_of(wolf), -sum, 0.5), "the Wolf lost what the ticks took: %.2f of %.2f Health", world.max_health_of(wolf) - world.health_of(wolf), -sum);
+    CHECKF(near(world.damage_dealt(wolf, player.actor_id()), world.max_health_of(wolf) - world.health_of(wolf), 0.5), "...and the burn's damage is the burning player's: the damage count says %.2f", world.damage_dealt(wolf, player.actor_id()));
     // the ticks the client was told: the confirmation the session makes from a note (Instigator the player, Source the Wolf, the number the tick took)
     {
         combat::EffectHitNote note;

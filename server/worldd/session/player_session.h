@@ -301,6 +301,7 @@
 #include "vendor/shop_window.h"
 #include "warehouse/warehouse.h"
 #include "world/group_chat.h"
+#include "world/loot_vote.h"
 
 #include <spdlog/common.h>
 

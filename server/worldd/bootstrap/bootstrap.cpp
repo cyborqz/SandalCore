@@ -55,16 +55,21 @@ namespace {
 
 Value object(const FIntrepidNetworkGUID& g) { return Value(g); }
 
-/// The loot methods of a party frame: Common 0, the six rarities 2, the deprecated five 0.  `methods` is the struct's
-/// "...LootAllocationMethods" path; its "...LootAllocationMethodsDEPRECATED" sibling holds the old five.
-bool set_loot_methods(const schema::RpcSchema& rpc, repl::RpcParams& params, const std::string& methods) {
-    bool ok = true;
-    const auto set = [&](const std::string& path, Value value) { ok = repl::set_rpc_param(rpc, params, path, std::move(value)) && ok; };
-    set(methods + ".DefaultLootAllocationMethod", Value::u64(0));
-    set(methods + ".CommonLootAllocationMethod", Value::u64(0));
-    for (const char* rarity : {"Uncommon", "Rare", "Heroic", "Epic", "Legendary", "Artifact"}) {
-        set(methods + "." + rarity + "LootAllocationMethod", Value::u64(2));
+/// The eight loot methods of `rules` (the default rule, then Common to Artifact) at `methods`, the path of an FLootAllocationMethods.
+bool set_methods(const schema::RpcSchema& rpc, repl::RpcParams& params, const std::string& methods, const group_loot::Rules& rules) {
+    bool ok = repl::set_rpc_param(rpc, params, methods + ".DefaultLootAllocationMethod", Value::u64(rules.default_rule));
+    static const char* const kRarities[group_loot::kRarities] = {"Common", "Uncommon", "Rare", "Heroic", "Epic", "Legendary", "Artifact"};
+    for (size_t i = 0; i < group_loot::kRarities; ++i) {
+        ok = repl::set_rpc_param(rpc, params, methods + "." + kRarities[i] + "LootAllocationMethod", Value::u64(rules.by_rarity[i])) && ok;
     }
+    return ok;
+}
+
+/// The loot methods of a group frame or settings update: the group's rules, and the deprecated five 0.  `methods` is the struct's
+/// "...LootAllocationMethods" path; its "...LootAllocationMethodsDEPRECATED" sibling holds the old five.
+bool set_loot_methods(const schema::RpcSchema& rpc, repl::RpcParams& params, const std::string& methods, const group_loot::Rules& rules) {
+    bool ok = set_methods(rpc, params, methods, rules);
+    const auto set = [&](const std::string& path, Value value) { ok = repl::set_rpc_param(rpc, params, path, std::move(value)) && ok; };
     for (const char* old : {"PoorLootAllocationMethod", "CommonAndUncommonLootAllocationMethod", "RareAndEpicLootAllocationMethod",
                             "LegendaryLootAllocationMethod", "ContainerAllocationMethod"}) {
         set(methods + "DEPRECATED." + old, Value::u64(0));
@@ -72,17 +77,17 @@ bool set_loot_methods(const schema::RpcSchema& rpc, repl::RpcParams& params, con
     return ok;
 }
 
-/// The party settings a frame carries: whether member shouts are on, and the loot methods of a party.
-bool set_party_settings(const schema::RpcSchema& rpc, repl::RpcParams& params, const std::string& block, bool member_shouts) {
+/// The party settings a frame carries: whether member shouts are on, and the loot methods of the party.
+bool set_party_settings(const schema::RpcSchema& rpc, repl::RpcParams& params, const std::string& block, bool member_shouts, const group_loot::Rules& rules) {
     bool ok = repl::set_rpc_param(rpc, params, block + ".bEnableMemberShouts", Value::boolean(member_shouts));
-    return set_loot_methods(rpc, params, block + ".LootAllocationMethods") && ok;
+    return set_loot_methods(rpc, params, block + ".LootAllocationMethods", rules) && ok;
 }
 
-/// The raid settings a frame carries: the shout privilege it is given, the party's loot overridden off, and the party's loot methods.
-bool set_raid_settings(const schema::RpcSchema& rpc, repl::RpcParams& params, const std::string& block, uint64_t shout_privilege) {
+/// The raid settings a frame carries: the shout privilege it is given, whether the raid uses the party's loot rules, and the raid's own loot methods.
+bool set_raid_settings(const schema::RpcSchema& rpc, repl::RpcParams& params, const std::string& block, uint64_t shout_privilege, bool use_party_rules, const group_loot::Rules& rules) {
     bool ok = repl::set_rpc_param(rpc, params, block + ".ShoutPrivilege", Value::u64(shout_privilege));
-    ok = repl::set_rpc_param(rpc, params, block + ".bOverridePartyLootSettings", Value::boolean(false)) && ok;
-    return set_loot_methods(rpc, params, block + ".LootAllocationMethods") && ok;
+    ok = repl::set_rpc_param(rpc, params, block + ".bOverridePartyLootSettings", Value::boolean(use_party_rules)) && ok;
+    return set_loot_methods(rpc, params, block + ".LootAllocationMethods", rules) && ok;
 }
 
 /// FMath::RoundToInt: floor(x + 0.5).
@@ -2392,8 +2397,8 @@ std::optional<Send> PlayerBootstrap::group_update(const GroupClientData& group) 
         squads.elements.push_back(std::move(squad));
     }
     set("NewGroup.Squads", Value(std::move(squads)));
-    good = set_raid_settings(*rpc, params, "NewGroup.RaidSettings", group.shout_privilege) && good;
-    good = set_party_settings(*rpc, params, "NewGroup.PartySettings", group.party_member_shouts) && good;
+    good = set_raid_settings(*rpc, params, "NewGroup.RaidSettings", group.shout_privilege, group.use_party_rules, group.raid_rules) && good;
+    good = set_party_settings(*rpc, params, "NewGroup.PartySettings", group.party_member_shouts, group.party_rules) && good;
     if (!good) return std::nullopt;
     BunchWriter bits;
     bool failed = false;
@@ -2472,8 +2477,8 @@ std::optional<Send> PlayerBootstrap::group_settings(const GroupSettings& setting
     const schema::RpcSchema* rpc = pc_.obj.schema->rpc("ClientUpdateGroupSettings");
     if (!rpc) return std::nullopt;
     repl::RpcParams params;
-    bool good = set_party_settings(*rpc, params, "PartySettings", settings.party_member_shouts);
-    good = set_raid_settings(*rpc, params, "RaidSettings", settings.raid_shout_privilege) && good;
+    bool good = set_party_settings(*rpc, params, "PartySettings", settings.party_member_shouts, settings.party_rules);
+    good = set_raid_settings(*rpc, params, "RaidSettings", settings.raid_shout_privilege, settings.use_party_rules, settings.raid_rules) && good;
     good = repl::set_rpc_param(*rpc, params, "SquadSettings.bEnableMemberShouts", Value::boolean(settings.squad_member_shouts)) && good;
     if (!good) return std::nullopt;
     BunchWriter bits;
@@ -2485,6 +2490,44 @@ std::optional<Send> PlayerBootstrap::group_settings(const GroupSettings& setting
     repl::BlockHeader header;
     if (repl::write_content_block(e.payload, header, field) == 0) return std::nullopt;
     return finish(Role::PlayerController, false, "ClientUpdateGroupSettings", std::move(e));
+}
+
+std::optional<Send> PlayerBootstrap::loot_vote_request(const std::string& requesting_player, const group_loot::Rules& rules) {
+    if (!ok_) return std::nullopt;
+    const schema::RpcSchema* rpc = pc_.obj.schema->rpc("ClientRequestGroupLootAllocationMethodsApproval");
+    if (!rpc) return std::nullopt;
+    repl::RpcParams params;
+    bool good = repl::set_rpc_param(*rpc, params, "RequestingPlayer", Value::str(requesting_player));
+    good = set_methods(*rpc, params, "Methods", rules) && good;
+    if (!good) return std::nullopt;
+    BunchWriter bits;
+    bool failed = false;
+    if (repl::write_rpc_params(*rpc, params, bits, {}, &failed) == 0 || failed) return std::nullopt;
+    BunchWriter field;
+    if (repl::write_field(*pc_.obj.schema, rpc->field_index, bits, field) == 0) return std::nullopt;
+    Emission e;
+    repl::BlockHeader header;
+    if (repl::write_content_block(e.payload, header, field) == 0) return std::nullopt;
+    return finish(Role::PlayerController, false, "ClientRequestGroupLootAllocationMethodsApproval", std::move(e));
+}
+
+std::optional<Send> PlayerBootstrap::master_looter_update(const std::array<uint32_t, 4>& guid) {
+    if (!ok_) return std::nullopt;
+    const schema::RpcSchema* rpc = pc_.obj.schema->rpc("ClientUpdatePartyMasterLooter");
+    if (!rpc) return std::nullopt;
+    repl::RpcParams params;
+    bool good = true;
+    for (int i = 0; i < 4; ++i) good = repl::set_rpc_param(*rpc, params, std::string("MasterLooter.") + "ABCD"[i], Value::i64(static_cast<int32_t>(guid[static_cast<size_t>(i)]))) && good;
+    if (!good) return std::nullopt;
+    BunchWriter bits;
+    bool failed = false;
+    if (repl::write_rpc_params(*rpc, params, bits, {}, &failed) == 0 || failed) return std::nullopt;
+    BunchWriter field;
+    if (repl::write_field(*pc_.obj.schema, rpc->field_index, bits, field) == 0) return std::nullopt;
+    Emission e;
+    repl::BlockHeader header;
+    if (repl::write_content_block(e.payload, header, field) == 0) return std::nullopt;
+    return finish(Role::PlayerController, false, "ClientUpdatePartyMasterLooter", std::move(e));
 }
 
 std::optional<Send> PlayerBootstrap::default_action_bar() {

@@ -58,3 +58,4 @@
 #include "session/members/crates.inc"
 #include "session/members/crate_sell.inc"
 #include "session/members/sport.inc"
+#include "session/members/group_loot.inc"

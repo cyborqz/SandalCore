@@ -46,6 +46,9 @@ constexpr GlRow kGlRows[] = {
     {"RaidToParty", "Your raid has been converted to a party."},
     {"PartyDisbanded", "Your party has been disbanded."},
     {"RaidDisbanded", "Your raid has been disbanded."},
+    {"NewMasterLooter", "{0} is now the master looter."},
+    {"LootRulesChanged", "The loot rules have been changed."},
+    {"LootRulesDeclined", "The loot rule change was declined."},
 };
 
 /// The callouts player `who` was given from chain `from` on, in order: every item an update of the array added.

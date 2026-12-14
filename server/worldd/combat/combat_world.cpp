@@ -735,6 +735,15 @@ double CombatWorld::shield_of(uint64_t npc_actor, double now) const {
     return total;
 }
 
+double CombatWorld::damage_dealt(uint64_t npc_actor, uint64_t player) const {
+    const auto it = npcs_.find(npc_actor);
+    if (it == npcs_.end()) return 0.0;
+    for (const auto& [id, amount] : it->second->damage) {
+        if (id == player) return amount;
+    }
+    return 0.0;
+}
+
 void CombatWorld::add_threat(uint64_t npc_actor, uint64_t attacker, double amount, double now) {
     Npc* n = combatant(npc_actor);
     if (!n || n->dead) return;
@@ -2052,6 +2061,19 @@ Delivery CombatWorld::land_hit(Npc& nn, uint64_t attacker, const Resolved& r, do
             write_stat(registry_, npc_actor, m.stat_guid, static_cast<float>(after));
         }
     }
+    // the damage the hit did, counted for the player who struck it (the one place every hit of a player, his pet, his burn and his reaction lands, each with the player as the attacker):
+    // what it took from the creature's Health and from its shields, never what went past 0; healing, mana and a miss are no damage; a pet is no creature to count
+    if (!is_pet(npc_actor)) {
+        double dealt = health_shielded;
+        for (size_t i = 0; i < r.mods.size(); ++i) {
+            if (r.mods[i].stat_guid == data_.ids().health && d.effective[i] < 0) dealt += -d.effective[i];
+        }
+        if (dealt > 0) {
+            const auto at = std::find_if(n->damage.begin(), n->damage.end(), [attacker](const std::pair<uint64_t, double>& e) { return e.first == attacker; });
+            if (at == n->damage.end()) n->damage.emplace_back(attacker, dealt);
+            else at->second += dealt;
+        }
+    }
     const bool lethal = n->health() <= 0.0;
     const HolderEvent event = event_of_hit(*n, attacker, r, d, lethal, origin);   // (what reacts to the hit is read now: a death takes the effects off)
     // the owner's hand on its own pet (Extract, Reconstruct): no fight comes of it, and a pet that runs out of Health is gone, for its session to see
@@ -2144,6 +2166,7 @@ void CombatWorld::kill(Npc& n, uint64_t killer, double now, bool gm) {
         e.info = a ? &a->npc : nullptr;
         e.motion = &n.bp;
         e.attackers = n.attackers;
+        e.damage = n.damage;
         e.gm = gm;
         death_hook_(e);
     }
@@ -2697,6 +2720,7 @@ void CombatWorld::begin_reset(Npc& n, double now) {
     n.joined_by_link = false;   // (the fight it was pulled into is over)
     release_minions(n, "its fight is over");   // (the creatures it brought leave with it)
     n.attackers.clear();
+    n.damage.clear();   // (the count is of the fight it was in)
     // the buffs an ally gave it end with the fight it was in; a player's effects stay (a burn follows the creature home)
     effects::Book::Changes changes;
     if (n.book.remove_by_creature(changes) > 0) {

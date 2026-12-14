@@ -40,10 +40,13 @@
 #include "svc/services.h"
 #include "world/actor_registry.h"
 #include "world/corpse.h"
+#include "world/loot_claim.h"
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -95,7 +98,59 @@ struct LootStack {
     int     quality = 1;       // what the item's variation rolled for a kill (item rarities, step 1: gear and resource drops), else the item record's default quality (1, 21, 41 for Glint's tiers)
     bool    taken = false;     // a slot keeps its index when its stack is taken
     std::vector<svc::ItemCustomData> custom_data;   // per-instance FItemInstance::CustomData (e.g. sportfish FishLength = 6, FishWeight = 7)
+    loot::Claim claim;         // whose it is (world/loot_claim.h): free for everyone who may open the corpse, unless a loot-sharing hook said otherwise at the death
 };
+
+// ---- who shares a kill's loot (the hook the session layer fills; this module knows no groups) --------------------------------------------------------------------------
+
+/// A player who fought the creature and is still in the world, as the hook sees him.  `group` is the key the player's port gives (PlayerPort::group_key: the same for the players of one
+/// group, 0 for a player in none).
+struct LootFighter {
+    uint64_t                pawn = 0;
+    std::array<uint32_t, 4> guid{};
+    uint64_t                group = 0;
+    double                  damage = 0;          // what his hits took from the creature's Health and shields (CombatWorld::land_hit), without what went past 0
+    bool                    killing_blow = false;
+};
+
+/// What the module tells the hook about a death, before the loot is rolled: the fighters are in the order of their first hit that did damage (those who did none last).
+struct LootDeath {
+    uint64_t                 npc = 0;
+    double                   at = 0;             // the world's clock at the death
+    double                   x = 0, y = 0;       // where the creature died (cm)
+    std::vector<LootFighter> fighters;
+};
+
+/// A rolled stack as the sharing rules see it: its rarity (items/rarity.h) and whether it is Glint.
+struct LootStackFacts {
+    int  rarity = 0;
+    bool glint = false;
+};
+
+/// A player who may open the corpse without having fought the creature.
+struct LootTaker {
+    uint64_t                pawn = 0;
+    std::array<uint32_t, 4> guid{};
+};
+
+/// What the rules decide for the stacks once they are known.
+struct LootAllotment {
+    std::vector<loot::Claim> claims;       // by stack (fewer than the stacks: the rest are free)
+    std::array<uint32_t, 4>  first{};      // the one the corpse is offered to first (all zero: the first of the fighters)
+};
+
+/// The side that gets the corpse: `winners` are fighters (their pawns) who keep their right, the other fighters get none (their experience and quest credit stay); `takers` may open it too;
+/// `allot` (empty: no rules, the corpse is free for them all) says whose each stack is.  It is called once, inside the death, with the stacks the roll gave, and may use what the hook
+/// captured (the group and its turn) only there.  `note` goes into the death line of the log.
+struct LootSide {
+    std::vector<uint64_t>                                                   winners;
+    std::vector<LootTaker>                                                  takers;
+    std::function<LootAllotment(const std::vector<LootStackFacts>&)>        allot;
+    std::string                                                             note;
+};
+
+/// The hook: who gets the corpse of this death.  nullopt: as before, every fighter has a right and nobody holds a stack.
+using LootSideFn = std::function<std::optional<LootSide>(const LootDeath&)>;
 
 struct Corpse {
     uint64_t                     npc = 0;
@@ -167,6 +222,10 @@ public:
     void set_poi_rewards(const PoiRewards* poi) { poi_ = poi; poi_gear_ready_ = false; }
     /// The tables the points of interest added to the last kill that rolled (empty when it added none).
     const std::vector<int64_t>& last_poi_tables() const { return last_poi_tables_; }
+
+    /// Who gets the loot of a kill (the group's rules, the side with the most damage): called once per kill that rolls loot (not a game master's, not a huntable's) with at least one fighter, before the
+    /// roll.  Without one every fighter may open the corpse, as before groups had rules.  Outlives the module.
+    void set_loot_side(LootSideFn fn) { loot_side_ = std::move(fn); }
 
     /// Which creatures are huntable (their corpse is hunted, not looted): the predicate sees the NpcInfo of the creature that died.  Without one every creature is looted.
     using HuntablePredicate = std::function<bool(const world::NpcInfo&)>;
@@ -266,6 +325,7 @@ private:
     std::function<std::string(int64_t)> name_of_;
     const items::CurrencyTable* currencies_ = nullptr;
     HuntablePredicate          huntable_;
+    LootSideFn                 loot_side_;
     const world::CityNodes*    nodes_ = nullptr;
     const PoiRewards*          poi_ = nullptr;
     std::vector<int64_t>       last_poi_tables_;

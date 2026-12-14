@@ -117,6 +117,9 @@ public:
     std::map<std::string, uint64_t>        bb_targets;
     uint64_t                               killer = 0;
     std::set<uint64_t>                     attackers;
+    /// What each player's hits took from its Health and its shields in the fight it is in (CombatWorld::land_hit), without what went past 0, in the order of the first hit that did
+    /// damage; a reset takes it away with the fight, as it does `attackers`.
+    std::vector<std::pair<uint64_t, double>> damage;
     struct Shield {
         double amount = 0;
         double until = 0;   // 0: until used up

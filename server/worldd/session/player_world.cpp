@@ -12,6 +12,7 @@
 #include "session/mail_jobs.inc"
 
 #include "combat/npc_replicator.h"
+#include "session/group_loot_hook.h"
 #include "market/market.h"
 #include "spawns/camp_prop_heights.h"
 #include "spawns/minion_spawn.h"
@@ -2163,6 +2164,7 @@ void PlayerWorld::start_aftermath() {
     const auto huntable = [this](const world::NpcInfo& i) { return gathering_ && i.interact_def != 0 && gathering_->hunt_kind(i.interact_def) != nullptr; };
     aftermath_->set_huntable(huntable);
     combat_->set_huntable(huntable);
+    aftermath_->set_loot_side(&share_group_loot);   // who gets a corpse: the side with the most damage, and its group's loot rules (session/player_group_loot.cpp)
     aftermath_->install();
     if (!aftermath_config_.enabled) {
         spdlog::info("[loot] OFF (--no-loot): a death gives no experience and no loot, and nothing respawns (the corpse still goes)");

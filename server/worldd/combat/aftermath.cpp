@@ -235,7 +235,50 @@ void Aftermath::on_death(const DeathEvent& d) {
             if (p && std::find(fighters.begin(), fighters.end(), p) == fighters.end()) fighters.push_back(p);
         }
     }
-    for (PlayerPort* p : fighters) c.rights.insert(p->actor_id());
+    // who gets the corpse: asked once, before the roll, of a kill that rolls loot (not a game master's, not a huntable's) that somebody fought.  Without a hook, or when it answers
+    // nothing, every fighter has a right; a side keeps the right of its winners and of the takers it names, and the other fighters keep their experience and nothing else.
+    std::vector<PlayerPort*> winners = fighters;
+    std::optional<LootSide> side;
+    if (loot_side_ && !d.gm && !huntable && !fighters.empty()) {
+        LootDeath told;
+        told.npc = d.npc;
+        told.at = d.at;
+        told.x = d.position.x;
+        told.y = d.position.y;
+        const auto tell = [&](PlayerPort* p, double damage) {
+            LootFighter f;
+            f.pawn = p->actor_id();
+            f.guid = p->character_guid();
+            f.group = p->group_key();
+            f.damage = damage;
+            f.killing_blow = p->actor_id() == d.killer;
+            told.fighters.push_back(f);
+        };
+        for (const auto& [id, damage] : d.damage) {   // the order of the first hit that did damage
+            const auto at = std::find_if(fighters.begin(), fighters.end(), [id = id](PlayerPort* p) { return p->actor_id() == id; });
+            if (at != fighters.end()) tell(*at, damage);
+        }
+        for (PlayerPort* p : fighters) {
+            const bool told_already = std::any_of(told.fighters.begin(), told.fighters.end(), [p](const LootFighter& f) { return f.pawn == p->actor_id(); });
+            if (!told_already) tell(p, 0.0);
+        }
+        side = loot_side_(told);
+        if (side) {
+            winners.clear();
+            for (PlayerPort* p : fighters) {
+                if (std::find(side->winners.begin(), side->winners.end(), p->actor_id()) != side->winners.end()) winners.push_back(p);
+            }
+            if (winners.empty()) {   // (a side that names nobody who fought is not believed)
+                spdlog::warn("[loot] the loot-sharing hook named no winner among the {} fighter(s) of a kill: every fighter has a right", fighters.size());
+                side.reset();
+                winners = fighters;
+            }
+        }
+    }
+    for (PlayerPort* p : winners) c.rights.insert(p->actor_id());
+    if (side) {
+        for (const LootTaker& t : side->takers) c.rights.insert(t.pawn);
+    }
 
     // the respawn: from the death, not from the corpse's closing
     if (d.info) schedule_respawn(*d.info, d.at, d.npc);
@@ -248,7 +291,7 @@ void Aftermath::on_death(const DeathEvent& d) {
         if (ev) {
             std::vector<std::string> tags = d.motion ? tags_of(d.motion->tags) : std::vector<std::string>{};
             double max_level = 1;
-            for (PlayerPort* p : fighters) max_level = std::max<double>(max_level, p->fighter().level());
+            for (PlayerPort* p : winners) max_level = std::max<double>(max_level, p->fighter().level());   // (the loot is rolled for the highest level of the side that gets the corpse)
             if (d.gm) max_level = std::max(1, d.level);   // rolled as for a player of the creature's own level: no level gap takes anything off
             RollContext ctx;
             ctx.npc = ev.get();
@@ -385,10 +428,25 @@ void Aftermath::on_death(const DeathEvent& d) {
             }
             if (!stacks.empty() && !fighters.empty()) {
                 const LootLight light = light_of(stacks);
+                // whose each stack is: the side's rules, now that the stacks are known (once, inside the death)
+                LootAllotment allotment;
+                if (side && side->allot) {
+                    std::vector<LootStackFacts> facts;
+                    facts.reserve(stacks.size());
+                    for (const LootStack& s : stacks) facts.push_back({rarity_of(s.item, s.quality), currencies_ != nullptr && currencies_->kind_of(s.item) != nullptr});
+                    allotment = side->allot(facts);
+                    for (size_t i = 0; i < stacks.size() && i < allotment.claims.size(); ++i) stacks[i].claim = allotment.claims[i];
+                }
+                // the corpse is offered to the one the allotment names first (the member whose turn it is), then the winners, then the takers who did not fight
                 std::vector<protocol::repl::GuidValue> guids;
-                for (PlayerPort* p : fighters) {
-                    const auto w = p->character_guid();
-                    guids.push_back({w[0], w[1], w[2], w[3]});
+                const auto offer = [&guids](const std::array<uint32_t, 4>& w) {
+                    const protocol::repl::GuidValue g{w[0], w[1], w[2], w[3]};
+                    if (std::find(guids.begin(), guids.end(), g) == guids.end()) guids.push_back(g);
+                };
+                if (allotment.first != std::array<uint32_t, 4>{}) offer(allotment.first);
+                for (PlayerPort* p : winners) offer(p->character_guid());
+                if (side) {
+                    for (const LootTaker& t : side->takers) offer(t.guid);
                 }
                 std::string why;
                 const auto parts = world::add_loot(registry_, d.npc, mint_, guids.front(), guids, light.top_rarity, light.has_equipment, why);
@@ -425,7 +483,7 @@ void Aftermath::on_death(const DeathEvent& d) {
                     else if (x.type == "Weapon") kr.weapon_xp += amount;
                     else if (x.type == "NodeActivity") kr.node_xp += amount;
                 }
-                kr.loot = c.parts.has_value();
+                kr.loot = c.parts.has_value() && std::find(winners.begin(), winners.end(), p) != winners.end();   // ("there is loot" is for the side that may take it)
                 p->receive_kill(kr, d.at);
                 stats_.xp_awarded += static_cast<uint64_t>(std::max<int64_t>(0, kr.adventuring_xp));
             }
@@ -440,7 +498,7 @@ void Aftermath::on_death(const DeathEvent& d) {
         listing += (listing.empty() ? "" : ", ") + (n.empty() ? "item " + std::to_string(s.item) : n) + " x" + std::to_string(s.quantity) + " q" + std::to_string(s.quality) + " " +
                  std::string(items::rarity_name(rarity_of(s.item, s.quality)));
     }
-    const std::string who = d.gm ? std::to_string(fighters.size()) + " player(s) in the world may take its loot" : std::to_string(fighters.size()) + " fought it";
+    const std::string who = d.gm ? std::to_string(fighters.size()) + " player(s) in the world may take its loot" : std::to_string(fighters.size()) + " fought it" + (side ? side->note : std::string());
     spdlog::info("[loot] {} ({}, level {}) died: {}{}{}{}{}{}{}, {} stack(s) of loot{}{}{}, closes in {:.0f} s{}{}", shown, d.blueprint, d.level, who, looter_note, roll_note, poi_note, poi_gear_note, gear_note, type_note, c.loot.size(),
                  listing.empty() ? "" : " (", listing, listing.empty() ? "" : ")", c.close_at - d.at, respawns_.empty() ? "" : "; its spawn point refills it",
                  huntable ? "; a huntable: its corpse is hunted with a Bow (no loot)" : "");

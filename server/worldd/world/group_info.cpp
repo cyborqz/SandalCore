@@ -18,7 +18,7 @@ constexpr uint8_t kParty = 16, kRaid = 20;   // the chat category of a party's i
 
 // In the order of `Line`.  `recorded` is true where the game was seen to send exactly this key and text; a row with false is our own wording in the
 // game's style (no recording shows that event), and its key is our own.
-constexpr std::array<Info, 17> kLines = {{
+constexpr std::array<Info, 23> kLines = {{
     {"CreateParty",        "You've created a party!",                   kParty, true,  false},
     {"PlayerJoinedParty",  "{0} has joined the party!",                 kParty, true,  true},
     {"YouJoinedParty",     "You have joined the party.",                kParty, false, false},   // our wording
@@ -36,6 +36,12 @@ constexpr std::array<Info, 17> kLines = {{
     {"RaidToParty",        "Your raid has been converted to a party.",  kParty, false, false},   // our wording
     {"PartyDisbanded",     "Your party has been disbanded.",            kParty, false, false},   // our wording
     {"RaidDisbanded",      "Your raid has been disbanded.",             kRaid,  true,  false},
+    {"NewMasterLooter",    "{0} is now the master looter.",             kParty, false, true},    // our wording
+    {"NewMasterLooter",    "{0} is now the master looter.",             kRaid,  false, true},    // our wording
+    {"LootRulesChanged",   "The loot rules have been changed.",         kParty, false, false},   // our wording
+    {"LootRulesChanged",   "The loot rules have been changed.",         kRaid,  false, false},   // our wording
+    {"LootRulesDeclined",  "The loot rule change was declined.",        kParty, false, false},   // our wording
+    {"LootRulesDeclined",  "The loot rule change was declined.",        kRaid,  false, false},   // our wording
 }};
 
 /// The game's flags of the three texts: the table entry (Immutable), the composed text (Transient) and a name put into it (CultureInvariant).

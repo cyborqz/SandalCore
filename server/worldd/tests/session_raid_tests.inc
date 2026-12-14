@@ -1153,31 +1153,16 @@ static void test_raid_frame_carries_the_game_shape() {
 AOC_REGISTER_TEST(test_raid_frame_carries_the_game_shape);
 
 static void test_raid_ignored_calls() {
-    std::printf("the left-out calls (raid loot methods, the override, the summon) change no frame and the loot defaults stay\n");
+    std::printf("the left-out call (the summon) changes no frame and the loot defaults stay (the raid's loot rules and the override are handled: session_group_loot_tests.inc)\n");
     PartyWorld w;
     const schema::ClassSchema& pc_cls = class_named("AoCPlayerControllerBP_C");
     CHECK(party_enter(w, 5), "five players enter the world");
     if (!w[0].s || !w[2].s) return;
     CHECK(form_raid(w, 3, pc_cls), "a raid of three");
     const size_t before = w[0].got.size();
-    {
-        const schema::RpcSchema* rpc = pc_cls.rpc("ServerTrySetRaidLootAllocationMethods");
-        repl::RpcParams params;
-        bool ok = rpc != nullptr;
-        const char* const fields[] = {"DefaultLootAllocationMethod", "CommonLootAllocationMethod", "UncommonLootAllocationMethod", "RareLootAllocationMethod",
-                                      "HeroicLootAllocationMethod", "EpicLootAllocationMethod", "LegendaryLootAllocationMethod", "ArtifactLootAllocationMethod"};
-        for (const char* f : fields) ok = ok && repl::set_rpc_param(*rpc, params, std::string("Methods.") + f, repl::Value::u64(1));
-        CHECK(ok && raid_send(w, 0, "ServerTrySetRaidLootAllocationMethods", params), "the raid loot methods call is sent");
-    }
-    {
-        const schema::RpcSchema* rpc = pc_cls.rpc("ServerSetOverridePartyLootSettings");
-        repl::RpcParams params;
-        const bool ok = rpc && repl::set_rpc_param(*rpc, params, "bOverridePartyLootSettings", repl::Value::boolean(true));
-        CHECK(ok && raid_send(w, 0, "ServerSetOverridePartyLootSettings", params), "the override call is sent");
-    }
     CHECK(raid_send(w, 0, "ServerSummonRaid", repl::RpcParams{}), "the summon call is sent");
     w.settle();
-    CHECK(raid_frames_in(w[0].got, pc_cls, before).empty(), "none of them sends a frame");
+    CHECK(raid_frames_in(w[0].got, pc_cls, before).empty(), "it sends no frame");
     const RaidFrame frame = last_raid_frame(w[0].got, pc_cls);
     CHECK(frame.shout_privilege == 2 && !frame.override_loot && frame.raid_default == 0 && frame.raid_common == 0 && frame.raid_uncommon == 2,
           "the frame keeps the loot defaults it sends now");
