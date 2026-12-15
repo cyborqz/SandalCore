@@ -30,6 +30,7 @@ struct VassalTaxRequest {
     int64_t  period_ms = 0;   // between two payments of a vassal
     uint32_t rate_ppm = 0;    // the share of the vassal's treasury, in parts per million (100000: a tenth)
     std::vector<VassalLink> links;
+    bool     force_due = false;   // a game master's switch: every vassal that has a lord pays in this call, whatever its due time (the service moves the due time one period on)
 };
 
 /// What one node that has a lord came to.

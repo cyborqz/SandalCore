@@ -12,6 +12,7 @@ private:
     size_t                     level_up_toasts_sent_ = 0;
     size_t                     node_xp_gains_ = 0;
     std::string                node_maps_levels_;          // the levels the node maps were last sent with (their log line says a change of level)
+    bool                       vassalship_protection_sent_ = true;   // the GameState's bVassalshipProtectionEnabled as this session last told it (a game master changes it for the world; the bootstrap sends only a difference)
     /// The countdown toast of a node that levels up, to the players in its zone (from run_nodes).
     void run_node_levels(Connection& conn, Clock::time_point now);
 public:

@@ -19,6 +19,7 @@ import (
 	"aocrop/services/internal/citynode"
 	"aocrop/services/internal/db"
 	"aocrop/services/internal/dbtest"
+	"aocrop/services/internal/standin"
 )
 
 // SeedJoevaHalcyon is deploy/citynode_seed.json's content in short: Joeva a Town, Halcyon a Village and Joeva's vassal.
@@ -53,13 +54,36 @@ type Env struct {
 	Svc      *citynode.Service
 	Clock    *Clock
 	SeedPath string
+	Vassal   *citynode.VassalData // the game's vassal rules the service runs with (nil: none, as in the data-free build)
+}
+
+var (
+	vassalOnce sync.Once
+	vassalData *citynode.VassalData
+	vassalErr  error
+)
+
+// VassalData is the game's own vassal rules and zone neighbours, read once from the content.db (ContentDBPath). The data-free build
+// has none (nil): a test that needs them skips there.
+func VassalData(t testing.TB) *citynode.VassalData {
+	t.Helper()
+	if standin.Active {
+		return nil
+	}
+	path := ContentDBPath(t)
+	vassalOnce.Do(func() { vassalData, vassalErr = citynode.LoadVassalData(path, citynode.DefaultRoster()) })
+	if vassalErr != nil {
+		t.Fatalf("the vassal rules of %s: %v", path, vassalErr)
+	}
+	return vassalData
 }
 
 // -- Cyb x C | O | A --
 
 // Node levels: contributed by MrJambix in #19.
-// New migrates a fresh schema, writes seed to a file and makes a service over it with a hand-moved real time (and opts: a test's leveling). It does not
-// start the service (Env.Start does), so a test can look at the tables first.
+// New migrates a fresh schema, writes seed to a file and makes a service over it with a hand-moved real time and the game's vassal rules
+// (and opts: a test's leveling; citynode.WithVassalData(nil) takes the rules away). It does not start the service (Env.Start does), so a
+// test can look at the tables first.
 func New(t *testing.T, seed string, opts ...citynode.Option) *Env {
 	t.Helper()
 	pool := dbtest.Pool(t)
@@ -73,9 +97,10 @@ func New(t *testing.T, seed string, opts ...citynode.Option) *Env {
 		}
 	}
 	clk := NewClock()
-	return &Env{Pool: pool, Clock: clk, SeedPath: path,
+	vd := VassalData(t)
+	return &Env{Pool: pool, Clock: clk, SeedPath: path, Vassal: vd,
 		// Node levels: contributed by MrJambix in #19.
-		Svc: citynode.New(pool, citynode.DefaultRoster(), path, append([]citynode.Option{citynode.WithClock(clk.Now)}, opts...)...)}
+		Svc: citynode.New(pool, citynode.DefaultRoster(), path, append([]citynode.Option{citynode.WithClock(clk.Now), citynode.WithVassalData(vd)}, opts...)...)}
 }
 
 // Start starts the service (the node rows, the seed).
@@ -88,5 +113,31 @@ func (e *Env) Start(t *testing.T) {
 
 // Another is a second service over the same schema and seed file (a restart of citynode).
 func (e *Env) Another() *citynode.Service {
-	return citynode.New(e.Pool, citynode.DefaultRoster(), e.SeedPath, citynode.WithClock(e.Clock.Now))
+	return citynode.New(e.Pool, citynode.DefaultRoster(), e.SeedPath, citynode.WithClock(e.Clock.Now), citynode.WithVassalData(e.Vassal))
+}
+
+// ContentDBPath is the content.db the tests that need the game's own vassal rules and zones read: AOC_CONTENT_DB, else the
+// checkout's dist/content/content.db (looked for from the test's folder upward). The data-free build skips the test; a normal
+// build fails it when the file is missing.
+func ContentDBPath(t testing.TB) string {
+	t.Helper()
+	standin.Skip(t, "the game's content.db")
+	if p := os.Getenv("AOC_CONTENT_DB"); p != "" {
+		return p
+	}
+	dir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for {
+		p := filepath.Join(dir, "dist", "content", "content.db")
+		if _, err := os.Stat(p); err == nil {
+			return p
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			t.Fatalf("no content.db: set AOC_CONTENT_DB, or build dist/content/content.db (cd services && go run ./cmd/contentc)")
+		}
+		dir = parent
+	}
 }

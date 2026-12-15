@@ -91,6 +91,7 @@
 #include "world/citizenship.h"
 #include "world/elections.h"
 #include "world/node_state_writer.h"
+#include "world/node_constants.h"
 #include "world/node_reputation.h"
 #include "world/node_rewards.h"
 #include "world/city_nodes.h"
@@ -508,6 +509,17 @@ public:
     /// influence where the creature died.  The pointer must outlive this object.
     void set_city_nodes(world::CityNodes* nodes) { city_nodes_ = nodes; }
     world::CityNodes* city_nodes() const { return city_nodes_; }
+    /// A game master's switch (the client's ServerGMForceVassalTaxDueDateNow): every vassal's tax is taken as due at the next node tick and paid through the tax's own call.  False when this world has no
+    /// vassal tax (no node state service).
+    bool force_vassal_tax_due_now() const {
+        if (!node_writer_ || !node_writer_->vassal_tax_on()) return false;
+        node_writer_->force_vassal_tax_due();
+        return true;
+    }
+    /// The game's vassalship protection (GameState field 27, bVassalshipProtectionEnabled): on when the server starts (the data's switch); a game master's ServerGMSetVassalshipProtectionFlag sets it for every player in
+    /// the world, and for those who join later, until the server starts again.
+    bool vassalship_protection() const { return vassalship_protection_.load(); }
+    void set_vassalship_protection(bool on) const { vassalship_protection_.store(on); }   // (const like the world's other switches a session sets: the flag is an atomic)
     /// The market's listings (market/listings.h): one per registered stack, read from the character service when the world gets its sink and cached in memory.
     market::MarketStore* market_listings() const { return &market_listings_; }
     /// The client's English bad-word list (content.db's bad_word table, read from the game's own config files), read the first time it is asked for.  Empty
@@ -1138,6 +1150,7 @@ private:
     mutable world::TownFloor             town_floor_;           // the towns in a bowl (town_floor())
     mutable uint64_t                     town_floor_stamp_ = ~0ull;   // the node people it was built from (their made + removed counts)
     bool                                 gm_commands_ = false;
+    mutable std::atomic<bool>            vassalship_protection_{world::node_constants::kVassalshipProtectionEnabled};
     bool                                 destiny_tracks_ = false;   // quests: the Destiny tracks are given at the login and by the levels (set_destiny_tracks)
     bool                                 reactions_enabled_ = true;
     GmPort*                              gm_port_ = nullptr;

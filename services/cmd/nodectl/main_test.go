@@ -20,6 +20,7 @@ import (
 	citynodev1 "aocrop/services/gen/aoc/citynode/v1"
 	"aocrop/services/internal/citynodegrpc"
 	"aocrop/services/internal/citynodetest"
+	"aocrop/services/internal/standin"
 	"aocrop/services/internal/svcauth"
 )
 
@@ -150,8 +151,13 @@ func TestAddXPClockAndSeed(t *testing.T) {
 	if rc, out, _ := c.run("set-level", "Joeva", "1"); rc != 0 {
 		t.Fatal(out)
 	}
+	// Joeva fell to a Crossroads: Halcyon's link to it ended and Halcyon, free, took it; the forced seed puts both links back (2 nodes)
+	changed := "2 node(s) changed"
+	if standin.Active { // (no vassal rules in the data-free build: only Joeva's level)
+		changed = "1 node(s) changed"
+	}
 	rc, out, _ := c.run("seed", "--force")
-	if rc != 0 || !strings.HasPrefix(out, "FORCED:") || !strings.Contains(out, "1 node(s) changed") {
+	if rc != 0 || !strings.HasPrefix(out, "FORCED:") || !strings.Contains(out, changed) {
 		t.Errorf("seed --force = %d, %q", rc, out)
 	}
 	if rc, out, _ := c.run("get", "Joeva"); rc != 0 || !strings.Contains(out, "level 4 (Town)") {

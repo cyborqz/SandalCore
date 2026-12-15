@@ -215,6 +215,7 @@ std::unique_ptr<PlayerSession> PlayerSession::join(Connection& conn, PlayerWorld
             election_version = world.elections() ? world.elections()->version() : 0;
             built.setup->nodes = world.node_wire()->maps(*world.city_nodes(), world.elections());
         }
+        built.setup->vassalship_protection = world.vassalship_protection();   // (what a game master set since the server started, or the data's switch)
         std::string own = character.id;
         for (char& c : own) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
         bool listed_self = false;

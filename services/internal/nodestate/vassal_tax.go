@@ -32,6 +32,9 @@ type VassalTaxRun struct {
 	PeriodMs int64
 	RatePpm  uint32 // the share of the vassal's treasury in parts per million: 100000 is a tenth
 	Links    []VassalLink
+	// ForceDue is a game master's switch (the client's ServerGMForceVassalTaxDueDateNow): every vassal that has a lord pays in this call, a vassal made or restarted by it
+	// included, and its next due time is one period from now. It is the same payment, in the same transaction, with the due times taken as passed.
+	ForceDue bool
 }
 
 // VassalTaxState is what one linked node came to in a call.
@@ -209,6 +212,7 @@ func RunVassalTaxes(ctx context.Context, tx pgx.Tx, run VassalTaxRun) (VassalTax
 		due   int64
 	}
 	var owing []pay
+	queued := false
 	for _, l := range links {
 		if l.Lord == 0 {
 			continue
@@ -235,7 +239,12 @@ func RunVassalTaxes(ctx context.Context, tx pgx.Tx, run VassalTaxRun) (VassalTax
 			out.Pulled++
 		case r.due <= run.NowMs:
 			owing = append(owing, pay{len(out.States), r.due})
+			queued = true
 		}
+		if run.ForceDue && !queued {
+			owing = append(owing, pay{len(out.States), st.DueMs}) // (st.DueMs is what the row holds now: a row made or moved above holds the due time of this call)
+		}
+		queued = false
 		out.States = append(out.States, st)
 	}
 	if len(owing) == 0 {

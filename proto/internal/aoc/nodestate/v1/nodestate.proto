@@ -250,6 +250,7 @@ message RunVassalTaxesRequest {
   int64 period_ms = 2;              // between two payments of a vassal: at least 1
   uint32 rate_ppm = 3;              // the share of the vassal's treasury, in parts per million (100000: a tenth): 1 to 1000000
   repeated VassalLink links = 4;    // every node of the world that has a lord, and the nodes that have none; a node at most once
+  bool force_due = 5;               // a game master's switch: every vassal that has a lord pays in this call, whatever its due time, and its next due time is one period from now
 }
 
 // What one node with a lord came to: its due time, and when it was due, what it paid.

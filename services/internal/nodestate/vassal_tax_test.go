@@ -468,3 +468,59 @@ func TestTheShareIsRoundedDownAndNeverOverflows(t *testing.T) {
 		}
 	}
 }
+
+// A game master's ForceDue: every vassal with a lord pays in the call, whatever its due time (a vassal the call makes, one whose lord just changed and one that is not due
+// included), a vassal with no lord still loses its row, and the next due time is one period from the call.
+func TestForceDueMakesEveryVassalPayInThatCall(t *testing.T) {
+	s, pool := setup(t)
+	for _, n := range []int64{nodeHalcyon, nodeJoeva, nodeThird, nodeFourth} {
+		seedMoney(t, s, n, 1_525_050)
+	}
+	halcyon := nodestate.VassalLink{Node: nodeHalcyon, Lord: nodeJoeva}
+	third := nodestate.VassalLink{Node: nodeThird, Lord: nodeJoeva}
+	// Halcyon has a row that is not due; the third node is seen for the first time in the forced call; the fourth has a row and loses its lord
+	mustRun(t, s, run(taxNow, halcyon, nodestate.VassalLink{Node: nodeFourth, Lord: nodeJoeva}))
+	forced := run(taxNow+1000, halcyon, third, nodestate.VassalLink{Node: nodeFourth})
+	forced.ForceDue = true
+	out := mustRun(t, s, forced)
+	if out.Started != 1 || out.Removed != 1 || len(out.States) != 2 {
+		t.Fatalf("the forced call = %+v, want one row started and one removed, two vassals", out)
+	}
+	for _, st := range out.States {
+		if !st.Due || st.Amount != 152_505 || st.Lord != nodeJoeva || st.DueMs != taxNow+1000+taxPeriod {
+			t.Errorf("%d: %+v, want a tenth (152,505) paid to Joeva and the next due time one period after the call", st.Node, st)
+		}
+	}
+	if treasury, _ := moneyOf(t, s, nodeJoeva); treasury != 1_525_050+2*152_505 {
+		t.Errorf("Joeva holds %d, want its own and two tenths", treasury)
+	}
+	for _, n := range []int64{nodeHalcyon, nodeThird} {
+		if treasury, _ := moneyOf(t, s, n); treasury != 1_525_050-152_505 {
+			t.Errorf("node %d holds %d, want it a tenth lighter", n, treasury)
+		}
+	}
+	if treasury, _ := moneyOf(t, s, nodeFourth); treasury != 1_525_050 {
+		t.Errorf("a node with no lord paid: it holds %d", treasury)
+	}
+	var rows int
+	if err := pool.QueryRow(context.Background(), `SELECT count(*) FROM node_vassal_tax WHERE node_guid = $1`, nodeFourth).Scan(&rows); err != nil || rows != 0 {
+		t.Errorf("the fourth node has %d tax rows (%v), want none", rows, err)
+	}
+	// the same call again pays again (it is the switch that forces, not a state); an ordinary call right after pays nothing
+	again := run(taxNow+2000, halcyon, third)
+	if out := mustRun(t, s, again); out.States[0].Due || out.States[1].Due {
+		t.Errorf("an ordinary call after the forced one = %+v, want nothing due", out)
+	}
+	again.ForceDue = true
+	if out := mustRun(t, s, again); !out.States[0].Due || !out.States[1].Due {
+		t.Errorf("a second forced call = %+v, want both paid again", out)
+	}
+	// a forced call with a lord that changed pays the NEW lord, in the same call that restarts the due time
+	if out := mustRun(t, s, func() nodestate.VassalTaxRun {
+		r := run(taxNow+3000, nodestate.VassalLink{Node: nodeHalcyon, Lord: nodeFourth})
+		r.ForceDue = true
+		return r
+	}()); out.Restarted != 1 || !out.States[0].Due || out.States[0].Lord != nodeFourth || out.States[0].Amount == 0 {
+		t.Errorf("a forced call with a new lord = %+v, want the new lord paid", out)
+	}
+}

@@ -8,6 +8,15 @@
 //
 // State lives in PostgreSQL (migration 0009: city_node_state, city_node_clock, city_node_seed). One citynode process owns the
 // tables: it serialises every change with its commit and its event, so WatchNodes sees the changes in the order they happened.
+//
+// The vassal links follow the levels (vassals.go): every change of a level (a GM's, a level-up, the atrophy, a forced seed) works out
+// the links of all nodes in the same transaction, and the service does so once at its start. The rules come from the game's
+// content.db (vassalsdata.go); without it the links stay as they are.
+//
+// Locks. Every change that can move a level or a link takes ALL the node rows FOR UPDATE, in guid order, before it reads anything
+// (lockAll): two such changes, in this process or in a second one, queue up instead of deadlocking, and each reads the state the
+// other committed. A change of XP alone locks one row and waits for no other lock. Nothing here touches another table: worldd's own
+// writes (the vassal tax, the node treasuries) take no lock on city_node_state, and no table references it but itself.
 package citynode
 
 import (
@@ -20,6 +29,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -56,6 +66,8 @@ const (
 	CauseLevelUpPending // ... the node reached its next threshold: the countdown runs to Node.LevelUpAt
 	CauseAtrophy        // ... the node lost XP to the atrophy
 	CauseLevelDown      // ... and a level with it
+	// Vassals: a node's lord changed because a level changed (vassals.go). The level's own change goes out before it.
+	CauseVassal
 )
 
 func (c Cause) String() string {
@@ -75,6 +87,8 @@ func (c Cause) String() string {
 		return "atrophy"
 	case CauseLevelDown:
 		return "level-down"
+	case CauseVassal:
+		return "vassal"
 	}
 	return "unknown"
 }
@@ -86,8 +100,8 @@ type NodeChange struct {
 	Node               Node
 	PreviousLevel      int
 	Cause              Cause
-	VassalshipDisabled bool // SetNodeLevel's disable_vassalship flag (Nodes 1 has no vassal rules: it only travels with the change)
-	PreviousParentGuid int64
+	VassalshipDisabled bool  // SetNodeLevel's disable_vassalship flag: the change left every vassal link alone
+	PreviousParentGuid int64 // the lord before this change (a CauseVassal change names the lord it ended or replaced)
 	PreviousExperience int64
 }
 
@@ -121,6 +135,9 @@ type Service struct {
 	pending     map[int64]time.Time // node -> the end of its level-up countdown (s.mu)
 	heldLogged  map[[2]int64]bool   // {node, level}: "held back" said once
 	lastAtrophy time.Time
+
+	contentPath string      // the content.db the vassal rules are read from at Start ("" for none)
+	vassal      *VassalData // the rules and the map; nil: the links stay as they are (s.mu)
 }
 
 // Option changes how New makes a Service.
@@ -128,6 +145,13 @@ type Option func(*Service)
 
 // WithClock makes the service read the real time from now (the tests'); the default is time.Now.
 func WithClock(now func() time.Time) Option { return func(s *Service) { s.now = now } }
+
+// WithContentDB makes Start read the vassal rules and the node zones from the content.db at path (contentc's output). A file that
+// is missing or too old does not stop the start: it is one warning, and the links then stay as they are.
+func WithContentDB(path string) Option { return func(s *Service) { s.contentPath = path } }
+
+// WithVassalData gives the service vassal rules that are already read (the tests'); Start then reads no file.
+func WithVassalData(d *VassalData) Option { return func(s *Service) { s.vassal = d } }
 
 // New makes a service over pool for the nodes of roster. seedPath is the seed file ApplySeed reads when it is not handed one
 // (deploy/citynode_seed.json). Start must run before anything else.
@@ -147,6 +171,7 @@ func (s *Service) Roster() *Roster { return s.roster }
 // applied yet (city_node_seed.applied_at null), in one transaction: a seed file that is missing or wrong stops the start, and
 // nothing is applied. A seed applied before is left alone, and said so.
 func (s *Service) Start(ctx context.Context) error {
+	s.readVassalData()
 	if err := s.ensureRows(ctx); err != nil {
 		return fmt.Errorf("citynode: the node rows: %w", err)
 	}
@@ -166,20 +191,40 @@ func (s *Service) Start(ctx context.Context) error {
 	} else if n > 0 {
 		slog.Info("citynode: nodes below their level's XP were brought to its threshold", "nodes", n)
 	}
+	// a world that has levels and no links (an older server's, or a GM's) gets its links now; a second start finds nothing to do
+	if err := s.relinkAtStart(ctx); err != nil {
+		return fmt.Errorf("citynode: the vassal links: %w", err)
+	}
 	if s.lev.Enabled || s.lev.AtrophyPerHour > 0 {
 		slog.Info("citynode: leveling", "level_up", s.lev.Enabled, "countdown", s.lev.Countdown.String(), "atrophy_per_hour", s.lev.AtrophyPerHour, "delevel_grace", s.lev.DelevelGrace)
 	}
 	return nil
 }
 
-func (s *Service) ensureRows(ctx context.Context) error {
+type execer interface {
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+}
+
+func (s *Service) ensureRows(ctx context.Context) error { return s.insertRows(ctx, s.pool) }
+
+// insertRows gives every roster node without a row its Wilderness row, in one statement.
+func (s *Service) insertRows(ctx context.Context, e execer) error {
 	guids := make([]int64, 0, s.roster.Len())
 	for _, n := range s.roster.Nodes() {
 		guids = append(guids, n.Guid)
 	}
-	_, err := s.pool.Exec(ctx, `INSERT INTO city_node_state (node_guid, level, experience, updated_at)
+	_, err := e.Exec(ctx, `INSERT INTO city_node_state (node_guid, level, experience, updated_at)
 		SELECT g, 0, 0, $2 FROM unnest($1::bigint[]) AS g ON CONFLICT (node_guid) DO NOTHING`, guids, s.now())
 	return err
+}
+
+// lockAll is where every change of a level or a link begins: it makes sure every roster node has a row, locks all the rows FOR UPDATE
+// in guid order (so two such changes cannot deadlock, here or in a second process) and reads them as the last commit left them.
+func (s *Service) lockAll(ctx context.Context, tx pgx.Tx) (map[int64]row, error) {
+	if err := s.insertRows(ctx, tx); err != nil {
+		return nil, err
+	}
+	return s.loadRows(ctx, tx, " FOR UPDATE")
 }
 
 // row is a city_node_state row.
@@ -274,9 +319,12 @@ func (s *Service) getNode(ctx context.Context, q queryer, info Info) (Node, erro
 	return s.toNode(info, r), nil
 }
 
-// SetNodeLevel sets a node's level, 0 to MaxNodeLevel. It touches nothing else: not the XP, not the vassal link.
-// disableVassalship is the client's GM flag bDisableVassalshipSystem; Nodes 1 has no vassal rules to switch off, so it only
-// travels with the change. Setting the level a node already has changes nothing and sends no event (changed is false).
+// SetNodeLevel sets a node's level, 0 to MaxNodeLevel, and the vassal links follow it: in the same transaction every node gains or
+// loses its lord by the game's rules (vassals.go), and the watchers get the level's change first and then one change for every
+// node whose lord changed (CauseVassal). It touches no node's XP but this one's, and only to bring it into its new level.
+// disableVassalship is the client's GM flag bDisableVassalshipSystem: with it the links are left alone for this change (the next
+// change that does not carry it works them out again). Setting the level a node already has changes nothing and sends no event
+// (changed is false). Without the game's vassal rules (no content.db) the links are never touched.
 func (s *Service) SetNodeLevel(ctx context.Context, guid int64, name string, level int, disableVassalship bool) (n Node, changed bool, err error) {
 	info, err := s.roster.Resolve(guid, name)
 	if err != nil {
@@ -292,10 +340,11 @@ func (s *Service) SetNodeLevel(ctx context.Context, guid int64, name string, lev
 		return Node{}, false, err
 	}
 	defer tx.Rollback(ctx)
-	old, err := s.lockRow(ctx, tx, info)
+	rows, err := s.lockAll(ctx, tx)
 	if err != nil {
 		return Node{}, false, err
 	}
+	old := rows[info.Guid]
 	if old.level == level {
 		return s.toNode(info, old), false, nil
 	}
@@ -310,17 +359,24 @@ func (s *Service) SetNodeLevel(ctx context.Context, guid int64, name string, lev
 	if _, err := tx.Exec(ctx, `UPDATE city_node_state SET level = $2, experience = $4, updated_at = $3 WHERE node_guid = $1`, info.Guid, level, now, xp); err != nil {
 		return Node{}, false, err
 	}
+	nw := old
+	nw.level, nw.experience, nw.updatedAt = level, xp, now
+	rows[info.Guid] = nw
+	var links []linkChange
+	if !disableVassalship {
+		if links, err = s.relink(ctx, tx, rows, now); err != nil {
+			return Node{}, false, err
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return Node{}, false, err
 	}
 	// Node levels: contributed by MrJambix in #19.
 	delete(s.pending, info.Guid)
-	nw := old
-	nw.level, nw.experience, nw.updatedAt = level, xp, now
-	n = s.toNode(info, nw)
-	s.publishNode(NodeChange{Node: n, PreviousLevel: old.level, Cause: CauseSetLevel, VassalshipDisabled: disableVassalship,
+	s.publishNode(NodeChange{Node: s.toNode(info, nw), PreviousLevel: old.level, Cause: CauseSetLevel, VassalshipDisabled: disableVassalship,
 		PreviousParentGuid: old.parent, PreviousExperience: old.experience})
-	return n, true, nil
+	s.publishLinks(ctx, links)
+	return s.toNode(info, rows[info.Guid]), true, nil
 }
 
 // (C-Y-B | CoA)
@@ -408,15 +464,16 @@ func outOfRange(amount int64) string {
 type SeedResult struct {
 	Applied   bool      // the seed was applied now
 	Forced    bool      // force was asked for (it overwrites levels and parents even when the seed was applied before)
-	Changed   int       // nodes whose level or parent the seed changed
+	Changed   int       // nodes that have another level or another lord than before (the vassal rules may change a lord the seed set)
 	AppliedAt time.Time // when the seed was applied (now, or before when Applied is false)
 }
 
 // ApplySeed applies a seed, in one transaction. Without force it does so only when city_node_seed.applied_at is null (a seed
 // that was applied before is left alone, and Applied is false). With force it applies the seed again: EVERY node's level and
-// parent are overwritten (a node the seed leaves out becomes Wilderness with no parent); the XP is left as it is. seedJSON is
-// the seed's text; nil reads the service's seed file (deploy/citynode_seed.json). A seed that cannot be read or is wrong changes
-// nothing.
+// parent are overwritten (a node the seed leaves out becomes Wilderness with no parent); the XP is left as it is. Then, in the same
+// transaction, the vassal rules judge the links the seed set: a link that breaks a rule ends, and free nodes are taken (vassals.go).
+// seedJSON is the seed's text; nil reads the service's seed file (deploy/citynode_seed.json). A seed that cannot be read or is
+// wrong changes nothing.
 func (s *Service) ApplySeed(ctx context.Context, force bool, seedJSON []byte) (SeedResult, error) {
 	// Node levels: contributed by MrJambix in #19.
 	res, err := s.applySeed(ctx, force, seedJSON, true)
@@ -454,15 +511,14 @@ func (s *Service) applySeed(ctx context.Context, force bool, seedJSON []byte, pu
 	if err != nil {
 		return SeedResult{}, err
 	}
-	// make sure every node has a row (a roster that grew since the service last started)
-	for _, info := range s.roster.Nodes() {
-		if _, err := tx.Exec(ctx, `INSERT INTO city_node_state (node_guid, level, experience, updated_at) VALUES ($1, 0, 0, $2) ON CONFLICT (node_guid) DO NOTHING`, info.Guid, s.now()); err != nil {
-			return SeedResult{}, err
-		}
-	}
-	rows, err := s.loadRows(ctx, tx, " FOR UPDATE")
+	// make sure every node has a row (a roster that grew since the service last started), and lock them all
+	rows, err := s.lockAll(ctx, tx)
 	if err != nil {
 		return SeedResult{}, err
+	}
+	before := make(map[int64]row, len(rows))
+	for g, r := range rows {
+		before[g] = r
 	}
 	now := s.now()
 	var changes []NodeChange
@@ -480,8 +536,13 @@ func (s *Service) applySeed(ctx context.Context, force bool, seedJSON []byte, pu
 			return SeedResult{}, err
 		}
 		want.updatedAt = now
+		rows[info.Guid] = want
 		changes = append(changes, NodeChange{Node: s.toNode(info, want), PreviousLevel: old.level, Cause: CauseSeed,
 			PreviousParentGuid: old.parent, PreviousExperience: old.experience})
+	}
+	links, err := s.relink(ctx, tx, rows, now) // the seed's links are judged like any other
+	if err != nil {
+		return SeedResult{}, err
 	}
 	if _, err := tx.Exec(ctx, `UPDATE city_node_seed SET applied_at = $1 WHERE id`, now); err != nil {
 		return SeedResult{}, err
@@ -493,9 +554,18 @@ func (s *Service) applySeed(ctx context.Context, force bool, seedJSON []byte, pu
 		for _, c := range changes {
 			s.publishNode(c)
 		}
+		s.publishLinks(ctx, links)
+	} else {
+		s.logLinks(links, "at the start")
+	}
+	changed := 0
+	for g, r := range rows {
+		if r.level != before[g].level || r.parent != before[g].parent {
+			changed++
+		}
 	}
 	if force {
-		slog.Warn("citynode: the seed was applied AGAIN (force): every node's level and parent were overwritten", "nodes_changed", len(changes))
+		slog.Warn("citynode: the seed was applied AGAIN (force): every node's level and parent were overwritten", "nodes_changed", changed, "links_changed_by_the_rules", len(links))
 	}
-	return SeedResult{Applied: true, Forced: force, Changed: len(changes), AppliedAt: now}, nil
+	return SeedResult{Applied: true, Forced: force, Changed: changed, AppliedAt: now}, nil
 }

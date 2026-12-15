@@ -18,6 +18,7 @@ import (
 	citynodev1 "aocrop/services/gen/aoc/citynode/v1"
 	"aocrop/services/internal/citynodegrpc"
 	"aocrop/services/internal/citynodetest"
+	"aocrop/services/internal/standin"
 	"aocrop/services/internal/svcauth"
 )
 
@@ -229,5 +230,33 @@ func TestWatchNodesStream(t *testing.T) {
 	e.Svc.Shutdown()
 	if _, err := st.Recv(); code(err) != codes.Unavailable {
 		t.Errorf("after shutdown: %v, want Unavailable", err)
+	}
+}
+
+// A node that gets a lord reaches the watcher as its own change, after the level's, with the cause VASSAL and the lord it had.
+func TestWatchNodesVassalChange(t *testing.T) {
+	standin.Skip(t, "the game's vassal rules (content.db)")
+	c, _ := serve(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	st, err := c.WatchNodes(ctx, &citynodev1.WatchNodesRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Recv(); err != nil { // the snapshot
+		t.Fatal(err)
+	}
+	if _, err := c.SetNodeLevel(ctx, &citynodev1.SetNodeLevelRequest{Node: &citynodev1.NodeRef{Name: "Winstead"}, Level: 3}); err != nil {
+		t.Fatal(err)
+	}
+	m, err := st.Recv()
+	if err != nil || m.GetSeq() != 1 || m.GetNodeChanged().GetCause() != citynodev1.ChangeCause_CHANGE_CAUSE_SET_LEVEL || m.GetNodeChanged().GetNode().GetParentGuid() != 0 {
+		t.Fatalf("message 1 = %v, %v; want the level's own change, with no lord yet", m, err)
+	}
+	m, err = st.Recv()
+	nc := m.GetNodeChanged()
+	if err != nil || m.GetSeq() != 2 || nc.GetCause() != citynodev1.ChangeCause_CHANGE_CAUSE_VASSAL || nc.GetNode().GetName() != "Verra_RVR_Winstead" ||
+		nc.GetNode().GetParentGuid() != joeva || nc.GetPreviousParentGuid() != 0 || nc.GetNode().GetLevel() != 3 || nc.GetPreviousLevel() != 3 {
+		t.Fatalf("message 2 = %v, %v; want Winstead under Joeva by CHANGE_CAUSE_VASSAL", m, err)
 	}
 }

@@ -541,6 +541,9 @@ public:
     /// connection has goes out, as a fast-array delta on the GameState's channel.  nullopt when the mode has no node maps, the schema refuses them, or nothing
     /// changed (the arrays still hold what was last sent).  A reply that is not sent is built again from the checkpoint.
     std::optional<Send> node_maps_update(const repl::NodeStateMaps& maps);
+    /// Sets the GameState's bVassalshipProtectionEnabled (field 27) to `on` and builds the update the client gets (a game master switched the protection for the whole world).  nullopt when the mode is not
+    /// Tier 3 or the client has that value already.  A reply that is not sent is built again from the checkpoint.
+    std::optional<Send> vassalship_protection_update(bool on);
     /// ClientReceiveNodeSummary / ClientReceiveSiegeSummary / ClientReceiveAllCurrentNodeSiegeCooldowns on the PlayerController (reliable): the answers to the
     /// client's 49 + 49 login requests and to the node window's.  nullopt before the pawn's second state (the client's world exists only then) or when the RPC does
     /// not build.

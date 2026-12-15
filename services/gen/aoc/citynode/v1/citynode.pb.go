@@ -36,6 +36,7 @@ const (
 	ChangeCause_CHANGE_CAUSE_LEVEL_UP_PENDING ChangeCause = 5 // ... the node reached its next threshold: the countdown runs to Node.level_up_at_ms   // #19 (MrJambix)
 	ChangeCause_CHANGE_CAUSE_ATROPHY          ChangeCause = 6 // ... the node lost XP to the atrophy   // #19 (MrJambix)
 	ChangeCause_CHANGE_CAUSE_LEVEL_DOWN       ChangeCause = 7 // ... and a level with it   // #19 (MrJambix)
+	ChangeCause_CHANGE_CAUSE_VASSAL           ChangeCause = 8 // the node's lord changed because a level changed: the node as it is now, previous_parent_guid its old lord; the level's own change was sent first
 )
 
 // Enum value maps for ChangeCause.
@@ -49,6 +50,7 @@ var (
 		5: "CHANGE_CAUSE_LEVEL_UP_PENDING",
 		6: "CHANGE_CAUSE_ATROPHY",
 		7: "CHANGE_CAUSE_LEVEL_DOWN",
+		8: "CHANGE_CAUSE_VASSAL",
 	}
 	ChangeCause_value = map[string]int32{
 		"CHANGE_CAUSE_UNSPECIFIED":      0,
@@ -59,6 +61,7 @@ var (
 		"CHANGE_CAUSE_LEVEL_UP_PENDING": 5,
 		"CHANGE_CAUSE_ATROPHY":          6,
 		"CHANGE_CAUSE_LEVEL_DOWN":       7,
+		"CHANGE_CAUSE_VASSAL":           8,
 	}
 )
 
@@ -652,7 +655,7 @@ type NodeChange struct {
 	PreviousExperience int64                  `protobuf:"varint,3,opt,name=previous_experience,json=previousExperience,proto3" json:"previous_experience,omitempty"`
 	PreviousParentGuid int64                  `protobuf:"varint,4,opt,name=previous_parent_guid,json=previousParentGuid,proto3" json:"previous_parent_guid,omitempty"`
 	Cause              ChangeCause            `protobuf:"varint,5,opt,name=cause,proto3,enum=aoc.citynode.v1.ChangeCause" json:"cause,omitempty"`
-	VassalshipDisabled bool                   `protobuf:"varint,6,opt,name=vassalship_disabled,json=vassalshipDisabled,proto3" json:"vassalship_disabled,omitempty"` // SetNodeLevel's disable_vassalship flag (Nodes 1 has no vassal rules: it only travels along)
+	VassalshipDisabled bool                   `protobuf:"varint,6,opt,name=vassalship_disabled,json=vassalshipDisabled,proto3" json:"vassalship_disabled,omitempty"` // SetNodeLevel's disable_vassalship flag: the change left every vassal link alone
 	unknownFields      protoimpl.UnknownFields
 	sizeCache          protoimpl.SizeCache
 }
@@ -892,8 +895,8 @@ type SetNodeLevelRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	Node  *NodeRef               `protobuf:"bytes,1,opt,name=node,proto3" json:"node,omitempty"`
 	Level int32                  `protobuf:"varint,2,opt,name=level,proto3" json:"level,omitempty"`
-	// The client's GM flag bDisableVassalshipSystem. Nodes 1 has no vassal rules to switch off: the flag only travels with the
-	// change. The seed is set the way a GM sets a level with it on.
+	// The client's GM flag bDisableVassalshipSystem. Set, the change leaves every vassal link as it is (the next change without it works
+	// the links out again). The seed is set the way a GM sets a level with it on.
 	DisableVassalship bool `protobuf:"varint,3,opt,name=disable_vassalship,json=disableVassalship,proto3" json:"disable_vassalship,omitempty"`
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache
@@ -1484,7 +1487,7 @@ const file_aoc_citynode_v1_citynode_proto_rawDesc = "" +
 	"\aapplied\x18\x01 \x01(\bR\aapplied\x12\x16\n" +
 	"\x06forced\x18\x02 \x01(\bR\x06forced\x12#\n" +
 	"\rnodes_changed\x18\x03 \x01(\rR\fnodesChanged\x12\"\n" +
-	"\rapplied_at_ms\x18\x04 \x01(\x03R\vappliedAtMs*\xf4\x01\n" +
+	"\rapplied_at_ms\x18\x04 \x01(\x03R\vappliedAtMs*\x8d\x02\n" +
 	"\vChangeCause\x12\x1c\n" +
 	"\x18CHANGE_CAUSE_UNSPECIFIED\x10\x00\x12\x1a\n" +
 	"\x16CHANGE_CAUSE_SET_LEVEL\x10\x01\x12\x1f\n" +
@@ -1493,7 +1496,8 @@ const file_aoc_citynode_v1_citynode_proto_rawDesc = "" +
 	"\x15CHANGE_CAUSE_LEVEL_UP\x10\x04\x12!\n" +
 	"\x1dCHANGE_CAUSE_LEVEL_UP_PENDING\x10\x05\x12\x18\n" +
 	"\x14CHANGE_CAUSE_ATROPHY\x10\x06\x12\x1b\n" +
-	"\x17CHANGE_CAUSE_LEVEL_DOWN\x10\a2\xb7\x06\n" +
+	"\x17CHANGE_CAUSE_LEVEL_DOWN\x10\a\x12\x17\n" +
+	"\x13CHANGE_CAUSE_VASSAL\x10\b2\xb7\x06\n" +
 	"\x0fCityNodeService\x12R\n" +
 	"\tListNodes\x12!.aoc.citynode.v1.ListNodesRequest\x1a\".aoc.citynode.v1.ListNodesResponse\x12L\n" +
 	"\aGetNode\x12\x1f.aoc.citynode.v1.GetNodeRequest\x1a .aoc.citynode.v1.GetNodeResponse\x12O\n" +

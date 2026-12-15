@@ -137,6 +137,13 @@ void PlayerSession::run_nodes(Connection& conn) {
         node_maps_levels_ = std::move(levels);
         queue("GameState node maps", [maps](bootstrap::PlayerBootstrap& pb) { return pb.node_maps_update(*maps); }, conn, /*must_build=*/false);
     }
+    // a game master switched the vassalship protection (ServerGMSetVassalshipProtectionFlag): every session tells its client the new value
+    if (pb_.mode() == bootstrap::GameStateMode::Tier3 && world_ && world_->vassalship_protection() != vassalship_protection_sent_ && has_room()) {
+        const bool on = world_->vassalship_protection();
+        vassalship_protection_sent_ = on;
+        spdlog::info("[nodes] {}: the vassalship protection is {}: sending the GameState's flag", name(), on ? "on" : "off");
+        queue("GameState vassalship protection", [on](bootstrap::PlayerBootstrap& pb) { return pb.vassalship_protection_update(on); }, conn, /*must_build=*/false);
+    }
     if (cooldowns_pending_ && has_room()) {
         cooldowns_pending_ = false;
         ++siege_cooldowns_sent_;
@@ -215,6 +222,27 @@ void PlayerSession::on_gm_node_rpc(const repl::ClientRpc& rpc, Clock::time_point
         if (!control) return unavailable();
         ++gm_rpcs_answered_;
         control->node_data(*g, by);
+    } else if (rpc_name == "ServerGMForceVassalTaxDueDateNow") {
+        // every vassal's tax is taken as due at the next node tick and paid through the tax's own call (world/vassal_tax.h); no parameter
+        if (!admitted(params)) return;
+        if (!world_ || !world_->force_vassal_tax_due_now()) {
+            spdlog::warn("[gm] {}: {}: this world has no vassal tax (worldd runs without a node state service): nothing to force", name(), rpc_name);
+            return;
+        }
+        ++gm_rpcs_answered_;
+        spdlog::info("[gm] {}: every vassal's tax is due now: it is paid at the next node tick", name());
+    } else if (rpc_name == "ServerGMSetVassalshipProtectionFlag") {
+        bool on = false;   // (a false bool is the default: a call that carries none sets it off)
+        if (rpc.call.decoded) {
+            if (const repl::Value* v = repl::rpcf::value_of(*rpc.call.rpc, rpc.call.params, "bEnableVassalshipProtection")) {
+                if (const bool* b = v->get_if<bool>()) on = *b;
+            }
+        }
+        if (!admitted(std::string("bEnableVassalshipProtection=") + (on ? "1" : "0"))) return;
+        if (!world_) return;
+        ++gm_rpcs_answered_;
+        world_->set_vassalship_protection(on);
+        spdlog::info("[gm] {}: the vassalship protection is {} for every player until the server restarts", name(), on ? "on" : "off");
     } else if (rpc_name == "ServerGMWhatTimeIsIt") {
         if (!admitted(params)) return;
         if (!control) return unavailable();
@@ -239,8 +267,8 @@ void PlayerSession::on_gm_node_rpc(const repl::ClientRpc& rpc, Clock::time_point
         // every other ServerGM* call (mayors, citizens, sieges, relics ...) has its milestone: logged, so a test of the shipping client's console shows what it sends
         gm_rpc_admitted(rpc_name.c_str(), params, now);
         spdlog::log(level_for(node_logged_, 20),
-                    "[gm] {}: {} is not implemented in Nodes 1 (only ServerSetNodeLevel, ServerAddNodeExperience, ServerGMGetNodeData, ServerGMWhatTimeIsIt and "
-                    "ServerGMFastForwardRealTime reach the node service): ignored",
+                    "[gm] {}: {} is not implemented in Nodes 1 (only ServerSetNodeLevel, ServerAddNodeExperience, ServerGMGetNodeData, ServerGMWhatTimeIsIt, "
+                    "ServerGMFastForwardRealTime, ServerGMForceVassalTaxDueDateNow and ServerGMSetVassalshipProtectionFlag are answered here): ignored",
                     name(), rpc_name);
     }
 }

@@ -303,6 +303,8 @@ struct PlayerSetup {
     // ---- the nodes (Nodes 1, stage 2): used by a GameStateMode::Tier3 join ---------------------------------------------
     /// The GameState's node maps at the join (the registry's levels now; world/node_wire.h makes them).
     repl::NodeStateMaps                nodes;
+    /// The GameState's bVassalshipProtectionEnabled (field 27) at the join: the data's switch, or what a game master set since the server started (PlayerWorld::vassalship_protection).
+    bool                               vassalship_protection = true;
     /// OwnerInfo.CharactersNodeData: one entry per character of the account (just this one when the account's list is not known).
     std::vector<AccountCharacterNode>  account_characters;
     /// OwnerInfo.CitizenNodeGuid (the account's node; 0 until the citizenship milestone).

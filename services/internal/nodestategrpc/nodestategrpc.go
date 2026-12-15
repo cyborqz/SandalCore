@@ -127,7 +127,7 @@ func (s *Server) RunVassalTaxes(ctx context.Context, r *nodestatev1.RunVassalTax
 	if err := s.kept(); err != nil {
 		return nil, err
 	}
-	run := nodestate.VassalTaxRun{NowMs: r.GetNowMs(), PeriodMs: r.GetPeriodMs(), RatePpm: r.GetRatePpm()}
+	run := nodestate.VassalTaxRun{NowMs: r.GetNowMs(), PeriodMs: r.GetPeriodMs(), RatePpm: r.GetRatePpm(), ForceDue: r.GetForceDue()}
 	for _, l := range r.GetLinks() {
 		run.Links = append(run.Links, nodestate.VassalLink{Node: l.GetNodeGuid(), Lord: l.GetLordGuid()})
 	}

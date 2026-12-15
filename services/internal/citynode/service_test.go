@@ -40,6 +40,7 @@ func appliedAt(t *testing.T, e *citynodetest.Env) *time.Time {
 
 // The seed is applied ONCE, at the first start: Joeva a Town, Halcyon a Village and Joeva's vassal, every other node Wilderness.
 func TestSeedAppliedOnce(t *testing.T) {
+	standin.Skip(t, "the game's vassal rules (the restart works the links out)")
 	e := citynodetest.New(t, citynodetest.SeedJoevaHalcyon)
 	if appliedAt(t, e) != nil {
 		t.Fatal("the seed is applied before the service started")
@@ -85,6 +86,11 @@ func TestSeedAppliedOnce(t *testing.T) {
 	if n := node(t, second, "Joeva"); n.Level != 2 {
 		t.Errorf("Joeva is level %d after a restart; the seed was applied again", n.Level)
 	}
+	// the restart works the links out: the GM left Halcyon (a Village) under Joeva, now an Encampment; the rules end that link, and Halcyon,
+	// free, takes the Encampment next to it
+	if h, j := node(t, second, "Halcyon"), node(t, second, "Joeva"); h.ParentGuid != 0 || j.ParentGuid != h.Guid {
+		t.Errorf("after the restart Halcyon's lord is %d and Joeva's is %d; want none and Halcyon", h.ParentGuid, j.ParentGuid)
+	}
 	if at := appliedAt(t, e); at == nil || !at.Equal(*first) {
 		t.Errorf("applied_at moved from %v to %v at a restart", first, at)
 	}
@@ -105,8 +111,11 @@ func TestSeedAppliedOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	res, err = e.Svc.ApplySeed(ctx, true, nil)
-	if err != nil || !res.Applied || !res.Forced || res.Changed != 2 {
-		t.Fatalf("ApplySeed(force) = %+v, %v; want applied, forced, 2 nodes changed (Joeva back to 4, Winstead back to 0)", res, err)
+	if err != nil || !res.Applied || !res.Forced || res.Changed != 3 {
+		t.Fatalf("ApplySeed(force) = %+v, %v; want applied, forced, 3 nodes changed (Joeva back to 4 and to no lord, Halcyon back under Joeva, Winstead back to 0)", res, err)
+	}
+	if n := node(t, e.Svc, "Halcyon"); n.ParentGuid != joeva {
+		t.Errorf("Halcyon after force: lord %d, want Joeva", n.ParentGuid)
 	}
 	if n := node(t, e.Svc, "Joeva"); n.Level != 4 || n.Experience != 777 {
 		t.Errorf("Joeva after force: level %d xp %d, want 4 and 777", n.Level, n.Experience)
@@ -177,6 +186,7 @@ func TestApplySeedWrongTextChangesNothing(t *testing.T) {
 // C:Y:B + CoA
 
 func TestSetNodeLevelBounds(t *testing.T) {
+	standin.Skip(t, "the game's vassal rules (TestSetNodeLevelWithoutRules is the same test without them)")
 	e := citynodetest.New(t, citynodetest.SeedJoevaHalcyon)
 	e.Start(t)
 	w, err := e.Svc.Watch(ctx)
@@ -209,8 +219,56 @@ func TestSetNodeLevelBounds(t *testing.T) {
 	if _, _, err := e.Svc.SetNodeLevel(ctx, 0, "", 1, false); !errors.Is(err, citynode.ErrInvalid) {
 		t.Errorf("no node: %v", err)
 	}
-	// 0->0 sent nothing; 0->1->2->3->4->0 are five changes
-	for i := 1; i <= 5; i++ {
+	// 0->0 sent nothing; 0->1->2->3->4->0 are five changes of level, and the rules add two of lord: Joeva takes Winstead at level 1 (it
+	// stays Joeva's through 2 and 3, a Town having room for two Villages), and at level 4 (Joeva's own level) the link ends
+	for i, want := range []struct {
+		cause     citynode.Cause
+		level     int
+		lord, was int64
+	}{
+		{citynode.CauseSetLevel, 1, 0, 0},
+		{citynode.CauseVassal, 1, joeva, 0},
+		{citynode.CauseSetLevel, 2, joeva, joeva},
+		{citynode.CauseSetLevel, 3, joeva, joeva},
+		{citynode.CauseSetLevel, 4, joeva, joeva},
+		{citynode.CauseVassal, 4, 0, joeva},
+		{citynode.CauseSetLevel, 0, 0, 0},
+	} {
+		select {
+		case ev := <-w.Events():
+			if ev.Seq != uint64(i+1) || ev.Node == nil || ev.Node.Cause != want.cause || ev.Node.Node.Name != "Verra_RVR_Winstead" ||
+				ev.Node.Node.Level != want.level || ev.Node.Node.ParentGuid != want.lord || ev.Node.PreviousParentGuid != want.was {
+				t.Fatalf("event %d = %+v (node %+v), want %v at level %d, lord %d, was %d", i+1, ev.Node, ev.Node.Node, want.cause, want.level, want.lord, want.was)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("no event %d", i+1)
+		}
+	}
+	select {
+	case ev := <-w.Events():
+		t.Errorf("an unexpected event: %+v", ev)
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+// The same levels with no vassal rules (no content.db): five changes of level, none of lord, and the links are what the seed made them.
+func TestSetNodeLevelWithoutRules(t *testing.T) {
+	e := citynodetest.New(t, citynodetest.SeedJoevaHalcyon, citynode.WithVassalData(nil))
+	e.Start(t)
+	w, err := e.Svc.Watch(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	for _, level := range []int{1, 2, 3, 4, 0} {
+		if _, _, err := e.Svc.SetNodeLevel(ctx, 0, "Winstead", level, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, err := e.Svc.SetNodeLevel(ctx, 0, "Joeva", 2, false); err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= 6; i++ {
 		select {
 		case ev := <-w.Events():
 			if ev.Seq != uint64(i) || ev.Node == nil || ev.Node.Cause != citynode.CauseSetLevel {
@@ -220,10 +278,8 @@ func TestSetNodeLevelBounds(t *testing.T) {
 			t.Fatalf("no event %d", i)
 		}
 	}
-	select {
-	case ev := <-w.Events():
-		t.Errorf("an unexpected event: %+v", ev)
-	case <-time.After(100 * time.Millisecond):
+	if h := node(t, e.Svc, "Halcyon"); h.ParentGuid != joeva {
+		t.Errorf("Halcyon's lord is %d; with no rules the links stay as the seed made them", h.ParentGuid)
 	}
 }
 
@@ -297,6 +353,7 @@ func TestAddNodeExperience(t *testing.T) {
 
 // WatchNodes: the whole state first, then every change in the order it was made, with no gap and no repeat.
 func TestWatchOrdering(t *testing.T) {
+	standin.Skip(t, "the game's vassal rules (a change of level can come with a change of lord)")
 	e := citynodetest.New(t, citynodetest.SeedJoevaHalcyon)
 	e.Start(t)
 	w, err := e.Svc.Watch(ctx)
@@ -308,12 +365,12 @@ func TestWatchOrdering(t *testing.T) {
 		t.Fatalf("snapshot = seq %d, %d nodes, %+v", w.Snapshot.Seq, len(w.Snapshot.Nodes), w.Snapshot.Clock)
 	}
 	steps := []func() error{
-		func() error { _, _, err := e.Svc.SetNodeLevel(ctx, 0, "Winstead", 2, false); return err },
+		func() error { _, _, err := e.Svc.SetNodeLevel(ctx, 0, "Winstead", 2, false); return err }, // and Joeva takes it: a second change
 		func() error { _, err := e.Svc.AddNodeExperience(ctx, 0, "Miraleth", 10); return err },
 		func() error { _, err := e.Svc.AdvanceClock(ctx, 60); return err },
 		func() error { _, err := e.Svc.SetClockSpeed(ctx, 10); return err },
-		func() error { _, _, err := e.Svc.SetNodeLevel(ctx, 0, "Winstead", 3, true); return err },
-		func() error { _, err := e.Svc.ApplySeed(ctx, true, nil); return err }, // Winstead 3 -> 0: one change
+		func() error { _, _, err := e.Svc.SetNodeLevel(ctx, 0, "Winstead", 3, true); return err }, // (the flag: the links stay)
+		func() error { _, err := e.Svc.ApplySeed(ctx, true, nil); return err },                    // Winstead 3 -> 0 and no lord: one change
 	}
 	for i, step := range steps {
 		if err := step(); err != nil {
@@ -327,6 +384,7 @@ func TestWatchOrdering(t *testing.T) {
 	}
 	for i, wnt := range []want{
 		{node: "Verra_RVR_Winstead", cause: citynode.CauseSetLevel},
+		{node: "Verra_RVR_Winstead", cause: citynode.CauseVassal},
 		{node: "Verra_RVR_Miraleth", cause: citynode.CauseAddExperience},
 		{clock: true},
 		{clock: true},
@@ -349,20 +407,20 @@ func TestWatchOrdering(t *testing.T) {
 		}
 	}
 
-	// a second watcher that starts now gets the state as of change 6, and its first change is 7
+	// a second watcher that starts now gets the state as of change 7, and its first change is 8
 	w2, err := e.Svc.Watch(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer w2.Close()
-	if w2.Snapshot.Seq != 6 {
-		t.Fatalf("second snapshot seq = %d, want 6", w2.Snapshot.Seq)
+	if w2.Snapshot.Seq != 7 {
+		t.Fatalf("second snapshot seq = %d, want 7", w2.Snapshot.Seq)
 	}
 	if _, err := e.Svc.AddNodeExperience(ctx, 0, "Joeva", 1); err != nil {
 		t.Fatal(err)
 	}
-	if ev := <-w2.Events(); ev.Seq != 7 {
-		t.Errorf("first change after the snapshot has seq %d, want 7", ev.Seq)
+	if ev := <-w2.Events(); ev.Seq != 8 {
+		t.Errorf("first change after the snapshot has seq %d, want 8", ev.Seq)
 	}
 }
 

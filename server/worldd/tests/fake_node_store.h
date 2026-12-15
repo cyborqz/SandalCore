@@ -413,6 +413,8 @@ AOC_FNS_INLINE svc::VassalTaxResult FakeNodeStore::run_vassal_taxes(const svc::V
             st.due_ms = row->second.second;
             if (row->second.second <= r.now_ms) owing.push_back(out.states.size());
         }
+        // a game master's switch: every vassal that has a lord pays in this call (one made or moved above included)
+        if (r.force_due && std::find(owing.begin(), owing.end(), out.states.size()) == owing.end()) owing.push_back(out.states.size());
         out.states.push_back(st);
     }
     for (const size_t i : owing) {

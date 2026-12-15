@@ -318,6 +318,13 @@ func TestTheVassalTaxCrossesTheWireAsItself(t *testing.T) {
 		b.GetLordTreasury() != 27 || b.GetLordVersion() != 28 {
 		t.Errorf("the second state crossed as %+v", b)
 	}
+	// a game master's switch crosses too, and is off in the call above
+	if f.run.ForceDue {
+		t.Errorf("a call that did not force reached the store forced")
+	}
+	if _, err := c.RunVassalTaxes(context.Background(), &nodestatev1.RunVassalTaxesRequest{NowMs: 1, PeriodMs: 1, RatePpm: 1, ForceDue: true}); err != nil || !f.run.ForceDue {
+		t.Errorf("a forced call reached the store as %+v (%v), want ForceDue", f.run, err)
+	}
 }
 
 func TestAVassalTaxErrorIsTheStatusTheClientReads(t *testing.T) {

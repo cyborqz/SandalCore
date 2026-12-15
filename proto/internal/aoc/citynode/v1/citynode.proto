@@ -26,7 +26,9 @@ service CityNodeService {
   rpc WatchNodes(WatchNodesRequest) returns (stream WatchNodesResponse);
 
   // Controls.
-  // Sets a node's level, 0..MaxNodeLevel (4, Town). It changes nothing else.
+  // Sets a node's level, 0..MaxNodeLevel (4, Town). The vassal links follow it in the same transaction (nodes gain and lose vassals
+  // by the game's rules; a node that gets another lord is sent after the level's own change, with cause CHANGE_CAUSE_VASSAL), unless
+  // disable_vassalship is set.
   rpc SetNodeLevel(SetNodeLevelRequest) returns (SetNodeLevelResponse);
   // Adds XP to a node (a negative amount takes XP away, down to 0). It stores the XP and moves the progress toward the next
   // level; with leveling on (Nodes 2) a node that reaches its next threshold starts its level-up countdown.   // #19 (MrJambix)
@@ -103,6 +105,7 @@ enum ChangeCause {
   CHANGE_CAUSE_LEVEL_UP_PENDING = 5; // ... the node reached its next threshold: the countdown runs to Node.level_up_at_ms   // #19 (MrJambix)
   CHANGE_CAUSE_ATROPHY = 6;          // ... the node lost XP to the atrophy   // #19 (MrJambix)
   CHANGE_CAUSE_LEVEL_DOWN = 7;       // ... and a level with it   // #19 (MrJambix)
+  CHANGE_CAUSE_VASSAL = 8;           // the node's lord changed because a level changed: the node as it is now, previous_parent_guid its old lord; the level's own change was sent first
 }
 
 // NodeChange is one change of one node: the node as it is now, and what it was.
@@ -112,7 +115,7 @@ message NodeChange {
   int64 previous_experience = 3;
   int64 previous_parent_guid = 4;
   ChangeCause cause = 5;
-  bool vassalship_disabled = 6; // SetNodeLevel's disable_vassalship flag (Nodes 1 has no vassal rules: it only travels along)
+  bool vassalship_disabled = 6; // SetNodeLevel's disable_vassalship flag: the change left every vassal link alone
 }
 
 message Snapshot {
@@ -133,8 +136,8 @@ message WatchNodesResponse {
 message SetNodeLevelRequest {
   NodeRef node = 1;
   int32 level = 2;
-  // The client's GM flag bDisableVassalshipSystem. Nodes 1 has no vassal rules to switch off: the flag only travels with the
-  // change. The seed is set the way a GM sets a level with it on.
+  // The client's GM flag bDisableVassalshipSystem. Set, the change leaves every vassal link as it is (the next change without it works
+  // the links out again). The seed is set the way a GM sets a level with it on.
   bool disable_vassalship = 3;
 }
 

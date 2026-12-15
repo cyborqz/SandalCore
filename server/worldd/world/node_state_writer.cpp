@@ -121,6 +121,7 @@ bool NodeStateWriter::vassal_tax_wanted(const std::vector<svc::VassalLink>& link
     std::lock_guard<std::mutex> lock(mu_);
     if (!config_.vassal_tax.on() || tax_job_ || tax_running_ || tax_outcome_) return false;
     if (Clock::now() < tax_next_try_) return false;   // (a run of misses: the pause that follows the last one is not over)
+    if (tax_forced_) return true;                      // (a game master's switch: the call is made at this tick, whatever the due times)
     for (const svc::VassalLink& l : links) {
         const auto known = tax_dues_.find(l.node);
         if (l.lord == 0) {
@@ -141,10 +142,17 @@ bool NodeStateWriter::submit_vassal_tax(std::vector<svc::VassalLink> links, int6
         request.period_ms = config_.vassal_tax.period_ms;
         request.rate_ppm = config_.vassal_tax.rate_ppm;
         request.links = std::move(links);
+        request.force_due = tax_forced_;
+        tax_forced_ = false;
         tax_job_ = std::move(request);
     }
     cv_.notify_all();
     return true;
+}
+
+void NodeStateWriter::force_vassal_tax_due() {
+    std::lock_guard<std::mutex> lock(mu_);
+    tax_forced_ = true;
 }
 
 std::optional<NodeStateWriter::VassalTaxOutcome> NodeStateWriter::take_vassal_tax() {
@@ -585,6 +593,7 @@ void NodeStateWriter::run_vassal_tax(std::unique_lock<std::mutex>& lock) {
     } else {
         // the first miss is asked for again at the next tick; each miss after it in a row waits longer (the writer's own pauses: retry_first, doubling, up to retry_max), so a service that does
         // not answer, or a node that another world server keeps changing (its waiting save is stale, and the call is put off), is not asked for at every tick
+        if (request.force_due) tax_forced_ = true;   // (a game master's switch is spent by a call that was made: this one was not)
         ++tax_misses_;
         tax_next_try_ = tax_misses_ >= 2 ? Clock::now() + backoff(tax_misses_ - 1) : Clock::time_point{};
         if (tax_failures_++ % 12 == 0) {

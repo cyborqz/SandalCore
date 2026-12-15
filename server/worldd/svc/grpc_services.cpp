@@ -1226,6 +1226,7 @@ VassalTaxResult GrpcServices::run_vassal_taxes(const VassalTaxRequest& request) 
     req.set_now_ms(request.now_ms);
     req.set_period_ms(request.period_ms);
     req.set_rate_ppm(request.rate_ppm);
+    req.set_force_due(request.force_due);
     for (const VassalLink& l : request.links) {
         nodestatev1::VassalLink* out = req.add_links();
         out->set_node_guid(l.node);

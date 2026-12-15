@@ -1877,6 +1877,7 @@ type RunVassalTaxesRequest struct {
 	PeriodMs      int64                  `protobuf:"varint,2,opt,name=period_ms,json=periodMs,proto3" json:"period_ms,omitempty"` // between two payments of a vassal: at least 1
 	RatePpm       uint32                 `protobuf:"varint,3,opt,name=rate_ppm,json=ratePpm,proto3" json:"rate_ppm,omitempty"`    // the share of the vassal's treasury, in parts per million (100000: a tenth): 1 to 1000000
 	Links         []*VassalLink          `protobuf:"bytes,4,rep,name=links,proto3" json:"links,omitempty"`                        // every node of the world that has a lord, and the nodes that have none; a node at most once
+	ForceDue      bool                   `protobuf:"varint,5,opt,name=force_due,json=forceDue,proto3" json:"force_due,omitempty"` // a game master's switch: every vassal that has a lord pays in this call, whatever its due time, and its next due time is one period from now
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1937,6 +1938,13 @@ func (x *RunVassalTaxesRequest) GetLinks() []*VassalLink {
 		return x.Links
 	}
 	return nil
+}
+
+func (x *RunVassalTaxesRequest) GetForceDue() bool {
+	if x != nil {
+		return x.ForceDue
+	}
+	return false
 }
 
 // What one node with a lord came to: its due time, and when it was due, what it paid.
@@ -2370,12 +2378,13 @@ const file_aoc_nodestate_v1_nodestate_proto_rawDesc = "" +
 	"\n" +
 	"VassalLink\x12\x1b\n" +
 	"\tnode_guid\x18\x01 \x01(\x03R\bnodeGuid\x12\x1b\n" +
-	"\tlord_guid\x18\x02 \x01(\x03R\blordGuid\"\x9a\x01\n" +
+	"\tlord_guid\x18\x02 \x01(\x03R\blordGuid\"\xb7\x01\n" +
 	"\x15RunVassalTaxesRequest\x12\x15\n" +
 	"\x06now_ms\x18\x01 \x01(\x03R\x05nowMs\x12\x1b\n" +
 	"\tperiod_ms\x18\x02 \x01(\x03R\bperiodMs\x12\x19\n" +
 	"\brate_ppm\x18\x03 \x01(\rR\aratePpm\x122\n" +
-	"\x05links\x18\x04 \x03(\v2\x1c.aoc.nodestate.v1.VassalLinkR\x05links\"\x9b\x02\n" +
+	"\x05links\x18\x04 \x03(\v2\x1c.aoc.nodestate.v1.VassalLinkR\x05links\x12\x1b\n" +
+	"\tforce_due\x18\x05 \x01(\bR\bforceDue\"\x9b\x02\n" +
 	"\x0eVassalTaxState\x12\x1b\n" +
 	"\tnode_guid\x18\x01 \x01(\x03R\bnodeGuid\x12\x1b\n" +
 	"\tlord_guid\x18\x02 \x01(\x03R\blordGuid\x12\x15\n" +

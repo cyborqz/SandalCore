@@ -267,9 +267,9 @@ bool PlayerBootstrap::build_actors() {
     if (mode_ == GameStateMode::Tier3) {
         // Nodes 1, stage 2: retail's login order puts the node maps in the GameState's open (the retail capture line 47); the same arrays follow the world's levels later
         if (!repl::sync_node_maps(*gs_.obj.schema, gs_.obj.arrays, setup_.nodes)) all(fail("the node maps do not fit the GameState's fast arrays"));
-        // Nodes 4: the vassalship protection (GameState field 27, the data's kVassalshipProtectionEnabled): retail's login block does not carry it, and the client's only reader of it is the
-        // refusal to declare war on a sovereign node while it is on; the vassal tax is on and so is the protection.
-        all(set(gs_.obj, "bVassalshipProtectionEnabled", Value::boolean(world::node_constants::kVassalshipProtectionEnabled)));
+        // Nodes 4: the vassalship protection (GameState field 27, the data's kVassalshipProtectionEnabled unless a game master changed it): retail's login block does not carry it, and the client's only reader
+        // of it is the refusal to declare war on a sovereign node while it is on; the vassal tax is on and so is the protection.
+        all(set(gs_.obj, "bVassalshipProtectionEnabled", Value::boolean(setup_.vassalship_protection)));
     }
     gs_.open.archetype = game_state_archetype_export();
     gs_.open.level = persistent_level_export();
@@ -1816,6 +1816,19 @@ std::optional<Send> PlayerBootstrap::node_maps_update(const repl::NodeStateMaps&
     if (!send) gs_.obj.arrays = before;
     else node_maps_before_ = std::move(before);   // restore() undoes it if the connection does not take the chain
     return send;
+}
+
+std::optional<Send> PlayerBootstrap::vassalship_protection_update(bool on) {
+    if (!ok_ || mode_ != GameStateMode::Tier3) return std::nullopt;
+    const Value* now = gs_.obj.state.get(*gs_.obj.schema, "bVassalshipProtectionEnabled");
+    const bool* held = now ? now->get_if<bool>() : nullptr;
+    if (held && *held == on) return std::nullopt;   // (the client has it already)
+    if (!gs_.obj.state.set(*gs_.obj.schema, "bVassalshipProtectionEnabled", Value::boolean(on))) {
+        fail("GameState bVassalshipProtectionEnabled refused");
+        return std::nullopt;
+    }
+    // a reply that is not sent is built again from the checkpoint: the shadow goes back, and the same difference is found again
+    return update(Role::GameState, "GameState vassalship protection", gs_, gs_shadow_);
 }
 
 std::optional<Send> PlayerBootstrap::node_summary(const repl::NodeSummary& summary) {

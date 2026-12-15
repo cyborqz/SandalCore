@@ -323,7 +323,7 @@ try {
             try {
                 foreach ($name in $names) {
                     $exe = if ($name -eq 'worldd') { $worldd } else { Join-Path $out "$name.exe" }
-                    $exeArgs = if ($name -eq 'worldd' -or $name -eq 'character') { " --content-db `"$contentDb`"" } else { '' }
+                    $exeArgs = if ($name -eq 'worldd' -or $name -eq 'character' -or $name -eq 'citynode') { " --content-db `"$contentDb`"" } else { '' }
                     $log = Join-Path $logs "$name.log"
                     $outLog = Join-Path $logs "$name.out.log"
                     foreach ($f in $log, $outLog) {

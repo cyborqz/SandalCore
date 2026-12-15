@@ -118,7 +118,12 @@ void CityNodeFeed::run() {
                     const nodev1::NodeChange& c = msg.node_changed();
                     if (nodes_.apply_change(live_of(c.node()))) {
                         ++changes_;
-                        spdlog::info("[nodes] {} is now level {} (was {}, seq {})", c.node().display_name(), c.node().level(), c.previous_level(), last);
+                        if (c.node().parent_guid() != c.previous_parent_guid()) {   // (a change of lord: the vassal rules moved a link)
+                            const world::CityNodeInfo* lord = nodes_.by_guid(c.node().parent_guid());
+                            spdlog::info("[nodes] {} has {} as its lord now (level {}, seq {})", c.node().display_name(), lord ? lord->display_name : std::string("no one"), c.node().level(), last);
+                        } else {
+                            spdlog::info("[nodes] {} is now level {} (was {}, seq {})", c.node().display_name(), c.node().level(), c.previous_level(), last);
+                        }
                     }
                     break;
                 }

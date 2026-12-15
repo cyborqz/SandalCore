@@ -56,7 +56,9 @@ type CityNodeServiceClient interface {
 	// the service shuts down.
 	WatchNodes(ctx context.Context, in *WatchNodesRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[WatchNodesResponse], error)
 	// Controls.
-	// Sets a node's level, 0..MaxNodeLevel (4, Town). It changes nothing else.
+	// Sets a node's level, 0..MaxNodeLevel (4, Town). The vassal links follow it in the same transaction (nodes gain and lose vassals
+	// by the game's rules; a node that gets another lord is sent after the level's own change, with cause CHANGE_CAUSE_VASSAL), unless
+	// disable_vassalship is set.
 	SetNodeLevel(ctx context.Context, in *SetNodeLevelRequest, opts ...grpc.CallOption) (*SetNodeLevelResponse, error)
 	// Adds XP to a node (a negative amount takes XP away, down to 0). It stores the XP and moves the progress toward the next
 	// level; with leveling on (Nodes 2) a node that reaches its next threshold starts its level-up countdown.   // #19 (MrJambix)
@@ -198,7 +200,9 @@ type CityNodeServiceServer interface {
 	// the service shuts down.
 	WatchNodes(*WatchNodesRequest, grpc.ServerStreamingServer[WatchNodesResponse]) error
 	// Controls.
-	// Sets a node's level, 0..MaxNodeLevel (4, Town). It changes nothing else.
+	// Sets a node's level, 0..MaxNodeLevel (4, Town). The vassal links follow it in the same transaction (nodes gain and lose vassals
+	// by the game's rules; a node that gets another lord is sent after the level's own change, with cause CHANGE_CAUSE_VASSAL), unless
+	// disable_vassalship is set.
 	SetNodeLevel(context.Context, *SetNodeLevelRequest) (*SetNodeLevelResponse, error)
 	// Adds XP to a node (a negative amount takes XP away, down to 0). It stores the XP and moves the progress toward the next
 	// level; with leveling on (Nodes 2) a node that reaches its next threshold starts its level-up countdown.   // #19 (MrJambix)

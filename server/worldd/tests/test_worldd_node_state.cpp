@@ -1007,6 +1007,147 @@ static void test_level_change() {
     CHECK(joeva_level == 3 && halcyon_level == 0 && now.percent.size() == 1 && now.citizens.size() == 1, "(the maps: Joeva a Village, Halcyon Wilderness, one node in each small map)");
 }
 
+/// The vassal rules move a lord while the server runs: the citynode feed delivers one node's change with nothing else different, and the registry, the GameState's map and a client that joins later
+/// all follow.
+static void test_lord_change() {
+    std::printf("a change of lord alone reaches every client as a delta of the maps; a client that joins later has the new lords\n");
+    Harness h(cyb_record());
+    h.play();
+    const schema::ClassSchema& gs_schema = class_named("AoCGameStateBP_C");
+    const auto parents_since = [&](size_t from) {
+        std::vector<repl::NodeDataEntry> sent;
+        for (const fake::Delivered* d : chains_on(h, h.gs_ch, from, false)) {
+            const States st = states_of(*d, h.s->bootstrap().game_state());
+            const auto it = st.find(0);
+            if (it == st.end()) continue;
+            const repl::NodeStateMaps delta = repl::read_node_maps(gs_schema, it->second.arrays);
+            sent.insert(sent.end(), delta.nodes.begin(), delta.nodes.end());
+        }
+        return sent;
+    };
+    const uint64_t before_version = h.s->node_maps_version();
+    const size_t updates = h.s->node_map_updates();
+    size_t from = h.got.size();
+    // the seed's Halcyon is Joeva's vassal: the rules take its lord away (its level and XP are what they were)
+    world::LiveNode halcyon;
+    halcyon.guid = kHalcyon;
+    halcyon.level = 3;
+    halcyon.parent_guid = 0;
+    CHECK(h.fx.nodes->apply_change(halcyon), "(the registry takes the change of lord)");
+    CHECK(h.fx.nodes->version() != before_version, "a change of lord alone moves the registry's version");
+    h.run(milliseconds(300));
+    CHECK(h.s->node_maps_version() != before_version && h.s->node_map_updates() == updates + 1, "the session saw it and sent one update");
+    std::vector<repl::NodeDataEntry> sent = parents_since(from);
+    CHECK(sent.size() == 1 && sent[0].guid == kHalcyon && sent[0].level == 3 && sent[0].parent == 0, "the client gets Halcyon's node data with no lord, and no other node's");
+    // a lord again: Joeva's vassal, and nothing else moved
+    halcyon.parent_guid = kJoeva;
+    h.fx.nodes->apply_change(halcyon);
+    from = h.got.size();
+    h.run(milliseconds(300));
+    sent = parents_since(from);
+    CHECK(h.s->node_map_updates() == updates + 2 && sent.size() == 1 && sent[0].guid == kHalcyon && sent[0].parent == kJoeva && sent[0].level == 3, "the client gets Halcyon under Joeva again");
+    // the node window's lord, the map's colour and the vassal list all read this one field: it is what the registry holds
+    const repl::NodeStateMaps now = g_wire->maps(*h.fx.nodes);
+    int64_t parent_in_maps = -1;
+    for (const repl::NodeDataEntry& n : now.nodes) {
+        if (n.guid == kHalcyon) parent_in_maps = n.parent;
+    }
+    CHECK(parent_in_maps == kJoeva, "NodeWire::maps carries the registry's lord");
+    // a lord that moves from one node to another: both the new lord and the vassal's other fields are as they were, and only that node is sent
+    world::LiveNode joeva;
+    joeva.guid = kJoeva;
+    joeva.level = 4;
+    joeva.parent_guid = kHalcyon;   // (the rules turned the link round: Joeva a vassal of Halcyon, as when a Town falls below a Village's level)
+    h.fx.nodes->apply_change(joeva);
+    from = h.got.size();
+    h.run(milliseconds(300));
+    sent = parents_since(from);
+    CHECK(sent.size() == 1 && sent[0].guid == kJoeva && sent[0].parent == kHalcyon, "a second node's lord is sent as its own entry");
+    // a client that joins after the changes has the lords as of now in its open
+    Connection conn2{ConnectionConfig{conn::OuterHeader{0x500c7696u, 0, 5}, conn::CustomField{0x38, 0x21, 0xc7, 0x0d, 0x43, 0x5d}, 14265, 15870}, t0};
+    std::string join_error;
+    auto later = PlayerSession::join(conn2, *h.fx.world, h.record, identity(), world_time_at(h.t), join_error);
+    CHECK(later && later->bootstrap().setup().nodes == g_wire->maps(*h.fx.nodes) && later->node_maps_version() == h.fx.nodes->version(), "a session that joins later has the registry's lords as of now in its open");
+    bool joeva_under_halcyon = false;
+    if (later) {
+        for (const repl::NodeDataEntry& n : later->bootstrap().setup().nodes.nodes) joeva_under_halcyon = joeva_under_halcyon || (n.guid == kJoeva && n.parent == kHalcyon);
+    }
+    CHECK(joeva_under_halcyon, "(Joeva is Halcyon's vassal in it)");
+    // what a player in the world gets when links move: the GameState's node maps, as one delta per tick that carries every node that differs (a level change that moves two links is one delta
+    // when the registry took both before the session's tick), and no other message: the node window, the map's colours and the vassal list all read that field
+    const size_t updates_before = h.s->node_map_updates();
+    joeva.parent_guid = 0;
+    halcyon.parent_guid = 0;
+    h.fx.nodes->apply_change(joeva);
+    h.fx.nodes->apply_change(halcyon);
+    from = h.got.size();
+    h.run(milliseconds(300));
+    sent = parents_since(from);
+    CHECK(h.s->node_map_updates() == updates_before + 1 && sent.size() == 2 && sent[0].parent == 0 && sent[1].parent == 0,
+          "two links that moved before the tick are one update with both nodes in it");
+    CHECK(pc_calls_from(h, from).empty(), "a change of lord sends the player no call of its own: no toast, no chat line");
+}
+
+/// The client's two vassal GM calls.  ServerGMSetVassalshipProtectionFlag sets GameState field 27 for every player in the world and for those who join later, until the server starts again, and only
+/// for a game master (the same switch as ServerSetNodeLevel).  ServerGMForceVassalTaxDueDateNow is answered only by a world that has a vassal tax (the tax's own tests are in test_worldd_area_session).
+static void test_vassalship_gm_calls() {
+    std::printf("the client's vassal GM calls: the protection flag for the whole world, the tax forcing\n");
+    Harness h(cyb_record());
+    h.play();
+    const schema::ClassSchema& gs_schema = class_named("AoCGameStateBP_C");
+    const auto send = [&](const char* name, const std::function<void(const schema::RpcSchema&, repl::RpcParams&)>& fill) {
+        repl::RpcParams p;
+        fill(pc_rpc(name), p);
+        h.client_sends({h.client.actor(h.pc_ch, actor_rpc(class_named("AoCPlayerControllerBP_C"), name, p), true)});
+        h.run(milliseconds(300));
+    };
+    const auto protection = [&](bool on) {
+        send("ServerGMSetVassalshipProtectionFlag", [&](const schema::RpcSchema& rpc, repl::RpcParams& p) { repl::set_rpc_param(rpc, p, "bEnableVassalshipProtection", repl::Value::boolean(on)); });
+    };
+    // what the client was told of the flag in the chains it got since `from` (nothing: none was sent)
+    const auto told_since = [&](size_t from) {
+        std::optional<bool> told;
+        for (const fake::Delivered* d : chains_on(h, h.gs_ch, from, false)) {
+            const States st = states_of(*d, h.s->bootstrap().game_state());
+            const auto it = st.find(0);
+            if (it == st.end()) continue;
+            const repl::Value* v = it->second.state.get(gs_schema, "bVassalshipProtectionEnabled");
+            if (const bool* b = v ? v->get_if<bool>() : nullptr) told = *b;
+        }
+        return told;
+    };
+    CHECK(h.fx.world->vassalship_protection(), "the protection is on when the server starts (the data's switch)");
+    // the game master switch is off: the call is received and goes nowhere
+    size_t from = h.got.size();
+    protection(false);
+    CHECK(h.s->node_gm_rpcs() == 1 && h.fx.world->vassalship_protection() && !told_since(from).has_value() && h.s->gm_rpcs_answered() == 0, "with the switch off the protection stays on and the client is told nothing");
+    // on: it goes for everybody
+    h.fx.world->set_gm_commands(true);
+    from = h.got.size();
+    protection(false);
+    CHECK(!h.fx.world->vassalship_protection() && h.s->gm_rpcs_answered() == 1, "with the switch on the world's protection is off");
+    CHECK(told_since(from) == std::optional<bool>(false), "the client's GameState field 27 went to false");
+    // a player who joins later has it off in the open
+    Connection conn2{ConnectionConfig{conn::OuterHeader{0x500c7696u, 0, 5}, conn::CustomField{0x38, 0x21, 0xc7, 0x0d, 0x43, 0x5d}, 14265, 15870}, t0};
+    std::string join_error;
+    auto later = PlayerSession::join(conn2, *h.fx.world, h.record, identity(), world_time_at(h.t), join_error);
+    const repl::Value* later_flag = later ? later->bootstrap().game_state().obj.state.get(gs_schema, "bVassalshipProtectionEnabled") : nullptr;
+    const bool* later_value = later_flag ? later_flag->get_if<bool>() : nullptr;
+    CHECK(later && later_value && !*later_value && !later->bootstrap().setup().vassalship_protection, "a session that joins after the call has the protection off in its GameState");
+    // and back on
+    from = h.got.size();
+    protection(true);
+    CHECK(h.fx.world->vassalship_protection() && told_since(from) == std::optional<bool>(true), "the call that sets it on tells the client again");
+    // the same value again sends nothing
+    from = h.got.size();
+    protection(true);
+    CHECK(!told_since(from).has_value(), "the value the client has already is not sent again");
+    // the tax: a world with no vassal tax says so and goes on (the tax's own rig tests the forcing)
+    const size_t answered = h.s->gm_rpcs_answered();
+    send("ServerGMForceVassalTaxDueDateNow", [&](const schema::RpcSchema&, repl::RpcParams&) {});
+    CHECK(h.s->gm_rpcs_answered() == answered && h.s->node_gm_rpcs() == 5, "a world with no vassal tax receives the call and answers nothing");
+}
+
 static void test_restore() {
     std::printf("a node update the connection does not take is built again, identically\n");
     Harness h(cyb_record());
@@ -1083,7 +1224,7 @@ static void test_console() {
         repl::set_rpc_param(rpc, p, "FastForwardDuration", repl::Value(ticks));
     });
     CHECK(h.fx.control.calls.size() == 5 && h.fx.control.calls[4].rfind("advance 3600", 0) == 0, "ServerGMFastForwardRealTime skips the node clock by its seconds");
-    send("ServerGMForceVassalTaxDueDateNow", [&](const schema::RpcSchema&, repl::RpcParams&) {});   // (vassal taxes: not built)   // #19 (MrJambix)
+    send("ServerGMGrantNodeWarToken", [&](const schema::RpcSchema&, repl::RpcParams&) {});   // (the node wars: not built; the vassal calls are answered since the vassal links followed the levels)
     CHECK(h.fx.control.calls.size() == 5 && h.s->node_gm_rpcs() == 8, "any other ServerGM* call is received and logged, and goes nowhere (its milestone is later)");
 
     // no node service connected: the console says so and nothing crashes
@@ -1348,8 +1489,10 @@ int main() {
     test_join();
     test_requests();
     test_level_change();
+    test_lord_change();
     test_restore();
     test_console();
+    test_vassalship_gm_calls();
     test_control();
     test_control_busy();
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);

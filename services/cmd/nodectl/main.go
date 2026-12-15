@@ -7,7 +7,7 @@
 //
 //	nodectl list                                       every node: level, XP, vassal link, and the node clock
 //	nodectl get <node>                                 one node
-//	nodectl set-level [--disable-vassalship] <node> <level>   level 0 (Wilderness) to 4 (Town)
+//	nodectl set-level [--disable-vassalship] <node> <level>   level 0 (Wilderness) to 4 (Town); the vassal links follow it (the flag leaves them as they are)
 //	nodectl add-xp <node> <amount>                     stores XP; the level does NOT change (no level-up from XP in Nodes 1)
 //	nodectl clock                                      the node clock
 //	nodectl clock advance <seconds>                    skip the node clock ahead
@@ -87,7 +87,7 @@ func run(ctx context.Context, args []string, out, errw io.Writer) int {
 	)
 	switch cmd {
 	case "set-level":
-		disable = fs.Bool("disable-vassalship", false, "the client's GM flag bDisableVassalshipSystem (Nodes 1 has no vassal rules: it only travels with the change)")
+		disable = fs.Bool("disable-vassalship", false, "the client's GM flag bDisableVassalshipSystem: this change leaves every vassal link as it is")
 	case "seed":
 		force = fs.Bool("force", false, "apply the seed again, overwriting EVERY node's level and parent")
 		file = fs.String("file", "", "read the seed from this file (default: the service's own seed file)")
@@ -379,8 +379,12 @@ func doWatch(ctx context.Context, c citynodev1.CityNodeServiceClient, out io.Wri
 			}
 		case *citynodev1.WatchNodesResponse_NodeChanged:
 			n := ev.NodeChanged.GetNode()
-			fmt.Fprintf(out, "#%d %s: %s level %d -> %d, xp %d (parent %d)\n", m.GetSeq(), strings.TrimPrefix(ev.NodeChanged.GetCause().String(), "CHANGE_CAUSE_"),
-				n.GetName(), ev.NodeChanged.GetPreviousLevel(), n.GetLevel(), n.GetExperience(), n.GetParentGuid())
+			lord := fmt.Sprintf("parent %d", n.GetParentGuid())
+			if was := ev.NodeChanged.GetPreviousParentGuid(); was != n.GetParentGuid() {
+				lord = fmt.Sprintf("parent %d, was %d", n.GetParentGuid(), was)
+			}
+			fmt.Fprintf(out, "#%d %s: %s level %d -> %d, xp %d (%s)\n", m.GetSeq(), strings.TrimPrefix(ev.NodeChanged.GetCause().String(), "CHANGE_CAUSE_"),
+				n.GetName(), ev.NodeChanged.GetPreviousLevel(), n.GetLevel(), n.GetExperience(), lord)
 		case *citynodev1.WatchNodesResponse_ClockChanged:
 			fmt.Fprintf(out, "#%d clock: ", m.GetSeq())
 			printClock(out, ev.ClockChanged)

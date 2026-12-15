@@ -411,6 +411,7 @@ struct FakeCityNode final : nodev1::CityNodeService::Service {
     bool end_stream = false;          // end the stream in flight (status below)
     grpc::StatusCode end_code = grpc::StatusCode::UNAVAILABLE;
     std::vector<std::pair<int64_t, int>> snapshot;   // guid, level
+    std::map<int64_t, int64_t> snapshot_parents;     // guid -> its lord, for the nodes that have one
     uint64_t snapshot_seq = 5;
     std::deque<nodev1::WatchNodesResponse> push;     // events to send to the stream in flight
 
@@ -425,6 +426,8 @@ struct FakeCityNode final : nodev1::CityNodeService::Service {
             nodev1::Node* n = snap.mutable_snapshot()->add_nodes();
             n->set_guid(guid);
             n->set_level(static_cast<uint32_t>(level));
+            const auto lord = snapshot_parents.find(guid);
+            if (lord != snapshot_parents.end()) n->set_parent_guid(lord->second);
         }
         end_stream = false;
         lock.unlock();
@@ -452,6 +455,21 @@ struct FakeCityNode final : nodev1::CityNodeService::Service {
         c->mutable_node()->set_level(static_cast<uint32_t>(level));
         c->mutable_node()->set_display_name("N");
         c->set_previous_level(static_cast<uint32_t>(previous));
+        std::lock_guard<std::mutex> lock(mu);
+        push.push_back(std::move(m));
+    }
+    /// One node's change of lord, nothing else different: its level as it was, its lord now and the lord it had (the citynode's cause VASSAL).
+    void send_lord_change(uint64_t seq, int64_t guid, int level, int64_t lord, int64_t previous_lord) {
+        nodev1::WatchNodesResponse m;
+        m.set_seq(seq);
+        nodev1::NodeChange* c = m.mutable_node_changed();
+        c->mutable_node()->set_guid(guid);
+        c->mutable_node()->set_level(static_cast<uint32_t>(level));
+        c->mutable_node()->set_parent_guid(lord);
+        c->mutable_node()->set_display_name("N");
+        c->set_previous_level(static_cast<uint32_t>(level));
+        c->set_previous_parent_guid(previous_lord);
+        c->set_cause(nodev1::CHANGE_CAUSE_VASSAL);
         std::lock_guard<std::mutex> lock(mu);
         push.push_back(std::move(m));
     }
@@ -587,6 +605,62 @@ void test_feed() {
     server->Shutdown();
 }
 
+/// The vassal rules move links while the server runs: the snapshot carries the lords, a level's own change leaves a node's lord as it was, and a change of lord alone (the citynode's cause VASSAL) moves
+/// the lord, moves the registry's version and leaves the level and the XP where they were.
+void test_feed_lords() {
+    std::printf("the citynode feed: the lords of the snapshot, a level's change and a change of lord alone\n");
+    FakeCityNode fake;
+    int port = 0;
+    grpc::ServerBuilder b;
+    b.AddListeningPort("127.0.0.1:0", grpc::InsecureServerCredentials(), &port);
+    b.RegisterService(&fake);
+    auto server = b.BuildAndStart();
+    CHECK(server && port > 0, "the fake citynode listens");
+    if (!server) return;
+    fake.snapshot = {{1000, 4}, {1001, 3}, {1002, 0}};
+    fake.snapshot_parents = {{1001, 1000}};   // 1001 is a vassal of 1000
+    fake.snapshot_seq = 5;
+    auto nodes = small_registry();
+    svc::CityNodeFeed::Options o;
+    o.address = "127.0.0.1:" + std::to_string(port);
+    o.token = std::string(64, 'b');
+    o.initial_backoff = std::chrono::milliseconds(20);
+    o.max_backoff = std::chrono::milliseconds(50);
+    svc::CityNodeFeed feed(*nodes, o);
+    feed.start();
+    CHECK(wait_for([&] { return feed.connected(); }), "the feed connects");
+    const auto lord_of = [&](int64_t guid) {
+        for (const world::LiveNode& l : nodes->live()) {
+            if (l.guid == guid) return l.parent_guid;
+        }
+        return int64_t{-1};
+    };
+    CHECK(lord_of(1001) == 1000 && lord_of(1000) == 0 && lord_of(1002) == 0, "the snapshot's lords are the registry's");
+    // the level's own change goes out first, with the lord the node had; then the links move, each one's own change
+    fake.send_change(6, 1000, 2, 4);
+    CHECK(wait_for([&] { return feed.seq() == 6; }) && nodes->level_of(1000) == 2 && lord_of(1001) == 1000 && lord_of(1000) == 0, "a change of level moves the level and leaves every lord as it was");
+    const uint64_t version = nodes->version();
+    fake.send_lord_change(7, 1001, 3, 0, 1000);   // 1001 loses its lord
+    CHECK(wait_for([&] { return feed.seq() == 7; }) && lord_of(1001) == 0 && nodes->level_of(1001) == 3, "a change of lord alone moves the lord and leaves the level");
+    CHECK(nodes->version() > version, "... and the registry's version moves, which is what makes every session send the GameState's maps again");
+    const uint64_t after_first = nodes->version();
+    fake.send_lord_change(8, 1000, 2, 1001, 0);   // 1000 (now level 2) becomes a vassal of 1001
+    CHECK(wait_for([&] { return feed.seq() == 8; }) && lord_of(1000) == 1001 && nodes->level_of(1000) == 2 && lord_of(1001) == 0 && nodes->version() > after_first,
+          "a second node's lord moves the same way, and the first one's stays");
+    CHECK(feed.changes() == 3 && feed.warnings() == 0, "three changes applied, no warning");
+    // a snapshot after a call again is the whole state: the lords are what it says
+    {
+        std::lock_guard<std::mutex> lock(fake.mu);
+        fake.snapshot = {{1000, 4}, {1001, 3}};
+        fake.snapshot_parents = {{1001, 1000}};
+        fake.snapshot_seq = 30;
+    }
+    fake.end(grpc::StatusCode::UNAVAILABLE);
+    CHECK(wait_for([&] { return feed.snapshots() == 2 && feed.seq() == 30; }) && lord_of(1001) == 1000 && lord_of(1000) == 0, "a new snapshot replaces every lord");
+    feed.stop();
+    server->Shutdown();
+}
+
 }  // namespace
 
 int main() {
@@ -594,6 +668,7 @@ int main() {
     test_zoi_tables_agree();
     test_node_reads();
     test_feed();
+    test_feed_lords();
     std::string error;
     auto nodes = world::CityNodes::load(db_path(), error);
     if (!nodes) {

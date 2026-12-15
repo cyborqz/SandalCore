@@ -188,6 +188,7 @@ var causes = map[citynode.Cause]citynodev1.ChangeCause{
 	citynode.CauseLevelUpPending: citynodev1.ChangeCause_CHANGE_CAUSE_LEVEL_UP_PENDING,
 	citynode.CauseAtrophy:        citynodev1.ChangeCause_CHANGE_CAUSE_ATROPHY,
 	citynode.CauseLevelDown:      citynodev1.ChangeCause_CHANGE_CAUSE_LEVEL_DOWN,
+	citynode.CauseVassal:         citynodev1.ChangeCause_CHANGE_CAUSE_VASSAL,
 }
 
 func toProtoChange(c citynode.NodeChange) *citynodev1.NodeChange {

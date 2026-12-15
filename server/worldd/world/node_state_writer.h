@@ -148,6 +148,9 @@ public:
     bool vassal_tax_wanted(const std::vector<svc::VassalLink>& links, int64_t now_ms) const;
     /// Queues the call for the worker (the setup's share and period).  False when one is out or its answer is not taken yet.  Never blocks on the network.
     bool submit_vassal_tax(std::vector<svc::VassalLink> links, int64_t now_ms);
+    /// A game master's switch (the client's ServerGMForceVassalTaxDueDateNow): the next call that is made takes every vassal's due time as passed, so each pays at the next node tick, through the
+    /// same one-transaction payment.  The switch is spent by the call that is made with it (a call that is not answered leaves it on); until then vassal_tax_wanted() says a call is worth making.
+    void force_vassal_tax_due();
     /// The answer of the call, once, for the world's thread.
     std::optional<VassalTaxOutcome> take_vassal_tax();
     /// A call is queued, running, or answered and not taken.
@@ -207,6 +210,7 @@ private:
     bool                     tax_running_ = false;         // the worker is making it
     std::optional<VassalTaxOutcome> tax_outcome_;          // its answer, not taken yet
     std::map<int64_t, std::pair<int64_t, int64_t>> tax_dues_;   // by vassal: its lord and its next due time, as the last answer said
+    bool                     tax_forced_ = false;          // a game master asked for every due time to be taken as passed: the next queued call carries it
     std::atomic<size_t>      tax_failures_{0};             // calls the service did not answer
     int                      tax_misses_ = 0;              // calls in a row that came to nothing (not answered, or put off by a node's own waiting save): the pause that follows grows with the run
     std::chrono::steady_clock::time_point tax_next_try_{};   // no call is asked for before this (nothing: ask at the next tick)

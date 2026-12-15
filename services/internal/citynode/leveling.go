@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"sort"
 	"time"
 )
 
@@ -19,8 +20,9 @@ import (
 //	               (Leveling.Countdown: the 5 s of the client's Toast_NodeEvent_Countdown_LevelUp, which worldd shows the players in the node's zone);
 //	               when it ends the node is a level up, if it still may be.  One level at a time: a node with XP for two goes up twice.
 //	the checks     a node above MaxNodeLevel (Town) does not go up; a vassal goes up only while its lord's VassalshipDef allows another vassal of
-//	               the new level (the data's Max_Rules: a Village lord one Encampment, a Town lord two Encampments and two Villages; none of its
-//	               own level).  A node held back keeps its XP up to the next threshold and no further.
+//	               the new level (the data's Max_Rules, read for the vassal rules: a Village lord one Encampment, a Town lord two Encampments and
+//	               two Villages; none of its own level).  A node held back keeps its XP up to the next threshold and no further.  The check is
+//	               made again when the countdown ends, with the lord the node has then.
 //	the atrophy    every AtrophyInterval a node loses AtrophyPerHour of its level's span (the XP from its threshold to the next) for each hour;
 //	               a node that falls more than DelevelGrace of the span below its threshold loses the level (FULL atrophy).  At MaxNodeLevel the
 //	               XP may run one span past the threshold, a store against the atrophy.
@@ -44,10 +46,6 @@ const AtrophyInterval = time.Minute
 
 // WithLeveling sets the service's leveling (the default is none: the Nodes 1 behaviour).
 func WithLeveling(l Leveling) Option { return func(s *Service) { s.lev = l } }
-
-// childRules are the VassalshipDef's ChildNodeRules (Max_Rules, content.db child_node_rule): {lord level, vassal level} -> the most vassals
-// of that level the lord may have.
-var childRules = map[[2]int]int{{3, 2}: 1, {4, 2}: 2, {4, 3}: 2, {5, 2}: 4, {5, 3}: 4, {5, 4}: 2, {6, 3}: 8, {6, 4}: 4, {6, 5}: 2}
 
 // Span is the XP from a level's threshold to the next (at MaxNodeLevel and above: the span that reached it).
 func Span(level int) int64 {
@@ -82,12 +80,14 @@ func xpCap(level int, held bool) int64 {
 	return math.MaxInt64
 }
 
-// heldBack says why the node of row r may not go a level up now ("" when it may).
+// heldBack says why the node of row r may not go a level up now ("" when it may).  A vassal may go up while its lord is still above the
+// new level and has room for another vassal of it: the same rules that give the node its lord (VassalRules.AllowsLevel).  Without
+// the vassal rules (no content.db) the lord is not looked at.
 func (s *Service) heldBack(ctx context.Context, q queryer, guid int64, r row) (string, error) {
 	if r.level >= MaxNodeLevel {
 		return fmt.Sprintf("it is %s, the highest level", LevelName(r.level)), nil
 	}
-	if r.parent == 0 {
+	if r.parent == 0 || s.vassal == nil {
 		return "", nil
 	}
 	var lordLevel int
@@ -95,27 +95,22 @@ func (s *Service) heldBack(ctx context.Context, q queryer, guid int64, r row) (s
 		return "", err
 	}
 	next := r.level + 1
-	allowed := childRules[[2]int{lordLevel, next}]
-	rs, err := q.Query(ctx, `SELECT node_guid FROM city_node_state WHERE parent_guid = $1 AND level = $2 AND node_guid <> $3`, r.parent, next, guid)
-	if err != nil {
+	var have int
+	if err := q.QueryRow(ctx, `SELECT count(*) FROM city_node_state WHERE parent_guid = $1 AND level = $2 AND node_guid <> $3`, r.parent, next, guid).Scan(&have); err != nil {
 		return "", err
 	}
-	defer rs.Close()
-	have := 0
-	for rs.Next() {
-		have++
+	rules := s.vassal.Rules
+	if rules.AllowsLevel(lordLevel, next, have) {
+		return "", nil
 	}
-	if err := rs.Err(); err != nil {
-		return "", err
+	lord := fmt.Sprint(r.parent)
+	if info, err := s.roster.Resolve(r.parent, ""); err == nil {
+		lord = info.DisplayName
 	}
-	if have >= allowed {
-		lord := fmt.Sprint(r.parent)
-		if info, err := s.roster.Resolve(r.parent, ""); err == nil {
-			lord = info.DisplayName
-		}
-		return fmt.Sprintf("its lord %s (%s) may have %d %s vassal(s) and has %d", lord, LevelName(lordLevel), allowed, LevelName(next), have), nil
+	if lordLevel <= next || lordLevel < rules.MinLevelToAcquire {
+		return fmt.Sprintf("its lord %s (%s) is not above %s", lord, LevelName(lordLevel), LevelName(next)), nil
 	}
-	return "", nil
+	return fmt.Sprintf("its lord %s (%s) may have %d %s vassal(s) and has %d", lord, LevelName(lordLevel), rules.ChildMax[[2]int{lordLevel, next}], LevelName(next), have), nil
 }
 
 // considerLevelUpLocked starts the countdown of a node that reached its next threshold and may go up (s.mu held for write).
@@ -151,10 +146,21 @@ func (s *Service) Tick(ctx context.Context) error {
 	now := s.now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// the countdowns that ended go up in the order they ended, then in guid order: a level-up can take the last place a lord has for a
+	// vassal of that level, so two nodes that end in one tick must not be left to the luck of a map's order
+	var due []int64
 	for guid, at := range s.pending {
-		if now.Before(at) {
-			continue
+		if !now.Before(at) {
+			due = append(due, guid)
 		}
+	}
+	sort.Slice(due, func(i, j int) bool {
+		if a, b := s.pending[due[i]], s.pending[due[j]]; !a.Equal(b) {
+			return a.Before(b)
+		}
+		return due[i] < due[j]
+	})
+	for _, guid := range due {
 		delete(s.pending, guid)
 		if err := s.levelUpLocked(ctx, guid); err != nil {
 			return err
@@ -185,15 +191,16 @@ func (s *Service) levelUpLocked(ctx context.Context, guid int64) error {
 		return err
 	}
 	defer tx.Rollback(ctx)
-	old, err := s.lockRow(ctx, tx, info)
+	rows, err := s.lockAll(ctx, tx) // (every row, in guid order: the level may move the links)
 	if err != nil {
 		return err
 	}
+	old := rows[guid]
 	if old.level >= MaxNodeLevel || old.experience < threshold(old.level+1) {
 		slog.Info("citynode: a level-up is called off: the node lost the XP for it", "node", info.Name, "level", LevelName(old.level))
 		return nil
 	}
-	why, err := s.heldBack(ctx, tx, guid, old)
+	why, err := s.heldBack(ctx, tx, guid, old) // with the lord the node has now, whoever it had when the countdown began
 	if err != nil {
 		return err
 	}
@@ -205,14 +212,20 @@ func (s *Service) levelUpLocked(ctx context.Context, guid int64) error {
 	if _, err := tx.Exec(ctx, `UPDATE city_node_state SET level = $2, updated_at = $3 WHERE node_guid = $1`, guid, old.level+1, now); err != nil {
 		return err
 	}
+	nw := old
+	nw.level, nw.updatedAt = old.level+1, now
+	rows[guid] = nw
+	links, err := s.relink(ctx, tx, rows, now)
+	if err != nil {
+		return err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
-	nw := old
-	nw.level, nw.updatedAt = old.level+1, now
 	slog.Info("citynode: a node levelled up", "node", info.Name, "level", LevelName(nw.level), "experience", nw.experience)
 	s.publishNode(NodeChange{Node: s.toNode(info, nw), PreviousLevel: old.level, Cause: CauseLevelUp, PreviousParentGuid: old.parent, PreviousExperience: old.experience})
-	return s.considerLevelUpLocked(ctx, info, nw)
+	s.publishLinks(ctx, links)
+	return s.considerLevelUpLocked(ctx, info, rows[guid])
 }
 
 func (s *Service) atrophyLocked(ctx context.Context, hours float64) error {
@@ -221,7 +234,7 @@ func (s *Service) atrophyLocked(ctx context.Context, hours float64) error {
 		return err
 	}
 	defer tx.Rollback(ctx)
-	rows, err := s.loadRows(ctx, tx, " FOR UPDATE")
+	rows, err := s.lockAll(ctx, tx)
 	if err != nil {
 		return err
 	}
@@ -231,6 +244,7 @@ func (s *Service) atrophyLocked(ctx context.Context, hours float64) error {
 		old, nw row
 	}
 	var changes []change
+	lostLevel := false
 	for _, info := range s.roster.Nodes() {
 		old, ok := rows[info.Guid]
 		if !ok || old.experience == 0 {
@@ -244,12 +258,20 @@ func (s *Service) atrophyLocked(ctx context.Context, hours float64) error {
 		nw.experience = max(0, old.experience-loss)
 		if old.level > 0 && nw.experience < threshold(old.level)-int64(math.Round(s.lev.DelevelGrace*float64(Span(old.level-1)))) {
 			nw.level = old.level - 1
+			lostLevel = true
 		}
 		nw.updatedAt = now
 		if _, err := tx.Exec(ctx, `UPDATE city_node_state SET level = $2, experience = $3, updated_at = $4 WHERE node_guid = $1`, info.Guid, nw.level, nw.experience, now); err != nil {
 			return err
 		}
+		rows[info.Guid] = nw
 		changes = append(changes, change{info, old, nw})
+	}
+	var links []linkChange
+	if lostLevel { // (XP alone never moves a link: a state the rules left as it is stays so)
+		if links, err = s.relink(ctx, tx, rows, now); err != nil {
+			return err
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return err
@@ -269,6 +291,7 @@ func (s *Service) atrophyLocked(ctx context.Context, hours float64) error {
 				PreviousExperience: c.old.experience})
 		}
 	}
+	s.publishLinks(ctx, links)
 	return nil
 }
 
@@ -288,19 +311,28 @@ func (s *Service) RunLeveling(ctx context.Context) {
 	}
 }
 
-// normalizeLocked brings every node's XP to at least its level's threshold (the seed and the levels a game master set have none): the
-// atrophy and the level-up then start from the level.  It is the start's and the seed's, not a change: nothing is published.
+// normalize brings every node's XP to at least its level's threshold (the seed and the levels a game master set have none): the atrophy and the
+// level-up then start from the level.  It is the start's and the seed's, not a change: nothing is published.  It takes every row in guid order first
+// (lockAll, in a transaction of its own), like every other writer of the levels, so the start cannot meet a change of another process in another order.
 func (s *Service) normalize(ctx context.Context) (int64, error) {
 	if !s.lev.Enabled && s.lev.AtrophyPerHour <= 0 {
 		return 0, nil
 	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback(ctx)
+	if _, err := s.lockAll(ctx, tx); err != nil {
+		return 0, err
+	}
 	var n int64
 	for level := 1; level <= MaxNodeLevel; level++ {
-		tag, err := s.pool.Exec(ctx, `UPDATE city_node_state SET experience = $2 WHERE level = $1 AND experience < $2`, level, threshold(level))
+		tag, err := tx.Exec(ctx, `UPDATE city_node_state SET experience = $2 WHERE level = $1 AND experience < $2`, level, threshold(level))
 		if err != nil {
-			return n, err
+			return 0, err
 		}
 		n += tag.RowsAffected()
 	}
-	return n, nil
+	return n, tx.Commit(ctx)
 }

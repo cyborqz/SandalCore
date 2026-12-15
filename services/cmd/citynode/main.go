@@ -5,12 +5,17 @@
 // citynode serves aoc.citynode.v1.CityNodeService, the live state of the game world's city nodes (Nodes 1): each node's level,
 // XP and vassal link, the node clock, and the stream of changes. worldd, nodectl and the admin app to come all call it.
 //
-//	citynode [--seed deploy/citynode_seed.json]
+//	citynode [--seed deploy/citynode_seed.json] [--content-db dist/content/content.db]
 //
 // It uses the same database as the other services (AOC_DATABASE_URL; migration 0009 makes its tables) and the same service token
 // (AOC_SERVICE_TOKEN_FILE). At its first start it applies the seed file once, in one transaction (city_node_seed.applied_at): a
 // missing or wrong seed file stops the start and nothing is applied. Later edits to the file need `nodectl seed --force`.
 // AOC_CITYNODE_GRPC_ADDR (default 127.0.0.1:50055) and AOC_CITYNODE_SEED set the address and the seed file.
+//
+// The vassal links follow the levels: when a node's level changes, nodes gain and lose vassals by the game's rules, in the same
+// transaction, and once at the start (a world that has levels and no links gets them then). The rules and the zones' neighbours come
+// from the content.db (--content-db, else AOC_CONTENT_DB, else dist/content/content.db). A file that is missing or too old is one
+// warning at the start: the service runs, and the links stay as they are.
 package main
 
 import (
@@ -42,12 +47,15 @@ func main() {
 	flag.DurationVar(&lev.Countdown, "level-up-countdown", lev.Countdown, "between a node reaching its next threshold and the new level (the client's toast counts 5 s)")
 	flag.Float64Var(&lev.AtrophyPerHour, "atrophy-per-hour", lev.AtrophyPerHour, "the part of its level's XP span a node loses each hour (0: no atrophy)")
 	flag.Float64Var(&lev.DelevelGrace, "delevel-grace", lev.DelevelGrace, "how far below its threshold (a part of the span below) a node may fall before it loses the level")
+	contentDB := flag.String("content-db", config.Load().ContentDB,
+		"the content.db (contentc's output) the vassal rules are read from; default $AOC_CONTENT_DB or dist/content/content.db")
 	flag.Parse()
 	if lev.AtrophyPerHour < 0 || lev.AtrophyPerHour > 1 || lev.DelevelGrace < 0 || lev.DelevelGrace > 1 || lev.Countdown < 0 || lev.Countdown > time.Hour {
 		slog.Error("citynode: --atrophy-per-hour and --delevel-grace take 0 to 1, --level-up-countdown 0 to 1h")
 		os.Exit(2)
 	}
 	leveling = lev
+	contentPath = *contentDB
 	if err := run(*seed); err != nil {
 		slog.Error("citynode stopped", "err", err)
 		os.Exit(1)
@@ -57,6 +65,9 @@ func main() {
 // Node levels: contributed by MrJambix in #19.
 // leveling is the flags' Nodes 2 leveling.
 var leveling citynode.Leveling
+
+// contentPath is the content.db the vassal rules are read from ("" for none).
+var contentPath string
 
 // == C O A | C Y B ==
 
@@ -80,7 +91,7 @@ func run(seedPath string) error {
 	}
 
 	// Node levels: contributed by MrJambix in #19.
-	svc := citynode.New(pool, citynode.DefaultRoster(), seedPath, citynode.WithLeveling(leveling))
+	svc := citynode.New(pool, citynode.DefaultRoster(), seedPath, citynode.WithLeveling(leveling), citynode.WithContentDB(contentPath))
 	if err := svc.Start(ctx); err != nil {
 		return startupErr(ctx, err)
 	}

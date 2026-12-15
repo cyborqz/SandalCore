@@ -410,8 +410,9 @@ name (`Joeva`). A node has a level (0 Wilderness, 1 Crossroads, 2 Encampment, 3 
   change in the order it was made. Each message has a `seq`; the first change after the snapshot has the snapshot's `seq + 1` and each next one the one before + 1, so a
   reader sees no gap and no repeat. A reader that falls 1,024 changes behind is cut off with `Aborted` (watch again: the snapshot is the whole state); the service's
   shutdown ends the streams with `Unavailable`.
-- Controls: `SetNodeLevel(node, level, disable_vassalship)` (0..4; `InvalidArgument` outside; with leveling on it also brings the XP to the level's threshold; the flag is
-  the client's GM flag `bDisableVassalshipSystem` and only travels with the change event), `AddNodeExperience(node, amount)` (stores the XP and moves the progress toward
+- Controls: `SetNodeLevel(node, level, disable_vassalship)` (0..4; `InvalidArgument` outside; with leveling on it also brings the XP to the level's threshold; the vassal
+  links follow the level in the same transaction, see "Vassals" below; the flag is the client's GM flag `bDisableVassalshipSystem`: with it the change leaves every link as
+  it is), `AddNodeExperience(node, amount)` (stores the XP and moves the progress toward
   the next threshold; a negative amount may not take the total below 0), `AdvanceClock(seconds)`, `SetClockSpeed(factor)` and `ApplySeed(force, seed_json)`.
 
 **Leveling (Nodes 2, `internal/citynode/leveling.go`).** A node whose XP reaches its next threshold gets a countdown (`Node.level_up_at_ms`, a `LEVEL_UP_PENDING` change;
@@ -422,6 +423,21 @@ past its own. The atrophy: every minute each node loses `--atrophy-per-hour` (0.
 At the start (and after a seed) a node below its level's threshold is brought to it. worldd sends the players' XP (`--node-exp-rate`, 100: the base XP they earn in a
 node's zone times it) every 10 s. `config/rates.json` lists `node_exp_rate`, `node_atrophy_per_hour` and `node_delevel_grace` for these flags.
 
+**Vassals (`internal/citynode/vassals.go`, `vassalsdata.go`, `vassalslink.go`).** A node's lord follows the levels. `ReconcileVassals` is one pure function (no database, no clock):
+it takes every node's level, XP and lord, which nodes touch each other and the rules, and gives the new lord of every node. The rules are the game's data: a lord is at least a
+Village and above its vassal, a vassal is at least level 1, the vassal's zone touches the zone of some node of its lord's realm (the top lord and everything under it, not
+counting the vassal and its own vassals), a node's tree (itself, its vassals, their vassals) has at most `vassalship_region_size[level]` nodes, a lord has at most
+`child_node_rule[lord level, vassal level]` direct vassals of a level where the data has a row (it has none for level 1) and at most `max_vassals` in all. The data does not
+say in what order nodes are taken, so the order is this server's own: every valid link stays; a lord with too many vassals ends the last of them (the lowest level, then the
+least XP, then the last in the node list) and keeps one that still fits; then free nodes are taken until none can be: lords by level, then XP, then the node list's order, each
+taking the highest level it can, then the most XP, then the list's order, a node bringing its own vassals along. A node on a loop of lords loses its lord. The answer is its own
+fixed point. It runs inside the transaction of every change of a level (`SetNodeLevel`, a level-up, the atrophy, a forced seed) and once at the start (a world that has levels and no
+links gets them then, each one logged): all node rows are locked FOR UPDATE in guid order first, so two changes at once, in this process or in a second one, queue up and never
+deadlock; a change of XP alone locks one row and waits for no other. After the commit the watchers get the level's own change, then one change for every node whose lord changed
+(cause `VASSAL`, `previous_parent_guid` the lord it had). A countdown that runs while a node gets a lord is judged again when it ends, and two that end in one tick go in the order
+they ended, then by guid. The rules and the neighbours (`city_zoi_adjacent`, read both ways) come from the content.db (`--content-db`, else `AOC_CONTENT_DB`, else
+`dist/content/content.db`; `scripts\services.ps1 run` passes it): a file that is missing or too old is one warning at the start and the links stay as they are.
+
 **The node clock** = real time x speed + offset (unix seconds; `city_node_clock`). `AdvanceClock` (1 second to 100 years) grows the offset: a GM's skip. `SetClockSpeed`
 (0.001 to 100,000; 1 is real time) is the test servers' speed knob; node time does not jump when the speed changes (the offset is recomputed, to the second). Retail's timers
 (dues, builds, elections) read this clock when they come.
@@ -429,7 +445,7 @@ node's zone times it) every 10 s. `config/rates.json` lists `node_exp_rate`, `no
 **The seed** `deploy/citynode_seed.json` is the fresh start of decision D2: Joeva a Town (4), Halcyon a Village (3) and Joeva's vassal, every node left out Wilderness (0) with
 no lord. It is applied once, at the first start of citynode, in one transaction, when `city_node_seed.applied_at` is null; a seed file that is missing or wrong stops the
 start and applies nothing. Later edits to the file do nothing until `nodectl seed --force`, which applies it again, overwrites EVERY node's level and parent (a node left out
-becomes Wilderness; the XP is not touched), logs a warning and says so. Seeding sets levels the way a GM sets them with `bDisableVassalshipSystem`.
+becomes Wilderness; the XP is not touched), logs a warning and says so. The links a seed sets are judged by the vassal rules like any other change of levels (a link that breaks one ends).
 
 **`nodectl`** (`dist\services\nodectl.exe`; it finds `service.token` beside itself, or `--token-file` / `AOC_SERVICE_TOKEN_FILE`, and the service at `--addr` /
 `AOC_CITYNODE_GRPC_ADDR`):
@@ -1137,7 +1153,7 @@ Enums are stored as their text and, where the host answers with them, as the ord
 
 **The node reads of an expression.** `GetNodeBiome`, `GetCurrentNode`, `GetNodeRecord`, `Node_GetNodeType`, `Node_GetLevel`, `Node_InLevelRangeInclusive`, `Node_IsPlayerCitizen`, `Node_IsPlayerCitizenOfNode` and `Node_IsPlayerMayor` (with `GetPlayer`, `GetPlayerGuid` and `EnumInt` around them) are host functions 170 to 177 (`internal/aocexpr/hostfn.go`, `internal/statprog/nodes.go`, worldd's `stats/stat_program.h`). A node is its **rank** in a program (a guid does not fit a float32; `-1` for none), an enum answer is the value's ordinal, and the compiler turns a node reference (`$#<CityNodeRecord type>:<guid>$` or `$CityNode:<record name>$`) and an enum literal compared with an answer into the same numbers. `Node_InLevelRangeInclusive` is the level the host gives compared with the two bounds, in the program. The 12 expressions of the loot tables that read `GetNodeBiome` compile now (the 43 biome-gated reward tables roll in worldd: `BaseLoot_Melee_RVR`, `_TUR`, `_NONE` ...). The citizen and mayor reads answer false until the citizenship milestone. The Go side's model of the host is `statprog.NodeWorld`; the shared corpus (`server/worldd/stats/testdata/corpus.txt`) has `nodehost` blocks it writes and worldd's `world::node_host_fn` must answer the same (`test_worldd_city_nodes`), and the tiny graph's expressions run all of it on both engines.
 
-**The constants the design DB lacks.** `tools/capture/gen_node_constants.py` reads `DefaultAoCRecordConstants.ini` of the game's Config folder (`--ini`, or `AOC_CLIENT_CONFIG`; `mapc export-config` writes it) and writes `internal/citynode/constants_gen.go` and `server/worldd/world/node_constants.h`: `CityNodeExpToLevel`, `CityNodeReputationToLevel`, `MaxNodeLevel` (Town), `MinimumOperationalNodeLevel` (Village), the citizenship level, the vassalship switches, the building, mayor and siege timers and the records the ini selects. Files rather than a `content.db` table because citynode does not open `content.db`, worldd needs them as compile-time numbers and contentc stays a function of `CacheDB.dbc`. `--check` is part of `scripts\generators.ps1` (skipped when the ini is not there).
+**The constants the design DB lacks.** `tools/capture/gen_node_constants.py` reads `DefaultAoCRecordConstants.ini` of the game's Config folder (`--ini`, or `AOC_CLIENT_CONFIG`; `mapc export-config` writes it) and writes `internal/citynode/constants_gen.go` and `server/worldd/world/node_constants.h`: `CityNodeExpToLevel`, `CityNodeReputationToLevel`, `MaxNodeLevel` (Town), `MinimumOperationalNodeLevel` (Village), the citizenship level, the vassalship switches, the building, mayor and siege timers and the records the ini selects. Files rather than a `content.db` table because citynode opens `content.db` only for the vassal rules and the zones' neighbours (`internal/citynode/vassalsdata.go`), worldd needs them as compile-time numbers and contentc stays a function of `CacheDB.dbc`. `--check` is part of `scripts\generators.ps1` (skipped when the ini is not there).
 
 **The ZOI surface.** `tools/capture/gen_zoi_surface.py` decodes the ZOI chunk grid of the export (30,558 files) into `server/worldd/world/zoi_surface_table.h`: the owner of every 512 cm cell of the world at the surface height, run-length coded (4,635 chunk columns, 58 owners), so that `world::zoi_at(x, y)` gives the zone at a point for the whole world. See `server/worldd/README.md`.
 
@@ -1383,7 +1399,7 @@ those tests skip.
 
 `AOC_DATABASE_URL`, `AOC_AUTH_HTTP_ADDR`, `AOC_AUTH_GRPC_ADDR`, `AOC_CHARACTER_GRPC_ADDR`,
 `AOC_CITYNODE_GRPC_ADDR`, `AOC_CITYNODE_SEED` (the city node service; also `--seed`),
-`AOC_TOKEN_TTL`, `AOC_SERVICE_TOKEN_FILE`, `AOC_CONTENT_DB` (the character service; also `--content-db`),
+`AOC_TOKEN_TTL`, `AOC_SERVICE_TOKEN_FILE`, `AOC_CONTENT_DB` (the character service and citynode; also `--content-db`),
 `AOC_MESH_GRPC_ADDR`, `AOC_MESH_STATIC_WORLD`,
 `AOC_MESH_HEARTBEAT_TTL`, `AOC_GATEWAY_ICS_ADDR`, `AOC_GATEWAY_GRPC_ADDR`,
 `AOC_GATEWAY_GRPC_PUBLIC`, `AOC_GATEWAY_TLS_CERT`, `AOC_GATEWAY_TLS_KEY`, `AOC_TICKET_TTL`

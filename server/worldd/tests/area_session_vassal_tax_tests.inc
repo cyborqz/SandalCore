@@ -8,7 +8,8 @@
 //  A world with Halcyon (a Village, vassal of Joeva) and Joeva, against the in-memory node state service (tests/fake_node_store.h, which keeps the due times and pays with the rules of the
 //  real call): the first tick makes the vassal's due time and moves nothing; at the due time the live treasuries and the store's both move by exactly a tenth (rounded down) and the next
 //  tick moves nothing; two callers of the world's tick make one call; a restart after the due time pays once; no lord, or a lord that is no node, no tax (and a lord that goes takes the row
-//  with it); a node a player's change holds waits for the next tick; a store that does not answer is asked again; a core save made from the version before the tax is refused as stale and
+//  with it; the same when the citynode feed moves the lord of one node while the server runs); a game master's ServerGMForceVassalTaxDueDateNow makes every vassal pay at the next tick; a node a
+//  player's change holds waits for the next tick; a store that does not answer is asked again; a core save made from the version before the tax is refused as stale and
 //  the world reads the node again, with the money as it was; the session's own tick runs the tax; and when a building's weekly upkeep falls due in the SAME tick the upkeep is stored first
 //  and the tax is a tenth of what it left (a treasury equal to the bill, above it, below it, and the lord's own upkeep too: the money adds up, live, stored and after a restart).
 //  And the node inventory the client is sent after a payment (and always): its goods are named by their commodity defs, which is the key the client resolves, not by the items the stores keep.
@@ -442,6 +443,75 @@ void test_vassal_tax_needs_a_lord_that_is_a_node() {
           "the lord changed after the old due time had passed: the due time starts again from the change and nothing is paid");
 }
 
+/// The vassal rules move a node's lord while the server runs: the citynode feed delivers it as one node's change (its level and XP as they were), and the tax follows at the next tick. A new lord
+/// starts the due time again and is the one that is paid; a node that loses its lord loses its row.
+void test_vassal_tax_follows_a_change_of_lord_from_the_feed() {
+    std::printf("the vassal tax: a change of lord from the citynode feed starts the new period and the new lord is paid; no lord, no row\n");
+    vtax::FakeNodeStore store;
+    vtax::Rig r(store);
+    const int64_t t0 = vtax::wall();
+    r.tick(t0);
+    CHECK(vtax::row_of(store, vtax::kHalcyon) == std::make_pair(vtax::kJoeva, t0 + 120'000), "Halcyon pays Joeva: its row is made");
+    // the feed: Halcyon's lord is the third node now, and nothing else of it changed
+    CHECK(r.reg.nodes->apply_change(world::LiveNode{vtax::kHalcyon, 3, 0, vtax::kThird, 0}), "(the registry takes the change of lord)");
+    r.tick(t0 + 10'000);
+    CHECK(vtax::calls(store) == 2 && vtax::row_of(store, vtax::kHalcyon) == std::make_pair(vtax::kThird, t0 + 10'000 + 120'000),
+          "the tick saw the new lord and the store started the due time again, from that tick");
+    CHECK(vtax::stored(store, vtax::kHalcyon) == vtax::kStart && vtax::stored(store, vtax::kJoeva) == vtax::kStart && vtax::stored(store, vtax::kThird) == vtax::kStart, "the change itself paid nothing");
+    // the new period ends: the new lord is paid, not the old one
+    r.tick(t0 + 10'000 + 120'000);
+    CHECK(vtax::stored(store, vtax::kHalcyon) == vtax::kStart - 152'505 && vtax::stored(store, vtax::kThird) == vtax::kStart + 152'505 && vtax::stored(store, vtax::kJoeva) == vtax::kStart,
+          "Halcyon paid a tenth to the third node, its lord now, and nothing to Joeva");
+    CHECK(r.live(vtax::kHalcyon) == vtax::stored(store, vtax::kHalcyon) && r.live(vtax::kThird) == vtax::stored(store, vtax::kThird), "the world holds what the store holds");
+    // the lord is gone: the row goes, and no due time that passes after that pays anything
+    CHECK(r.reg.nodes->apply_change(world::LiveNode{vtax::kHalcyon, 3, 0, 0, 0}), "(the registry takes the loss of the lord)");
+    r.tick(t0 + 140'000);
+    CHECK(vtax::row_of(store, vtax::kHalcyon).second == 0, "no lord, no tax row");
+    const int64_t halcyon_after = vtax::stored(store, vtax::kHalcyon);
+    r.tick(t0 + 700'000);
+    CHECK(vtax::stored(store, vtax::kHalcyon) == halcyon_after && vtax::row_of(store, vtax::kHalcyon).second == 0, "a due time that would have passed pays nothing: there is no row");
+}
+
+/// A game master's ServerGMForceVassalTaxDueDateNow: with the game master switch off the call goes nowhere; with it on every vassal pays at the next node tick, long before its due time, through the
+/// tax's own call, and the next due time is one period after that tick; the next ordinary tick pays nothing.
+void test_vassal_tax_a_game_master_forces_every_due_time() {
+    std::printf("the vassal tax: the game master's ServerGMForceVassalTaxDueDateNow makes every vassal pay at the next node tick\n");
+    vtax::FakeNodeStore store;
+    vtax::Rig r(store);
+    const int64_t t0 = vtax::wall();
+    r.tick(t0);   // the row: due 120 s on
+    const auto force = [&] {
+        r.h.pc_call("ServerGMForceVassalTaxDueDateNow", [](const schema::RpcSchema&, repl::RpcParams&) {});
+        r.h.run(milliseconds(300));
+    };
+    CHECK(!r.w().gm_commands(), "(the game master switch is off by default)");
+    force();
+    r.tick(t0 + 5'000);
+    CHECK(vtax::calls(store) == 1 && vtax::stored(store, vtax::kHalcyon) == vtax::kStart && vtax::stored(store, vtax::kJoeva) == vtax::kStart, "with the switch off the call is refused: the next tick makes no call");
+    r.w().set_gm_commands(true);
+    force();
+    r.tick(t0 + 10'000);
+    CHECK(vtax::calls(store) == 2, "with the switch on the next tick makes the call");
+    CHECK(vtax::stored(store, vtax::kHalcyon) == vtax::kStart - 152'505 && vtax::stored(store, vtax::kJoeva) == vtax::kStart + 152'505,
+          "Halcyon paid Joeva a tenth, 110 s before its due time");
+    CHECK(vtax::row_of(store, vtax::kHalcyon) == std::make_pair(vtax::kJoeva, t0 + 10'000 + 120'000), "its next due time is one period after the tick that paid");
+    CHECK(r.live(vtax::kHalcyon) == vtax::stored(store, vtax::kHalcyon) && r.live(vtax::kJoeva) == vtax::stored(store, vtax::kJoeva), "the world holds what the store holds");
+    r.tick(t0 + 20'000);
+    CHECK(vtax::calls(store) == 2 && vtax::stored(store, vtax::kHalcyon) == vtax::kStart - 152'505, "the switch is spent: the next ordinary tick makes no call and pays nothing");
+    // a vassal that is made in the forced call pays in it too, and a store that does not answer leaves the switch on
+    r.reg.links(vtax::kJoeva, vtax::kJoeva);   // the third node is a vassal of Joeva too (the service has no row for it yet)
+    force();
+    {
+        std::lock_guard<std::mutex> lock(store.mu());
+        store.fail_vassal_tax = 1;
+    }
+    r.tick(t0 + 30'000);   // (this call is not answered)
+    CHECK(vtax::stored(store, vtax::kThird) == vtax::kStart, "a call that was not answered paid nothing");
+    r.tick(t0 + 40'000);
+    CHECK(vtax::stored(store, vtax::kThird) == vtax::kStart - 152'505 && vtax::stored(store, vtax::kHalcyon) == vtax::kStart - 152'505 - 137'254,
+          "the next call is the forced one still: the third node, made in it, and Halcyon (a tenth of what it holds) pay");
+}
+
 /// A node a player's change holds: the tick leaves the tax for the next tick, and the next tick makes the call.
 void test_vassal_tax_waits_for_a_node_a_player_change_holds() {
     std::printf("the vassal tax: a node a player's change holds is taxed at the next tick\n");
@@ -773,6 +843,8 @@ AOC_REGISTER_TEST(test_vassal_tax_pays_a_tenth_at_the_due_time_and_the_world_fol
 AOC_REGISTER_TEST(test_vassal_tax_runs_once_per_world_tick_whoever_calls);
 AOC_REGISTER_TEST(test_vassal_tax_a_restart_pays_once);
 AOC_REGISTER_TEST(test_vassal_tax_needs_a_lord_that_is_a_node);
+AOC_REGISTER_TEST(test_vassal_tax_follows_a_change_of_lord_from_the_feed);
+AOC_REGISTER_TEST(test_vassal_tax_a_game_master_forces_every_due_time);
 AOC_REGISTER_TEST(test_vassal_tax_waits_for_a_node_a_player_change_holds);
 AOC_REGISTER_TEST(test_vassal_tax_is_one_call_at_a_time_and_the_waiting_saves_go_first);
 AOC_REGISTER_TEST(test_vassal_tax_asks_again_when_the_store_does_not_answer);
