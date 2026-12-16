@@ -13,8 +13,11 @@
 // ============================================================================
 #include "respawn/embersprings.h"
 #include "spawns/area.h"
+#include "world/zoi_surface.h"
 
+#include <map>
 #include <optional>
+#include <set>
 
 namespace {
 
@@ -429,3 +432,417 @@ static void test_a_new_characters_first_emberspring_is_the_aelan_divine_gate() {
     came_back_at(*second, "the third death, at the second Emberspring");
 }
 AOC_REGISTER_TEST(test_a_new_characters_first_emberspring_is_the_aelan_divine_gate);
+
+static void test_corrupted_emberspring_book_rules() {
+    std::printf("corrupted respawn rules: ShrineBook isolation, ZOI selection, outside-ZOI fallback, and uniform point selection\n");
+    respawn::ShrineBook book;
+    respawn::Shrine attuned;
+    attuned.place = kGatePlace;
+    attuned.respawn = kGateRespawn;
+    attuned.number = 1;
+    attuned.x = 0;
+    attuned.y = 0;
+    attuned.radius = 4500.0;
+    attuned.box_x = 500.0;
+    attuned.box_y = 500.0;
+    attuned.exclusion = 200.0;
+    attuned.name = "Aelan Divine Gate";
+    book.add(attuned);
+
+    // Empty corrupted list: safe fallback
+    CHECK(!book.has_corrupted() && book.corrupted().empty(), "a book with no corrupted spots reports has_corrupted() == false");
+    CHECK(respawn::corrupted_choices_for(book, 100, 0, 0).closest.empty() && respawn::pick_corrupted_point(book, 100, 0, 0, 0, 1) == nullptr,
+          "empty corrupted list returns empty choices and nullptr point without crashing");
+
+    // Add two corrupted spots sharing one respawn GUID in ZOI 100, and one in ZOI 200
+    constexpr int64_t kZoiA = 100, kZoiB = 200, kRespA = 9001, kRespB = 9002;
+    book.add_corrupted(respawn::CorruptedPoint{kRespA, kZoiA, 1000.0, 2000.0, 500.0, 0.0, 500.0, 500.0, 20.0, 200.0, "ZoiA_Corrupted"});
+    book.add_corrupted(respawn::CorruptedPoint{kRespA, kZoiA, 3000.0, 4000.0, 500.0, 0.0, 500.0, 500.0, 20.0, 200.0, "ZoiA_Corrupted"});
+    book.add_corrupted(respawn::CorruptedPoint{kRespB, kZoiB, 50000.0, 60000.0, 500.0, 0.0, 500.0, 500.0, 20.0, 200.0, "ZoiB_Corrupted"});
+
+    // Strict isolation from attuned shrines
+    CHECK(book.all().size() == 1 && book.corrupted().size() == 3, "corrupted spots stay separate from ShrineBook::all() (never deduplicated by respawn guid)");
+    CHECK(book.by_respawn(kRespA) == nullptr && book.by_respawn(kRespB) == nullptr, "by_respawn() never returns a corrupted spot");
+    respawn::Attunements att;
+    att.discover(1);
+    CHECK(book.closest_discovered(att, 1000.0, 2000.0) == book.by_number(1), "closest_discovered() ignores corrupted spots even when standing directly on one");
+
+    // In-ZOI selection
+    const respawn::Choices ca = respawn::corrupted_choices_for(book, kZoiA, 1000.0, 2000.0);
+    CHECK(ca.closest == std::vector<int64_t>{kRespA} && ca.home == 0, "corrupted_choices_for(ZOI A) returns only ZOI A's single respawn guid and home == 0");
+
+    // Outside any ZOI with corrupted spots (zoi == 0 or unknown ZOI 999): falls back to nearest corrupted point's ZOI
+    const respawn::Choices cb = respawn::corrupted_choices_for(book, 999, 49000.0, 59000.0);
+    CHECK(cb.closest == std::vector<int64_t>{kRespB} && cb.home == 0, "unknown ZOI falls back to nearest corrupted spot's ZOI (ZOI B)");
+    const respawn::Choices c0 = respawn::corrupted_choices_for(book, 0, 2500.0, 3500.0);
+    CHECK(c0.closest == std::vector<int64_t>{kRespA} && c0.home == 0, "zoi == 0 falls back to nearest corrupted spot's ZOI (ZOI A)");
+
+    // Uniform selection visits both spots of ZOI A and spot_at stays in [exclusion, box] ring
+    std::set<double> xs;
+    bool ring_ok = true;
+    for (uint64_t seed = 1; seed <= 32; ++seed) {
+        const respawn::CorruptedPoint* pt = respawn::pick_corrupted_point(book, kZoiA, 1000.0, 2000.0, kRespA, seed);
+        if (!pt || pt->respawn != kRespA) {
+            ring_ok = false;
+            continue;
+        }
+        xs.insert(pt->x);
+        const respawn::Spot sp = respawn::spot_at(*pt, seed ^ 0x12345ull);
+        const double d = std::hypot(sp.x - pt->x, sp.y - pt->y);
+        if (d < pt->exclusion - 1e-6 || d > std::min(pt->box_x, pt->box_y) + 1e-6) ring_ok = false;
+    }
+    CHECK(xs.size() == 2 && ring_ok, "pick_corrupted_point visits both ZOI A coordinates and spot_at stays in the [200, 500] cm ring");
+}
+AOC_REGISTER_TEST(test_corrupted_emberspring_book_rules);
+
+static void test_corrupted_emberspring_respawn_in_riverlands() {
+    std::printf("corrupted Emberspring respawn in the Riverlands: 50 placements across 7 ZOIs, random Joeva wilderness respawn, plain Respawn guard, and non-corrupted/Combatant/Guild War parity\n");
+    constexpr int64_t kJoevaCorruptedRespawn = 6064633028066082819ll;
+    constexpr int64_t kJoevaZoi = 6064629126905528345ll;
+    constexpr double  kJoevaDeathX = -1093084.0, kJoevaDeathY = 520088.0;
+    char line[420];
+
+    GateRig r;
+    CHECK(r.open_world(), "the real Riverlands load for corrupted respawn tests");
+    if (!r.world) return;
+
+    const respawn::ShrineBook* book = r.world->shrines();
+    CHECK(book != nullptr, "(the area has a ShrineBook)");
+    if (!book) return;
+
+    // 1. All 50 AoCCorruptedPlayerRespawner (kind 3) placements collected across the 7 Riverlands ZOIs without spawning actors or polluting shrines_
+    CHECK(book->all().size() == 24 && r.world->area_report()->shrines_made == 24 && r.world->registry().count(world::ActorKind::Shrine) == 24,
+          "Riverlands still spawns exactly 24 visible Emberspring actors (0 actors spawned for corrupted points)");
+    CHECK(book->corrupted().size() == 50, "all 50 AoCCorruptedPlayerRespawner (kind 3) placements in the Riverlands are indexed in ShrineBook");
+    CHECK(book->by_respawn(kJoevaCorruptedRespawn) == nullptr, "corrupted respawn definitions are not in ShrineBook::shrines_ (by_respawn returns nullptr)");
+
+    std::map<std::string, size_t> by_name;
+    std::map<int64_t, size_t> by_zoi;
+    std::map<int64_t, std::set<int64_t>> respawns_per_zoi;
+    size_t zero_zoi = 0;
+    for (const respawn::CorruptedPoint& cp : book->corrupted()) {
+        ++by_name[cp.name];
+        ++by_zoi[cp.zoi];
+        respawns_per_zoi[cp.zoi].insert(cp.respawn);
+        if (cp.zoi == 0) ++zero_zoi;
+    }
+    std::snprintf(line, sizeof line, "50 corrupted placements across %zu distinct respawn defs and %zu ZOIs (%zu with zoi 0; Joeva=%zu, Halcyon=%zu, Miraleth=%zu, NewAela=%zu, Winstead=%zu, AelaRuins=%zu, SamiasHope=%zu)",
+                  by_name.size(), by_zoi.size(), zero_zoi,
+                  by_name["RVR_Joeva_Corruption_Respawn"], by_name["RVR_Halcyon_Corruption_Respawn"], by_name["RVR_Miraleth_Corruption_Respawn"],
+                  by_name["RVR_NewAela_Corruption_Respawn"], by_name["RVR_Winstead_Corruption_Respawn"], by_name["RVR_Aela_Ruins_Corruption_Respawn"],
+                  by_name["RVR_Samias_Hope_Corruption_Respawn"]);
+    CHECK(by_name.size() == 7 && zero_zoi == 0 &&
+              by_name["RVR_Joeva_Corruption_Respawn"] == 11 && by_name["RVR_Halcyon_Corruption_Respawn"] == 8 &&
+              by_name["RVR_Miraleth_Corruption_Respawn"] == 8 && by_name["RVR_NewAela_Corruption_Respawn"] == 8 &&
+              by_name["RVR_Winstead_Corruption_Respawn"] == 8 && by_name["RVR_Aela_Ruins_Corruption_Respawn"] == 5 &&
+              by_name["RVR_Samias_Hope_Corruption_Respawn"] == 2,
+          line);
+    CHECK(static_cast<int64_t>(world::zoi_at(kJoevaDeathX, kJoevaDeathY)) == kJoevaZoi, "Joeva death test coordinate lies inside Joeva ZOI");
+    const std::vector<const respawn::CorruptedPoint*> joeva_zoi_pts = book->corrupted_in_zoi(kJoevaZoi);
+    std::vector<const respawn::CorruptedPoint*> joeva_pts;
+    for (const respawn::CorruptedPoint* p : joeva_zoi_pts) {
+        if (p->respawn == kJoevaCorruptedRespawn) joeva_pts.push_back(p);
+    }
+    std::snprintf(line, sizeof line, "Joeva ZOI holds %zu RVR_Joeva_Corruption_Respawn points (of %zu in ZOI); primary_corrupted_respawn selects %lld",
+                  joeva_pts.size(), joeva_zoi_pts.size(), static_cast<long long>(respawn::primary_corrupted_respawn(*book, kJoevaZoi, kJoevaDeathX, kJoevaDeathY)));
+    CHECK(joeva_pts.size() == 11 && respawn::primary_corrupted_respawn(*book, kJoevaZoi, kJoevaDeathX, kJoevaDeathY) == kJoevaCorruptedRespawn, line);
+
+    // Helper: check if a respawned position matches one of Joeva's CorruptedPoints (within its [200, 500] cm ring and grounded via spawn_height)
+    const auto match_joeva_spot = [&](const GoodPosition& at, double* ground_err_out) -> int {
+        for (size_t i = 0; i < joeva_pts.size(); ++i) {
+            const respawn::CorruptedPoint& cp = *joeva_pts[i];
+            const double d = std::hypot(at.x - cp.x, at.y - cp.y);
+            if (d >= cp.exclusion - 5.0 && d <= std::min(cp.box_x, cp.box_y) + 5.0) {
+                const double expect_z = r.world->spawn_height(at.x, at.y, cp.z);
+                if (ground_err_out) *ground_err_out = std::fabs(at.z - expect_z);
+                return static_cast<int>(i);
+            }
+        }
+        return -1;
+    };
+
+    // 2. Join a character with Aelan Divine Gate discovered AND set as Home, phase in, teleport to Joeva ZOI
+    svc::Character rec = cyb_record();
+    rec.attunements = {1};
+    rec.home_attunement = 1;
+    CHECK(r.join(rec), "character with Aelan Divine Gate discovered and set as Home joins Riverlands");
+    if (!r.s) return;
+    g_pawn_ts = 0;
+    r.settle();
+    r.client_sends({r.client.actor(r.pawn_ch, actor_rpc(class_named("PlayerPawn_C"), "ServerClientIsReadyToPhaseIn", {}), true)});
+    r.settle();
+    r.run(milliseconds(200));
+
+    GmTravel travel = r.travel();
+    CHECK(travel.teleport(to_point(kJoevaDeathX, kJoevaDeathY), "the test").status == GmStatus::Ok, "teleported to Joeva ZOI");
+    r.run(milliseconds(200));
+
+    // Make player Corrupted with high corruption (stays Corrupted across multiple deaths)
+    CHECK(r.s->gm_pvp(r.conn, "corruption", 100.0, r.t, "the test").ok && r.s->pvp_flag_state() == combat::pvp::Flag::Corrupted,
+          "player is Corrupted (corruption 100.0)");
+    r.run(milliseconds(200));
+
+    // 3. Corrupted death #1 in Joeva ZOI: ONLY RVR_Joeva_Corruption_Respawn offered, home == 0, attuned shrine rejected
+    kill(r);
+    CHECK(r.s->dead() && r.s->pvp_flag_state() == combat::pvp::Flag::Corrupted && r.s->corruption() > 0.0,
+          "corrupted player dies in Joeva ZOI and remains Corrupted after death burn");
+    auto window = ask_the_window(r);
+    CHECK(window.has_value() && window->closest == std::vector<int64_t>{kJoevaCorruptedRespawn} && window->home == 0 && !window->previous_invalid,
+          "death window offers ONLY RVR_Joeva_Corruption_Respawn (6064633028066082819) with home == 0 (no attuned/home Emberspring)");
+
+    // Attempt to bypass by sending attuned/home shrine GUID (kGateRespawn) -> MUST be rejected!
+    {
+        const size_t from = r.got.size();
+        r.client_sends({r.client.actor(r.pawn_ch, gp_respawn_choice(kGateRespawn), true)});
+        r.run(milliseconds(300));
+        const auto resent = choices_since(r, from);
+        CHECK(r.s->dead() && r.s->respawns() == 0 && resent.size() == 1 && resent[0].previous_invalid &&
+                  resent[0].closest == std::vector<int64_t>{kJoevaCorruptedRespawn} && resent[0].home == 0,
+              "sending unoffered attuned/home shrine GUID while Corrupted is rejected (previous_invalid=true, still dead)");
+    }
+
+    // Choose RVR_Joeva_Corruption_Respawn -> respawns grounded at a Joeva corrupted wilderness spot, stays Corrupted, NO PvP protection
+    std::set<int> spots_hit;
+    r.client_sends({r.client.actor(r.pawn_ch, gp_respawn_choice(kJoevaCorruptedRespawn), true)});
+    r.run(milliseconds(500));
+    double z_err = 999.0;
+    int hit0 = match_joeva_spot(r.s->movement().good(), &z_err);
+    CHECK(!r.s->dead() && r.s->respawns() == 1 && hit0 >= 0 && z_err <= 5.0,
+          "choosing RVR_Joeva_Corruption_Respawn respawns at a valid Joeva corrupted wilderness spot, grounded via spawn_height");
+    if (hit0 >= 0) spots_hit.insert(hit0);
+    CHECK(r.s->pvp_flag_state() == combat::pvp::Flag::Corrupted && r.s->corruption() > 0.0 && !r.s->pvp_protected() && r.s->pvp_protections() == 0 &&
+              r.s->pipeline() && r.s->pipeline()->stacks_of(combat::pvp::kEffectEmberspringProtection) == 0,
+          "corrupted player stays Corrupted on respawn and receives NO Emberspring_PVPOptInProtection");
+    CHECK(r.s->home_uses() == 0, "(home cooldown untouched by corrupted respawn)");
+
+    // 4. Plain Respawn RPC while Corrupted MUST NOT escape to the starter login spot; must respawn at a Joeva corrupted spot!
+    CHECK(travel.teleport(to_point(kJoevaDeathX, kJoevaDeathY), "the test").status == GmStatus::Ok, "(back to Joeva ZOI for plain Respawn check)");
+    r.run(milliseconds(200));
+    kill(r);
+    CHECK(r.s->dead() && r.s->pvp_flag_state() == combat::pvp::Flag::Corrupted, "(corrupted death #2 in Joeva ZOI)");
+    r.client_sends({r.client.actor(r.pawn_ch, actor_rpc(class_named("PlayerPawn_C"), "Respawn", {}), true)});
+    r.run(milliseconds(500));
+    double plain_z_err = 999.0;
+    const GoodPosition plain_at = r.s->movement().good();
+    const int hit_plain = match_joeva_spot(plain_at, &plain_z_err);
+    const double dist_to_login = metres_between(plain_at.x, plain_at.y, bs::kDefaultSpawn.x, bs::kDefaultSpawn.y);
+    CHECK(!r.s->dead() && r.s->respawns() == 2 && hit_plain >= 0 && plain_z_err <= 5.0 && dist_to_login > 500.0,
+          "plain Respawn while Corrupted respawns at a valid Joeva corrupted spot (cannot escape to starter login spot)");
+    if (hit_plain >= 0) spots_hit.insert(hit_plain);
+    CHECK(r.s->pvp_flag_state() == combat::pvp::Flag::Corrupted && !r.s->pvp_protected() && r.s->pvp_protections() == 0,
+          "plain Respawn while Corrupted stays Corrupted with NO Emberspring_PVPOptInProtection");
+
+    // 5. Repeated corrupted deaths in Joeva ZOI scatter across distinct wilderness spots
+    bool all_scatter_ok = true;
+    for (int iter = 0; iter < 6; ++iter) {
+        if (r.s->corruption() < 20.0) r.s->gm_pvp(r.conn, "corruption", 100.0, r.t, "the test");
+        travel.teleport(to_point(kJoevaDeathX, kJoevaDeathY), "the test");
+        r.run(milliseconds(100));
+        kill(r);
+        r.client_sends({r.client.actor(r.pawn_ch, gp_respawn_choice(kJoevaCorruptedRespawn), true)});
+        r.run(milliseconds(400));
+        double err = 999.0;
+        const int h = match_joeva_spot(r.s->movement().good(), &err);
+        if (r.s->dead() || h < 0 || err > 5.0) all_scatter_ok = false;
+        if (h >= 0) spots_hit.insert(h);
+    }
+    std::snprintf(line, sizeof line, "8 consecutive corrupted deaths in Joeva ZOI landed cleanly on %zu distinct wilderness spots", spots_hit.size());
+    CHECK(all_scatter_ok && spots_hit.size() >= 3, line);
+
+    // 6. Corrupted player dying in an ArtisanPOI sub-ZOI (0 corrupted spots in its own ZOI) falls back safely to nearest corrupted ZOI
+    {
+        // Verra_RVR_StartingArea_RuinsOfAela_ArtisanPOI center (~ -884000, 608000)
+        constexpr double kPoiX = -884000.0, kPoiY = 607744.0;
+        const int64_t poi_zoi = static_cast<int64_t>(world::zoi_at(kPoiX, kPoiY));
+        CHECK(book->corrupted_in_zoi(poi_zoi).empty(), "(ArtisanPOI sub-ZOI has 0 corrupted spots of its own)");
+        if (r.s->corruption() < 20.0) r.s->gm_pvp(r.conn, "corruption", 100.0, r.t, "the test");
+        travel.teleport(to_point(kPoiX, kPoiY), "the test");
+        r.run(milliseconds(100));
+        kill(r);
+        auto poi_win = ask_the_window(r);
+        CHECK(poi_win.has_value() && !poi_win->closest.empty() && poi_win->home == 0,
+              "corrupted death outside any ZOI with corrupted spots falls back safely to nearest corrupted ZOI (non-empty, home == 0)");
+        if (poi_win && !poi_win->closest.empty()) {
+            const size_t before_resp = r.s->respawns();
+            r.client_sends({r.client.actor(r.pawn_ch, gp_respawn_choice(poi_win->closest[0]), true)});
+            r.run(milliseconds(400));
+            CHECK(!r.s->dead() && r.s->respawns() == before_resp + 1, "outside-ZOI fallback choice respawns cleanly");
+        }
+    }
+
+    // 7. Dying with 1.0 corruption burns to 0 on death -> no longer Corrupted -> returns to standard attuned/home Emberspring + PvP protection
+    CHECK(r.s->gm_pvp(r.conn, "corruption", 1.0, r.t, "the test").ok && r.s->pvp_flag_state() == combat::pvp::Flag::Corrupted, "(set corruption to 1.0)");
+    travel.teleport(to_point(kJoevaDeathX, kJoevaDeathY), "the test");
+    r.run(milliseconds(100));
+    kill(r);
+    CHECK(r.s->dead() && r.s->corruption() == 0.0 && r.s->pvp_flag_state() == combat::pvp::Flag::NonCombatant,
+          "dying with 1.0 corruption burns it to 0 and clears Corrupted state");
+    auto cleared_win = ask_the_window(r);
+    CHECK(cleared_win.has_value() && cleared_win->closest == std::vector<int64_t>{kGateRespawn} && cleared_win->home == kGateRespawn,
+          "once death burns corruption to 0, death window returns to standard attuned/home Emberspring");
+    r.client_sends({r.client.actor(r.pawn_ch, gp_respawn_choice(kGateRespawn), true)});
+    r.run(milliseconds(400));
+    CHECK(!r.s->dead() && r.s->pvp_protected() && r.s->pvp_protections() == 1,
+          "non-corrupted respawn grants Emberspring_PVPOptInProtection");
+
+    // 8. Combatant player dying in Joeva ZOI stays on standard attuned/home Emberspring, unflags, and gets PvP protection
+    CHECK(r.s->gm_pvp(r.conn, "combatant", 0.0, r.t, "the test").ok && r.s->pvp_flag_state() == combat::pvp::Flag::Combatant, "(flagged Combatant)");
+    travel.teleport(to_point(kJoevaDeathX, kJoevaDeathY), "the test");
+    r.run(milliseconds(100));
+    kill(r);
+    auto comb_win = ask_the_window(r);
+    CHECK(comb_win.has_value() && comb_win->closest == std::vector<int64_t>{kGateRespawn} && comb_win->home == kGateRespawn,
+          "Combatant dying in Joeva ZOI gets standard attuned/home Emberspring (never corrupted respawn)");
+    r.client_sends({r.client.actor(r.pawn_ch, gp_respawn_choice(kGateRespawn), true)});
+    r.run(milliseconds(400));
+    CHECK(!r.s->dead() && r.s->pvp_flag_state() == combat::pvp::Flag::NonCombatant && r.s->pvp_protected(),
+          "Combatant unflags to NonCombatant and receives Emberspring_PVPOptInProtection on respawn");
+
+    // 9. Active Guild War participant (non-corrupted) stays on standard attuned/home Emberspring (0 kind=6 records in retail)
+    {
+        const world::SupportedWarRule* rule = r.world->guild_wars().supported_war(world::kGuildWarDeathmatchV2Guid);
+        CHECK(rule != nullptr, "(Deathmatch V2 guild war rule loaded)");
+        if (rule) {
+            const std::array<uint32_t, 4> ga{0x1111u, 0x2222u, 0x3333u, 0x4444u};
+            const std::array<uint32_t, 4> gb{0x5555u, 0x6666u, 0x7777u, 0x8888u};
+            const int64_t now_sec = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+            r.world->guild_wars().declare_war(*rule, ga, "Alpha", gb, "Beta", now_sec - 305);
+            r.world->guild_wars().tick(now_sec);
+            CHECK(!r.world->guild_wars().flagged_wars_for_guild(ga).empty(), "(active guild war running)");
+            // Join a guild-war participant character with Aelan Divine Gate discovered and kill in Joeva ZOI
+            r.s.reset();
+            svc::Character gw = cyb_record();
+            gw.id = "00000000000000000000000000000077";
+            gw.name = "WarTest";
+            gw.has_position = true;
+            gw.position = {kJoevaDeathX, kJoevaDeathY, 13527.0, 0.0};
+            gw.attunements = {1};
+            gw.home_attunement = 1;
+            svc::Guild g;
+            g.id = "00001111000022220000333300004444";
+            g.name = "Alpha";
+            g.version = 1;
+            g.ranks.push_back({"Leader", ~0ull});
+            g.members.push_back({gw.id, gw.name, 0, gw.level, gw.class_id, 0, 0});
+            g.self_rank = 0;
+            gw.guild = g;
+            GateRig gwr;
+            gwr.world = std::move(r.world);
+            CHECK(gwr.join(gw), "(guild war participant joins at Joeva)");
+            if (gwr.s) {
+                CHECK(gwr.s->guild_id() == ga && !gwr.world->guild_wars().flagged_wars_for_guild(gwr.s->guild_id()).empty(),
+                      "(guild war participant session carries active guild war)");
+                g_pawn_ts = 0;
+                gwr.settle();
+                gwr.client_sends({gwr.client.actor(gwr.pawn_ch, actor_rpc(class_named("PlayerPawn_C"), "ServerClientIsReadyToPhaseIn", {}), true)});
+                gwr.settle();
+                kill(gwr);
+                auto gw_win = ask_the_window(gwr);
+                CHECK(gw_win.has_value() && gw_win->closest == std::vector<int64_t>{kGateRespawn} && gw_win->home == kGateRespawn,
+                      "Guild War participant stays on standard attuned/home Emberspring respawn");
+            }
+            gwr.s.reset();
+            r.world = std::move(gwr.world);
+        }
+    }
+}
+AOC_REGISTER_TEST(test_corrupted_emberspring_respawn_in_riverlands);
+
+static void test_older_character_emberspring_seed() {
+    std::printf("older character with empty saved attunements joining far from Aelan Divine Gate: seeded at join, replicated on PlayerInfo, offered in death window, and persisted across save/relog\n");
+    constexpr double kJoevaX = -1093084.0, kJoevaY = 520088.0, kJoevaZ = 13527.0;
+
+    GateRig r;
+    CHECK(r.open_world(), "the real Riverlands load for older-character seed test");
+    if (!r.world) return;
+
+    // Older character: has_position=true far from Aelan Divine Gate (at Joeva, outside every shrine's discovery sphere), empty attunements
+    svc::Character older = cyb_record();
+    older.has_position = true;
+    older.position = {kJoevaX, kJoevaY, kJoevaZ, 0.0};
+    older.attunements.clear();
+    older.home_attunement = 0;
+
+    CHECK(r.join(older), "older character with empty attunements joins at Joeva");
+    if (!r.s) return;
+
+    // 1. Immediately seeded at join + replicated to PlayerInfo.WorldAttunements
+    const std::vector<std::vector<int>> only_one = {{1}};
+    CHECK(r.s->attunements().discovered == std::vector<int>{1} && r.s->attunements().home == 0,
+          "init_attunements seeds Aelan Divine Gate (idx 1) immediately on join for older character with empty attunements");
+    CHECK(attunements_on_pawn(r) == only_one, "pawn BaseCharacterInfo.WorldAttunements holds place 1 on join");
+
+    g_pawn_ts = 0;
+    r.settle();
+    const auto at_join = attunement_updates_since(r, 0);
+    CHECK(!at_join.empty() && at_join.back() == only_one, "join replication sends WorldAttunements = {{1}} to the client");
+
+    // Phase in at Joeva (far from every shrine)
+    r.client_sends({r.client.actor(r.pawn_ch, actor_rpc(class_named("PlayerPawn_C"), "ServerClientIsReadyToPhaseIn", {}), true)});
+    r.settle();
+    r.run(milliseconds(200));
+    CHECK(r.s->discoveries() == 0 && r.s->attunements().discovered == std::vector<int>{1},
+          "at Joeva (outside every Emberspring's radius), discoveries stays 0 and place 1 remains seeded");
+
+    // 2. Immediate death at Joeva before visiting any Emberspring -> death window MUST offer Aelan Divine Gate (never empty!)
+    kill(r);
+    CHECK(r.s->dead(), "(older character dies immediately at Joeva)");
+    auto window = ask_the_window(r);
+    CHECK(window.has_value() && window->closest == std::vector<int64_t>{kGateRespawn} && window->home == 0 && !window->previous_invalid,
+          "death window lists Aelan Divine Gate (never empty) even before walking near any Emberspring");
+
+    // Choosing Aelan Divine Gate respawns cleanly at the gate on the ground
+    const respawn::Shrine* gate = r.world->shrines()->by_place(kGatePlace);
+    CHECK(gate != nullptr, "(Aelan Divine Gate exists in ShrineBook)");
+    if (!gate) return;
+    r.client_sends({r.client.actor(r.pawn_ch, gp_respawn_choice(kGateRespawn), true)});
+    r.run(milliseconds(500));
+    const GoodPosition back = r.s->movement().good();
+    const double away = std::hypot(back.x - gate->x, back.y - gate->y);
+    CHECK(!r.s->dead() && r.s->respawns() == 1 && away >= gate->exclusion - 5.0 && away <= std::min(gate->box_x, gate->box_y) + 5.0,
+          "choosing Aelan Divine Gate respawns the older character on the gate's respawn ring");
+
+    // 3. Logout / progress save persists place 1 to character_attunements
+    r.s->finish("logout");
+    bool persisted = false;
+    std::vector<int32_t> saved_att;
+    for (const svc::Progress& p : r.sink.progress) {
+        if (p.replace_attunements && p.attunements == std::vector<int32_t>{1}) {
+            persisted = true;
+            saved_att = p.attunements;
+        }
+    }
+    CHECK(persisted, "seeded Aelan Divine Gate (idx 1) persists in SaveProgress (replace_attunements=true, attunements={1})");
+
+    // 4. Relog with saved attunements={1} (and verify multi-shrine relog keeps all saved indices on join without clobbering back to {{1}})
+    r.s.reset();
+    svc::Character relog = older;
+    relog.attunements = saved_att;
+    GateRig r2;
+    r2.world = std::move(r.world);
+    CHECK(r2.join(relog), "relog session opens with persisted attunements={1}");
+    if (r2.s) {
+        g_pawn_ts = 0;
+        r2.settle();
+        const auto relog_wire = attunement_updates_since(r2, 0);
+        CHECK(r2.s->attunements().discovered == std::vector<int>{1} && attunements_on_pawn(r2) == only_one && !relog_wire.empty() && relog_wire.back() == only_one,
+              "relog preserves Aelan Divine Gate (idx 1) on both server and client PlayerInfo.WorldAttunements");
+    }
+    r2.s.reset();
+    svc::Character multi = older;
+    multi.attunements = {1, 2};
+    GateRig r3;
+    r3.world = std::move(r2.world);
+    CHECK(r3.join(multi), "relog session opens with multiple saved attunements={1, 2}");
+    if (r3.s) {
+        g_pawn_ts = 0;
+        r3.settle();
+        const std::vector<std::vector<int>> one_two = {{1, 2}};
+        const auto multi_wire = attunement_updates_since(r3, 0);
+        CHECK(r3.s->attunements().discovered == std::vector<int>({1, 2}) && attunements_on_pawn(r3) == one_two && !multi_wire.empty() && multi_wire.back() == one_two,
+              "multi-shrine relog sends all saved attunements {{1, 2}} on join without clobbering back to {{1}}");
+    }
+    r3.s.reset();
+    r.world = std::move(r3.world);
+}
+AOC_REGISTER_TEST(test_older_character_emberspring_seed);

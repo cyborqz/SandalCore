@@ -66,8 +66,9 @@ constexpr int64_t kFallbackRecord = 6064632337807835941ll;
 }  // namespace
 
 const respawn::ShrineBook* PlayerSession::shrine_book() const {
-    if (!npc_world_) return nullptr;
-    const respawn::ShrineBook* book = npc_world_->shrines();
+    const PlayerWorld* w = npc_world_ ? npc_world_ : world_;
+    if (!w) return nullptr;
+    const respawn::ShrineBook* book = w->shrines();
     return book && !book->empty() ? book : nullptr;
 }
 
@@ -76,7 +77,22 @@ void PlayerSession::init_attunements(const svc::Character& character) {
     for (const int32_t n : character.attunements) a.discover(n);   // (a number out of range, or one twice, is left out)
     a.home = character.home_attunement >= 1 && character.home_attunement <= respawn::kMaxPlaceNumber ? character.home_attunement : 0;
     a.home_last_used_ms = std::max<int64_t>(0, character.home_last_used_ms);
+    bool seeded_gate = false;
+    if (a.discovered.empty()) {
+        const respawn::ShrineBook* book = shrine_book();
+        if (const respawn::Shrine* gate = book ? book->by_number(respawn::kAelanDivineGateNumber) : nullptr) {
+            // Older characters saved before Embersprings existed (or any character joining outside the gate's 120 m discovery
+            // sphere with no saved attunements) already see place 1 on their map from the pawn's default state; seed place 1
+            // so the death window never opens empty. A brand-new character joining at the default spawn inside the gate's
+            // discovery sphere still discovers it on its first tick in the world with the discovery chat line.
+            const GoodPosition at = checker_.good();
+            const double dx = gate->x - at.x, dy = gate->y - at.y, dz = gate->z - at.z;
+            const bool inside_gate = gate->radius > 0 && (dx * dx + dy * dy + dz * dz <= gate->radius * gate->radius);
+            if (character.has_position || !inside_gate) seeded_gate = a.discover(respawn::kAelanDivineGateNumber);
+        }
+    }
     attunements_ = std::move(a);
+    if (seeded_gate) progress_changed_ = true;
     // a character with nothing on its list joins with the pawn's default state (the first discovery is an update)
     if (attunements_.discovered.empty() && attunements_.home == 0 && attunements_.home_last_used_ms <= 0) return;
     // the first state of the pawn carries them: the last use on the client's synchronized clock (the saved moment is wall time)
@@ -87,8 +103,8 @@ void PlayerSession::init_attunements(const svc::Character& character) {
         return;
     }
     if (!attunements_.discovered.empty() || attunements_.home != 0) {
-        spdlog::info("[session] {}: {} discovered Emberspring(s) on the character's list, home {}, sent with the join", pb_.setup().name, attunements_.discovered.size(),
-                     attunements_.home != 0 ? std::to_string(attunements_.home) : std::string("none"));
+        spdlog::info("[session] {}: {} discovered Emberspring(s) on the character's list, home {}, sent with the join{}", pb_.setup().name, attunements_.discovered.size(),
+                     attunements_.home != 0 ? std::to_string(attunements_.home) : std::string("none"), seeded_gate ? " (seeded Aelan Divine Gate)" : "");
     }
 }
 
@@ -183,6 +199,17 @@ void PlayerSession::on_home_attunement(Connection& conn, const repl::ClientRpc& 
 }
 
 void PlayerSession::send_respawn_choices(Connection& conn, bool previous_invalid, bool home_on_cooldown) {
+    const PlayerWorld* w = npc_world_ ? npc_world_ : world_;
+    const respawn::ShrineBook* raw = w ? w->shrines() : nullptr;
+    if (pvp_state_ == combat::pvp::Flag::Corrupted && raw && raw->has_corrupted()) {
+        const int64_t zoi = static_cast<int64_t>(world::zoi_at(death_x_, death_y_));
+        const respawn::Choices c = respawn::corrupted_choices_for(*raw, zoi, death_x_, death_y_);
+        const std::vector<int64_t> closest = c.closest;
+        queue("SendClientRespawnChoices", [closest, previous_invalid](bootstrap::PlayerBootstrap& pb) {
+            return pb.respawn_choices(std::span<const int64_t>(closest.data(), closest.size()), 0, previous_invalid, false);
+        }, conn, /*must_build=*/true);
+        return;
+    }
     const respawn::ShrineBook* book = shrine_book();
     if (!book) {   // no Emberspring in this area: the one choice it always had
         queue("SendClientRespawnChoices", [previous_invalid](bootstrap::PlayerBootstrap& pb) {
@@ -202,6 +229,15 @@ void PlayerSession::send_respawn_choices(Connection& conn, bool previous_invalid
 void PlayerSession::on_respawn_choices_request(Connection& conn, const repl::ClientRpc&, Clock::time_point now) {
     if (!dead_) return;
     if (!within_budget(loot_budget_, "RequestServerRespawnChoices", now) || !room_for(1)) return;
+    const PlayerWorld* w = npc_world_ ? npc_world_ : world_;
+    const respawn::ShrineBook* raw = w ? w->shrines() : nullptr;
+    if (pvp_state_ == combat::pvp::Flag::Corrupted && raw && raw->has_corrupted()) {
+        const int64_t zoi = static_cast<int64_t>(world::zoi_at(death_x_, death_y_));
+        const respawn::Choices c = respawn::corrupted_choices_for(*raw, zoi, death_x_, death_y_);
+        spdlog::log(level_for(death_logged_), "[session] {}: asks where it may come back (corrupted, zoi {}): {} corrupted respawn definition(s), no home", name(), zoi, c.closest.size());
+        send_respawn_choices(conn, false, false);
+        return;
+    }
     const respawn::ShrineBook* book = shrine_book();
     if (book) {
         const respawn::Choices c = respawn::choices_for(*book, attunements_, death_x_, death_y_);
@@ -220,6 +256,23 @@ void PlayerSession::on_respawn_choice(Connection& conn, const repl::ClientRpc& r
     if (!within_budget(loot_budget_, "SendServerRespawnChoice", now) || !room_for(4)) return;
     const auto it = rpc.call.params.values.find(1);
     const int64_t* chosen = it == rpc.call.params.values.end() ? nullptr : it->second.get_if<int64_t>();
+    const PlayerWorld* w = npc_world_ ? npc_world_ : world_;
+    const respawn::ShrineBook* raw = w ? w->shrines() : nullptr;
+    if (pvp_state_ == combat::pvp::Flag::Corrupted && raw && raw->has_corrupted()) {
+        const int64_t zoi = static_cast<int64_t>(world::zoi_at(death_x_, death_y_));
+        const respawn::Choices c = respawn::corrupted_choices_for(*raw, zoi, death_x_, death_y_);
+        if (!chosen || respawn::judge(c, *chosen, attunements_, wall_ms()) != respawn::Pick::Accepted) {
+            spdlog::log(level_for(death_logged_), "[session] {}: corrupted player chose a respawn point the window did not offer: the choices again, marked", name());
+            return send_respawn_choices(conn, true, false);
+        }
+        const uint64_t seed = respawn::mix64(std::hash<std::string>{}(character_id_) ^ (static_cast<uint64_t>(respawns_ + 1) * 0x9E3779B97F4A7C15ull));
+        const respawn::CorruptedPoint* pt = respawn::pick_corrupted_point(*raw, zoi, death_x_, death_y_, *chosen, seed ^ 0xC09907EDull);
+        if (!pt) return send_respawn_choices(conn, true, false);
+        const respawn::Spot at = respawn::spot_at(*pt, seed);
+        const PlayerWorld::RespawnSpot spot{at.x, at.y, npc_world_ ? npc_world_->spawn_height(at.x, at.y, at.z) : at.z, at.yaw, true, "the corrupted respawn " + pt->name};
+        finish_respawn(conn, spot, now);
+        return;
+    }
     const respawn::ShrineBook* book = shrine_book();
     const respawn::Shrine* shrine = nullptr;
     PlayerWorld::RespawnSpot spot;
@@ -258,6 +311,19 @@ void PlayerSession::on_respawn_choice(Connection& conn, const repl::ClientRpc& r
 void PlayerSession::on_plain_respawn(Connection& conn, Clock::time_point now) {
     if (!dead_) return;
     if (!within_budget(loot_budget_, "Respawn", now) || !room_for(4)) return;
+    const PlayerWorld* w = npc_world_ ? npc_world_ : world_;
+    const respawn::ShrineBook* raw = w ? w->shrines() : nullptr;
+    if (pvp_state_ == combat::pvp::Flag::Corrupted && raw && raw->has_corrupted()) {
+        const int64_t zoi = static_cast<int64_t>(world::zoi_at(death_x_, death_y_));
+        const int64_t primary = respawn::primary_corrupted_respawn(*raw, zoi, death_x_, death_y_);
+        const uint64_t seed = respawn::mix64(std::hash<std::string>{}(character_id_) ^ (static_cast<uint64_t>(respawns_ + 1) * 0x9E3779B97F4A7C15ull));
+        if (const respawn::CorruptedPoint* pt = respawn::pick_corrupted_point(*raw, zoi, death_x_, death_y_, primary, seed ^ 0xC09907EDull)) {
+            const respawn::Spot at = respawn::spot_at(*pt, seed);
+            const PlayerWorld::RespawnSpot spot{at.x, at.y, npc_world_ ? npc_world_->spawn_height(at.x, at.y, at.z) : at.z, at.yaw, true, "the corrupted respawn " + pt->name};
+            finish_respawn(conn, spot, now);
+            return;
+        }
+    }
     const respawn::ShrineBook* book = shrine_book();
     // The window's button sends the plain respawn whenever no place is picked, whether the window lists places or not, and retail's Respawn restarts the player at the game mode's
     // default start whatever the choices were: so it is always the login spot, where a new character begins, and never an Emberspring (modelled: no client data names retail's

@@ -14,20 +14,30 @@ bool PlayerBootstrap::set_attunements(const std::vector<std::vector<uint8_t>>& b
     if (!base) return false;
     const schema::ClassSchema& schema = *base->obj.schema;
     if (!schema.command("WorldAttunements.AttunedBlocks") || !schema.command("HomeAttunement.AttunedIndex") || !schema.command("HomeAttunementLastUsed.TimeStamp")) return false;
-    // blocks of 256 numbers: each block an array whose elements are one byte (handle 1 of the element tables)
-    repl::ArrayValue list;
-    for (const std::vector<uint8_t>& block : blocks) {
-        repl::ArrayValue inner;
-        for (const uint8_t b : block) {
-            repl::ElementState e;
-            e.values[1] = Value::u64(b);
-            inner.elements.push_back(std::move(e));
+    if (!second_state_added_) {
+        // Before pawn_second_state() runs, update setup_.attuned_blocks so add_second_state_components()
+        // replicates the character's full attunement list in pawn_second_state() instead of overwriting it with {{1}}.
+        setup_.attuned_blocks.clear();
+        setup_.attuned_blocks.reserve(blocks.size());
+        for (const std::vector<uint8_t>& block : blocks) {
+            setup_.attuned_blocks.emplace_back(block.begin(), block.end());
         }
-        repl::ElementState outer;
-        outer.values[1] = Value(std::move(inner));
-        list.elements.push_back(std::move(outer));
+    } else {
+        // blocks of 256 numbers: each block an array whose elements are one byte (handle 1 of the element tables)
+        repl::ArrayValue list;
+        for (const std::vector<uint8_t>& block : blocks) {
+            repl::ArrayValue inner;
+            for (const uint8_t b : block) {
+                repl::ElementState e;
+                e.values[1] = Value::u64(b);
+                inner.elements.push_back(std::move(e));
+            }
+            repl::ElementState outer;
+            outer.values[1] = Value(std::move(inner));
+            list.elements.push_back(std::move(outer));
+        }
+        if (!base->obj.state.set(schema, "WorldAttunements.AttunedBlocks", Value(std::move(list)))) return false;
     }
-    if (!base->obj.state.set(schema, "WorldAttunements.AttunedBlocks", Value(std::move(list)))) return false;
     // the home and its last use stay out of the state while they are the defaults (retail's updates carry only what changed)
     if (home != 0 || home_in_state_) {
         if (!base->obj.state.set(schema, "HomeAttunement.AttunedIndex", Value::i64(home))) return false;

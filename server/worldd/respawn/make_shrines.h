@@ -16,6 +16,7 @@
 #include "spawns/population.h"
 #include "world/actor_registry.h"
 #include "world/interaction_state.h"
+#include "world/zoi_surface.h"
 
 #include <set>
 #include <string>
@@ -30,6 +31,7 @@ inline constexpr const char* kShrineArchetype = "/Game/GameBlueprints/Attuneable
 struct MadeShrines {
     ShrineBook book;
     size_t     made = 0;
+    size_t     corrupted_made = 0; // kind-3 corrupted respawn placements indexed (no actor spawned)
     size_t     no_record = 0;      // a point whose instance names no attuned respawn definition or no place
     size_t     no_number = 0;      // a made shrine whose place has no number in the master list (it can be seen and used, not discovered)
     size_t     duplicates = 0;     // a respawn definition placed twice (the first stands)
@@ -43,11 +45,39 @@ MadeShrines make_shrines(world::ActorRegistry& registry, const spawns::CapturedD
     const spawns::OpenTemplate* tpl = captured.template_for(kShrineArchetype);
     if (!tpl) {
         note("the Emberspring has no captured open: no Emberspring is made");
-        return out;
     }
     std::set<int64_t> seen;
     for (const spawns::RespawnPoint& p : points) {
-        if (!p.attuneable) continue;
+        if (p.corrupted) {
+            // Corrupted respawn spots (AoCCorruptedPlayerRespawner, kind 3): invisible wilderness spots with no shrine actor.
+            // Never deduplicate by respawn_point.guid: multiple placements in one ZOI share a single definition.
+            const auto link = data.instance_respawn.find(p.instance);
+            if (link == data.instance_respawn.end()) {
+                ++out.no_record;
+                continue;
+            }
+            const auto def = data.respawns.find(link->second);
+            if (def == data.respawns.end() || def->second.kind != kCorruptedRespawnKind) {
+                ++out.no_record;
+                continue;
+            }
+            CorruptedPoint cp;
+            cp.respawn = def->first;
+            cp.zoi = static_cast<int64_t>(world::zoi_at(p.x, p.y));
+            cp.x = p.x;
+            cp.y = p.y;
+            cp.z = p.z;
+            cp.yaw = p.yaw;
+            cp.box_x = def->second.box_x;
+            cp.box_y = def->second.box_y;
+            cp.box_z = def->second.box_z;
+            cp.exclusion = def->second.exclusion;
+            cp.name = !def->second.descriptor.empty() ? def->second.descriptor : def->second.name;
+            out.book.add_corrupted(std::move(cp));
+            ++out.corrupted_made;
+            continue;
+        }
+        if (!tpl || !p.attuneable) continue;
         const auto link = data.instance_respawn.find(p.instance);
         if (link == data.instance_respawn.end()) {
             ++out.no_record;

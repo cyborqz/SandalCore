@@ -109,12 +109,13 @@ std::vector<DataSpawn> select_data_spawns(const content::PopulationData& data, c
 
 
 
-/// A place a dead player may come back at (plan E1, stage 3, part 2): a respawn shrine the data places (an AttuneableCharacterRespawn or a static
-/// CharacterRespawn Blueprint; the corrupted players' shrines are another kind).
+/// A place a dead player may come back at (plan E1, stage 3, part 2): a respawn shrine the data places (an AttuneableCharacterRespawn, a static
+/// CharacterRespawn Blueprint, or an AoCCorruptedPlayerRespawner for corrupted players).
 struct RespawnPoint {
     double      x = 0, y = 0, z = 0, yaw = 0;   // cm, degrees
     bool        attuneable = false;
-    std::string name;                           // the asset's name ("Emberspring_Respawn_Shrine_Attuneable")
+    bool        corrupted = false;
+    std::string name;                           // the asset's name ("Emberspring_Respawn_Shrine_Attuneable", "Respawn_Shrine_Corrupted")
     int64_t     instance = 0;                   // the PopulationInstance that places it (its RespawnDataId names the respawn definition: content::RespawnData::instance_respawn)
 };
 

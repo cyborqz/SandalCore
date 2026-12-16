@@ -171,8 +171,9 @@ std::vector<RespawnPoint> respawn_points(const content::PopulationData& data, co
                     const std::string& path = a->second.archetype_path;
                     const bool attuneable = path.find("AttuneableCharacterRespawn") != std::string::npos;
                     const bool plain = path.find("/CharacterRespawnBP") != std::string::npos;
-                    if (!attuneable && !plain) continue;
-                    out.push_back({pt.x, pt.y, pt.z, pt.yaw, attuneable, a->second.name, pt.instance});
+                    const bool corrupted = path.find("AoCCorruptedPlayerRespawner") != std::string::npos;
+                    if (!attuneable && !plain && !corrupted) continue;
+                    out.push_back({pt.x, pt.y, pt.z, pt.yaw, attuneable, corrupted, a->second.name, pt.instance});
                 }
             }
         }

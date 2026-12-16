@@ -36,6 +36,10 @@ inline constexpr int kChatCategory = 124;
 
 /// The EPlayerRespawnType of a respawn definition that belongs to an attuned place.
 inline constexpr int kAttunedRespawnKind = 2;
+/// The EPlayerRespawnType of a corrupted player's wilderness respawn definition.
+inline constexpr int kCorruptedRespawnKind = 3;
+/// The Aelan Divine Gate's number in the master list of attuned places (seeded when an older character joins with no saved attunements).
+inline constexpr int kAelanDivineGateNumber = 1;
 
 inline uint64_t mix64(uint64_t x) {
     x += 0x9E3779B97F4A7C15ull;
@@ -100,23 +104,35 @@ struct Shrine {
     std::string name;              // the place's name ("Flame and Formula")
 };
 
+/// One placed corrupted-player respawn spot (AoCCorruptedPlayerRespawner, kind 3): invisible wilderness spot, never discoverable or attuneable.
+struct CorruptedPoint {
+    int64_t     respawn = 0;       // respawn_point guid (multiple placements in a ZOI share one definition)
+    int64_t     zoi = 0;           // ZOI guid resolved at (x, y) via world::zoi_at; 0 when outside any ZOI
+    double      x = 0, y = 0, z = 0, yaw = 0;   // cm, degrees
+    double      box_x = 0, box_y = 0, box_z = 0;   // the respawn box's half sizes (cm)
+    double      exclusion = 0;     // cm: how far from the middle a player comes back
+    std::string name;              // the respawn definition's descriptor or name
+};
+
 /// Where a player comes back at a shrine: a point of the ring between the exclusion radius and the box's smaller half size, a different one for each `seed` (the data gives the box and
 /// the radius; where inside them retail puts the player is not known), facing the shrine.
 struct Spot {
     double x = 0, y = 0, z = 0, yaw = 0;
 };
-inline Spot spot_at(const Shrine& s, uint64_t seed) {
-    const double lo = std::max(0.0, s.exclusion);
-    const double hi = std::max(lo, std::min(s.box_x > 0 ? s.box_x : lo, s.box_y > 0 ? s.box_y : lo));
+inline Spot spot_in_ring(double cx, double cy, double cz, double box_x, double box_y, double exclusion, uint64_t seed) {
+    const double lo = std::max(0.0, exclusion);
+    const double hi = std::max(lo, std::min(box_x > 0 ? box_x : lo, box_y > 0 ? box_y : lo));
     const double r = lo + (hi - lo) * unit_of(mix64(seed));
     const double a = 6.283185307179586 * unit_of(mix64(seed ^ 0xA5A5A5A5DEADBEEFull));
     Spot out;
-    out.x = s.x + r * std::cos(a);
-    out.y = s.y + r * std::sin(a);
-    out.z = s.z;
-    out.yaw = std::atan2(s.y - out.y, s.x - out.x) * 180.0 / 3.141592653589793;
+    out.x = cx + r * std::cos(a);
+    out.y = cy + r * std::sin(a);
+    out.z = cz;
+    out.yaw = std::atan2(cy - out.y, cx - out.x) * 180.0 / 3.141592653589793;
     return out;
 }
+inline Spot spot_at(const Shrine& s, uint64_t seed) { return spot_in_ring(s.x, s.y, s.z, s.box_x, s.box_y, s.exclusion, seed); }
+inline Spot spot_at(const CorruptedPoint& p, uint64_t seed) { return spot_in_ring(p.x, p.y, p.z, p.box_x, p.box_y, p.exclusion, seed); }
 
 /// The Embersprings of the area.
 class ShrineBook {
@@ -162,6 +178,50 @@ public:
     /// The shrine of the character's home; nullptr for none, or one this area does not hold.
     const Shrine* home_of(const Attunements& a) const { return by_number(a.home); }
 
+    /// Corrupted-player respawn spots (kind 3): kept separate from `shrines_` so non-corrupted players never discover, attune to, or see them.
+    void add_corrupted(CorruptedPoint p) { corrupted_.push_back(std::move(p)); }
+    const std::vector<CorruptedPoint>& corrupted() const { return corrupted_; }
+    bool has_corrupted() const { return !corrupted_.empty(); }
+
+    /// Every corrupted respawn point placed in `zoi` (empty when `zoi == 0` or none stand in it).
+    std::vector<const CorruptedPoint*> corrupted_in_zoi(int64_t zoi) const {
+        std::vector<const CorruptedPoint*> out;
+        if (zoi == 0) return out;
+        for (const CorruptedPoint& p : corrupted_) {
+            if (p.zoi == zoi) out.push_back(&p);
+        }
+        return out;
+    }
+
+    /// The corrupted respawn point nearest (x, y) by horizontal distance; nullptr when the book holds none.
+    const CorruptedPoint* nearest_corrupted(double x, double y) const {
+        const CorruptedPoint* best = nullptr;
+        double best_d = 0;
+        for (const CorruptedPoint& p : corrupted_) {
+            const double d = std::hypot(p.x - x, p.y - y);
+            if (!best || d < best_d) {
+                best = &p;
+                best_d = d;
+            }
+        }
+        return best;
+    }
+
+    /// Candidate corrupted respawn points for a death at (x, y) in `zoi`: all points in `zoi`,
+    /// else all points in the nearest corrupted point's ZOI (or the nearest point alone if its ZOI is 0).
+    std::vector<const CorruptedPoint*> corrupted_candidates(int64_t zoi, double x, double y) const {
+        std::vector<const CorruptedPoint*> out = corrupted_in_zoi(zoi);
+        if (!out.empty()) return out;
+        const CorruptedPoint* closest = nearest_corrupted(x, y);
+        if (!closest) return out;
+        if (closest->zoi != 0) {
+            out = corrupted_in_zoi(closest->zoi);
+            if (!out.empty()) return out;
+        }
+        out.push_back(closest);
+        return out;
+    }
+
 private:
     template <class F>
     const Shrine* find(F&& f) const {
@@ -170,12 +230,13 @@ private:
         }
         return nullptr;
     }
-    std::vector<Shrine> shrines_;
+    std::vector<Shrine>         shrines_;
+    std::vector<CorruptedPoint> corrupted_;
 };
 
 /// What the death window lists.
 struct Choices {
-    std::vector<int64_t> closest;   // respawn definitions: the discovered shrine nearest the body (none, or one)
+    std::vector<int64_t> closest;   // respawn definitions: the discovered shrine nearest the body (none, or one), or a corrupted player's ZOI respawn
     int64_t              home = 0;  // the home's respawn definition; 0 for none
 };
 
@@ -184,6 +245,56 @@ inline Choices choices_for(const ShrineBook& book, const Attunements& a, double 
     if (const Shrine* s = book.closest_discovered(a, body_x, body_y)) c.closest.push_back(s->respawn);
     if (const Shrine* h = book.home_of(a)) c.home = h->respawn;
     return c;
+}
+
+/// Picks the single primary corrupted respawn definition for a death at (body_x, body_y) in `zoi`:
+/// the most common `respawn` guid among the ZOI's candidates (breaking ties by nearest placement to the body).
+inline int64_t primary_corrupted_respawn(const ShrineBook& book, int64_t zoi, double body_x, double body_y) {
+    const std::vector<const CorruptedPoint*> all = book.corrupted_candidates(zoi, body_x, body_y);
+    int64_t best_id = 0;
+    size_t  best_count = 0;
+    double  best_dist = 0;
+    for (const CorruptedPoint* p : all) {
+        if (p->respawn == 0) continue;
+        size_t count = 0;
+        double min_d = std::hypot(p->x - body_x, p->y - body_y);
+        for (const CorruptedPoint* q : all) {
+            if (q->respawn == p->respawn) {
+                ++count;
+                const double d = std::hypot(q->x - body_x, q->y - body_y);
+                if (d < min_d) min_d = d;
+            }
+        }
+        if (best_id == 0 || count > best_count || (count == best_count && min_d < best_dist)) {
+            best_id = p->respawn;
+            best_count = count;
+            best_dist = min_d;
+        }
+    }
+    return best_id;
+}
+
+/// What the death window offers a Corrupted player at (body_x, body_y) in `zoi`:
+/// ONLY the ZOI's single corrupted respawn definition, never an attuned shrine and never a home (`home = 0`).
+inline Choices corrupted_choices_for(const ShrineBook& book, int64_t zoi, double body_x, double body_y) {
+    Choices c;
+    if (const int64_t id = primary_corrupted_respawn(book, zoi, body_x, body_y); id != 0) {
+        c.closest.push_back(id);
+    }
+    c.home = 0;
+    return c;
+}
+
+/// Picks a uniformly random CorruptedPoint among the candidates for (zoi, body_x, body_y), restricted to `respawn` when non-zero.
+inline const CorruptedPoint* pick_corrupted_point(const ShrineBook& book, int64_t zoi, double body_x, double body_y, int64_t respawn, uint64_t seed) {
+    const std::vector<const CorruptedPoint*> all = book.corrupted_candidates(zoi, body_x, body_y);
+    std::vector<const CorruptedPoint*> pool;
+    pool.reserve(all.size());
+    for (const CorruptedPoint* p : all) {
+        if (respawn == 0 || p->respawn == respawn) pool.push_back(p);
+    }
+    if (pool.empty()) return nullptr;
+    return pool[static_cast<size_t>(mix64(seed) % pool.size())];
 }
 
 /// What the server makes of a choice the client sent.

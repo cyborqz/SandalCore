@@ -177,9 +177,10 @@ static double world_time_at(Clock::time_point t) { return std::chrono::duration<
 struct RecordingSink : PositionSink {
     std::vector<std::vector<svc::InventoryItem>> inventories;
     std::vector<svc::Position> positions;
+    std::vector<svc::Progress> progress;
     void save(const std::string&, const svc::Position& p) override { positions.push_back(p); }
     void save_inventory(const std::string&, std::vector<svc::InventoryItem> items) override { inventories.push_back(std::move(items)); }
-    void save_progress(const std::string&, svc::Progress) override {}
+    void save_progress(const std::string&, svc::Progress p) override { progress.push_back(std::move(p)); }
 };
 
 static std::string real_db_path() {
