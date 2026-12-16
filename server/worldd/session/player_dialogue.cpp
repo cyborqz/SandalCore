@@ -77,6 +77,8 @@ public:
     int64_t                         now_ms = 0;         // the wall clock (buy orders run out by it)
     const quest::QuestLog*          quests = nullptr;   // quests: the character's log (null: it has none)
     const professions::Professions* professions = nullptr;   // the Destiny tasks: the character's professions (null: the world has none)
+    bool                            guild_member = false;   // the character is in a guild (guild rank 0 to 2)
+    bool                            guild_leader = false;   // the character is its guild's leader (guild rank 0)
 
     std::optional<int64_t> quest_count(int64_t quest, const std::string& query) const override { return quests ? quests->quest_count(quest, query) : std::nullopt; }
     std::optional<int64_t> objective_count(int64_t quest, int64_t objective, const std::string& query) const override {
@@ -117,6 +119,10 @@ public:
         if (name == "Node_IsPlayerCitizenOfNode") {
             if (args.size() != 2) return std::nullopt;
             return ExprValue::of(citizen_node != 0 && citizen_node == args[1].i ? 1 : 0);
+        }
+        if (name == "Guild_IsMember" || name == "Guild_IsLeader") {   // the guild manager's greeting and member lines
+            if (args.size() != 1 || args[0].i != kPlayer) return std::nullopt;
+            return ExprValue::of(name == "Guild_IsLeader" ? (guild_leader ? 1 : 0) : (guild_member ? 1 : 0));
         }
         // Node citizenship: contributed by MrJambix in #19.
         // the world around: worldd runs no constructions or expansions yet (the elections and the buy orders are below)
@@ -195,6 +201,8 @@ std::unique_ptr<dialogue::Facts> PlayerSession::dialogue_facts(const world::Worl
     f->now_ms = wall_ms();
     if (quests_on_) f->quests = quests_override ? quests_override : &quest_log_;
     f->professions = professions_.valid() ? &professions_ : nullptr;
+    f->guild_member = guild_rank() >= 0;
+    f->guild_leader = f->guild_member && guild_rank() == 0;   // (0: the guild's leader rank)
     return f;
 }
 

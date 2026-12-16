@@ -10,3 +10,4 @@
 #include "items_session_building_vendors_tests.inc"
 #include "items_session_building_vendors_t3_tests.inc"
 #include "artisan_t3_stations_tests.inc"
+#include "items_session_artisan_material_vendors_tests.inc"

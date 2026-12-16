@@ -30,6 +30,7 @@
 #include "vendor/crate_pricing.h"
 #include "vendor/node_tax.h"
 #include "vendor/sell_rules.h"
+#include "quest/engine.h"
 #include "quest/quest_wire.h"
 #include "quest/registry_points.h"
 #include "world/zoi_surface.h"
@@ -213,8 +214,19 @@ void PlayerSession::on_interact(Connection& conn, const repl::ClientRpc& rpc, Cl
     }
     // crates: non-ICD fallback (e.g. Construction Crate refusal or synthetic tests setting vendor_guid directly)
     if (a->kind == world::ActorKind::Npc && try_interact_crate_vendor(conn, *a, req->zone, now)) return;
+    const bool has_quest_dialogue = a->kind == world::ActorKind::Npc && quests_on_ && world_ && world_->quests() &&
+                                    quest::dialogue_entry(quest_log_, *world_->quests(), a->npc.instance_guid) != 0;
+    // vendors, step 0: a shopkeeper of a town whose data links it to a switched-on shop opens that shop's window; its use link wins over a legacy conversation
+    // root that would otherwise open the same shop through a line (the Agricultural Supply outpost vendor carries one), unless an active quest Dialogue
+    // objective names the shopkeeper, which enters the conversation at that objective's node first
+    if (a->kind == world::ActorKind::Npc && !a->npc.is_gm_vendor && !npc_offers_quests(*a) && !has_quest_dialogue) {
+        if (const int64_t shop = town_shop_of(*a)) {
+            open_town_shop(shop);
+            return;
+        }
+    }
     // quests: an NPC with a conversation opens the talking window
-    if (a->kind == world::ActorKind::Npc && (a->npc.dialogue_root != 0 || npc_offers_quests(*a))) {
+    if (a->kind == world::ActorKind::Npc && (a->npc.dialogue_root != 0 || npc_offers_quests(*a) || has_quest_dialogue)) {
         const auto opened = dialogue_opens_;
         if (open_dialogue(conn, *a, now)) {
             if (dialogue_opens_ != opened) quest_npc_opened(conn, *a, now);   // (a conversation that opened, not a click on one that is open: the Destiny task that asks to talk to the Storage Clerk)
@@ -223,7 +235,7 @@ void PlayerSession::on_interact(Connection& conn, const repl::ClientRpc& rpc, Cl
     }
     const vendor::GmVendors* gm = world_ ? world_->gm_vendors() : nullptr;
     const vendor::GmVendor* def = (gm && a->npc.is_gm_vendor) ? gm->find(a->npc.vendor_guid) : nullptr;
-    // vendors, step 0: a shopkeeper of a town whose data links it to a switched-on shop opens that shop's window
+    // the non-GM town-shop fallback when the dialogue and quest handlers above did not take the interaction
     if (!def && a->kind == world::ActorKind::Npc) {
         if (const int64_t shop = town_shop_of(*a)) {
             open_town_shop(shop);

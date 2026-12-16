@@ -51,18 +51,21 @@
 
 namespace aoc::worldd::vendor {
 
-/// The shops this step switches on, by their def's name.  The last six are the vendors of the artisan outposts the Riverlands start in (Aven's End and Briarmoor Workshops, whose NPCs the
-/// world spawns at their plots): the Smithy and the Woodshop sell the pickaxe, sickle, hunting bow and fishing pole reagents the gathering-tool recipes take, the Textile Mill and the
+/// The shops this step switches on, by their def's name.  The first group are the eight vendors of the artisan outposts the Riverlands start in (Aven's End and Briarmoor Workshops, whose NPCs
+/// the world spawns at their plots): the Smithy and the Woodshop sell the pickaxe, sickle, hunting bow and fishing pole reagents the gathering-tool recipes take, the Textile Mill and the
 /// Hideworks sell the Tailoring and Leatherworking recipe items and the reagents of the Weaving, Tanning, Tailoring and Leatherworking chains (their listings are gated by the node's
-/// biome), and the Laboratory and the Stoneworks sell the reagents of the Alchemy, Arcane Engineering, Scribe, Jeweler, Mining and Stonemasonry tabs, the Mining bag, and the Scribe and
-/// Jeweler recipe items (their six tabs have no biome condition: every listing is sold wherever the shopkeeper stands).  The same recipe items are also sold by the vendors of the artisan
-/// buildings (the last eleven), once a node has built the building; these six outposts stand from the start of the world.  The next is the citizen vendor of the Town Halls (the Town
-/// Hall's type vendor opens it): it sells the 12 Scribe enchanting scroll recipe items, 3 for each node type, the cloaks and the commodity certificates, all for node currency, and its
-/// tabs and listings are held by the citizenship and the node type of the settlement the shopkeeper stands in.  The last eleven are the vendors of the artisan buildings (the Smithy's
-/// Armorsmithing, the Textile Mill's Tailoring, the Hideworks' Leatherworking, the Woodshop's Carpentry and Lumberjacking, the Stoneworks' Jeweler and Mining, the Laboratory's Scribe, the
-/// Cookhouse's Fishing and Hunting and the Agricultural Supply's Herbalism): they stand while their building does, and sell the Novice and Apprentice recipe items of their professions.  The
-/// Journeyman tab of each asks for the plot's expansion (Node_IsPlotExpansionEnabled, which ShopFacts answers from the node's live buildings): it sells once the building's expansion is built
-/// on that plot, and until then its window reports the tab unavailable with the data's failure line and nothing on it is sold.
+/// biome), the Laboratory and the Stoneworks sell the reagents of the Alchemy, Arcane Engineering, Scribe, Jeweler, Mining and Stonemasonry tabs, the Mining bag, and the Scribe and
+/// Jeweler recipe items (their six tabs have no biome condition: every listing is sold wherever the shopkeeper stands), and the Agricultural Supply and the Cookhouse sell the Farming,
+/// Animal Husbandry, Herbalism, Cooking, Fishing and Hunting reagents and food of the outposts.  These eight outpost vendors stand from the start of the world.  The next is the citizen vendor of
+/// the Town Halls (the Town Hall's type vendor opens it): it sells the 12 Scribe enchanting scroll recipe items, 3 for each node type, the cloaks and the commodity certificates, all for node
+/// currency, and its tabs and listings are held by the citizenship and the node type of the settlement the shopkeeper stands in.  The Town Hall's guild manager opens the guild creation
+/// vendor (Node_TownHall_Manager_Guilds' conversation: its Mayoral Guild Seal is sold for money).  The twenty-two ServiceBuilding artisan vendors stand while their building does: the
+/// eleven that sell recipe items (the Smithy's Armorsmithing, the Textile Mill's Tailoring, the Hideworks' Leatherworking, the Woodshop's Carpentry and Lumberjacking, the Stoneworks' Jeweler
+/// and Mining, the Laboratory's Scribe, the Cookhouse's Fishing and Hunting and the Agricultural Supply's Herbalism) and the eleven material shops (the Smithy's Weaponsmithing and
+/// Metalworking, the Textile Mill's Weaving, the Hideworks' Tanning, the Woodshop's Lumber Milling, the Stoneworks' Stonemasonry, the Laboratory's Alchemy and Arcane Engineering, the
+/// Cookhouse's Cooking and the Agricultural Supply's Farming and Animal Husbandry).  Their Novice and Apprentice tabs sell as soon as the building stands.  The Journeyman tab of each asks
+/// for the plot's expansion (Node_IsPlotExpansionEnabled, which ShopFacts answers from the node's live buildings): it sells once the building's expansion is built on that plot, and until then
+/// its window reports the tab unavailable with the data's failure line and nothing on it is sold.
 inline constexpr const char* kOpenShops[] = {"Marketplace_Vendor", "Node_Vendor_BlackMarket", "Caravansary_VendorDef", "ServiceBuilding_TownHallAdmin_Vendor", "ArtisanshipPOI_Smithy_Vendor",
                                              "ArtisanshipPOI_Woodshop_Vendor", "ArtisanshipPOI_TextileMill_Vendor", "ArtisanshipPOI_Hideworks_Vendor", "ArtisanshipPOI_Laboratory_Vendor",
                                              "ArtisanshipPOI_Stoneworks_Vendor", "Node_Citizen_Vendor",
@@ -70,6 +73,11 @@ inline constexpr const char* kOpenShops[] = {"Marketplace_Vendor", "Node_Vendor_
                                              "ServiceBuilding_Woodshop_Carpentry_Vendor", "ServiceBuilding_Woodshop_Lumberjacking_Vendor", "ServiceBuilding_Stoneworks_Jeweler_Vendor",
                                              "ServiceBuilding_Stoneworks_Mining_Vendor", "ServiceBuilding_Laboratory_Scribe_Vendor", "ServiceBuilding_Cookhouse_Fishing_Vendor",
                                              "ServiceBuilding_Cookhouse_Hunting_Vendor", "ServiceBuilding_AgriculturalSupply_Herbalism_Vendor",
+                                             "ServiceBuilding_AgriculturalSupply_Farming_Vendor", "ServiceBuilding_AgriculturalSupply_AnimalHusbandry_Vendor",
+                                             "ServiceBuilding_TextileMill_Weaving_Vendor", "ServiceBuilding_Smithy_Metalworking_Vendor", "ServiceBuilding_Smithy_Weaponsmithing_Vendor",
+                                             "ServiceBuilding_Stoneworks_Stonemasonry_Vendor", "ServiceBuilding_Hideworks_Tanning_Vendor", "ServiceBuilding_Woodshop_LumberMilling_Vendor",
+                                             "ServiceBuilding_Cookhouse_Cooking_Vendor", "ServiceBuilding_Laboratory_Alchemy_Vendor", "ServiceBuilding_Laboratory_ArcaneEngineering_Vendor",
+                                             "ArtisanshipPOI_AgriculturalSupply_Vendor", "ArtisanshipPOI_Cookhouse_Vendor", "Node_GuildCreation_Vendor",
                                              "Node_Vendor_MarketCommodities_VendorDef", "Node_Vendor_CitizenCommodities_VendorDef", "Node_Vendor_GuildCommodities_VendorDef",
                                              "Node_Vendor_NodeCommodities_VendorDef", "Node_Vendor_HarborCommodities_VendorDef", "Node_Vendor_SmugglersCommodities_VendorDef",
                                              "Node_Vendor_StarterCommodities_VendorDef", "Harbor_Sportfishing_Lures"};

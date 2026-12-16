@@ -10,10 +10,11 @@
 //  reason), which names no condition; before the milestone every recipe of that list was refused as an unknown condition.  The
 //  recipes' inputs are the trainable animals: 9 of the 21 start from a hunt in the live Riverlands' 17 hunting kinds (Bear, Horse,
 //  Pallas Cat and Wolf at Novice, with the starting bow; Deer, Raptor, Skinwalker, Tidesnapper and Tidebreaker at Apprentice, which
-//  need an Apprentice Hunting Bow that no open shop sells and no craft gives yet), and the other 12 wait on
-//  an item the live world has no source for (the two crate mules' vendors, the hunting kinds outside the Riverlands, the two
-//  livestock recipes whose adult comes from Farming's recipe that takes the baby they make, and the two that have no source at
-//  all).  A finished job pays 10 times the processing experience (500 a Novice unit, 600 an Apprentice one) and makes one product
+//  need an Apprentice Hunting Bow that no open shop sells, made by Carpentry's recipes from a reagent the Woodshop vendor sells);
+//  the other 12 lie outside Riverlands hunting: the 2 crate mule recipes buy their trainables from the Agricultural Supply outpost
+//  vendor and the Farming building vendor, the 2 livestock babies are seeded by the Farming building vendor, and the 6 hunting
+//  kinds outside the Riverlands and the 2 with no source at all remain unsourced (the 2 livestock recipes still form a recipe cycle
+//  in the data).  A finished job pays 10 times the processing experience (500 a Novice unit, 600 an Apprentice one) and makes one product
 //  from the recipe's reward table: a mount, a beast of burden or a livestock item.  The 31 mount products are all in the mount
 //  table with SummonMount; the mount code makes their actor and names their rider animation.  The 11 Journeyman recipes are
 //  held back with the Journeyman station that only the Agricultural Supply building spawns.
@@ -43,7 +44,10 @@ const HuntDrop kDrop[9] = {{"AnimalHusbandry_T1_Train_Bear", "Hunting_Bear", 20}
                            {"AnimalHusbandry_T2_Train_Deer", "Hunting_Deer", 100},           {"AnimalHusbandry_T2_Train_Raptor", "Hunting_Swiftclaw", 20},
                            {"AnimalHusbandry_T2_Train_Skinwalker", "Hunting_Skinwalker", 20}, {"AnimalHusbandry_T2_Train_TideSnapper", "Hunting_Tidesnapper", 100},
                            {"AnimalHusbandry_T2_Train_Tidebreaker", "Hunting_Otter", 20}};
-/// The 12 recipes of the 21 whose input the live world has no source for, and the source it would need.
+/// The 12 recipes of the 21 whose input no Riverlands hunt gives: the 2 crate mule recipes with an open-shop input (the Daystrider's trainable is
+/// sold by the Agricultural Supply outpost vendor and the Farming building vendor, the Moonstrider's by the Farming building vendor), the 2
+/// livestock recipes whose baby the Farming building vendor sells (their adult input still comes from Farming's recipe that takes the baby, so
+/// the data keeps a cycle), the 6 hunting kinds outside the Riverlands, and Bork and Crab with no source at all.
 const char* const kNoSource[12] = {"AnimalHusbandry_T1_Train_ScorpionBroodling",  "AnimalHusbandry_T1_Train_Daystrider_CrateMule", "AnimalHusbandry_T2_Livestock_Baby_Chicken",
                                    "AnimalHusbandry_T2_Livestock_Baby_Cow",       "AnimalHusbandry_T2_Train_Bork",                 "AnimalHusbandry_T2_Train_Crab",
                                    "AnimalHusbandry_T2_Train_Daystrider",         "AnimalHusbandry_T2_Train_Hippo",                "AnimalHusbandry_T2_Train_Moonstrider_CrateMule",
@@ -303,6 +307,7 @@ static void test_husbandry_sources(const content::ContentDb& db, const PlayerWor
         for (const auto& priced : prices->second) open_items.insert(priced.first);
     }
     size_t from_hunt = 0, no_source = 0, sold = 0;
+    std::set<std::string> sold_names;   // the kNoSource recipes with an input an open shop lists
     for (const char* name : ah::kFromHunt) {
         const content::CraftRecipe* r = recipe_named(data, name);
         if (!r) {
@@ -330,10 +335,15 @@ static void test_husbandry_sources(const content::ContentDb& db, const PlayerWor
         bool any_open = false;
         for (const content::CraftInput& in : r->inputs) any_open = any_open || open_items.count(in.item) != 0;
         sold += any_open ? 1 : 0;
+        if (any_open) sold_names.insert(name);
         ++no_source;
     }
     CHECK_SHOWN(from_hunt == 9, "9 of the 21 recipes start from a trainable the Riverlands' 17 hunting kinds give");
-    CHECK_SHOWN(no_source == 12 && sold == 0, "the other 12 take an item no open shop sells: their sources are held back (the two crate mules' vendors, the hunting kinds outside the Riverlands, the livestock chain, two with no source at all)");
+    CHECK_SHOWN(no_source == 12 && sold == 2,
+                "the other 12 include 2 whose input an open shop sells: the Daystrider crate mule's trainable from the outpost Agricultural Supply vendor and the Farming building vendor, and the Moonstrider crate mule's from the Farming building vendor");
+    CHECK_SHOWN(sold_names.size() == 2 && sold_names.count("AnimalHusbandry_T1_Train_Daystrider_CrateMule") != 0 &&
+                    sold_names.count("AnimalHusbandry_T2_Train_Moonstrider_CrateMule") != 0,
+                "the 2 sold are AnimalHusbandry_T1_Train_Daystrider_CrateMule and AnimalHusbandry_T2_Train_Moonstrider_CrateMule, and the other 10 have no open-shop source");
 
     // the two livestock recipes' circle: the Farming recipe that makes the adult takes the baby the Animal Husbandry recipe makes
     size_t circles = 0;
@@ -350,7 +360,8 @@ static void test_husbandry_sources(const content::ContentDb& db, const PlayerWor
         }
         circles += circular ? 1 : 0;
     }
-    CHECK_SHOWN(circles == 2, "the two livestock recipes' adult is made by a Farming recipe that takes the baby they make: no seed exists in the live world");
+    CHECK_SHOWN(circles == 2,
+                "the two livestock recipes' adult is still made by a Farming recipe that takes the baby they make: the data forms a recipe cycle, while the Farming building vendor sells Baby Cow and Baby Chicken as the seed");
 
     // the five Apprentice hunts need an Apprentice Hunting Bow (the data's bows that reach tier 1 or more, worn in the bow slot): no open shop sells one; Carpentry's recipes make them and deliver
     // each into the equipment slot (the quick make serves that destination since the Weaponsmithing milestone), and their reagent is sold by the Woodshop vendor of the artisan outposts
