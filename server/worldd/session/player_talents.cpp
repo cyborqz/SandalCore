@@ -24,6 +24,7 @@
 #include "protocol/repl/move_packed.h"
 #include "protocol/repl/storage_rpc.h"
 #include "session/gm_travel.h"
+#include "session/summoner_pets.h"
 #include "protocol/repl/rpc_fields.h"
 #include "items/acquired.h"
 #include "vendor/node_tax.h"
@@ -341,6 +342,30 @@ void PlayerSession::on_purchase(Connection& conn, const repl::ClientRpc& rpc, Cl
         if (tree && !pb_.set_tree_ranks(t, book_->list(*tree))) spdlog::warn("[session] {}: the XPTracker does not take the list of tree {}", name(), tree->name);
     }
     if (lists_changed) push_abilities();
+    if (!pet_effects_.empty()) {
+        std::vector<int64_t> drop;
+        for (const auto& [inst, effect] : pet_effects_) {
+            (void)inst;
+            const pets::Definition* def = pets::for_effect(effect);
+            if (def && std::find(known_.begin(), known_.end(), def->ability) == known_.end()) {
+                if (std::find(drop.begin(), drop.end(), def->effect) == drop.end()) drop.push_back(def->effect);
+            }
+        }
+        if (!drop.empty()) {
+            const double sec = ability_seconds(now);
+            if (pipeline_) {
+                for (const int64_t effect : drop) pipeline_->remove_effect(effect, sec);
+                if (abilities_) take_ability_events();
+            } else {
+                for (auto it = pet_effects_.begin(); it != pet_effects_.end();) {
+                    if (std::find(drop.begin(), drop.end(), it->second) != drop.end()) it = pet_effects_.erase(it);
+                    else ++it;
+                }
+            }
+            run_pets(conn, now);
+            flush_abilities(conn);
+        }
+    }
     if (!effects.empty()) {
         if (!apply_ability_change(effects)) {
             spdlog::warn("[session] {}: the pawn does not take the rank effects' items ({}): the ranks stand without them", name(),

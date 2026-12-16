@@ -144,6 +144,7 @@ void PlayerSession::run_pets(Connection& conn, Clock::time_point now) {
                         for (const pets::PetAbility& a : pets::kPetAbilities) {
                             if (a.pet_effect == def->effect && a.ability != pets::kHunterStanceSwap) load(a.ability);
                         }
+                        load(pets::kLeashTeleportAbility);
                         set("ReplicatedRecordsToLoad", repl::Value(std::move(loaded)));
                     } else {
                         spdlog::warn("[pets] {}: {} has no list of ability records: its attacks do not animate", name(), def->name);
@@ -233,22 +234,28 @@ void PlayerSession::run_pets(Connection& conn, Clock::time_point now) {
         if (aim == 0) aim = fights->attacker_of(owner, pet_actor_, 3000.0, pet_stance_ == pets::Stance::Defensive);
         if (aim != 0 && aim != pet_held_target_ && aim != pet_incap_target_ && attack != 0) fights->pet_attack(pet_actor_, owner, attack, aim);
     }
-    const bool busy = fights && (fights->pet_fighting(pet_actor_) || fights->pet_casting(pet_actor_));
+    bool busy = fights && (fights->pet_fighting(pet_actor_) || fights->pet_casting(pet_actor_));
     if (!pet_owner_at_) pet_owner_at_ = std::make_shared<nav::Vec3>();
     {
         const GoodPosition at = checker_.good();
         *pet_owner_at_ = nav::Vec3{at.x, at.y, at.z - 88.0};
     }
     if (busy || !pet_follow_) pet_chasing_owner_ = false;   // (whatever took its feet: it sets off again when that is over)
-    if (pet_actor_ && !busy) {   // left far behind (a teleport, a mount, a Stay or a Go To its owner walked away from): Summoner_Pet_LeashTeleport, in every mode
+    if (pet_actor_) {   // left far behind (a teleport, a mount, a Stay, a Go To or a fight its owner walked away from): Summoner_Pet_LeashTeleport, in every mode
         const auto* pet = registry_->find(pet_actor_);
         auto* npcs = npc_world_ ? npc_world_->npcs() : nullptr;
         if (pet && npcs && std::hypot(pet->x - pet_owner_at_->x, pet->y - pet_owner_at_->y) > pets::kLeashCm) {
-            npcs->warp(pet_actor_, pet_owner_at_->x + 200.0, pet_owner_at_->y, pet_owner_at_->z);
+            const uint64_t recalled_from = fights ? fights->pet_target(pet_actor_) : 0;
+            const double rx = pet_owner_at_->x + 200.0, ry = pet_owner_at_->y, rz = pet_owner_at_->z;
+            if (fights && combat_side_) fights->pet_leash_recall(pet_actor_, combat_side_->actor_id(), rx, ry, rz);
+            else npcs->warp(pet_actor_, rx, ry, rz);
+            busy = false;
+            if (recalled_from != 0) pet_held_target_ = recalled_from;
+            pet_incap_target_ = 0;
             pet_chasing_owner_ = false;
             pet_follow_ = true;   // it goes back to its owner's side and follows again, as after Follow
             pet_follow_at_ = 0;
-            spdlog::info("[pets] {}: the pet was left behind: it comes back to its owner", name());
+            spdlog::info("[pets] {}: the pet was left behind: Summoner_Pet_LeashTeleport recalls it to its owner", name());
         }
     }
     if (pet_actor_ && pet_follow_ && !busy && !pet_chasing_owner_) {

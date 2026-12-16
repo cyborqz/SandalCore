@@ -3686,6 +3686,21 @@ bool AbilityPipeline::cancel(int32_t client_instance_id, double now, double held
     advance(now);
     cancel_timed(client_instance_id, now);
     release_held(client_instance_id, now_);
+    // a pending Summoner_PetCommand_Dismiss cancelled before its 68 ms completion aborts cleanly with no cooldown and pet intact
+    for (size_t i = 0; i < casts_.size(); ++i) {
+        if (casts_[i].client_id != client_instance_id) continue;
+        if (casts_[i].def->row.guid == pets::kDismissAbility && casts_[i].cost_due) {
+            const std::string name = casts_[i].def->row.name;
+            AbilityEvent e;
+            e.at = now_;
+            e.end_ability = client_instance_id;
+            abort_cast(i, now_, "the pet dismiss cast was cancelled before completion", true);
+            instances_.erase(std::remove_if(instances_.begin(), instances_.end(), [client_instance_id](const Instance& in) { return in.client_id == client_instance_id; }), instances_.end());
+            e.note = name + " is over: cancelled before completion";
+            events_.push_back(std::move(e));
+            break;
+        }
+    }
     // a held channel's key went up: its ticks stop (the client ends the channel itself, so no ClientEndAbility is sent)
     for (Cast& cast : casts_) {
         if (cast.client_id == client_instance_id) end_channel(cast, now_, "the key of the held ability went up");
@@ -4096,8 +4111,8 @@ bool AbilityPipeline::end_request(int32_t server_instance_id, double now) {
     for (size_t i = 0; i < casts_.size(); ++i) {
         const Cast& cast = casts_[i];
         if (cast.instance != server_instance_id) continue;
-        if (pets::for_ability(cast.def->row.guid) && cast.cost_due) {
-            abort_cast(i, now_, "the client ended the summon before completion", true);
+        if ((pets::for_ability(cast.def->row.guid) || cast.def->row.guid == pets::kDismissAbility) && cast.cost_due) {
+            abort_cast(i, now_, cast.def->row.guid == pets::kDismissAbility ? "the client ended the pet dismiss before completion" : "the client ended the summon before completion", true);
             break;
         }
         if (cast.multi) {   // (the Lullaby's cast: its hits after the end never run, so its last hit and its stun do not; a cost it has already paid stays paid)
@@ -4681,6 +4696,10 @@ Refusal AbilityPipeline::trigger(int64_t ability, int32_t client_id, double now,
         cost_delay = pets::kSummonSeconds;
         hit_delay = 0;
         if (table_end < 0) table_end = pets::kSummonSeconds + 0.38;
+    } else if (ability == pets::kDismissAbility) {
+        // Retail Summoner_PetCommand_Dismiss has no montage and completes at 68 ms (cooldown + unsummon effect removal).
+        cost_delay = pets::kDismissSeconds;
+        hit_delay = 0;
     }
     bool has_montage = false;   // (an ability with no montage has a row with an empty path: Fortissimo)
     for (const content::MontageRow& m : def->montages) has_montage = has_montage || !m.soft_path.empty();
@@ -4956,8 +4975,8 @@ Refusal AbilityPipeline::trigger(int64_t ability, int32_t client_id, double now,
         if (one_request_hit(hit->row.name)) slot.max_requests = 1;   // (one heal a cast: the Deliverance's and the Beam's hits are asked for once)
         slot.reaches = hits_caster(hit->row);
         slot.aims_others = combat_ != nullptr && (hit->row.applicable_targets & (2 | 4 | 8 | 16)) != 0;
-        if (pets::for_ability(ability) && hit->row.applicable_targets == 1 && hit->row.fallback_target.find("SelfOnly") != std::string::npos) {
-            // A pet summon is applied at the cost step, once, even if the client's hit request is delayed or absent: a later request cannot repeat it.
+        if ((pets::for_ability(ability) || ability == pets::kDismissAbility) && hit->row.applicable_targets == 1 && hit->row.fallback_target.find("SelfOnly") != std::string::npos) {
+            // A pet summon or bar dismiss is applied at the cost step, once, even if the client's hit request is delayed or absent: a later request cannot repeat it.
             slot.server_self_use = true;
         }
         if (is_multi_hit(*def, *hit)) slot.server_multi = true;   // (the server runs it at the montage's notifies: a request for it is ignored)

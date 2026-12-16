@@ -245,6 +245,8 @@ CombatWorld::Npc* CombatWorld::make_combatant(const world::WorldActor& a) {
         }
         n->cs->set_resources(std::move(held));
     }
+    if (const stats::StatValue* sp = data_.ids().physical_speed ? n->cs->find(data_.ids().physical_speed) : nullptr; sp && std::isfinite(sp->value)) n->base_physical_speed = sp->value;
+    if (const stats::StatValue* sp = data_.ids().magical_speed ? n->cs->find(data_.ids().magical_speed) : nullptr; sp && std::isfinite(sp->value)) n->base_magical_speed = sp->value;
     n->aligns.assign(bp.alignments.begin(), bp.alignments.end());
     n->hostile = data_.relation(n->aligns, CombatData::player_alignments()) == Relation::Hostile;
     n->kit = kit_of(leaf);
@@ -1316,6 +1318,45 @@ CombatWorld::GateCensus CombatWorld::gate_census() const {
     return out;
 }
 
+bool CombatWorld::npc_ability_is_magical(const abilities::AbilityDef& def) const {
+    std::vector<std::string> tags = def.row.tags;
+    const auto append = [&](const std::vector<std::string>& src) { tags.insert(tags.end(), src.begin(), src.end()); };
+    for (const content::AbilityHitRow& r : def.hits) {
+        const abilities::HitDef* hit = catalog_.hit(r.hit_guid);
+        if (!hit) continue;
+        append(hit->tags);
+        for (const content::RecursiveHitRow& rec : hit->recursive) {
+            if (const abilities::HitDef* child = catalog_.hit(rec.child_hit)) append(child->tags);
+        }
+    }
+    if (tags.empty()) return false;
+    if (!aspect_of(tags).physical) return true;
+    bool has_physical = false, has_healing = false;
+    for (const std::string& t : tags) {
+        if (t.rfind("Element.Physical", 0) == 0 || t.rfind("ability.Physical", 0) == 0) has_physical = true;
+        if (t == "Element.Healing" || t.rfind("Element.Healing.", 0) == 0) has_healing = true;
+    }
+    return has_healing && !has_physical;
+}
+
+double CombatWorld::npc_attack_speed(Npc& n, const abilities::AbilityDef* def, stats::CharacterStats::Evaluation* eval) const {
+    const bool magical = def && npc_ability_is_magical(*def);
+    const int64_t stat = magical ? data_.ids().magical_speed : data_.ids().physical_speed;
+    if (stat == 0 || !n.cs || !n.cs->find(stat)) return 1.0;
+    if (n.book.empty() && n.cs->effects().empty()) return 1.0;
+    std::unique_ptr<stats::CharacterStats::Evaluation> owned;
+    if (!eval) {
+        std::string err;
+        owned = n.stats().evaluation(n.worn(), err, true);
+        eval = owned.get();
+    }
+    if (!eval) return 1.0;
+    const double live = eval->stat(stat);
+    if (!std::isfinite(live)) return 1.0;
+    const double base = magical ? n.base_magical_speed : n.base_physical_speed;
+    return std::clamp(1.0 + (live - base), 0.2, 3.0);
+}
+
 bool CombatWorld::plan_cast(Npc& n, const abilities::AbilityDef& def, CastPlan& out) {
     out = CastPlan{};
     if (!animates(n, def)) return false;
@@ -1340,18 +1381,20 @@ bool CombatWorld::plan_cast(Npc& n, const abilities::AbilityDef& def, CastPlan& 
     if (!chosen) return false;
     const MontageData* montage = anim_->montage(chosen->soft_path);
     if (!montage || montage->length <= 0 || montage->rate_scale <= 0) return false;
+    const double speed_mult = npc_attack_speed(n, &def, evaluation.get());
+    const double rate = montage->rate_scale * speed_mult;
     // every hit notify fires the hit record of the ability that carries the notify's key
     for (const MontageData::Hit& h : montage->hits) {
         for (const content::AbilityHitRow& r : def.hits) {
             if (r.source != "hit" || r.key != h.key) continue;
-            out.hits.push_back({h.time / montage->rate_scale, r.hit_guid, static_cast<int>(r.key)});
+            out.hits.push_back({h.time / rate, r.hit_guid, static_cast<int>(r.key)});
             break;
         }
     }
     // every notify that launches a projectile flies the projectile of the ability that carries the notify's key; what it lands on arrival is the hits its record lists
     for (const MontageData::Fire& f : montage->fires) {
         PlannedFire fire;
-        fire.delay = f.time / montage->rate_scale;
+        fire.delay = f.time / rate;
         for (const content::AbilityHitRow& r : def.hits) {
             if (r.source != "projectile" || r.key != f.key) continue;
             fire.projectile = r.owner_guid;
@@ -1361,11 +1404,13 @@ bool CombatWorld::plan_cast(Npc& n, const abilities::AbilityDef& def, CastPlan& 
         if (fire.projectile != 0 && catalog_.projectile(fire.projectile)) out.fires.push_back(std::move(fire));
     }
     // the montage's hit-window notify states (the game lands their hit on every tick of the state) and the montage the ability enters when a body obstructs the cast's root motion, whose hits land then
-    plan_windows(def, *montage, out);
-    plan_branch_hits(def, *montage, out);
+    plan_windows(def, *montage, out, speed_mult);
+    plan_branch_hits(def, *montage, out, speed_mult);
     if (out.hits.empty() && out.fires.empty() && out.windows.empty() && out.branch_hits.empty() && !is_alert_move(def, catalog_, data_.ids().health) && !is_state_move(def, catalog_, data_.ids().health) && !plays_own_move(n, def)) return false;   // (an alert has no hit to land: the montage is the whole cast; a state carries the ability's own effects)
     out.montage = montage;
-    out.seconds = montage->seconds(1.0);
+    out.speed_mult = speed_mult;
+    out.play_rate = static_cast<float>(speed_mult);
+    out.seconds = montage->seconds(speed_mult);
     return true;
 }
 
@@ -1413,6 +1458,7 @@ void CombatWorld::start_attack(Npc& n, uint64_t target, double now, const Attack
                 cast.tz = at.z;
             }
             cast.montage = plan.montage->guid;
+            cast.play_rate = plan.play_rate;
             // The creature stops where it is for the attack (the chase it was in ends with the state of the attack) and keeps the facing it has: a task that stands for its montage and does not turn
             // the creature during it began facing its target within a few degrees (think waits for that), and a task that does turn it does so from here, at the creature's rate, below.
             if (a.task && npcs_world_) npcs_world_->halt(n.actor_id);
@@ -1426,7 +1472,7 @@ void CombatWorld::start_attack(Npc& n, uint64_t target, double now, const Attack
                     npc::NpcWorld::RootMotionPlay play;
                     play.montage = plan.montage->guid;
                     play.length = plan.montage->length;
-                    play.rate = plan.montage->rate_scale;
+                    play.rate = plan.montage->rate_scale * plan.speed_mult;
                     // The client turns the animation's root translation into the world's by the mesh component's world transform, scale included (USkeletalMeshComponent::ConvertLocalRootMotionToWorld
                     // multiplies the translation by the component's Scale3D), and puts its copy of the creature a capsule as big as that scale.  A goblin of scale 1.5 lunges 1.5 times what its montage
                     // says, and our copy of it has to cover the same ground, or the client's copy runs ahead of ours between two updates and is put back at every one of them.
@@ -1492,6 +1538,7 @@ void CombatWorld::start_attack(Npc& n, uint64_t target, double now, const Attack
             }
         }
     }
+    double basic_speed = 1.0;
     if (animated) {
         // the state the ability itself puts on the creature begins with the cast (the Skeletons' Block and its shield)
         if (is_state_move(*a.ability, catalog_, data_.ids().health)) land_ability_effects(n, *a.ability, now);
@@ -1501,7 +1548,7 @@ void CombatWorld::start_attack(Npc& n, uint64_t target, double now, const Attack
             schedule_form(n, now + plan.seconds, &a.task->forms.end);
         }
         // where the tables have the montage's animation-end notify (a bandit's), the creature's task is done there and the cooldowns it starts run from there; else they run from the cast's start
-        const double done = plan.montage ? plan.montage->task_done_after(1.0) : 0.0;
+        const double done = plan.montage ? plan.montage->task_done_after(plan.speed_mult) : 0.0;
         if (a.task && !a.task->task.empty() && a.task->cooldown > 0) n.cooldown_until[a.task->task] = now + done + a.task->cooldown;
         if (a.task) {   // (a timer the tree rolls anew each time takes a fresh number of seconds between its low and its high)
             for (const CooldownStart& c : a.task->starts) n.cooldown_until[c.name] = now + done + (c.high > c.low ? c.low + (c.high - c.low) * rng_.rand_double() : c.low);
@@ -1543,7 +1590,8 @@ void CombatWorld::start_attack(Npc& n, uint64_t target, double now, const Attack
             }
         }
     } else {
-        const double interval = (n.kit && n.kit->interval_ms > 0 ? n.kit->interval_ms / 1000.0 : cfg_.default_attack_interval);
+        basic_speed = npc_attack_speed(n, a.ability);
+        const double interval = (n.kit && n.kit->interval_ms > 0 ? n.kit->interval_ms / 1000.0 : cfg_.default_attack_interval) / basic_speed;
         n.next_attack_at = now + interval * (1.0 + cfg_.attack_variance * (2.0 * rng_.rand_double() - 1.0));
     }
     n.next = choose_attack(n);
@@ -1603,7 +1651,7 @@ void CombatWorld::start_attack(Npc& n, uint64_t target, double now, const Attack
         needs_place = needs_place || dash_place != nullptr;   // (a dash goes to the place the snapshot stores)
         p.dash_place = dash_place;
         if (needs_place && !plan.montage->snapshots.empty()) {
-            p.snapshot_at = now + std::max(0.0, plan.montage->snapshots.front() / plan.montage->rate_scale);
+            p.snapshot_at = now + std::max(0.0, plan.montage->snapshots.front() / (plan.montage->rate_scale * plan.speed_mult));
             if (p.snapshot_at <= now + 1e-3) {   // (a notify at the montage's first instant, as the tables write it: the target stands where it stood when the cast began)
                 p.snapshot_done = true;
                 p.has_place = port && port->fighter().alive();
@@ -1624,7 +1672,7 @@ void CombatWorld::start_attack(Npc& n, uint64_t target, double now, const Attack
         if (p.branch_watch) p.due = std::min(p.due, now);   // (the creature's root motion is looked at on every tick for the obstruction the branch waits for)
         if (p.snapshot_at >= 0 && !p.snapshot_done) p.due = std::min(p.due, p.snapshot_at);
     } else {
-        p.due = now + a.windup_ms / 1000.0;
+        p.due = now + (a.windup_ms / 1000.0) / basic_speed;
         std::set<int64_t> seen;
         for (const content::AbilityHitRow& h : a.ability->hits) {
             if ((h.source == "hit" || h.source == "projectile") && seen.insert(h.hit_guid).second) p.hits.push_back(h.hit_guid);

@@ -11,3 +11,4 @@
 #include "combat_mob_sight_tests.inc"
 #include "combat_mob_reset_tests.inc"
 #include "combat_mob_rear_tests.inc"
+#include "combat_mob_speed_tests.inc"

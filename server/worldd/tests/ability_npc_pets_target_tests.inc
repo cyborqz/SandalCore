@@ -55,12 +55,12 @@ void test_pet_target_sides() {
         bool        at_enemy, at_friend, at_owner, at_pet, at_none, at_dead, at_far, at_missing;
     };
     const Row table[] = {
-        // Enemy only: Taunt, Eviscerate, Lunge, Incapacitate, Essence Eruption (with no one named they are played where the pet stands, as the pipeline casts a player's at the air)
-        {pets::kGuardianTaunt, "Taunt",                 true,  false, false, false, true,  false, false, false},
-        {6064633577430779319ll, "Eviscerate",           true,  false, false, false, true,  false, false, false},
-        {pets::kHunterLunge, "Lunge",                   true,  false, false, false, true,  false, false, false},
-        {pets::kHunterIncapacitate, "Incapacitate",     true,  false, false, false, true,  false, false, false},
-        {6064633577433793980ll, "Essence Eruption",     true,  false, false, false, true,  false, false, false},
+        // Enemy only (Always-targeted): Taunt, Eviscerate, Lunge, Incapacitate, Essence Eruption refuse target == 0
+        {pets::kGuardianTaunt, "Taunt",                 true,  false, false, false, false, false, false, false},
+        {6064633577430779319ll, "Eviscerate",           true,  false, false, false, false, false, false, false},
+        {pets::kHunterLunge, "Lunge",                   true,  false, false, false, false, false, false, false},
+        {pets::kHunterIncapacitate, "Incapacitate",     true,  false, false, false, false, false, false, false},
+        {6064633577433793980ll, "Essence Eruption",     true,  false, false, false, false, false, false, false},
         // Self and Ally: Recreate and Cleanse reach the owner or the pet, never an enemy
         {6064633577432614330ll, "Recreate",             false, true,  true,  true,  true,  false, false, false},
         {6064634103529603072ll, "Cleanse",              false, true,  true,  true,  true,  false, false, false},

@@ -236,9 +236,28 @@ void test_summoner_pet_ability_session() {
     r.play(0.2, false);
     const float before = r.m.stats[kEssence];
     const float mana = r.m.stats[kManaStat];
+    // enemy-only pet ability with no target and no active hostile target is refused cleanly (0 Essence, 0 cooldown, ClientEndAbility)
+    const int32_t refused_id = r.trigger(eviscerate);
+    r.play(0.3, false);
+    CHECK(std::abs(r.m.stats[kEssence] - before) < 1.0f, "Eviscerate with no target costs no Essence");
+    const std::vector<int32_t> ends_after_refusal = r.m.end_ids();
+    CHECK(std::count(ends_after_refusal.begin(), ends_after_refusal.end(), refused_id) == 1, "... and ends the client ability instance cleanly");
+    // aim at the hostile Wolf via active target slot 1: Eviscerate succeeds and pays 30 Essence
+    const world::WorldActor* wolf_actor = r.h.fx.world->registry().find(ww.wolf);
+    CHECK(wolf_actor != nullptr, "(the Wolf is in the world)");
+    if (wolf_actor) {
+        const schema::ClassSchema& pawn = class_named("PlayerPawn_C");
+        const schema::RpcSchema* set_target_rpc = pawn.rpc("ServerSetActiveTarget");
+        repl::RpcParams tp;
+        if (set_target_rpc && repl::set_rpc_param(*set_target_rpc, tp, "Slot", repl::Value::u64(1)) &&
+            repl::set_rpc_param(*set_target_rpc, tp, "InActiveTarget", repl::Value(wolf_actor->actor.guid))) {
+            r.send_reliable(actor_bunch(pawn, "ServerSetActiveTarget", tp));
+            r.play(0.2, false);
+        }
+    }
     r.trigger(eviscerate);
     r.play(0.3, false);
-    CHECK(std::abs(r.m.stats[kEssence] - (before - 30.0f)) < 2.0f, "Eviscerate takes 30 Essence");
+    CHECK(std::abs(r.m.stats[kEssence] - (before - 30.0f)) < 2.0f, "Eviscerate at a hostile target takes 30 Essence");
     CHECK(r.m.stats[kManaStat] >= mana, "the character pays no Mana for its pet's ability");
     // the pet bar fills as the pet comes: its three abilities in the first slots, the commands after them
     const auto& bar = r.h.s->action_bar();

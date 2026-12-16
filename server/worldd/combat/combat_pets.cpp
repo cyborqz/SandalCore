@@ -814,6 +814,7 @@ bool CombatWorld::pet_use(uint64_t pet, uint64_t owner, int64_t ability, uint64_
         fight->second.pursuing = false;
     }
     stop_cast(*n);
+    pet_recalls_.erase(pet);
     pet_casts_[pet] = std::move(cast);
     return true;
 }
@@ -829,7 +830,11 @@ bool CombatWorld::pet_can_use(uint64_t pet, uint64_t owner, int64_t ability, uin
     if (!pet_can_act(pet)) return refuse("the pet cannot act");
     constexpr int kFriendly = 1 | 4 | 8 | 16;   // Self, Ally, Party, Raid
     const int mask = def->row.applicable_targets;
-    if (target == 0) return true;   // none named: it is played where the pet stands or on its owner, as the pipeline casts a player's ability at the air when it has no target
+    const bool requires_target = def->row.target_requirement.find("Always") != std::string::npos;
+    if (target == 0) {
+        if (requires_target && (mask & 2) != 0 && (mask & kFriendly) == 0) return refuse("a hostile target is required");
+        return true;   // self/friendly/ground-AoE: played where the pet stands or on its owner
+    }
     if (target == pet || target == owner) {   // the friendly side
         if (mask != 0 && (mask & kFriendly) == 0) return refuse("it does not help allies");
         return true;
@@ -1077,8 +1082,53 @@ bool CombatWorld::pet_attack(uint64_t pet, uint64_t owner, int64_t ability, uint
     fight.target = target;
     fight.ability = def;
     fight.reach_cm = launches_projectiles(*def) ? kRangedReachCm : kMeleeReachCm;
+    if (pet_recalls_.erase(pet) != 0) {
+        if (Npc* n = combatant(pet)) stop_cast(*n);
+    }
     pet_fights_[pet] = std::move(fight);
     return true;
+}
+
+bool CombatWorld::pet_leash_recall(uint64_t pet, uint64_t owner, double x, double y, double ground_z, double now) {
+    pet_stop(pet);
+    pet_casts_.erase(pet);
+    pet_stand_downs_.erase(pet);
+    pet_recalls_.erase(pet);
+    Npc* n = combatant(pet);
+    if (n) stop_cast(*n);
+    bool warped = false;
+    if (npcs_world_) warped = npcs_world_->warp(pet, x, y, ground_z);
+    if (!n || n->dead) return warped;
+    const MontageData* montage = anim_ ? anim_->montage(pets::kLeashTeleportMontagePath) : nullptr;
+    const std::string path = montage ? montage->path : std::string(pets::kLeashTeleportMontagePath);
+    const uint64_t m_guid = montage ? montage->guid : pets::kLeashTeleportMontageGuid;
+    const uint64_t p_guid = montage ? montage->package_guid : pets::kLeashTeleportMontagePackageGuid;
+    const double duration = montage && montage->length > 0 && montage->rate_scale > 0 ? montage->seconds(1.0) : pets::kLeashTeleportSeconds;
+    const world::WorldActor* me = registry_.find(pet);
+    const auto play = bootstrap::montage_for(path, m_guid, p_guid);
+    if (me && npc_knows_ability(*me, pets::kLeashTeleportAbility) && play) {
+        NpcCast shown;
+        shown.ability = pets::kLeashTeleportAbility;
+        shown.target = owner;
+        if (PlayerPort* port = player(owner)) {
+            shown.target_guid = port->cylinder_guid();
+            const Vec3 at = port->fighter().position();
+            shown.tx = at.x;
+            shown.ty = at.y;
+            shown.tz = at.z;
+        } else {
+            shown.tx = x;
+            shown.ty = y;
+            shown.tz = ground_z;
+        }
+        shown.montage = m_guid;
+        shown.play_rate = 1.0f;
+        if (start_npc_cast(registry_, pet, n->cast, shown, play->chain)) {
+            const double start = now >= 0.0 ? now : (now_ > 0.0 ? now_ : -1.0);
+            pet_recalls_[pet] = PetRecall{start, duration};
+        }
+    }
+    return warped;
 }
 
 void CombatWorld::pet_stop(uint64_t pet) {
@@ -1093,6 +1143,7 @@ void CombatWorld::pet_cleanup(uint64_t pet) {
     drop_effects_of_pet(pet);   // dismissed, gone with its owner or taken out of the world: what it holds on the creatures ends
     pet_stand_downs_.erase(pet);
     pet_casts_.erase(pet);
+    pet_recalls_.erase(pet);
     pet_owners_.erase(pet);
     if (const auto it = pet_ports_.find(pet); it != pet_ports_.end()) {
         remove_player(it->second.get());
@@ -1168,6 +1219,16 @@ void CombatWorld::pet_swing(Npc& pet, PetFight& fight, const Npc& target, double
 
 void CombatWorld::tick_pets(double now) {
     tick_pet_casts(now);
+    for (auto it = pet_recalls_.begin(); it != pet_recalls_.end();) {
+        PetRecall& recall = it->second;
+        if (recall.started_at < 0.0) recall.started_at = now;
+        if (now >= recall.started_at + recall.duration) {
+            if (Npc* pet = combatant(it->first)) stop_cast(*pet);
+            it = pet_recalls_.erase(it);
+        } else {
+            ++it;
+        }
+    }
     // a pet's Health comes back as a player's does, once a second by its HealthRegeneration, whose formula gives an NPC no out-of-combat bonus (a creature resets instead; a pet does not)
     if (now >= pet_regen_at_) {
         pet_regen_at_ = now + 1.0;

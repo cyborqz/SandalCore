@@ -42,6 +42,8 @@ inline const Definition* for_effect(int64_t guid) {
     return nullptr;
 }
 inline constexpr int64_t kDismiss = 6064633780525466222ll;
+inline constexpr int64_t kDismissAbility = 6064633780469564013ll;   // Summoner_PetCommand_Dismiss: no montage, 68 ms cast/hit timing in retail captures
+inline constexpr double  kDismissSeconds = 0.068;
 inline constexpr int64_t kFollow = 6064633690279903233ll;
 inline constexpr int64_t kStay = 6064633774860402690ll;
 inline constexpr int64_t kAttack = 6064633690276102144ll;
@@ -77,6 +79,12 @@ inline constexpr int64_t kBoltCooldownHit = 6064633742955587572ll;
 inline constexpr double  kBoltArrivalCm = 150.0;        // [modelled: the teleport's own place is in its Blueprint script]
 inline constexpr int64_t kHunterMeleeIncapHit = 6064634064216195089ll;   // its ScriptOnHit is Test_Pet_FollowEvent: the Hunter lets go of what it just incapacitated
 inline constexpr double  kLeashCm = 4000.0;             // Summoner_Pet_LeashTeleport brings a following pet this far off back [modelled: the distance is in BP_PetLeashTeleportScript]
+inline constexpr int64_t kLeashTeleportAbility = 6064633820377120858ll;   // Summoner_Pet_STTeleport: references Summoner_Pet_LeashTeleport
+inline constexpr int64_t kLeashTeleportRecord = 6064633820391604315ll;    // Summoner_Pet_LeashTeleport (TeleportRecordBase: Target, bSwapLocationWithTarget=false)
+inline constexpr const char* kLeashTeleportMontagePath = "/Game/DesignAssets/Population/NPC/TestNPCs/Pets/Guardian/AbilityMontages/CM_M_ABLT_PetLeashTeleport.CM_M_ABLT_PetLeashTeleport";
+inline constexpr uint64_t kLeashTeleportMontageGuid = 10949612522476367893ull;
+inline constexpr uint64_t kLeashTeleportMontagePackageGuid = 14266970662543383737ull;
+inline constexpr double   kLeashTeleportSeconds = 0.28;
 /// The stats an effect on a pet multiplies what the pet deals by (Amplify).
 inline constexpr int64_t kStatDamageMult = 6064630854084526095ll, kStatHealingMult = 6064630634099769360ll;
 /// When a pet uses an ability by itself: each ability's AIUseAbilityConditionId (all of them also ask for the Summoner's auto mode, TEMP_Pet_Automation).

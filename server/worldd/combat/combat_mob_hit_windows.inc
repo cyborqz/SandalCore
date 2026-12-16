@@ -16,24 +16,27 @@
 //  Included by combat_world.cpp (its own file: combat_world.cpp stays in its own functions).
 // ============================================================================
 
-void CombatWorld::plan_windows(const abilities::AbilityDef& def, const MontageData& montage, CastPlan& out) {
+void CombatWorld::plan_windows(const abilities::AbilityDef& def, const MontageData& montage, CastPlan& out, double speed_mult) {
     if (!anim_) return;
-    const double rate = montage.rate_scale > 0 ? montage.rate_scale : 1.0;
+    const double mult = speed_mult > 0 ? speed_mult : 1.0;
+    const double rate = (montage.rate_scale > 0 ? montage.rate_scale : 1.0) * mult;
     for (const MontageData::Window& w : montage.windows) {
         if (!(w.end >= w.start)) continue;
         const BiteArea* area = anim_->area_of(def.row.guid, w.key);
         if (!area) continue;
         for (const content::AbilityHitRow& r : def.hits) {
             if (r.source != "hit" || r.key != w.key) continue;
-            out.windows.push_back({w.start / rate, w.end / rate, r.hit_guid, static_cast<int>(r.key), w.interval, *area});
+            const double interval = w.interval > 0 ? w.interval / mult : 0.0;
+            out.windows.push_back({w.start / rate, w.end / rate, r.hit_guid, static_cast<int>(r.key), interval, *area});
             break;
         }
     }
     std::stable_sort(out.windows.begin(), out.windows.end(), [](const CastPlan::PlannedWindow& a, const CastPlan::PlannedWindow& b) { return a.start < b.start; });
 }
 
-void CombatWorld::plan_branch_hits(const abilities::AbilityDef& def, const MontageData& montage, CastPlan& out) {
+void CombatWorld::plan_branch_hits(const abilities::AbilityDef& def, const MontageData& montage, CastPlan& out, double speed_mult) {
     if (!anim_ || montage.root_motion.empty()) return;   // (only a montage that carries the creature can be obstructed)
+    const double mult = speed_mult > 0 ? speed_mult : 1.0;
     const std::vector<AbilityBranch>* branches = anim_->branches_of(def.row.guid);
     if (!branches) return;
     for (const AbilityBranch& branch : *branches) {
@@ -43,7 +46,7 @@ void CombatWorld::plan_branch_hits(const abilities::AbilityDef& def, const Monta
         for (const MontageData::Hit& h : played->hits) {
             for (const content::AbilityHitRow& r : def.hits) {
                 if (r.source != "hit" || r.key != h.key) continue;
-                out.branch_hits.push_back({h.time / played->rate_scale, r.hit_guid, static_cast<int>(r.key)});
+                out.branch_hits.push_back({h.time / (played->rate_scale * mult), r.hit_guid, static_cast<int>(r.key)});
                 break;
             }
         }

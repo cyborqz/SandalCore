@@ -78,6 +78,7 @@ public:
     const npc_kits::Kit*                   kit = nullptr;
     CombatWorld::Attack                    next;
     double                                 next_attack_at = 0;
+    double                                 base_physical_speed = 1.0, base_magical_speed = 1.0;   // undebuffed spawn baselines (NPC_Base '1' + stat_def base_expr)
     std::string                            archetype;
     const std::vector<CreatureAbility>*    anim = nullptr;   // the Blueprint's use-ability tasks when the creature attacks with its own animation
     const CreatureMove*                    walking = nullptr;   // the walk of its tree it was on at its last look ...

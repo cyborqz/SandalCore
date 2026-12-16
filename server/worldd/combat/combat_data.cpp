@@ -92,6 +92,8 @@ std::optional<CombatData> CombatData::build(const content::CombatRows& rows, con
     s.mana = find("Mana");
     s.max_mana = find("MaxMana");
     s.move_speed_mult = find("MoveSpeedMult");
+    s.physical_speed = find("PhysicalSpeed");
+    s.magical_speed = find("MagicalSpeed");
     s.health_regeneration = find("HealthRegeneration");
     s.status_burning = find("Status_Burning");
     s.status_burning_dur = find("Status_BurningDur");

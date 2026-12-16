@@ -627,6 +627,8 @@ public:
     bool pet_summoned(uint64_t pet, uint64_t owner) { return pet_join(pet, owner); }
     /// The pet leaves the world: its fight ends and its combatant is forgotten.
     void pet_gone(uint64_t pet);
+    /// The pet is farther than 40 m from its owner: cancels any active fight/cast/hold, warps to its owner, and replicates retail Summoner_Pet_STTeleport (Summoner_Pet_LeashTeleport).
+    bool pet_leash_recall(uint64_t pet, uint64_t owner, double x, double y, double ground_z, double now = -1.0);
     /// The nearest living creature within `radius_cm` of the player that is fighting `pet` or, with `owner_too`, the player; 0 for none.
     uint64_t attacker_of(uint64_t player_actor, uint64_t pet, double radius_cm, bool owner_too = true) const;
     /// Whether the player has hit this creature in its present fight.
@@ -808,6 +810,8 @@ private:
     struct CastPlan {
         const MontageData* montage = nullptr;
         double             seconds = 0;
+        double             speed_mult = 1.0;
+        float              play_rate = 1.0f;
         std::vector<PlannedHit> hits;
         std::vector<PlannedFire> fires;   // the projectiles its montage launches
         /// A hit the montage lands while one of its hit-window notify states is open (seconds after the cast begins), once on each player its record reaches.
@@ -961,11 +965,15 @@ private:
     /// Whether any task of the creature's tree that a fight can use is an attack it can play (its ability is in the data, its open lists it, its montage is read): a creature with none keeps the
     /// single swing every creature had before the trees.
     bool  can_animate(const Npc& n) const;
+    /// Whether `def` scales with MagicalSpeed (Dazed) rather than PhysicalSpeed (Weakened).
+    bool   npc_ability_is_magical(const abilities::AbilityDef& def) const;
+    /// Live attack/cast speed multiplier for `n` (PhysicalSpeed or MagicalSpeed relative to its spawn baseline, clamped to [0.2, 3.0]).
+    double npc_attack_speed(Npc& n, const abilities::AbilityDef* def, stats::CharacterStats::Evaluation* eval = nullptr) const;
     bool  plan_cast(Npc& n, const abilities::AbilityDef& def, CastPlan& out);
     /// Adds the montage's hit windows to a cast: each lands the hit record of the ability that carries the window's key, once on each player its record reaches.
-    void  plan_windows(const abilities::AbilityDef& def, const MontageData& montage, CastPlan& out);
+    void  plan_windows(const abilities::AbilityDef& def, const MontageData& montage, CastPlan& out, double speed_mult = 1.0);
     /// Adds the hits of the montage an ability enters when a body obstructs the root motion of the chosen montage (the movement event its conditional branch is bound to).
-    void  plan_branch_hits(const abilities::AbilityDef& def, const MontageData& montage, CastPlan& out);
+    void  plan_branch_hits(const abilities::AbilityDef& def, const MontageData& montage, CastPlan& out, double speed_mult = 1.0);
     /// Queues a cast's windows on its pending attack (`p.end_at` is the end of the cast's montage): a window opens at its own time after the cast began.
     void  queue_windows(const CastPlan& plan, Pending& p, double now);
     /// Queues the hits of the montage the cast's ability enters on the obstruction of its root motion, and has the pending attack watch for it.
@@ -1306,8 +1314,13 @@ private:
     size_t                     pvp_cc_immunities_ = 0;  // PvP: another player's crowd controls a non-combatant was immune to
     std::vector<Pending>   pending_;
     std::vector<Flight>    flights_;
+    struct PetRecall {
+        double started_at = -1.0;
+        double duration = 0.28;
+    };
     std::map<uint64_t, PetFight> pet_fights_;   // pet actor -> its fight
     std::map<uint64_t, PetCast> pet_casts_;     // pet actor -> the ability it is playing
+    std::map<uint64_t, PetRecall> pet_recalls_; // pet actor -> active leash-teleport recall montage
     std::map<uint64_t, uint64_t> pet_owners_;   // pet actor -> its owner
     std::map<uint64_t, uint64_t> pet_stand_downs_;   // pet actor -> what it should let go of
     std::map<uint64_t, std::unique_ptr<PlayerPort>> pet_ports_;   // pet actor -> what the creatures' code sees of it (it stands in players_)
