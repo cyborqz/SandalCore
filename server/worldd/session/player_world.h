@@ -78,6 +78,7 @@
 #include "spawns/captured_spawns.h"
 #include "spawns/generic_npc.h"
 #include "spawns/gm_garden.h"
+#include "spawns/hour_populations.h"
 #include "spawns/mount_spawn.h"
 #include "spawns/node_population.h"
 #include "spawns/node_populations.h"
@@ -699,6 +700,11 @@ public:
     /// node wire and the node population data (call it after load_area and load_ground); the NPCs made (0 with `config.enabled` false or without those).  Once.
     size_t start_node_people(const spawns::NodePopulations::Config& config);
     const spawns::NodePopulations* node_people() const { return node_pops_.get(); }
+    /// Living world, the day and the night: has the area's points whose mob depends on the hour (AreaReport::windowed) follow the world clock from now on (spawns/hour_populations.h): the night's mobs come and the
+    /// day's go when the clock passes the edges of their windows, also after a game master set it.  Needs the area and its spawn filter (call it after load_area and load_ground, before anybody connects); the
+    /// points that follow the hour (0 with `config.enabled` false, without them, or twice).  tick_world drives it from then on.
+    size_t start_day_night(const spawns::HourPopulations::Config& config);
+    const spawns::HourPopulations* day_night() const { return hour_pops_.get(); }
     /// City Nodes, the open world's camps: the tents, banners, totems and tower tops of the camps named in spawns/camp_props.h (kCampPropSets) that the area's selection kept (AreaReport::camp_props) become
     /// actors, each standing on the ground under its place (a prop's instance says SnapToGround; the data's height is only a first guess): the table spawns/camp_prop_heights.h gives the top of the ruin's
     /// floor or the rock that a prop stands on, and a prop that table says has no surface at all is left out; every other prop stands on the town's floor inside a town's footprint, else on the baked
@@ -757,8 +763,9 @@ public:
     /// A reward book of the tables `roots` (and the sub tables they reach) read from content.db, for a world that has not made its own (a world run with no combat, a test): it rolls the tables as the
     /// world's own book does, the items' quality by their variations.  nullopt, with `why`, when this world has no content.db or no ability tables, or holds none of the tables.
     std::optional<combat::RewardBook> reward_book_of(const std::vector<int64_t>& roots, std::string& why) const;
-    /// Makes the NPC of a spawn point again (the registry gets a new actor; the NPCs' world its life): the new actor id, 0 when it could not.
-    uint64_t respawn_npc(uint32_t spawn_ref, double now);
+    /// Makes the NPC of a spawn point again (the registry gets a new actor; the NPCs' world its life): the new actor id, 0 when it could not.  A point that follows the hour (start_day_night) makes nothing while its
+    /// window is closed, or while another NPC of the point stands; `replacing` is the NPC a game master replaces with the new one (it does not count as standing).
+    uint64_t respawn_npc(uint32_t spawn_ref, double now, uint64_t replacing = 0);
     /// Where a dead player comes back (research/combat 5): the nearest respawn shrine of the area to `(from_x, from_y)`, else the login spot.  The height is the
     /// ground's under the spot plus the player's capsule's half height (98 cm) when the world has ground, else the spot's own.  `nearest_point` false: always the login spot (the
     /// Embersprings' plain Respawn of a character that discovered none).
@@ -1169,6 +1176,7 @@ private:
     std::unique_ptr<world::BuildingSites> sites_;
     const spawns::NodePopulationData*    node_pop_data_ = nullptr;
     std::unique_ptr<spawns::NodePopulations> node_pops_;   // after the NPC world, the fights and the aftermath: their hooks point at them
+    std::unique_ptr<spawns::HourPopulations> hour_pops_;   // the same: its hooks point at the NPC world, the fights and the aftermath (it points into area_report_ too)
     OpenCampProps                        open_camp_props_;   // the open world's camp props (start_open_camp_props)
     std::unique_ptr<gather::Gathering>   gathering_;       // Gathering stage 2: the registry's nodes' harvest
     std::unique_ptr<foliage::Foliage>    foliage_;         // Gathering stage 3: the painted foliage (after gathering_: it points into it)

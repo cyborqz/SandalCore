@@ -277,7 +277,8 @@ std::optional<AreaReport> load_area(world::ActorRegistry& registry, const AreaSo
 
     report.respawn_points = respawn_points(*population, area);
     const TemplateSource templates{sources.captured, sources.generic, sources.looks};
-    const std::vector<DataSpawn> data = select_data_spawns(*population, templates, area, report.population, sources.filter);
+    std::vector<WindowedPoint> windowed;
+    const std::vector<DataSpawn> data = select_data_spawns(*population, templates, area, report.population, sources.filter, &windowed);
     const auto note = [&](std::string n) {
         if (report.notes.size() < 20) report.notes.push_back(std::move(n));
     };
@@ -285,7 +286,9 @@ std::optional<AreaReport> load_area(world::ActorRegistry& registry, const AreaSo
     // the data's NPCs
     struct Placed { double x, y; std::string archetype; };
     std::vector<Placed> placed;
-    for (const DataSpawn& s : data) {
+    std::vector<uint32_t> recipe_of(data.size(), 0);   // the recipe (index + 1) each spawn of `data` got: the windowed points find theirs by it
+    for (size_t di = 0; di < data.size(); ++di) {
+        const DataSpawn& s = data[di];
         if (s.camp_prop) {   // an open-world camp's tent, banner or totem (the filter keeps only the listed camps'): no template and no recipe, made later on the ground
             report.camp_props.push_back(s);
             continue;
@@ -306,6 +309,7 @@ std::optional<AreaReport> load_area(world::ActorRegistry& registry, const AreaSo
             report.recipes.push_back({s.open, p, w->npc, s});
             w->npc.spawn_ref = static_cast<uint32_t>(report.recipes.size());
             report.recipes.back().info.spawn_ref = w->npc.spawn_ref;
+            recipe_of[di] = w->npc.spawn_ref;
         }
         const std::string path = s.open->archetype_path;
         const double x = w->x, y = w->y;
@@ -332,6 +336,18 @@ std::optional<AreaReport> load_area(world::ActorRegistry& registry, const AreaSo
         ++report.data_npcs;
         ++report.npcs_by_archetype[leaf_of(path)];
     }
+    // The points the hour of the day can change keep what the world needs to judge them again, and a recipe of their own for the life of the run: the recipe the loader made for the NPC they spawned, or, for
+    // the ones that spawned nothing at this hour, an empty one after all the others (a respawn of an empty recipe makes nothing; the hour's population writes it when the point's window opens).  A reference
+    // is never moved or reused, so the NPCs of a point carry the same NpcInfo::spawn_ref whatever the hour does.
+    for (WindowedPoint& w : windowed) {
+        if (w.spawned != static_cast<size_t>(-1)) {
+            w.ref = w.spawned < recipe_of.size() ? recipe_of[w.spawned] : 0;
+        } else {
+            report.recipes.push_back(SpawnRecipe{});
+            w.ref = static_cast<uint32_t>(report.recipes.size());
+        }
+    }
+    report.windowed = std::move(windowed);
 // C_Y_B and CoA
 
     // the captured ones: an NPC is dropped when the data has one of its archetype at the same point

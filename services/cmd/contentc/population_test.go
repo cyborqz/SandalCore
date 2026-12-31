@@ -420,6 +420,56 @@ func TestSyntheticPopulation(t *testing.T) {
 
 // -- C-Y-B . CoA --
 
+// The despawning strategy of a filter (what an NPC does when its filter stops passing): the default (Immediate, no phase-out time) is not written, so a filter that has it is the same bytes as
+// before; NoRespawns and Timed are, with the seconds of a Timed one; a record that has no strategy is Immediate; a strategy of the wrong kind stops the build.
+func TestSyntheticPopulationDespawning(t *testing.T) {
+	const pNoRespawn, pTimed, pBare, pPhased = 8300000000000000096, 8300000000000000097, 8300000000000000098, 8300000000000000099
+	override := func(guid int64, name string, strategy any) designdb.Row {
+		f := st{"Biomes": list{}, "Cultures": list{}, "NodeIds": list{}, "NodeLevelMax": "ENodeLevel::Metropolis", "NodeLevelMin": "ENodeLevel::Wilderness", "NodeTypes": list{},
+			"RequiredGameplayTags": list{}, "Seasons": list{}, "TimeOfDayEnd": int64(20), "TimeOfDayStart": int64(5), "WeatherTypes": list{}, "ZoneOfInfluenceIds": list{}}
+		if strategy != nil {
+			f["DespawningStrategy"] = strategy
+		}
+		return mkRow(guid, name, st{"PopulationFilterOverride": f})
+	}
+	src := populationSource()
+	src.rows["FilteringOverrideRecordBase"] = append(src.rows["FilteringOverrideRecordBase"],
+		override(pNoRespawn, "Day_NoRespawn", st{"DespawnStrategy": "EDespawnStrategy::NoRespawns", "PhaseOutTime": st{"MinSeconds": int64(0), "MaxSeconds": int64(0)}}),
+		override(pTimed, "Day_Timed", st{"DespawnStrategy": "EDespawnStrategy::Timed", "PhaseOutTime": st{"MinSeconds": int64(1), "MaxSeconds": float32(3)}}),
+		override(pBare, "Day_Bare", nil),
+		override(pPhased, "Day_Immediate", st{"DespawnStrategy": "EDespawnStrategy::Immediate", "PhaseOutTime": st{"MinSeconds": int64(0), "MaxSeconds": int64(0)}}))
+	db, _, err := buildPopulationSynthetic(t, src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const head = `{"biomes":[],"cultures":[],"node_ids":[],"node_level_min":"Wilderness","node_level_max":"Metropolis","node_types":[],"required_tags":[],"seasons":[],"time_of_day_start":5,"time_of_day_end":20,"weather":[],"zones_of_influence":[]`
+	for guid, want := range map[int64]string{
+		pNoRespawn: head + `,"despawn":"NoRespawns"}`,
+		pTimed:     head + `,"despawn":"Timed","phase_out_min":1,"phase_out_max":3}`,
+		pBare:      head + `}`,
+		pPhased:    head + `}`,
+	} {
+		if got := one[string](t, db, `SELECT filter FROM npc_filter WHERE guid = ?`, guid); got != want {
+			t.Errorf("filter %d = %s, want %s", guid, got, want)
+		}
+	}
+	// the assets' own filters carry the strategy the same way (the wolf's is Immediate: no key)
+	if got := one[string](t, db, `SELECT filter FROM npc_asset WHERE guid = ?`, pAssetWolf); strings.Contains(got, "despawn") || strings.Contains(got, "phase_out") {
+		t.Errorf("an Immediate asset filter holds a despawning key: %s", got)
+	}
+
+	src = populationSource()
+	src.rows["PopulationAssetRecordBase"][1].Fields["PopulationFilter"].(st)["DespawningStrategy"] = "oops"
+	if _, _, err := buildPopulationSynthetic(t, src); err == nil || !strings.Contains(err.Error(), "Marker_Asset") || !strings.Contains(err.Error(), "DespawningStrategy") {
+		t.Errorf("a strategy that is no struct: %v", err)
+	}
+	src = populationSource()
+	src.rows["PopulationAssetRecordBase"][1].Fields["PopulationFilter"].(st)["DespawningStrategy"] = st{"DespawnStrategy": int64(2)}
+	if _, _, err := buildPopulationSynthetic(t, src); err == nil || !strings.Contains(err.Error(), "DespawnStrategy") {
+		t.Errorf("a strategy name that is no string: %v", err)
+	}
+}
+
 // A record of the wrong shape stops the build with a message that names the row and the field.
 func TestSyntheticPopulationRefuses(t *testing.T) {
 	src := populationSource()
@@ -512,6 +562,32 @@ func TestRealPopulation(t *testing.T) {
 	}
 	if n := scalarInt(t, db, `SELECT COUNT(*) FROM npc_world_spawn WHERE map_name = 'Verra_World_Master'`); n != 543 {
 		t.Errorf("%d world spawns are of the world map, want 543", n)
+	}
+	// the despawning strategies of the 4,823 filters (the 4,576 assets' and the 247 overrides'): 4,814 leave at once (the default, not written), 8 are Timed and 1 is NoRespawns, the day goblins of
+	// the Killing Fields (Time_of_Day_5a_8pm_day_no_respawn: from 5 to 20)
+	strategy := func(name string) int64 {
+		return scalarInt(t, db, `SELECT (SELECT COUNT(*) FROM npc_asset WHERE filter LIKE ?1) + (SELECT COUNT(*) FROM npc_filter WHERE filter LIKE ?1)`, `%"despawn":"`+name+`"%`)
+	}
+	if timed, keeps := strategy("Timed"), strategy("NoRespawns"); timed != 8 || keeps != 1 {
+		t.Errorf("%d filters are Timed and %d are NoRespawns, want 8 and 1", timed, keeps)
+	}
+	var keepName string
+	var keepFilter string
+	if err := db.SQL().QueryRow(`SELECT name, filter FROM npc_filter WHERE filter LIKE '%"despawn":"NoRespawns"%'`).Scan(&keepName, &keepFilter); err != nil {
+		t.Fatal(err)
+	}
+	if keepName != "Time_of_Day_5a_8pm_day_no_respawn" || !strings.Contains(keepFilter, `"time_of_day_start":5,"time_of_day_end":20`) {
+		t.Errorf("the NoRespawns filter is %s: %s", keepName, keepFilter)
+	}
+	// a Timed filter's seconds: the Forgotten Grave's night window leaves 1 to 3 seconds after it closes, and the 5 minute day window 300
+	if got := scalarInt(t, db, `SELECT COUNT(*) FROM npc_filter WHERE name = 'CSQ_FO_ForgottenGrave_TimeOfDay_0to4' AND filter LIKE '%"despawn":"Timed","phase_out_min":1,"phase_out_max":3%'`); got != 1 {
+		t.Errorf("the Forgotten Grave filter does not carry its 1 to 3 seconds")
+	}
+	if got := scalarInt(t, db, `SELECT COUNT(*) FROM npc_filter WHERE name = 'Time_of_Day_5a_8pm_day_timed_5m' AND filter LIKE '%"despawn":"Timed","phase_out_min":300,"phase_out_max":300%'`); got != 1 {
+		t.Errorf("the 5 minute day filter does not carry its 300 seconds")
+	}
+	if n := scalarInt(t, db, `SELECT COUNT(*) FROM npc_asset WHERE filter LIKE '%"despawn":"NoRespawns"%'`); n != 0 {
+		t.Errorf("%d assets carry NoRespawns of their own, want none (the one NoRespawns filter is an override)", n)
 	}
 	meta, err := db.Meta()
 	if err != nil {

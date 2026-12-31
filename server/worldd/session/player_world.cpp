@@ -1726,6 +1726,9 @@ void PlayerWorld::tick_world(double now_seconds) {
     // before the NPC world's step: an NPC made now goes into the NPC world at once (grounded if its chunk is resident, else waiting for it, pending, as the area's NPCs do), and an NPC
     // removed now is gone from the step that follows.  The world is one thread: the citynode feed only bumps CityNodes::version().
     if (node_pops_) node_pops_->tick(now_seconds);
+    // (Living world) The day's and the night's mobs follow the world clock: a window that passes an edge, or a clock a game master set, is judged here, and the mobs it brings are made and the ones it takes are taken out
+    // a few dozen a tick.  The same place as the towns' people: before the NPC world's step, so a mob made now is under its care at once.
+    if (hour_pops_) hour_pops_->tick(now_seconds, day_clock_.hour(now_seconds));
     if (boards_) boards_->tick(now_seconds);   // the commission boards that are due draw their next 8 (each player's window follows on the session's tick)
     if (!placed_stations_.empty() && city_nodes_ && placed_seen_version_ != city_nodes_->version()) reap_placed_stations();
     if (city_nodes_ && roads_.level_roads() != 0 && roads_seen_version_ != city_nodes_->version()) apply_road_levels();
@@ -1997,6 +2000,47 @@ size_t PlayerWorld::start_node_people(const spawns::NodePopulations::Config& con
     return made;
 }
 
+size_t PlayerWorld::start_day_night(const spawns::HourPopulations::Config& config) {
+    if (hour_pops_ || !config.enabled || !area_report_ || !area_report_->data || !captured_ || !generic_ || !spawn_context_.enabled || area_report_->windowed.empty()) return 0;
+    spawns::HourPopulations::Hooks hooks;
+    hooks.spawned = [this](uint64_t id, const content::NpcInstanceRow* instance, const content::NpcRouteRow* route) {
+        if (!npcs_) return;   // no ground: the NPC stands where the data put it
+        const world::WorldActor* a = registry_.find(id);
+        if (!a) return;
+        // its life, as the area's NPCs and a respawn get it: the same instance, the same route (a chunk of the ground that is not resident yet: the NPC waits for it)
+        npc::NpcMotionSetup setup = npc::make_setup(*a, motion_, instance, route, speeds());
+        if (setup.ambient == npc::Ambient::Patrol && setup.route.size() < 2) setup.ambient = npc::Ambient::Wander;
+        npcs_->add(id, setup);
+    };
+    // dead: a fighter at 0 Health, or a corpse the aftermath holds (a creature that is being hunted alive is not)
+    hooks.dead = [this](uint64_t id) {
+        if (combat_ && combat_->dead(id)) return true;
+        const combat::Corpse* c = aftermath_ ? aftermath_->corpse_of(id) : nullptr;
+        return c && !c->living && !c->is_pile;
+    };
+    hooks.in_fight = [this](uint64_t id) {
+        if (!combat_) return false;
+        const auto state = combat_->ai_state(id);
+        return state.has_value() && *state != npc::ai::State::Idle;
+    };
+    // the one way a mob that goes is taken out, whatever it is doing: what a game master's despawn does (its corpse record, the registry that closes its channel for everyone who sees it, the fights that forget it)
+    hooks.take_away = [this](uint64_t id) {
+        if (aftermath_) {
+            aftermath_->despawn(id, world_clock_, /*refill=*/false, nullptr);
+        } else {
+            registry_.remove(id);
+            if (combat_) combat_->forget(id);
+        }
+    };
+    const spawns::TemplateSource templates{&*captured_, &*generic_, looks_.get()};
+    // a killed mob comes back at the opening of its window only where the aftermath respawns mobs at all (--no-respawn and --no-loot: it stays dead until the server restarts)
+    spawns::HourPopulations::Config made_config = config;
+    made_config.remake_dead = config.remake_dead && aftermath_config_.enabled && aftermath_config_.respawn;
+    hour_pops_ = std::make_unique<spawns::HourPopulations>(registry_, *area_report_, templates, spawn_context_, motion_loaded_ ? &motion_ : nullptr, [this] { return guids_.next(); }, server_id_,
+                                                           objects_ ? &*objects_ : nullptr, std::move(hooks), made_config);
+    return hour_pops_->start();
+}
+
 size_t PlayerWorld::start_open_camp_props() {
     if (open_camp_props_.started || !area_report_) return 0;
     open_camp_props_.started = true;
@@ -2082,6 +2126,14 @@ void PlayerWorld::start_aftermath() {
     });
     if (area_report_) {
         for (const spawns::SpawnRecipe& r : area_report_->recipes) roots.insert(r.info.loot_tables.begin(), r.info.loot_tables.end());
+        // the mobs the hour brings (spawns/hour_populations.h): the tables of every asset the points that follow it can draw, whether the hour the area was selected at spawned it or not
+        if (area_report_->data) {
+            for (const spawns::WindowedPoint& w : area_report_->windowed) {
+                if (!w.in.instance) continue;
+                const std::vector<int64_t> tables = spawns::possible_loot_tables(*area_report_->data, *w.in.instance);
+                roots.insert(tables.begin(), tables.end());
+            }
+        }
     }
     // The reward tables of the points of interest (a kill inside a box rolls the entries its creature's tags satisfy) are in the book too
     poi_rewards_ = combat::PoiRewards();
@@ -2620,12 +2672,14 @@ npc::SpeedModel PlayerWorld::speeds() const {
     return s;
 }
 
-uint64_t PlayerWorld::respawn_npc(uint32_t spawn_ref, double now) {
+uint64_t PlayerWorld::respawn_npc(uint32_t spawn_ref, double now, uint64_t replacing) {
     // an NPC of a town's people comes back from the node's CURRENT selection (spawns/node_populations.h), or not at all when its point is gone
     if (spawns::NodePopulations::is_node_ref(spawn_ref)) return node_pops_ ? node_pops_->respawn(spawn_ref, now) : 0;
     if (!area_report_ || spawn_ref == 0 || spawn_ref > area_report_->recipes.size() || !npcs_ || !captured_) return 0;
     const spawns::SpawnRecipe& r = area_report_->recipes[spawn_ref - 1];
     if (!r.open) return 0;
+    // a point that follows the hour (start_day_night) makes its mob only while its window is open: a mob killed shortly before the window closed comes back when it opens, not before
+    if (hour_pops_ && !hour_pops_->respawn_allowed(spawn_ref, replacing)) return 0;
     spawns::InstanceParams p = r.params;
     p.seed = (p.seed ^ (0xA24BAED4963EE407ull * ++respawns_made_)) * 0x9E3779B97F4A7C15ull;
     p.world_time = now;
@@ -2654,6 +2708,7 @@ uint64_t PlayerWorld::respawn_npc(uint32_t spawn_ref, double now) {
         spdlog::warn("[loot] a respawn ({}, spawn point {}) was refused by the registry: actor {} or one of its components is held by another actor", name, spawn_ref, id);
         return 0;
     }
+    if (hour_pops_) hour_pops_->note_respawned(spawn_ref, id);   // (the point's NPC is this one now)
     // its life: the same instance, the same route
     const world::WorldActor* a = registry_.find(id);
     const content::NpcInstanceRow* inst = nullptr;

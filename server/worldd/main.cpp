@@ -244,6 +244,9 @@ int main(int argc, char** argv) {
     std::string roads_levels_path = "dist/content/roads_levels.tsv";
     app.add_flag("--no-node-people", no_node_people, "no town people: the layouts' and buildings' populations (vendors, clerks, guards, villagers) are not spawned, and a node's level does not change them")
         ->envname("AOC_NO_NODE_PEOPLE");
+    // Living world, the day and the night (spawns/hour_populations.h): the mobs of the points whose filter has a time-of-day window come and go with the world clock
+    bool no_day_night = false;
+    app.add_flag("--no-day-night", no_day_night, "the mobs are judged once, at the start, for the hour the world starts at, and stay as they are when the clock passes dusk or dawn or a game master sets it")->envname("AOC_NO_DAY_NIGHT");
     bool no_camp_props = false;
     app.add_flag("--no-camp-props", no_camp_props, "the goblin camps' tents, banner, totems and tower top (static meshes among a node's people: the towns', and the open world's camps that spawns/camp_props.h lists) are not made")->envname("AOC_NO_CAMP_PROPS");
     app.add_option("--roads-levels", roads_levels_path,
@@ -881,6 +884,13 @@ int main(int argc, char** argv) {
             if (no_camp_props) spdlog::info("[people] --no-camp-props: the goblin camps' static-mesh props are not made");
             players.start_node_people(people);
             players.start_open_camp_props();   // (the area kept none with --no-camp-props)
+        }
+        // Living world, the day and the night: the area's points whose mob depends on the hour follow the world clock from here on
+        {
+            spawns::HourPopulations::Config hours;
+            hours.enabled = !no_day_night;
+            if (no_day_night) spdlog::info("[day-night] --no-day-night: the mobs are judged once, at the start (hour {:.1f}), and the clock does not change them", players.spawn_context().hour);
+            players.start_day_night(hours);
         }
         // The building sites: a scaffold stands at each plot under construction, once the node levels are known (it follows the town's scenery: no scenery, no sites)
         {

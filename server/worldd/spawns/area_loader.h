@@ -87,8 +87,12 @@ struct AreaReport {
     /// and the routes they walk.
     std::map<int64_t, content::NpcInstanceRow> instances;
     std::map<int64_t, content::NpcRouteRow>    routes;
-    /// Plan E1, stage 3, part 2: the recipe of every data NPC that respawns (its spawn point: where, what, at which level).
+    /// Plan E1, stage 3, part 2: the recipe of every data NPC that respawns (its spawn point: where, what, at which level).  A point that the hour of the day can change (`windowed`) has one even when it spawned
+    /// nothing at the hour the area was selected at: a recipe with no open (nothing in it), after all the others, which the hour's population (spawns/hour_populations.h) writes when the point's window opens.
     std::vector<SpawnRecipe>                   recipes;
+    /// The points the hour of the day can change (SpawnFilter::depends_on_hour), spawned at the selection's hour or not, in the order of the data: what is needed to judge them again, and the recipe
+    /// of each (WindowedPoint::ref).  Empty with the spawn filter off.
+    std::vector<WindowedPoint>                 windowed;
     /// Quests part 3, slice 1: the quest objects the loader made (the actor's PropInfo::slot is the index + 1).
     std::vector<PropRecipe>                    props;
     /// City Nodes, the open world's camps: the points of the listed camps' tents, banner and totems the selection kept (spawns/camp_props.h kCampPropSets), in the order of the data.  They are no NPCs:

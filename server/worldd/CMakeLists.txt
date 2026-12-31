@@ -319,6 +319,8 @@ add_library(worldd_core STATIC
     spawns/gm_garden.h
     spawns/garden_defs.h
     spawns/generic_npc.h
+    spawns/hour_populations.cpp
+    spawns/hour_populations.h
     spawns/mount_donors.h
     spawns/mount_spawn.cpp
     spawns/mount_spawn.h
@@ -769,6 +771,12 @@ target_compile_definitions(test_worldd_town_platform PRIVATE
 worldd_add_test(test_worldd_spawn_filter)
 target_compile_definitions(test_worldd_spawn_filter PRIVATE
     AREA_CONTENT_DB_PATH="${PROJECT_SOURCE_DIR}/dist/content/content.db")
+
+# the day and the night (Living world): the Riverlands' points whose mob depends on the hour, judged again as the clock moves (spawns/hour_populations.h), on the real content.db and dist/content/npc_motion.tsv
+worldd_add_test(test_worldd_day_night)
+target_compile_definitions(test_worldd_day_night PRIVATE
+    DAYNIGHT_CONTENT_DB_PATH="${PROJECT_SOURCE_DIR}/dist/content/content.db"
+    DAYNIGHT_MOTION_PATH="${PROJECT_SOURCE_DIR}/dist/content/npc_motion.tsv")
 
 # effect state, expression programs and their host (plan D2), on the same corpus (its fxcase blocks)
 add_executable(test_worldd_effects stats/tests/test_worldd_effects.cpp)

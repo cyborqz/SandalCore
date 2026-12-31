@@ -127,25 +127,59 @@ static void test_conditions() {
     const bool early = SpawnFilter(at, nullptr).filter(day, none) == Why::Spawns;
     at.hour = 12;
     CHECK(late && early && SpawnFilter(at, nullptr).filter(day, none) == Why::TimeOfDay, "a night asset (22 to 5) wraps past midnight");
-    day.time_of_day_start = 0;
-    day.time_of_day_end = -1;
-    CHECK(SpawnFilter(at, nullptr).filter(day, none) == Why::TimeOfDay || SpawnFilter(at, nullptr).filter(day, none) == Why::Spawns, "a half-open day is judged without a crash");
-
-    // a window holds its first hour and not its last, so the day set (5 to 20) and the night set (20 to 5) never hold the same hour
-    content::PopFilter by_day = open_filter(), by_night = open_filter();
-    by_day.time_of_day_start = 5;
-    by_day.time_of_day_end = 20;
-    by_night.time_of_day_start = 20;
-    by_night.time_of_day_end = 5;
+    // both endpoints are inclusive on whole hours: day (5..20) and night (20..5) overlap at hours 5 and 20,
+    // night leaves at 6, day leaves at 21, and twilight (18..21) opens at 18 and leaves at 22; endpoints outside [0, 23] disable the check
     const auto spawns_at = [&](const content::PopFilter& window, double hour) {
         SpawnContext c = ctx;
         c.hour = hour;
         return SpawnFilter(c, nullptr).filter(window, none) == Why::Spawns;
     };
-    CHECK(spawns_at(by_day, 5.0) && !spawns_at(by_night, 5.0), "hour 5 is day only: the day set spawns, the night set does not");
-    CHECK(!spawns_at(by_day, 20.0) && spawns_at(by_night, 20.0), "hour 20 is night only");
-    CHECK(!spawns_at(by_day, 4.99) && spawns_at(by_night, 4.99) && spawns_at(by_day, 19.99) && !spawns_at(by_night, 19.99), "the hours just before each edge belong to the period that is ending");
-    CHECK(spawns_at(by_day, 7.0) && !spawns_at(by_night, 7.0) && spawns_at(by_night, 0.0) && !spawns_at(by_day, 0.0), "the default start hour (7) is in the day set; hour 0 is in the night set");
+    const auto all_hours = [&](const content::PopFilter& window) {
+        for (int h = 0; h < 24; ++h) {
+            if (!spawns_at(window, static_cast<double>(h))) return false;
+        }
+        return true;
+    };
+
+    content::PopFilter by_day = open_filter(), by_night = open_filter(), twilight = open_filter();
+    by_day.time_of_day_start = 5;
+    by_day.time_of_day_end = 20;
+    by_night.time_of_day_start = 20;
+    by_night.time_of_day_end = 5;
+    twilight.time_of_day_start = 18;
+    twilight.time_of_day_end = 21;
+    CHECK(spawns_at(by_day, 5.0) && spawns_at(by_night, 5.0) && spawns_at(by_day, 5.5) && spawns_at(by_night, 5.5),
+          "hour 5 (including 5.5) overlaps: both day (5..20) and night (20..5) spawn");
+    CHECK(spawns_at(by_day, 6.0) && !spawns_at(by_night, 6.0), "hour 6 is day only: night leaves at 6");
+    CHECK(spawns_at(by_day, 20.0) && spawns_at(by_night, 20.0) && spawns_at(by_day, 20.5) && spawns_at(by_night, 20.5),
+          "hour 20 (including 20.5) overlaps: both day (5..20) and night (20..5) spawn");
+    CHECK(!spawns_at(by_day, 21.0) && spawns_at(by_night, 21.0), "hour 21 is night only: day leaves at 21");
+    CHECK(!spawns_at(by_day, 4.99) && spawns_at(by_night, 4.99) && spawns_at(by_day, 19.99) && !spawns_at(by_night, 19.99),
+          "the hours just before each opening belong to the single active period");
+    CHECK(spawns_at(by_day, 7.0) && !spawns_at(by_night, 7.0) && spawns_at(by_night, 0.0) && !spawns_at(by_day, 0.0),
+          "the default start hour (7) is in the day set; hour 0 is in the night set");
+    CHECK(!spawns_at(twilight, 17.99) && spawns_at(twilight, 18.0) && spawns_at(twilight, 21.0) && spawns_at(twilight, 21.5) && !spawns_at(twilight, 22.0),
+          "twilight (18..21) opens at 18, stays open through 21, and closes at 22");
+
+    content::PopFilter single_hour = open_filter();
+    single_hour.time_of_day_start = 0;
+    single_hour.time_of_day_end = 0;
+    CHECK(spawns_at(single_hour, 0.0) && spawns_at(single_hour, 0.5) && !spawns_at(single_hour, 1.0) && !spawns_at(single_hour, 23.0),
+          "0..0 is an inclusive single-hour window covering hour 0 only");
+
+    content::PopFilter full_day = open_filter(), full_wrap = open_filter();
+    full_day.time_of_day_start = 0;
+    full_day.time_of_day_end = 23;
+    full_wrap.time_of_day_start = 6;
+    full_wrap.time_of_day_end = 5;
+    CHECK(all_hours(full_day) && all_hours(full_wrap), "0..23 and 6..5 cover all 24 hours when endpoints are inclusive");
+
+    for (const auto [lo, hi] : std::vector<std::pair<double, double>>{{-1, -1}, {-1, 20}, {0, -1}, {0, 24}, {24, 5}}) {
+        content::PopFilter open_win = open_filter();
+        open_win.time_of_day_start = lo;
+        open_win.time_of_day_end = hi;
+        CHECK(all_hours(open_win), "a window with either endpoint outside [0, 23] passes every hour");
+    }
 
     content::PopFilter tag = open_filter();
     tag.required_tags = {"npc.stature.rareSpawn"};
@@ -316,6 +350,50 @@ static void test_visuals_and_table() {
     off.enabled = false;
     CHECK(SpawnFilter(off, &t).asset(d, &d.world_spawns[1], set, inst, 0, wolf_asset) == Why::Spawns && SpawnFilter(off, &t).asset(d, &d.world_spawns[1], set, inst, 0, asset_at("Wail")) == Why::Spawns,
           "with the filter off an asset's conditions and visuals do not count");
+
+    // depends_on_hour: active partial windows depend on the hour; full-day (0..23, 6..5) and out-of-range windows do not
+    content::NpcAssetRow timed_wolf = asset_at("Wolf");
+    timed_wolf.guid = 50;
+    d.assets[50] = timed_wolf;
+    d.asset_sets[50] = {{50, 1.0}};
+    content::NpcInstanceRow timed_inst = inst;
+    timed_inst.asset_sets = {50};
+    const auto dep_for = [&](const content::NpcWorldSpawn* ws, double lo, double hi) {
+        d.assets[50].filter = open_filter();
+        d.assets[50].filter.time_of_day_start = lo;
+        d.assets[50].filter.time_of_day_end = hi;
+        return f.depends_on_hour(d, ws, set, timed_inst, 0);
+    };
+    CHECK(dep_for(&d.world_spawns[1], 5, 20) && dep_for(&d.world_spawns[1], 20, 5) && dep_for(&d.world_spawns[1], 18, 21) && dep_for(&d.world_spawns[1], 0, 0),
+          "depends_on_hour is true for partial inclusive windows (5..20, 20..5, 18..21, 0..0)");
+    CHECK(!dep_for(&d.world_spawns[1], -1, -1) && !dep_for(&d.world_spawns[1], -1, 20) && !dep_for(&d.world_spawns[1], 0, 24) && !dep_for(&d.world_spawns[1], 0, 23) && !dep_for(&d.world_spawns[1], 6, 5),
+          "depends_on_hour is false for disabled (-1..-1, -1..20, 0..24) and full-day (0..23, 6..5) windows");
+
+    // Citadel of Steelbloom (RVR_CSB_Base_Pop) stays pinned to its daytime (hour 12) garrison at every hour and never depends on the hour
+    content::NpcWorldSpawn csb;
+    csb.guid = 4;
+    csb.name = "RVR_CSB_Base_Pop";
+    csb.map_name = "Verra_World_Master";
+    d.world_spawns[4] = csb;
+    content::NpcAssetRow csb_day = asset_at("Wolf"), csb_night = asset_at("Wolf"), csb_all = asset_at("Wolf");
+    csb_day.filter.time_of_day_start = 5;
+    csb_day.filter.time_of_day_end = 20;
+    csb_night.filter.time_of_day_start = 20;
+    csb_night.filter.time_of_day_end = 5;
+    bool csb_constant = true;
+    for (int h = 0; h < 24; ++h) {
+        SpawnContext ch = ctx;
+        ch.hour = static_cast<double>(h);
+        SpawnFilter fh(ch, &t);
+        csb_constant = csb_constant && fh.asset(d, &d.world_spawns[4], set, inst, 0, csb_day) == Why::Spawns &&
+                       fh.asset(d, &d.world_spawns[4], set, inst, 0, csb_night) == Why::TimeOfDay &&
+                       fh.asset(d, &d.world_spawns[4], set, inst, 0, csb_all) == Why::Spawns;
+    }
+    CHECK(csb_constant, "RVR_CSB_Base_Pop keeps its daytime (5..20) and all-day assets at every hour 0..23 and excludes its night shift (20..5)");
+    CHECK(SpawnFilter::ignores_hour_window(&d.world_spawns[4]) && !SpawnFilter::ignores_hour_window(&d.world_spawns[1]) && !SpawnFilter::ignores_hour_window(nullptr),
+          "ignores_hour_window matches RVR_CSB_Base_Pop only");
+    CHECK(!dep_for(&d.world_spawns[4], 5, 20) && !dep_for(&d.world_spawns[4], 20, 5) && !dep_for(&d.world_spawns[4], -1, -1),
+          "RVR_CSB_Base_Pop never reports depends_on_hour");
 }
 // ~ CoA & C Y B ~
 

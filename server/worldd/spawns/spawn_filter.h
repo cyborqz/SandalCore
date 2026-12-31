@@ -143,6 +143,22 @@ public:
     /// spawn_point).
     bool keeps_camp_prop(const content::NpcAssetRow& asset, const content::NpcSetRow& set) const;
 
+    /// The PopulationFilter that judges `asset` at a point: the most specific override (the instance's, else the set's, else the WorldSpawn's; `world_spawn` may be null) replaces the asset's own.  What `asset`
+    /// judges by, and what says how the NPC leaves when the filter stops passing (PopFilter::despawn).
+    static const content::PopFilter& effective_filter(const content::PopulationData& data, const content::NpcWorldSpawn* world_spawn, const content::NpcSetRow& set, const content::NpcInstanceRow& instance,
+                                                      const content::NpcAssetRow& asset);
+
+    /// Whether the hour of the day can change what a point spawns: the point's own conditions pass, its WorldSpawn follows the clock (not `ignores_hour_window`), and some asset its instance draws from has a
+    /// partial inclusive time-of-day window in `[0, 23]` in the filter that judges it and passes everything else (its other conditions, its tags, its Blueprint's visuals) at the first hour of that window.  False
+    /// with the filter off.  `zoi` as for `asset`.  The points it names are the ones the world judges again when the clock moves (spawns/hour_populations.h).
+    bool depends_on_hour(const content::PopulationData& data, const content::NpcWorldSpawn* world_spawn, const content::NpcSetRow& set, const content::NpcInstanceRow& instance, int64_t zoi) const;
+
+    /// Whole hour of the game day (`0` to `23`) that a fractional `game_hour` falls in (floored modulo 24, with a tiny tolerance so a clock set to an exact hour stays on it).
+    static int hour_of(double game_hour);
+
+    /// Whether a WorldSpawn stays pinned to its daytime (hour 12) garrison at every hour of the day instead of swapping on time-of-day windows.
+    static bool ignores_hour_window(const content::NpcWorldSpawn* world_spawn);
+
     /// The level the Blueprint names for itself (npc/motion_table.h `blueprint_level`): what a spawn whose records name no level takes.  0 with no motion table, or none named.
     int blueprint_level(const std::string& archetype_path) const { return motion_ ? motion_->blueprint_level(archetype_path) : 0; }
 
@@ -156,6 +172,8 @@ public:
     static int node_level_number(const std::string& name);
 
 private:
+    Why filter_at_hour(const content::PopFilter& f, const std::set<std::string>& tags, int64_t zoi, double hour) const;
+
     SpawnContext            ctx_;
     const npc::MotionTable* motion_;
 };

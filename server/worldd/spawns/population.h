@@ -36,6 +36,7 @@
 
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -72,6 +73,9 @@ struct DataSpawn {
     int64_t                      key = 0;
     uint64_t                     seed = 0;        // the point's hash
     uint64_t                     zoi = 0;         // the guid of the zone of influence the point stands in (G1: the Riverlands' grid; 0: the area has none)
+    /// What the filter that let this NPC spawn says to do with it when it stops passing (PopFilter::despawn of the drawn asset's effective filter): Immediate takes it out at once, NoRespawns lets it stay until it is
+    /// killed.  Only the population that follows the hour reads it (spawns/hour_populations.h).
+    content::Despawn             despawn = content::Despawn::Immediate;
 };
 
 /// What the selection found, for the report.
@@ -102,10 +106,13 @@ struct PopulationStats {
 };
 // ~ CoA :: C Y B ~
 
+struct WindowedPoint;
+
 /// The NPCs of the data within `area`, with their templates. Pure: the same inputs give the same list, in the order of the placements (a
-/// placement's own points first, then its area's).
+/// placement's own points first, then its area's).  `windowed` (optional, with a filter that is on) gets, in the same order, every point the hour of the day can change (SpawnFilter::depends_on_hour), whether it
+/// spawned at the filter's hour or not, with what is needed to judge it again.
 std::vector<DataSpawn> select_data_spawns(const content::PopulationData& data, const TemplateSource& templates, const AreaConfig& area, PopulationStats& stats,
-                                          const SpawnFilter* filter = nullptr);
+                                          const SpawnFilter* filter = nullptr, std::vector<WindowedPoint>* windowed = nullptr);
 
 
 
@@ -136,6 +143,34 @@ std::vector<Point> area_spawn_points(const content::NpcPlacement& placement, con
 
 /// A hash of a point's identity: the same for the same inputs on every platform.
 uint64_t point_hash(int64_t instance, int64_t set, int64_t placement, int64_t key);
+
+/// A point of a placed set exactly as `spawn_point` takes it: everything one judgement needs.  The pointers are into the population chain the area was selected from (which outlives it).
+struct PointInput {
+    const content::NpcWorldSpawn*  world_spawn = nullptr;   // may be null
+    const content::NpcSetRow*      set = nullptr;
+    const content::NpcInstanceRow* instance = nullptr;
+    Point                          pt;
+    int64_t                        placement_id = 0;
+    int                            min_level = 0, max_level = 0;
+    int64_t                        zoi = 0;
+    bool                           from_area = false;
+};
+
+/// A point that the hour of the day can change (SpawnFilter::depends_on_hour): what the world keeps of it at the start to judge it again when the clock moves.
+struct WindowedPoint {
+    PointInput in;
+    /// Where the NPC it spawned at the hour the area was selected at is in the list select_data_spawns returned; npos when it spawned none then.
+    size_t     spawned = static_cast<size_t>(-1);
+    /// The place the loader gave the point in AreaReport::recipes (the index + 1: what NpcInfo::spawn_ref of every NPC of the point carries); 0 for a point the loader made no recipe for.
+    uint32_t   ref = 0;
+};
+
+/// Judges ONE point again under `filter`: the same draw as select_data_spawns makes at the filter's context (it calls spawn_point with the same arguments), so a point judged at hour H is what a start at hour H
+/// spawns.  nullopt when the point spawns nothing.  The counts of the judgement are thrown away.
+std::optional<DataSpawn> judge_point(const content::PopulationData& data, const TemplateSource& templates, const SpawnFilter& filter, const PointInput& in);
+
+/// The reward tables an instance's NPC can roll whatever asset it draws: its own and its assets' (every asset of every set it draws from, whether a filter lets it spawn or not).
+std::vector<int64_t> possible_loot_tables(const content::PopulationData& data, const content::NpcInstanceRow& instance);
 
 /// Judges ONE point of a placed set (the body of select_data_spawns' loop, shared with the node populations, spawns/node_population.h): the spawn filter's verdict on the point and on each
 /// candidate asset of its instance, the template, the weighted draw by the point's hash and the level.  `placement_id` is the id the hash and DataSpawn::placement carry (the WorldSpawn's

@@ -94,7 +94,10 @@ func jsonText(v any) string {
 }
 
 // popFilter is a PopulationFilter as npc_asset.filter and npc_filter.filter hold it (JSON: the field order is the struct's, so a build is the same
-// bytes every time). The two strategies (how an NPC phases in and out) are not kept: nothing here spawns by time.
+// bytes every time). The despawning strategy (what an NPC does when its filter stops passing: leave at once, leave after a time, or stay until it is
+// killed) is kept as the three keys at the end, written only when it is not the default (Immediate, no phase-out time: 4,814 of the 4,823 filters), so
+// a filter that has the default is the same bytes as before. The spawning strategy (how an NPC phases in) is not kept: every filter that a point of
+// the world uses spawns at once.
 type popFilter struct {
 	Biomes    []string `json:"biomes"`
 	Cultures  []string `json:"cultures"`
@@ -108,6 +111,11 @@ type popFilter struct {
 	TodEnd    float64  `json:"time_of_day_end"`
 	Weather   []string `json:"weather"`
 	Zones     []int64  `json:"zones_of_influence"`
+	// EDespawnStrategy: "Timed" or "NoRespawns" ("" is Immediate), and the Timed strategy's phase-out time in seconds, minimum and maximum (read from
+	// the data; the game's reading of the seconds is not proved)
+	Despawn     string  `json:"despawn,omitempty"`
+	PhaseOutMin float64 `json:"phase_out_min,omitempty"`
+	PhaseOutMax float64 `json:"phase_out_max,omitempty"`
 }
 
 // enumList reads an array of enum values ("ENodeBiome::Riverlands") as their names without the type.
@@ -153,10 +161,52 @@ func readPopFilter(f *fields, name string) popFilter {
 	if pf.Tags == nil {
 		pf.Tags = []string{}
 	}
+	readDespawning(ff, &pf)
 	if ff.err != nil {
 		f.err = ff.err
 	}
 	return pf
+}
+
+// readDespawning reads the filter's DespawningStrategy (its DespawnStrategy enum and the PhaseOutTime's MinSeconds and MaxSeconds). The struct is
+// optional, as are its fields: a synthetic row or an older record has none, and the NPC then leaves at once (Immediate), as the default says. A field of
+// the wrong kind is still an error.
+func readDespawning(ff *fields, pf *popFilter) {
+	v, ok := ff.get("DespawningStrategy")
+	if !ok {
+		return
+	}
+	st, isStruct := v.(designdb.Struct)
+	if !isStruct {
+		ff.fail("DespawningStrategy", "struct", v, true)
+		return
+	}
+	ds := newFields(ff.where+": DespawningStrategy", st)
+	if _, has := ds.get("DespawnStrategy"); has {
+		if name := enumValue(ds.str("DespawnStrategy")); name != "Immediate" {
+			pf.Despawn = name
+		}
+	}
+	if pv, has := ds.get("PhaseOutTime"); has {
+		pt, isPhase := pv.(designdb.Struct)
+		if !isPhase {
+			ds.fail("PhaseOutTime", "struct", pv, true)
+		} else {
+			ps := newFields(ds.where+": PhaseOutTime", pt)
+			if _, has := ps.get("MinSeconds"); has {
+				pf.PhaseOutMin = ps.number("MinSeconds")
+			}
+			if _, has := ps.get("MaxSeconds"); has {
+				pf.PhaseOutMax = ps.number("MaxSeconds")
+			}
+			if ps.err != nil && ds.err == nil {
+				ds.err = ps.err
+			}
+		}
+	}
+	if ds.err != nil && ff.err == nil {
+		ff.err = ds.err
+	}
 }
 
 // gateRule names a field of a record that spawns a PopulationSet when the record's turn comes: a quest objective's start, success or tick actions,

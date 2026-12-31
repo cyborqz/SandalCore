@@ -34,6 +34,7 @@
 #include "npc/npc_world.h"
 #include "proc_stats.h"
 #include "session/actor_view.h"
+#include "session/gm_travel.h"
 #include "session/player_world.h"
 #include "spawns/region_data.h"
 
@@ -58,6 +59,10 @@ static int g_pass = 0, g_fail = 0;
 #define CHECK(cond, msg) do { \
     if (cond) { std::printf("  [ok ] %s\n", msg); g_pass++; } \
     else { std::printf("  [FAIL] %s\n", msg); g_fail++; } \
+} while (0)
+#define CHECKF(cond, ...) do { \
+    if (cond) { g_pass++; } \
+    else { std::printf("  [FAIL] "); std::printf(__VA_ARGS__); std::printf("\n"); g_fail++; } \
 } while (0)
 
 static const Clock::time_point t0{std::chrono::seconds(5000)};
@@ -441,6 +446,103 @@ int main() {
         CHECK(broken == 0, "no actor was broken");
     }
     ground_reach_checks(world, nav_path);   // (last: it moves the world's clock on and brings its own window of chunks)
+    // ---- the change of the hour (Living world, the day and the night): the world's whole tick, on the real ground, with one client who sees it ----
+    std::printf("the change of the hour on the real ground: a game master sets hour 20 (overlap: 809 night + 10 ravens come) then hour 21 (666 day close) with one player at the login spot\n");
+    {
+        const size_t followed = world.start_day_night(spawns::HourPopulations::Config{});
+        CHECKF(followed >= 1485 && world.day_night() != nullptr, "the world follows the points the hour can change (%zu)", followed);
+        if (followed >= 1485) {
+            Rig r(world.registry(), 9, spawns::AreaConfig{}.center_x, spawns::AreaConfig{}.center_y);
+            now = std::max(now, world.world_clock() + 1.0);   // (the checks above moved the world's clock on)
+            // the clock is set to hour 12 and the world settles there (the mobs of the hour the area was selected at are the world's): a quiet few seconds before the change
+            double day = std::floor(world.day_clock().game_time(now) / world::WorldClock::kGameDay);
+            world.set_day_clock(world::WorldClock::reading(day * world::WorldClock::kGameDay + 12.0 * 3600.0, now));
+            for (int i = 0; i < 20 * 120 && !(world.day_night()->hour() == 12 && world.day_night()->settled()); ++i) {
+                world.note_player(r.player, r.x, r.y);
+                world_tick();
+                r.tick(tick_time());
+            }
+            for (int i = 0; i < 20 * 5; ++i) {
+                world.note_player(r.player, r.x, r.y);
+                world_tick();
+                r.tick(tick_time());
+            }
+            const size_t before = world.registry().size();
+            const spawns::HourPopulations::Stats at_12 = world.day_night()->stats();
+            // a day mob is killed before its window closes (a game master's kill: the corpse, its timer)
+            uint64_t victim = 0;
+            for (const spawns::WindowedPoint& w : world.area_report()->windowed) {
+                const auto v = world.day_night()->view_of(w.ref);
+                if (!v || !v->open || v->actor == 0 || world.area_report()->recipes[w.ref - 1].spawn.despawn != content::Despawn::Immediate) continue;
+                victim = v->actor;
+                break;
+            }
+            std::string kill_why;
+            const bool killed = victim != 0 && world.combat() != nullptr && world.combat()->gm_kill(victim, now, kill_why);
+            CHECKF(killed, "(a day mob is killed before the window closes: %s)", kill_why.c_str());
+            // hour 20 overlap: night mobs (809) and twilight ravens (10) arrive while day stays
+            day = std::floor(world.day_clock().game_time(now) / world::WorldClock::kGameDay);
+            world.set_day_clock(world::WorldClock::reading(day * world::WorldClock::kGameDay + 20.0 * 3600.0, now));   // (what the game master's set-time does)
+            world_ms.clear();
+            size_t ticks20 = 0;
+            for (int i = 0; i < 20 * 120 && !(world.day_night()->hour() == 20 && world.day_night()->settled()); ++i) {
+                world.note_player(r.player, r.x, r.y);
+                world_tick();
+                r.tick(tick_time());
+                ++ticks20;
+            }
+            const double worst20 = world_ms.empty() ? 0.0 : *std::max_element(world_ms.begin(), world_ms.end());
+            const spawns::HourPopulations::Stats at_20 = world.day_night()->stats();
+            const uint64_t came20 = at_20.came - at_12.came, went20 = at_20.went - at_12.went;
+            std::printf("    hour 20 overlap: %zu ticks, %llu came, %llu went; worst world tick %.2f ms, p99 %.2f ms\n", ticks20,
+                        static_cast<unsigned long long>(came20), static_cast<unsigned long long>(went20), worst20, percentile(world_ms, 0.99));
+            CHECKF(world.day_night()->hour() == 20 && world.day_night()->settled() && came20 >= 819 && went20 == 0,
+                   "hour 20 overlap brings night + twilight mobs while day stays (%llu came, %llu went)",
+                   static_cast<unsigned long long>(came20), static_cast<unsigned long long>(went20));
+            CHECK(worst20 <= 100.0, "<= 100 ms for any world tick during the hour 20 overlap");
+            // hour 21: day closes (559 leave at once, 107 goblins stay)
+            day = std::floor(world.day_clock().game_time(now) / world::WorldClock::kGameDay);
+            world.set_day_clock(world::WorldClock::reading(day * world::WorldClock::kGameDay + 21.0 * 3600.0, now));
+            world_ms.clear();
+            size_t ticks21 = 0;
+            for (int i = 0; i < 20 * 120 && !(world.day_night()->hour() == 21 && world.day_night()->settled()); ++i) {
+                world.note_player(r.player, r.x, r.y);
+                world_tick();
+                r.tick(tick_time());
+                ++ticks21;
+            }
+            const double worst = world_ms.empty() ? 0.0 : *std::max_element(world_ms.begin(), world_ms.end());
+            spawns::HourPopulations::Stats hs = world.day_night()->stats();
+            hs.came -= at_12.came;
+            hs.went -= at_12.went;
+            hs.stayed -= at_12.stayed;
+            hs.corpses_left -= at_12.corpses_left;
+            std::printf("    hour 21 close: %zu ticks (total %llu came, %llu went, %llu stay); worst world tick %.2f ms (the day-night step alone %.2f ms), p99 %.2f ms; the registry held %zu actors, holds %zu\n", ticks21,
+                        static_cast<unsigned long long>(hs.came), static_cast<unsigned long long>(hs.went), static_cast<unsigned long long>(hs.stayed), worst, hs.longest_tick_ms, percentile(world_ms, 0.99), before,
+                        world.registry().size());
+            CHECKF(world.day_night()->hour() == 21 && world.day_night()->settled() && hs.came >= 819 && hs.went + hs.corpses_left >= 559,
+                   "hour 21 closes the day shift (%llu came, %llu went, %llu corpses left to close)",
+                   static_cast<unsigned long long>(hs.came), static_cast<unsigned long long>(hs.went), static_cast<unsigned long long>(hs.corpses_left));
+            CHECK(worst <= 100.0, "<= 100 ms for any world tick during the hour 21 day close (the numbers above are the measure)");
+            if (killed) {   // a game master asks for the dead mob again: its window is closed, and the answer says that
+                GmTravel travel(world, [] { return std::vector<PlayerHandle>{}; }, [] { return Clock::time_point{}; });
+                const GmNpcResult asked = travel.respawn_npc(victim, "the test");
+                CHECKF(asked.status == GmStatus::FailedPrecondition && asked.message.find("window is closed") != std::string::npos, "a game master's respawn of a dead mob whose window is closed says so (%s)", asked.message.c_str());
+            }
+            // the quest objects the hour makes (the night window of a boulder of the Three Pillar Pond has no quest that names it: the real world makes none of them): none has an actor definition that would make it leave after its use
+            size_t props = 0, props_that_could_leave = 0;
+            for (const spawns::WindowedPoint& w : world.area_report()->windowed) {
+                const auto v = world.day_night()->view_of(w.ref);
+                const world::WorldActor* a = v && v->actor != 0 ? world.registry().find(v->actor) : nullptr;
+                if (a && a->kind == world::ActorKind::Prop) {
+                    ++props;
+                    props_that_could_leave += a->prop.actor_def != 0 ? 1 : 0;
+                }
+            }
+            CHECKF(props_that_could_leave == 0, "none of the %zu quest objects the hour makes has an actor definition (it could not leave after its use and come back by day)", props);
+            CHECK(r.view->stats().broken == 0, "no actor was broken for the client who saw the mobs come and go");
+        }
+    }
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

@@ -633,11 +633,17 @@ struct ItemWeaponRow {
 /// A PopulationFilter (npc_asset.filter, npc_filter.filter, contentc version 9): the conditions under which an asset may spawn.  Enum values are
 /// their names without the type ("Village", "Kaelar", "Riverlands"); `node_level_*` are ENodeLevel names (Wilderness, Crossroads, Encampment, Village,
 /// Town, City, Metropolis; cCount never matches); a time of day of -1 on both ends is no condition.
+/// What the game does with an NPC of a filter when the filter stops passing (the filter's DespawningStrategy, contentc writes it only when it is not Immediate): Immediate takes it out at once,
+/// Timed after a time between `phase_out_min` and `phase_out_max` seconds, NoRespawns lets it stay until it is killed and does not make it again while the filter fails.
+enum class Despawn : uint8_t { Immediate, Timed, NoRespawns };
+
 struct PopFilter {
     std::vector<std::string> biomes, cultures, node_types, required_tags, seasons, weather;
     std::vector<int64_t>     node_ids, zones;
     std::string              node_level_min = "Wilderness", node_level_max = "Metropolis";
     double                   time_of_day_start = -1, time_of_day_end = -1;
+    Despawn                  despawn = Despawn::Immediate;
+    double                   phase_out_min = 0, phase_out_max = 0;   // seconds, of a Timed strategy
 };
 
 /// A PopulationAsset (npc_asset): the NPC's blueprint and archetype path, faction, radii, scale.

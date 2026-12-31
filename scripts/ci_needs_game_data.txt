@@ -13,6 +13,7 @@ test_worldd_area_session       # the stat corpus
 test_worldd_character_setup    # the stat corpus
 test_worldd_city_nodes         # the zone tables
 test_worldd_content_db         # the stat corpus
+test_worldd_day_night          # the content database
 test_worldd_effects            # the stat corpus
 test_worldd_gm_travel          # the content database
 test_worldd_items              # the stat corpus

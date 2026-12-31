@@ -169,6 +169,12 @@ public:
     void chunks_resident(const std::vector<nav::ChunkKey>& chunks);
     /// NPCs that wait for their chunk.
     size_t pending_ground() const { return pending_count_; }
+    /// The ids the table of chunks that NPCs wait for holds (a test): every NPC that waits is in it once, and no other (an NPC removed while it waits leaves it).
+    size_t pending_ids() const {
+        size_t n = 0;
+        for (const auto& [key, ids] : pending_by_chunk_) n += ids.size();
+        return n;
+    }
     /// Grounding that moves a waiting NPC by more than this (cm) is a reliable change of the actor (a Snapshot or Dormant view of it is sent again).
     static constexpr double kRegroundReliableCm = 30.0;
 

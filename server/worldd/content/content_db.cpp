@@ -2405,10 +2405,29 @@ bool parse_pop_filter(const std::string& text, PopFilter& out) {
         v = it->get<std::string>();
         return true;
     };
-    return strings("biomes", out.biomes) && strings("cultures", out.cultures) && ints("node_ids", out.node_ids) && text_of("node_level_min", out.node_level_min) &&
-           text_of("node_level_max", out.node_level_max) && strings("node_types", out.node_types) && strings("required_tags", out.required_tags) &&
-           strings("seasons", out.seasons) && number("time_of_day_start", out.time_of_day_start) && number("time_of_day_end", out.time_of_day_end) &&
-           strings("weather", out.weather) && ints("zones_of_influence", out.zones);
+    if (!(strings("biomes", out.biomes) && strings("cultures", out.cultures) && ints("node_ids", out.node_ids) && text_of("node_level_min", out.node_level_min) &&
+          text_of("node_level_max", out.node_level_max) && strings("node_types", out.node_types) && strings("required_tags", out.required_tags) &&
+          strings("seasons", out.seasons) && number("time_of_day_start", out.time_of_day_start) && number("time_of_day_end", out.time_of_day_end) &&
+          strings("weather", out.weather) && ints("zones_of_influence", out.zones))) {
+        return false;
+    }
+    // the despawning strategy: contentc writes it only when it is not the default, so a filter without the keys takes its NPC out at once (Immediate), as a file of an older contentc says
+    if (const auto it = j.find("despawn"); it != j.end()) {
+        if (!it->is_string()) return false;
+        const std::string name = it->get<std::string>();
+        if (name == "Immediate") out.despawn = Despawn::Immediate;
+        else if (name == "Timed") out.despawn = Despawn::Timed;
+        else if (name == "NoRespawns") out.despawn = Despawn::NoRespawns;
+        else return false;
+    }
+    const auto optional_number = [&](const char* key, double& v) {
+        const auto it = j.find(key);
+        if (it == j.end()) return true;
+        if (!it->is_number()) return false;
+        v = it->get<double>();
+        return true;
+    };
+    return optional_number("phase_out_min", out.phase_out_min) && optional_number("phase_out_max", out.phase_out_max);
 }
 
 /// A JSON array of integers ("[1,2]"), as contentc writes the offers.

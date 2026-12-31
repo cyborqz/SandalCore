@@ -156,8 +156,17 @@ NpcWorld::~NpcWorld() { registry_.off_remove(remove_listener_); }
 bool NpcWorld::remove(uint64_t actor_id) {
     const auto it = npcs_.find(actor_id);
     if (it == npcs_.end()) return false;
-    // (review A M1) an NPC removed while it waits for its chunk no longer waits: the count follows (its id stays in pending_by_chunk_ and is skipped when the chunk comes)
-    if (it->second.pending_ground && pending_count_ > 0) --pending_count_;
+    // (review A M1) an NPC removed while it waits for its chunk no longer waits: the count follows, and its id leaves the table of the chunk it waits for (a chunk nobody visits never comes to free it)
+    if (it->second.pending_ground) {
+        if (pending_count_ > 0) --pending_count_;
+        if (nav_) {
+            const auto waiting = pending_by_chunk_.find(nav_->chunk_at(it->second.home.x, it->second.home.y));
+            if (waiting != pending_by_chunk_.end()) {
+                waiting->second.erase(std::remove(waiting->second.begin(), waiting->second.end(), actor_id), waiting->second.end());
+                if (waiting->second.empty()) pending_by_chunk_.erase(waiting);
+            }
+        }
+    }
     npcs_.erase(it);
     active_.erase(std::remove(active_.begin(), active_.end(), actor_id), active_.end());
     rooted_.erase(std::remove(rooted_.begin(), rooted_.end(), actor_id), rooted_.end());

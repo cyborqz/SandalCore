@@ -725,6 +725,64 @@ static void test_golden() {
           "(the data) a town has building NPCs (clerks, vendors) and Aven's End's NPCs, at Wilderness, are all its building's");
 }
 
+// ---- the hour of the day --------------------------------------------------------------------------------------------------------------------
+
+/// Living world, the day and the night: the open world's mobs follow the hour (spawns/hour_populations.h); the towns' people do not, and this says why.  The layout the Halcyon and Miraleth nodes share (Layout_River_C)
+/// holds 93 points with a night window each, which the data meant for the two Jungle nodes it names (node ids): in the Riverlands they are refused for their node at every hour.  No other layout and no building has a
+/// window.  So a town's selection is the same at every hour: the golden counts, at hour 2 and hour 20, are the ones of hour 11.
+static void test_towns_ignore_the_hour() {
+    std::printf("the towns' people and the hour of the day\n");
+    size_t windowed = 0, admitted = 0;
+    std::set<std::string> counted;
+    for (size_t i = 0; i < tests::kNodePopCaseCount; ++i) {
+        const std::string name = tests::kNodePopCases[i].node;
+        if (!counted.insert(name).second) continue;
+        const world::CityNodeInfo* info = g_env.nodes->by_name(name);
+        if (!info) continue;
+        size_t here = 0;
+        for (const int64_t set_guid : g_env.data->layout_sets(g_env.wire->layout_of(info->guid))) {
+            const auto set_it = g_env.pop->sets.find(set_guid);
+            if (set_it == g_env.pop->sets.end()) continue;
+            for (const content::NpcSetMember& m : set_it->second.members) {
+                const auto inst = g_env.pop->instances.find(m.instance);
+                if (inst == g_env.pop->instances.end()) continue;
+                bool window = false, can_open = false;
+                for (const int64_t as : inst->second.asset_sets) {
+                    const auto assets = g_env.pop->asset_sets.find(as);
+                    if (assets == g_env.pop->asset_sets.end()) continue;
+                    for (const auto& [asset_guid, weight] : assets->second) {
+                        const auto a = g_env.pop->assets.find(asset_guid);
+                        if (a == g_env.pop->assets.end()) continue;
+                        const content::PopFilter& f = spawns::SpawnFilter::effective_filter(*g_env.pop, nullptr, set_it->second, inst->second, a->second);
+                        if (f.time_of_day_start == -1 && f.time_of_day_end == -1) continue;
+                        window = true;
+                        can_open = can_open || f.node_ids.empty() || std::find(f.node_ids.begin(), f.node_ids.end(), info->guid) != f.node_ids.end();
+                    }
+                }
+                here += window ? 1 : 0;
+                admitted += window && can_open ? 1 : 0;
+            }
+        }
+        windowed += here;
+        if (here != 0) std::printf("    %s: %zu layout points have a time window\n", name.c_str(), here);
+    }
+    CHECKF(windowed == 186 && admitted == 0, "186 layout points of the towns have a window (93 each at Halcyon and Miraleth) and none of them admits its node: they name the Jungle nodes (%zu, %zu)", windowed, admitted);
+    size_t differs = 0;
+    for (const double hour : {2.0, 20.0}) {
+        g_env.base.hour = hour;
+        for (size_t i = 0; i < tests::kNodePopCaseCount; ++i) {
+            const tests::NodePopCase& c = tests::kNodePopCases[i];
+            const world::CityNodeInfo* info = g_env.nodes->by_name(c.node);
+            if (!info) continue;
+            spawns::NodePopStats st;
+            const auto list = select_real(*info, c.level, st);
+            if (digest_of(list) != c.digest || list.size() != c.spawned_layout + c.spawned_building) ++differs;
+        }
+    }
+    g_env.base.hour = 11.0;
+    CHECKF(differs == 0, "every node at every level has the same people at hour 2 and at hour 20 as at hour 11 (%zu of the %zu cases differ)", differs, 2 * tests::kNodePopCaseCount);
+}
+
 // ---- the manager --------------------------------------------------------------------------------------------------------------------------
 
 static uint64_t g_next = 8192;
@@ -1748,6 +1806,10 @@ static void test_pending() {
         std::snprintf(msg, sizeof(msg), "Town -> Village: the NPC world holds exactly the town's people (%zu held, %zu people; a fresh start at Village makes %zu here, the golden's %zu in the Riverlands) and its pending count follows (%zu pending, %zu wait) (an NPC removed while it waits stops waiting)",
                       held, town, village, golden_npcs("Verra_RVR_Joeva", 3), pending, waits);
         CHECK(town == village && held == town && pending == waits, msg);
+        // the table of chunks that NPCs wait for holds the ids of the ones that wait, and no id of one that was removed meanwhile (those would stay until their chunk comes, which a chunk nobody visits never does)
+        char table[200];
+        std::snprintf(table, sizeof(table), "Town -> Village: the table of waiting NPCs holds exactly the %zu that wait (it holds %zu ids)", pending, npcs->pending_ids());
+        CHECK(npcs->pending_ids() == pending, table);
     }
     // the chunks around the town arrive: the NPCs of the chunks are grounded
     std::vector<nav::ChunkKey> arrived;
@@ -1759,6 +1821,7 @@ static void test_pending() {
     }
     npcs->chunks_resident(arrived);
     CHECK(!arrived.empty() && npcs->pending_ground() == waiting_now(), "the chunks that arrived ground the NPCs standing in them: the count is the NPCs still outside the window");
+    CHECK(npcs->pending_ids() == npcs->pending_ground(), "...and the table of waiting NPCs holds the ones still outside the window");
     {
         const HeightKept h = height_kept(*reg, data_z);
         char msg[240];
@@ -1769,6 +1832,7 @@ static void test_pending() {
     set_level(synth, kJoeva, 4);
     rig.pops->tick(2.0);
     CHECK(rig.pops->actors_of(kJoeva).size() == golden_npcs("Verra_RVR_Joeva", 4) && npcs->pending_ground() == waiting_now(), "Village -> Town: the new NPCs wait or stand on the ground, by their chunk");
+    CHECK(npcs->pending_ids() == npcs->pending_ground(), "...and the table of waiting NPCs holds exactly them");
     {
         const HeightKept h = height_kept(*reg, data_z);
         char msg[240];
@@ -3948,6 +4012,7 @@ int main() {
     test_anchors();
     test_marketplace_manager();
     test_golden();
+    test_towns_ignore_the_hour();
     test_camp_props_selection();
     test_camp_props_wire();
     test_manager();

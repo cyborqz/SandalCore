@@ -318,6 +318,7 @@ bool spawn_point(const content::PopulationData& data, const TemplateSource& temp
     s.key = pt.key;
     s.seed = h;
     s.zoi = static_cast<uint64_t>(zoi);
+    if (filter) s.despawn = SpawnFilter::effective_filter(data, world_spawn, set, inst, *chosen->asset).despawn;
     if (chosen->camp) {   // a goblin camp's prop: kept apart from the people (it is no NPC: not counted as spawned, not an archetype of the people)
         s.camp_prop = true;
         out = s;
@@ -337,8 +338,32 @@ bool spawn_point(const content::PopulationData& data, const TemplateSource& temp
     return true;
 }
 
+std::optional<DataSpawn> judge_point(const content::PopulationData& data, const TemplateSource& templates, const SpawnFilter& filter, const PointInput& in) {
+    if (!in.set || !in.instance) return std::nullopt;
+    PopulationStats scratch;
+    DataSpawn out;
+    if (!spawn_point(data, templates, &filter, in.world_spawn, *in.set, *in.instance, in.pt, in.placement_id, in.min_level, in.max_level, in.zoi, in.from_area, scratch, out)) return std::nullopt;
+    return out;
+}
+
+std::vector<int64_t> possible_loot_tables(const content::PopulationData& data, const content::NpcInstanceRow& instance) {
+    std::vector<int64_t> out(instance.loot_tables.begin(), instance.loot_tables.end());
+    for (const int64_t set_guid : instance.asset_sets) {
+        const auto as = data.asset_sets.find(set_guid);
+        if (as == data.asset_sets.end()) continue;
+        for (const auto& [asset_guid, weight] : as->second) {
+            const auto a = data.assets.find(asset_guid);
+            if (a == data.assets.end()) continue;
+            for (const int64_t table : a->second.loot_tables) {
+                if (std::find(out.begin(), out.end(), table) == out.end()) out.push_back(table);
+            }
+        }
+    }
+    return out;
+}
+
 std::vector<DataSpawn> select_data_spawns(const content::PopulationData& data, const TemplateSource& templates, const AreaConfig& area, PopulationStats& stats,
-                                          const SpawnFilter* filter) {
+                                          const SpawnFilter* filter, std::vector<WindowedPoint>* windowed) {
     std::vector<DataSpawn> out;
     for (const content::NpcPlacement& placement : data.placements) {
         ++stats.placements;
@@ -368,7 +393,14 @@ std::vector<DataSpawn> select_data_spawns(const content::PopulationData& data, c
             const auto ws_it = data.world_spawns.find(placement.spawn);
             const content::NpcWorldSpawn* world_spawn = ws_it == data.world_spawns.end() ? nullptr : &ws_it->second;
             DataSpawn spawn;
-            if (spawn_point(data, templates, filter, world_spawn, set, inst_it->second, pt, placement.spawn, placement.min_level, placement.max_level, zoi, from_area, stats, spawn)) out.push_back(spawn);
+            const bool made = spawn_point(data, templates, filter, world_spawn, set, inst_it->second, pt, placement.spawn, placement.min_level, placement.max_level, zoi, from_area, stats, spawn);
+            if (made) out.push_back(spawn);
+            if (windowed && filter && filter->depends_on_hour(data, world_spawn, set, inst_it->second, zoi)) {
+                WindowedPoint w;
+                w.in = PointInput{world_spawn, &set, &inst_it->second, pt, placement.spawn, placement.min_level, placement.max_level, zoi, from_area};
+                if (made) w.spawned = out.size() - 1;
+                windowed->push_back(w);
+            }
         }
     }
     return out;

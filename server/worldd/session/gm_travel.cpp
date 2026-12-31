@@ -688,6 +688,11 @@ GmNpcResult GmTravel::respawn_npc(uint64_t id, const std::string& by) {
     } else {
         if (!npc_named(world_, players, id, out)) return out;
         if (npc_is_dead(world_, id)) {
+            // a mob of the day and night population (spawns/hour_populations.h) is not made again while its window is closed: it comes back when the window opens
+            if (const spawns::HourPopulations* hours = world_.day_night()) {
+                const auto point = hours->view_of(a->npc.spawn_ref);
+                if (point && !point->wants) return refused(out, GmStatus::FailedPrecondition, out.name + "'s window is closed: its spawn point makes it again when the window opens");
+            }
             made = after ? after->respawn_now(id, now) : 0;
             if (made == 0) {
                 if (after && after->refills(a->npc)) return refused(out, GmStatus::FailedPrecondition, out.name + " was made again already (its timer ran out, or a respawn was asked for): look for the new one");
@@ -698,7 +703,7 @@ GmNpcResult GmTravel::respawn_npc(uint64_t id, const std::string& by) {
             const uint32_t ref = a->npc.spawn_ref;
             if (ref == 0) return refused(out, GmStatus::FailedPrecondition, out.name + " has no spawn point to be made again at (it was placed, not spawned)");
             if (spawns::NodePopulations::is_node_ref(ref)) return refused(out, GmStatus::FailedPrecondition, out.name + " belongs to a town's people: despawn or kill it first, and its node makes it again");
-            made = world_.respawn_npc(ref, now);   // the fresh one first: when the spawn point cannot make it, the old one stays
+            made = world_.respawn_npc(ref, now, id);   // the fresh one first: when the spawn point cannot make it, the old one stays
             if (made == 0) return refused(out, GmStatus::FailedPrecondition, out.name + "'s spawn point could not make a new one");
             if (after) after->despawn(id, now, false, nullptr);
             else world_.registry().remove(id);

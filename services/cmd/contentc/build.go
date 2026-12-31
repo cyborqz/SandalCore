@@ -59,7 +59,8 @@ import (
 // 66 Exported crate_record and item_crate packed/cargo_loot metadata into content.db
 // 67 Exported ab_modify_effect, EffectRemovalFilter target GUIDs, and EssenceHarvest trigger fix into content.db
 // 68 added zoi_reward, the reward tables each zone of influence rolls on a kill inside it (ZOIRecordBase.ZOIRewardTables)
-const Version = "68"
+// 69 the population filters carry their despawning strategy now: npc_asset.filter and npc_filter.filter get "despawn" (Timed or NoRespawns) and "phase_out_min" and "phase_out_max" (seconds) when the strategy is not the default Immediate
+const Version = "69"
 
 // Options say what Build reads and writes.
 type Options struct {
