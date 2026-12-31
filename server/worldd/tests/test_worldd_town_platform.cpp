@@ -14,6 +14,7 @@
 //                    the platform's asset set among the replicator's items of every bowl; PlayerWorld on them (ground_at, place_height, lift_out_of_bowl from the pit, floor_rescue, spawn_height); with
 //                    AOC_REAL_GROUND=1 the platform against the baked pit under each town (a constant 49 to 50 m, to a few centimetres)
 // ============================================================================
+#include "nav_fixture.h"
 #include "town_platform_fixture.h"
 #include "content/content_db.h"
 #include "nav/area_nav.h"
@@ -358,6 +359,32 @@ static void test_real_platforms() {
         const double shrine_z = world.spawn_height(mx, my, 7000.0, &grounded);
         CHECK(grounded && std::fabs(shrine_z - (floor_z + 98.0)) < 1e-6, "respawn: a shrine in a bowl comes back on the floor + the capsule (no slack: the respawn holds the client on it), not the pit's height");
         CHECK(std::fabs(world.spawn_height(mx + 100000.0, my, 7000.0, &grounded) - 7000.0) < 1e-9 && !grounded, "respawn: a shrine outside every bowl keeps its data height when the world has no ground");
+    }
+
+    // synthetic pit vs outer rim with baked terrain (nav_ != nullptr, runs unconditionally)
+    {
+        auto db = content::ContentDb::open(NODES_CONTENT_DB_PATH, err);
+        CHECK(db.has_value(), "content.db opens for synthetic pit vs rim check");
+        if (db) {
+            aoc::protocol::ServerGuidAllocator guids{60, 0x6ee87ee4u};
+            PlayerWorld pit_world(&*db, "", bootstrap::GameStateMode::Tier3, 60, guids);
+            pit_world.set_city_nodes(nodes.get());
+            auto nav_syn = nav::AreaNav::from_file(navfix::build_file(), &err);
+            CHECK(nav_syn != nullptr && pit_world.adopt_ground(std::move(nav_syn), err), "synthetic nav adopts for pit vs rim check");
+            // pit interior: platform at 6060 over baked terrain 1000 (diff 5060 > 2500)
+            pit_world.set_town_platforms(tpfix::platforms_at(world::kTownBowls[1].node, 0.0, 0.0, 6060.0, 0.0, tpfix::grid(30, 0.0, 0.0, 2700.0)));
+            const double expect = 6060.0 + PlayerWorld::kCapsuleHalfHeightCm + PlayerWorld::kBowlSlackCm;
+            const auto lift_27 = pit_world.lift_out_of_bowl(0.0, 0.0, 6060.0 + 98.0 - 270.0);
+            const auto resc_27 = pit_world.floor_rescue(0.0, 0.0, 6060.0 + 98.0 - 270.0);
+            CHECK(lift_27 && near_to(lift_27->z, expect, 0.5) && resc_27 && near_to(resc_27->z, expect, 0.5),
+                  "synthetic pit (diff > 25 m): 2.7 m under platform is rescued on both login and tick");
+            CHECK(!pit_world.lift_out_of_bowl(0.0, 0.0, 6060.0 + 98.0 - 150.0) && !pit_world.floor_rescue(0.0, 0.0, 6060.0 + 98.0 - 150.0),
+                  "synthetic pit: valid stair/ramp (feet 150 cm under platform) is NOT lifted");
+            // outer rim: platform at 3000 over baked terrain 1000 (diff 2000 <= 2500)
+            pit_world.set_town_platforms(tpfix::platforms_at(world::kTownBowls[1].node, 0.0, 0.0, 3000.0, 0.0, tpfix::grid(30, 0.0, 0.0, 2700.0)));
+            CHECK(!pit_world.lift_out_of_bowl(0.0, 0.0, 1000.0 + 98.0) && !pit_world.floor_rescue(0.0, 0.0, 1000.0 + 98.0),
+                  "synthetic outer rim (diff <= 25 m): standing on rim slope 20 m under platform is NOT lifted");
+        }
     }
 
     // with AOC_REAL_GROUND=1 the platform against the baked pit under each town: the pit is the platform's shape, 49 to 50 m down

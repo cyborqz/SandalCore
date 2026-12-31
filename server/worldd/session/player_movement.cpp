@@ -460,10 +460,18 @@ PlayerSession::GmMoveResult PlayerSession::move_to(Connection& conn, double x, d
     based_fix_.reset();
     const float ts = checker_.good().has_time_stamp ? checker_.good().time_stamp : 0.0f;
     constexpr uint8_t mode = repl::kMoveFalling;   // the client lands and walks again by itself
-    queue(gm ? "GM teleport" : "floor net teleport", [ts, x, y, z, mode](bootstrap::PlayerBootstrap& pb) { return pb.correction(ts, repl::Vec3d{x, y, z}, repl::Vec3d{}, mode); }, conn, /*must_build=*/true);
-    // a game master's teleport holds the client at the place until its own moves show it stands there (the floor may still be streaming in); the floor net
-    // has its own repeats and does not hold.  A place in the air (a height named over the ground) is not held: the client falls from it, and that is the game master's choice.
-    if (gm && (!world_ || world_->on_the_ground(x, y, z))) checker_.hold_after_teleport(mode, now);
+    queue(gm ? "GM teleport" : "floor net teleport",
+          [ts, x, y, z, mode](bootstrap::PlayerBootstrap& pb) { return pb.correction(ts, repl::Vec3d{x, y, z}, repl::Vec3d{}, mode, /*reliable=*/true); }, conn, /*must_build=*/true);
+    // A teleport onto ground (and every floor-net rescue, which lands above the floor with kBowlSlackCm drop slack) holds the client at the target
+    // against in-flight lower-Z moves and unstreamed collision until its moves show it stands there or walks away.  A GM teleport intentionally placed
+    // in the air over the ground is not held.
+    if (gm) {
+        if (!world_ || world_->on_the_ground(x, y, z)) checker_.hold_after_teleport(mode, now);
+    } else {
+        double surface = 0;
+        const double floor_z = (world_ && world_->surface_at(x, y, z, /*has_hint=*/true, &surface)) ? std::min(z, surface + PlayerWorld::kCapsuleHalfHeightCm) : z;
+        checker_.hold_after_teleport(mode, now, floor_z);
+    }
     if (gm) ++gm_teleports_;
     r.to = checker_.good();
     spdlog::info("[{}] {}: teleported by {} from ({:.0f}, {:.0f}, {:.0f}) to ({:.0f}, {:.0f}, {:.0f}){}", gm ? "gm" : "floor-net", name(), by, r.from.x, r.from.y, r.from.z, x, y, z,
@@ -475,19 +483,14 @@ PlayerSession::GmMoveResult PlayerSession::move_to(Connection& conn, double x, d
 
 void PlayerSession::run_floor_net(Connection& conn, Clock::time_point now) {
     if (!phase_in_done_ || dead_ || finished_ || failed_ || !npc_world_) return;   // (before the phase-in the pawn is held at the join height and cannot fall)
-    // A teleport's hold: the client's own moves said it fell under the place it was put at (the floor there may still be streaming in).  The correction goes
-    // again, a few times a second, until it stands there (the move checker has released the hold then) or the hold's time is over.
-    if (checker_.hold_due(now) && room_for(2)) {
-        const MoveChecker::TeleportHold& hold = checker_.teleport_hold();
-        const GoodPosition at = checker_.good();
-        const float ts = at.has_time_stamp ? at.time_stamp : 0.0f;
-        queue("teleport hold", [ts, x = hold.x, y = hold.y, z = hold.z, mode = hold.mode](bootstrap::PlayerBootstrap& pb) {
-            return pb.correction(ts, repl::Vec3d{x, y, z}, repl::Vec3d{}, mode);
-        }, conn, /*must_build=*/true);
-        checker_.hold_sent(now);
-        spdlog::info("[session] {}: the client fell under the place it was sent to ({:.0f}, {:.0f}, {:.0f}) cm: held there (correction {} of this teleport)", name(), hold.x, hold.y, hold.z, hold.sent);
-    }
+    // Sub-hold falls and in-flight lower-Z moves during a teleport hold are refused immediately in MoveChecker::judge() (MoveFault::TeleportHold)
+    // so end_of_datagram answers with that move's fresh unacked TimeStamp instead of resending a stale already-acked TimeStamp here.
     const GoodPosition g = checker_.good();
+    // A player actively flying above the kill plane (e.g. climbing on a flying mount toward a town platform) must not be dismounted and snapped onto the platform mid-flight.
+    if (g.movement_mode == repl::kMoveFlying && g.z >= PlayerWorld::kKillPlaneCm) {
+        net_since_.reset();
+        return;
+    }
     const auto rescue = npc_world_->floor_rescue(g.x, g.y, g.z);
     if (!rescue) {
         net_since_.reset();

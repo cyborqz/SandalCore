@@ -869,9 +869,18 @@ public:
         double  z = 0;          // where to put the character (its origin): the town's floor + the capsule's half height + kBowlSlackCm
         double  under_cm = 0;   // how far under the town's floor it was saved
     };
-    /// A position saved on the baked ground under a town (the floor of its bowl is kBowlCm = 15 m or more over the character with the interim model, kPlatformUnderCm = 25 m with the
-    /// platform): where to put the character instead; none otherwise.
+    /// A position saved under a town's floor (inside a platform pit whose baked terrain lies more than kPlatformUnderCm below the platform: any feet below platform - kBowlUnderFloorCm;
+    /// outside the pit or without baked terrain: kPlatformUnderCm for a platform, kBowlCm for the interim model): where to put the character instead; none otherwise.
     std::optional<BowlLift> lift_out_of_bowl(double x, double y, double z) const;
+    /// Outside town bowls, a character saved more than this far (cm) under outdoor terrain with no walkable cave or interior navmesh floor near its feet is lifted onto the terrain on login.
+    static constexpr double kOutdoorUnderGroundCm = 100.0;
+    struct GroundLift {
+        double z = 0;          // where to put the character (its origin): the landscape + the capsule's half height
+        double under_cm = 0;   // how far under the landscape it was saved
+    };
+    /// A position saved more than kOutdoorUnderGroundCm below outdoor terrain (outside town bowls, with no walkable navmesh floor within kFloorReachCm of the feet):
+    /// where to put the character instead; none otherwise.
+    std::optional<GroundLift> lift_out_of_ground(double x, double y, double z) const;
     /// The platform floors: `mapc town-floors`' file read and each bowl's platform stood at its node record (city nodes must be set); false with `error`
     /// when the file is missing or wrong.  A test's own platforms go in with set_town_platforms.
     bool load_town_platforms(const std::string& path, std::string& error);
@@ -881,6 +890,9 @@ public:
     /// pit under the town.  On the five footprints the baked ground is 45 to 55 m under the platform for 69 % of the area, 25 to 45 m (the pit's inner slope) for 13 %, and under 25 m
     /// for the outer ring (15 %): the natural slope at the foot of the town's rim, where a character can stand outside the walls, so that is not under the town.
     static constexpr double kPlatformUnderCm = 2500.0;
+    /// Inside a platform pit (where the baked terrain lies more than kPlatformUnderCm below the platform), any feet more than this far (cm) below the platform street are underground
+    /// and rescued on both login (lift_out_of_bowl) and tick (floor_rescue); valid stairs and ramps stay within this margin.
+    static constexpr double kBowlUnderFloorCm = 200.0;
     /// ... a player stands on the baked ground when its feet are within this of it.
     static constexpr double kPitStandCm = 300.0;
     /// The floor net.  The client has no kill plane of its own: a pawn put where the client has no collision yet (a long teleport into a town whose floor it has
@@ -917,6 +929,8 @@ private:
     void log_npc_types() const;
     void log_huntables() const;
     void log_hunting_kinds();
+    /// True when (x, y) lies inside a platform footprint whose baked terrain is a pit more than kPlatformUnderCm below the platform street.
+    bool in_platform_pit(double x, double y, double* platform_z = nullptr, double* baked_z = nullptr) const;
     /// Rebuilds the town floors from the node people when those changed since the last build (town_floor()).
     void refresh_town_floor() const;
     /// G1 stage 1: a chunked ground's window (nav/area_nav.h): the blocking read of the login spot's chunks at start, and the per-tick drive (interest, pump, the NPCs of new chunks).

@@ -130,6 +130,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 
 namespace aoc { namespace worldd {
 
@@ -208,7 +209,7 @@ struct GoodPosition {
     bool operator==(const GoodPosition&) const = default;
 };
 
-enum class MoveFault : uint8_t { None, NotFinite, OutOfWorld, TimeStampNotRising, TooFast, RisingTooFast, FallingTooFast, ModeNotAllowed, TooFastInAir, TooFastInAirForLong, UnderGround };
+enum class MoveFault : uint8_t { None, NotFinite, OutOfWorld, TimeStampNotRising, TooFast, RisingTooFast, FallingTooFast, ModeNotAllowed, TooFastInAir, TooFastInAirForLong, UnderGround, TeleportHold };
 
 const char* fault_name(MoveFault f);
 
@@ -281,6 +282,7 @@ public:
         hold_speed_ = 0;
         over_law_ = 0;
         fall_.reset();
+        release_hold();
         last_teleport_ = now;
         has_teleport_ = true;
     }
@@ -299,7 +301,8 @@ public:
 
     struct TeleportHold {
         bool   active = false;
-        double x = 0, y = 0, z = 0;   // the place
+        double x = 0, y = 0, z = 0;   // the place (snap-back target)
+        double floor_z = 0;           // expected standing origin at the target (equals z unless the teleport includes drop slack above the floor)
         uint8_t mode = protocol::repl::kMoveFalling;   // the correction's movement mode (the client lands and walks again by itself)
         bool   dropped = false;       // the client's own move put it under the place since the last correction
         int    sent = 0;              // the corrections the hold has sent
@@ -307,12 +310,14 @@ public:
     };
     const TeleportHold& teleport_hold() const { return hold_; }
     /// The hold starts now, at the last good position (call it after teleport() and its correction).
-    void hold_after_teleport(uint8_t mode, std::chrono::steady_clock::time_point now) {
+    /// `floor_z` (when finite) is the standing origin of the floor under a teleport that includes drop slack (a floor-net rescue); defaults to `good_.z`.
+    void hold_after_teleport(uint8_t mode, std::chrono::steady_clock::time_point now, double floor_z = std::numeric_limits<double>::quiet_NaN()) {
         hold_ = TeleportHold{};
         hold_.active = true;
         hold_.x = good_.x;
         hold_.y = good_.y;
         hold_.z = good_.z;
+        hold_.floor_z = std::isfinite(floor_z) ? std::min(floor_z, good_.z) : good_.z;
         hold_.mode = mode;
         hold_.until = now + std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(kHoldSeconds));
         hold_.next = now + std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(kHoldRepeatSeconds));

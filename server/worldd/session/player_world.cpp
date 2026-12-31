@@ -2444,16 +2444,45 @@ std::optional<PlayerWorld::TownGround> PlayerWorld::town_ground_at(double x, dou
     return street;
 }
 
+bool PlayerWorld::in_platform_pit(double x, double y, double* platform_z, double* baked_z) const {
+    if (!platforms_ || !nav_) return false;
+    const auto platform = platforms_->floor_at(x, y);
+    if (!platform) return false;
+    double baked = 0;
+    if (!nav_->terrain_height(x, y, &baked) || !std::isfinite(baked)) return false;
+    if (platform->z - baked <= kPlatformUnderCm) return false;
+    if (platform_z) *platform_z = platform->z;
+    if (baked_z) *baked_z = baked;
+    return true;
+}
+
 std::optional<PlayerWorld::BowlLift> PlayerWorld::lift_out_of_bowl(double x, double y, double z) const {
     const auto town = town_ground_at(x, y);
     if (!town || !std::isfinite(z)) return std::nullopt;
     const double stands = town->z + kCapsuleHalfHeightCm;   // where a player's origin is on the town floor
-    // the platform's floor is exact, so a character more than 25 m under it is in the pit under the town (45 to 55 m down for most of the footprint; the outer ring under 25 m is the
-    // natural slope at the foot of the rim, where a character can stand outside the walls); the interim model is off by up to 12 m on a terrace (a terrace is not "under the floor"),
-    // so it needs 15 m
+    double platform_z = 0;
+    if (town->platform && in_platform_pit(x, y, &platform_z, nullptr)) {
+        if (z - kCapsuleHalfHeightCm < platform_z - kBowlUnderFloorCm) {
+            return BowlLift{town->node, stands + kBowlSlackCm, stands - z};
+        }
+        return std::nullopt;
+    }
+    // outside the pit (the outer ring where the baked terrain is within 25 m of the platform, or a world without baked terrain): only more than 25 m under the platform (or 15 m
+    // under the interim model) is lifted, preserving the natural slope at the rim's foot
     const double under = town->platform ? kPlatformUnderCm : world::TownFloor::kBowlCm;
     if (stands - z < under) return std::nullopt;
     return BowlLift{town->node, stands + kBowlSlackCm, stands - z};
+}
+
+std::optional<PlayerWorld::GroundLift> PlayerWorld::lift_out_of_ground(double x, double y, double z) const {
+    if (!nav_ || !std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) return std::nullopt;
+    if (town_ground_at(x, y)) return std::nullopt;
+    double terrain = 0;
+    if (!nav_->terrain_height(x, y, &terrain) || !std::isfinite(terrain)) return std::nullopt;
+    if (z >= terrain - kOutdoorUnderGroundCm) return std::nullopt;
+    const double feet = z - kCapsuleHalfHeightCm;
+    if (nav_->ready_at(x, y) && !nav_->floors_at(x, y, feet - kFloorReachCm, feet + kFloorReachCm).empty()) return std::nullopt;
+    return GroundLift{terrain + kCapsuleHalfHeightCm, terrain - z};
 }
 
 bool PlayerWorld::load_town_platforms(const std::string& path, std::string& error) {
@@ -2495,13 +2524,16 @@ std::optional<PlayerWorld::FloorRescue> PlayerWorld::floor_rescue(double x, doub
     if (const auto bowl = bowl_floor_at(x, y)) {
         const FloorRescue back{x, y, bowl->z + kCapsuleHalfHeightCm + kBowlSlackCm, bowl->node, "the floor of " + name_of(bowl->node)};
         if (z < bowl->z - kBelowFloorCm || z < kKillPlaneCm) return back;
-        // standing in the pit: its feet on the baked ground that lies more than kPlatformUnderCm under the platform (a pawn the landscape's collision caught 50 m under a town whose floor
-        // was not there yet; the platform stands over it now, and nothing else would bring it up).  The caller waits a second: a pawn falling through that height is not on it.
-        double baked = 0;
-        const auto platform = platforms_ ? platforms_->floor_at(x, y) : std::nullopt;
-        if (platform && nav_ && nav_->terrain_height(x, y, &baked) && std::isfinite(baked) && platform->z - baked > kPlatformUnderCm && std::fabs(z - kCapsuleHalfHeightCm - baked) < kPitStandCm) {
+        // inside a platform pit (baked ground more than kPlatformUnderCm under the platform): any position whose feet lie more than kBowlUnderFloorCm under the platform street is
+        // underground (whether standing on the baked pit 50 m down or trapped on a sub-platform ledge between the street and the pit).
+        double platform_z = 0, baked = 0;
+        if (in_platform_pit(x, y, &platform_z, &baked) && z - kCapsuleHalfHeightCm < platform_z - kBowlUnderFloorCm) {
             FloorRescue pit = back;
-            pit.where = "the floor of " + name_of(bowl->node) + " (it stands on the pit " + std::to_string(static_cast<int>((platform->z - baked) / 100.0)) + " m under it)";
+            if (std::fabs(z - kCapsuleHalfHeightCm - baked) < kPitStandCm) {
+                pit.where = "the floor of " + name_of(bowl->node) + " (it stands on the pit " + std::to_string(static_cast<int>((platform_z - baked) / 100.0)) + " m under it)";
+            } else {
+                pit.where = "the floor of " + name_of(bowl->node) + " (under the platform)";
+            }
             return pit;
         }
         return std::nullopt;

@@ -28,6 +28,7 @@ const char* fault_name(MoveFault f) {
         case MoveFault::TooFastInAir: return "too fast in the air or water";
         case MoveFault::TooFastInAirForLong: return "beyond the flight law for too long";
         case MoveFault::UnderGround: return "under the ground";
+        case MoveFault::TeleportHold: return "under the teleport hold";
     }
     return "?";
 }
@@ -57,11 +58,11 @@ void MoveChecker::hold_saw(const protocol::repl::Vec3d& loc, uint8_t mode, std::
         release_hold();   // the player walked on: the fall, if one comes, is the game's
         return;
     }
-    if (mode == protocol::repl::kMoveWalking && loc.z >= hold_.z - kHoldStandCm && loc.z <= hold_.z + kHoldStandCm) {
+    if (mode == protocol::repl::kMoveWalking && loc.z >= hold_.floor_z - kHoldStandCm && loc.z <= hold_.z + kHoldStandCm) {
         release_hold();
         return;
     }
-    if (loc.z < hold_.z - kHoldDropCm) hold_.dropped = true;
+    if (loc.z < hold_.floor_z - kHoldDropCm) hold_.dropped = true;
 }
 
 MoveVerdict MoveChecker::judge(const protocol::repl::NetworkMove& move, std::chrono::steady_clock::time_point now, double speed, bool ability_window, bool based) {
@@ -108,9 +109,29 @@ MoveVerdict MoveChecker::judge(const protocol::repl::NetworkMove& move, std::chr
     v.dt = dt;
 // ~ C | Y | B & C O A ~
 
+    const uint8_t mode = move.movement_mode;
+    if (hold_.active) {
+        if (now > hold_.until) {
+            release_hold();
+        } else {
+            const double horiz = std::hypot(loc.x - hold_.x, loc.y - hold_.y);
+            const bool standing_on_target = horiz <= kHoldNearCm && mode == protocol::repl::kMoveWalking &&
+                                            loc.z >= hold_.floor_z - kHoldStandCm && loc.z <= hold_.z + kHoldStandCm;
+            if (!standing_on_target && loc.z < hold_.floor_z - kHoldDropCm) {
+                good_.x = hold_.x;
+                good_.y = hold_.y;
+                good_.z = hold_.z;
+                fall_.reset();
+                ++hold_.sent;
+                v.step = hold_.floor_z - loc.z;
+                v.allowed = kHoldDropCm;
+                return reject(MoveFault::TeleportHold);
+            }
+        }
+    }
+
     const double dx = loc.x - good_.x, dy = loc.y - good_.y, dz = loc.z - good_.z;
     const AirLimits& air = limits_.air;
-    const uint8_t mode = move.movement_mode;
     const bool after_teleport = has_teleport_ && std::chrono::duration<double>(now - last_teleport_).count() < kTeleportGraceSeconds;
 
     // the mounts milestone, stage 4: swimming and flying are judged in three dimensions (see the header), never along the ground

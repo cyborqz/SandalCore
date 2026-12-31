@@ -3355,7 +3355,7 @@ repl::ExportChain PlayerBootstrap::npc_component_export(const FIntrepidNetworkGU
 }
 
 std::optional<Send> PlayerBootstrap::correction(float time_stamp, const repl::Vec3d& location, const repl::Vec3d& velocity,
-                                                uint8_t movement_mode) const {
+                                                uint8_t movement_mode, bool reliable) const {
     if (!ok_) return std::nullopt;
     const schema::RpcSchema* rpc = pawn_.obj.schema->rpc("ClientAdjustPosition");
     if (!rpc) return std::nullopt;
@@ -3365,7 +3365,9 @@ std::optional<Send> PlayerBootstrap::correction(float time_stamp, const repl::Ve
         !repl::set_rpc_param(*rpc, params, "ServerMovementMode", Value::u64(movement_mode))) {
         return std::nullopt;
     }
-    return finish(Role::Pawn, false, "ClientAdjustPosition", repl::call_rpc(pawn_, nullptr, "ClientAdjustPosition", params, {}, acks_));
+    auto e = repl::call_rpc(pawn_, nullptr, "ClientAdjustPosition", params, {}, acks_);
+    if (e) e->reliable = reliable;
+    return finish(Role::Pawn, false, "ClientAdjustPosition", std::move(e));
 }
 
 #include "respawn/bootstrap_embersprings.inc"

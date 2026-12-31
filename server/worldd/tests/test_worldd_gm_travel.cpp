@@ -1162,9 +1162,32 @@ static void test_login_under_a_platform_town() {
     }
     {
         svc::Character c = cyb_on_the_ground();
-        c.position.z = kTownFloor + PlayerWorld::kCapsuleHalfHeightCm - 2000.0;   // 20 m under the floor: the outer ring, where the landscape is the natural slope at the rim's foot
+        c.position.z = kTownFloor + PlayerWorld::kCapsuleHalfHeightCm - 270.0;   // 2.7 m under the platform inside the 50.6 m pit
         Harness h(c, a_platform_bowl_at_the_origin);
-        CHECK(near_to(h.s->movement().good().z, kTownFloor + PlayerWorld::kCapsuleHalfHeightCm - 2000.0), "saved 20 m under the floor: left alone (only more than 25 m under it is the pit under the town)");
+        CHECK(near_to(h.s->movement().good().z, kTownFloor + PlayerWorld::kCapsuleHalfHeightCm + PlayerWorld::kBowlSlackCm),
+              "saved 2.7 m under the platform inside the pit: put on the platform floor");
+    }
+    {
+        svc::Character c = cyb_on_the_ground();
+        c.position.z = kTownFloor + PlayerWorld::kCapsuleHalfHeightCm - 2000.0;   // 20 m under the platform inside the 50.6 m pit
+        Harness h(c, a_platform_bowl_at_the_origin);
+        CHECK(near_to(h.s->movement().good().z, kTownFloor + PlayerWorld::kCapsuleHalfHeightCm + PlayerWorld::kBowlSlackCm),
+              "saved 20 m under the platform inside the pit: put on the platform floor");
+    }
+    {
+        svc::Character c = cyb_on_the_ground();
+        c.position.z = kTownFloor + PlayerWorld::kCapsuleHalfHeightCm - 150.0;   // 1.5 m under the platform (valid stair/ramp margin)
+        Harness h(c, a_platform_bowl_at_the_origin);
+        CHECK(near_to(h.s->movement().good().z, kTownFloor + PlayerWorld::kCapsuleHalfHeightCm - 150.0),
+              "saved 1.5 m under the platform (within kBowlUnderFloorCm): left alone");
+    }
+    {
+        // outer rim: baked terrain (1,000) is only 20 m under the platform (3,000), <= kPlatformUnderCm (25 m): natural slope at rim foot, left alone
+        svc::Character c = cyb_on_the_ground();
+        c.position.z = 1000.0 + PlayerWorld::kCapsuleHalfHeightCm;   // standing on the rim slope 20 m below the platform
+        Harness h(c, [](PlayerWorld& w) { a_platform_bowl(w, 0, 0, 3000.0); });
+        CHECK(near_to(h.s->movement().good().z, 1000.0 + PlayerWorld::kCapsuleHalfHeightCm),
+              "saved 20 m under the platform on the outer rim (platform - baked <= 25 m): left alone");
     }
     {
         svc::Character c = cyb_on_the_ground();
@@ -1239,25 +1262,33 @@ static void test_the_floor_net() {
         while (std::getline(lines, line)) {
             if (line.find("[floor-net] cyb: its last") != std::string::npos) std::printf("    %s\n", line.c_str());
         }
-        // the client fell again at once (its floor had not streamed in yet): the net waits 3 s from the last rescue, then puts it back again
+        // helper: client lands walking on the platform floor at (5000, 3000) to release the floor-net rescue's teleport hold
+        const auto land_on_platform = [&] {
+            g_pawn_ts += 0.2f;
+            move_pawn(h, move_at(g_pawn_ts, 5000.0, 3000.0, kTownFloor + PlayerWorld::kCapsuleHalfHeightCm, 0, repl::kMoveWalking));
+            h.step(milliseconds(200));
+        };
+        // the client landed and then fell again at once: the net waits 3 s from the last rescue, then puts it back again
+        land_on_platform();
         CHECK(gp_drop_to(h, kTownFloor - 15000.0), "(it falls under again at once)");
         h.run(milliseconds(1500));
         CHECK(h.s->floor_net_rescues() == 1, "a player that is under again 0.1 s after a rescue is not rescued again within 3 s of it");
         h.run(milliseconds(2500));
         CHECK(h.s->floor_net_rescues() == 2 && near_to(h.s->movement().good().z, on_floor), "...but is, once the 3 s have passed");
-        // 90 m under the floor is not far enough (the pit is 50 m); 101 m is
-        CHECK(gp_drop_to(h, kTownFloor - 9000.0), "(the client falls 90 m under)");
+        // inside the 50.6 m pit: 1.5 m under (valid stair/ramp margin) is left alone; 2.7 m under is rescued on tick
+        land_on_platform();
+        CHECK(gp_drop_to(h, kTownFloor + PlayerWorld::kCapsuleHalfHeightCm - 150.0), "(the client steps 1.5 m under the platform)");
         h.run(milliseconds(4500));
-        CHECK(h.s->floor_net_rescues() == 2 && near_to(h.s->movement().good().z, kTownFloor - 9000.0), "90 m under the floor: left alone");
-        CHECK(gp_drop_to(h, kTownFloor - 10100.0), "(the client falls 101 m under)");
+        CHECK(h.s->floor_net_rescues() == 2 && near_to(h.s->movement().good().z, kTownFloor + PlayerWorld::kCapsuleHalfHeightCm - 150.0),
+              "1.5 m under the platform inside the pit (within kBowlUnderFloorCm): left alone");
+        CHECK(gp_drop_to(h, kTownFloor + PlayerWorld::kCapsuleHalfHeightCm - 270.0), "(the client drops 2.7 m under the platform)");
         h.run(milliseconds(1500));
-        CHECK(h.s->floor_net_rescues() == 3 && near_to(h.s->movement().good().z, on_floor), "101 m under the floor: put back");
-        // standing in the pit: the landscape's collision caught the pawn 50 m under the town (the fixture's plain, 1,000, is 50.6 m under the floor); in the air above it, or under it, it is not
-        // standing on it
-        CHECK(gp_drop_to(h, 1000.0 + PlayerWorld::kCapsuleHalfHeightCm + 1000.0), "(the client falls to 10 m over the pit)");
-        h.run(milliseconds(4500));
-        CHECK(h.s->floor_net_rescues() == 3 && near_to(h.s->movement().good().z, 1000.0 + PlayerWorld::kCapsuleHalfHeightCm + 1000.0), "10 m over the pit, in the air: left alone (a fall through that height is not standing on it)");
-        CHECK(gp_drop_to(h, 1000.0 + PlayerWorld::kCapsuleHalfHeightCm), "(it falls to the pit)");
+        CHECK(h.s->floor_net_rescues() == 3 && near_to(h.s->movement().good().z, on_floor),
+              "2.7 m under the platform inside the pit: rescued onto the floor");
+        // standing on the baked pit 50 m under the town: rescued and logged as standing on the pit
+        land_on_platform();
+        h.run(milliseconds(3200));
+        CHECK(gp_drop_to(h, 1000.0 + PlayerWorld::kCapsuleHalfHeightCm), "(it falls to the baked pit)");
         h.run(milliseconds(1500));
         CHECK(h.s->floor_net_rescues() == 4 && near_to(h.s->movement().good().z, on_floor), "standing on the baked pit 50 m under the town for a second: put back on the floor");
         CHECK(log.str().find("stands on the pit") != std::string::npos, "...and the log says it was the pit");
@@ -1286,6 +1317,16 @@ static void test_the_floor_net() {
         h.s->set_current_value(content::kGuidHealth, 0.0f);
         h.run(milliseconds(1800));
         CHECK(h.s->dead() && h.s->floor_net_rescues() == 5 && near_to(h.s->movement().good().z, kTownFloor - 15000.0), "a dead player under the town is not touched by the net (it comes back at a shrine)");
+    }
+    {
+        // outer rim of a platform bowl (platform 3000 vs baked terrain 1000 -> diff 20 m <= kPlatformUnderCm 25 m): standing on the rim slope is left alone by the floor net
+        svc::Character on_rim = cyb_on_the_ground();
+        on_rim.position = {5000.0, 3000.0, 1000.0 + PlayerWorld::kCapsuleHalfHeightCm, 0.0f};
+        Harness h(on_rim, [](PlayerWorld& w) { a_platform_bowl(w, 5000, 3000, 3000.0); });
+        h.play();
+        h.run(milliseconds(2500));
+        CHECK(h.s->floor_net_rescues() == 0 && near_to(h.s->movement().good().z, 1000.0 + PlayerWorld::kCapsuleHalfHeightCm),
+              "outer rim of a platform bowl (platform - baked <= 25 m): standing on the rim slope is left alone by the net");
     }
     {
         // without any platform (the file is missing) the kill plane still holds in a bowl of the interim model's
@@ -1883,6 +1924,10 @@ int main() {
     test_the_clients_gm_calls_stand_on_the_ground();
     test_the_teleport_hold_mounted();
     test_a_respawn_hands_over_its_place();
+    test_vertical_rescue_and_sub_platform_fall_fresh_timestamp();
+    test_real_joeva_pit_rescue_and_rim();
+    test_reliable_correction_flags();
+    test_outdoor_login_ground_clamp();
     g_fail += aoc_tests::run();   // every check registered in gm_admin_commands_tests.inc and gm_options_tests.inc
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;

@@ -1021,6 +1021,80 @@ static void test_fall_damage_formula_and_tracker() {
     }
 }
 
+static void test_teleport_hold_refusal() {
+    std::printf("teleport hold refusal (MoveFault::TeleportHold)\n");
+    CHECK(std::string(fault_name(MoveFault::TeleportHold)) == "under the teleport hold", "fault_name(MoveFault::TeleportHold) is named cleanly");
+    const double jx = -1092229.0, jy = 520448.0, target_z = 16607.0;
+    {
+        // 0m XY +442 cm vertical rescue & 369 cm sub-platform fall refused without advancing TimeStamp or bank
+        MoveChecker c({}, start_at(jx, jy, target_z - 442.0));
+        CHECK(c.check(move_at(10.0f, jx, jy, target_z - 442.0, 0, repl::kMoveWalking), t0).accepted, "(initial move on sub-platform ledge accepted)");
+        c.teleport(jx, jy, target_z, 0.0, t0);
+        c.hold_after_teleport(repl::kMoveFalling, t0);
+        const double bank_before = c.pace_bank();
+        // +442 cm vertical rescue: incoming walking move still on the sub-platform ledge at dt = 0.2 s (allowed_down = 1250 cm > 442 cm)
+        const MoveVerdict v1 = c.check(move_at(10.2f, jx, jy, target_z - 442.0, 0, repl::kMoveWalking), t0 + std::chrono::milliseconds(200));
+        CHECK(!v1.accepted && v1.fault == MoveFault::TeleportHold && std::fabs(v1.step - 442.0) < 0.5 && v1.allowed == MoveChecker::kHoldDropCm,
+              "0m XY +442 cm vertical rescue refuses lower-Z walking move with MoveFault::TeleportHold");
+        CHECK(std::fabs(c.good().z - target_z) < 0.01 && c.good().time_stamp == 10.0f && c.teleport_hold().sent == 1 && c.pace_bank() >= bank_before,
+              "TeleportHold refusal keeps good().z pinned at target, does not advance TimeStamp or spend bank, increments hold.sent");
+        // 369 cm sub-platform fall during hold
+        const MoveVerdict v2 = c.check(move_at(10.4f, jx, jy, target_z - 369.0, 0, repl::kMoveFalling), t0 + std::chrono::milliseconds(400));
+        CHECK(!v2.accepted && v2.fault == MoveFault::TeleportHold && std::fabs(v2.step - 369.0) < 0.5 && c.good().time_stamp == 10.0f && c.teleport_hold().sent == 2,
+              "369 cm sub-platform fall refused with MoveFault::TeleportHold and TimeStamp unchanged");
+        // small fall (30 cm < kHoldDropCm) accepted, then deeper drop (100 cm > kHoldDropCm) refused and re-pins good().z back to hold.z
+        CHECK(c.check(move_at(10.5f, jx, jy, target_z - 30.0, 0, repl::kMoveFalling), t0 + std::chrono::milliseconds(500)).accepted,
+              "(small 30 cm drop within kHoldDropCm accepted)");
+        const MoveVerdict v3 = c.check(move_at(10.7f, jx, jy, target_z - 100.0, 0, repl::kMoveFalling), t0 + std::chrono::milliseconds(700));
+        CHECK(!v3.accepted && v3.fault == MoveFault::TeleportHold && std::fabs(c.good().z - target_z) < 0.01 && c.good().time_stamp == 10.5f,
+              "subsequent drop below hold.z - kHoldDropCm re-pins good().z back to hold.z");
+    }
+    {
+        // walking landing within kHoldStandCm (100 cm under target) is accepted and releases the hold
+        MoveChecker c({}, start_at(jx, jy, target_z));
+        c.teleport(jx, jy, target_z, 0.0, t0);
+        c.hold_after_teleport(repl::kMoveFalling, t0);
+        const MoveVerdict v = c.check(move_at(1.0f, jx, jy, target_z - 100.0, 0, repl::kMoveWalking), t0 + std::chrono::milliseconds(200));
+        CHECK(v.accepted && !c.teleport_hold().active && std::fabs(c.good().z - (target_z - 100.0)) < 0.01,
+              "walking landing 100 cm under target (<= kHoldStandCm) is accepted and releases the hold");
+    }
+    {
+        // walking away horizontally > kHoldNearCm (400 cm) at safe height is accepted and releases the hold
+        MoveChecker c({}, start_at(jx, jy, target_z));
+        c.teleport(jx, jy, target_z, 0.0, t0);
+        c.hold_after_teleport(repl::kMoveFalling, t0);
+        const MoveVerdict v = c.check(move_at(1.0f, jx + 400.0, jy, target_z, 0, repl::kMoveWalking), t0 + std::chrono::milliseconds(500));
+        CHECK(v.accepted && !c.teleport_hold().active, "walking 400 cm horizontally at target height is accepted and releases the hold");
+    }
+    {
+        // floor-net rescue hold with drop slack (snap target = floor + 200 cm, floor_z = floor)
+        const double floor_z = target_z;
+        const double snap_z = floor_z + 200.0;
+        MoveChecker c({}, start_at(jx, jy, floor_z - 300.0));
+        c.check(move_at(10.0f, jx, jy, floor_z - 300.0, 0, repl::kMoveFalling), t0);
+        c.teleport(jx, jy, snap_z, 0.0, t0);
+        c.hold_after_teleport(repl::kMoveFalling, t0, floor_z);
+        // in-flight underground move refused and stays pinned at snap_z
+        const MoveVerdict v_under = c.check(move_at(10.2f, jx, jy, floor_z - 300.0, 0, repl::kMoveFalling), t0 + std::chrono::milliseconds(200));
+        CHECK(!v_under.accepted && v_under.fault == MoveFault::TeleportHold && std::fabs(c.good().z - snap_z) < 0.01,
+              "floor-net hold refuses in-flight underground move and pins good().z at snap_z");
+        // falling cleanly through the 200 cm slack is accepted (never falsely bounces)
+        CHECK(c.check(move_at(10.4f, jx, jy, floor_z + 20.0, 0, repl::kMoveFalling), t0 + std::chrono::milliseconds(400)).accepted && c.teleport_hold().active,
+              "falling through floor-net drop slack above floor_z is accepted while hold remains active");
+        // landing walking on floor_z is accepted and releases the hold
+        const MoveVerdict v_land = c.check(move_at(10.6f, jx, jy, floor_z, 0, repl::kMoveWalking), t0 + std::chrono::milliseconds(600));
+        CHECK(v_land.accepted && !c.teleport_hold().active, "landing walking on floor_z releases the floor-net hold");
+    }
+    {
+        // expiry past kHoldSeconds releases hold and accepts normal fall
+        MoveChecker c({}, start_at(jx, jy, target_z));
+        c.teleport(jx, jy, target_z, 0.0, t0);
+        c.hold_after_teleport(repl::kMoveFalling, t0);
+        const MoveVerdict v = c.check(move_at(25.0f, jx, jy, target_z - 200.0, 0, repl::kMoveFalling), t0 + std::chrono::seconds(21));
+        CHECK(v.accepted && !c.teleport_hold().active, "after kHoldSeconds, judge() expires the hold and accepts normal falls");
+    }
+}
+
 int main() {
     test_plausible_moves();
     test_refusals();
@@ -1035,6 +1109,7 @@ int main() {
     test_rogue_dash();
     test_the_ground();
     test_fall_damage_formula_and_tracker();
+    test_teleport_hold_refusal();
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

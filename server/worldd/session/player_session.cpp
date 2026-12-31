@@ -199,6 +199,10 @@ std::unique_ptr<PlayerSession> PlayerSession::join(Connection& conn, PlayerWorld
         spdlog::info("[session] {}: was saved at ({:.1f}, {:.1f}, {:.1f}) cm, {:.0f} m under the floor of a town in a bowl ({}): joins on it, at z {:.1f}", built.setup->name, built.setup->x,
                      built.setup->y, built.setup->z, lifted->under_cm / 100.0, node ? node->display_name : std::to_string(lifted->node), lifted->z);
         built.setup->z = lifted->z;
+    } else if (const auto lifted = world.lift_out_of_ground(built.setup->x, built.setup->y, built.setup->z)) {
+        spdlog::info("[session] {}: was saved at ({:.1f}, {:.1f}, {:.1f}) cm, {:.1f} m under the outdoor ground: joins on it, at z {:.1f}", built.setup->name, built.setup->x,
+                     built.setup->y, built.setup->z, lifted->under_cm / 100.0, lifted->z);
+        built.setup->z = lifted->z;
     }
     // Nodes 1, stage 2: the GameState's node maps at the join, and OwnerInfo's list of the account's characters.  The registry's version is read BEFORE the maps are made: a
     // change that lands in between is sent again by run_nodes at the first tick (harmless: the arrays then differ in nothing).
@@ -1084,9 +1088,11 @@ void PlayerSession::end_of_datagram(Connection& conn) {
     if (failed_) return;
     const GoodPosition& good = checker_.good();
     // (a move whose mode byte is 0, MOVE_None, is a good move like any other, but a client put back in mode 0 would not
-    // walk: the correction says walking then)
-    const uint8_t mode = good.movement_mode == 0 ? repl::kMoveWalking : good.movement_mode;
-    auto fix = mounted() ? mount_correction(time_stamp, good) : pb_.correction(time_stamp, repl::Vec3d{good.x, good.y, good.z}, repl::Vec3d{}, mode);
+    // walk: the correction says walking then; while a teleport hold is active its mode, kMoveFalling, goes out so the client lands)
+    const MoveChecker::TeleportHold& hold = checker_.teleport_hold();
+    const uint8_t raw_mode = hold.active ? hold.mode : good.movement_mode;
+    const uint8_t mode = raw_mode == 0 ? repl::kMoveWalking : raw_mode;
+    auto fix = mounted() ? mount_correction(time_stamp, good) : pb_.correction(time_stamp, repl::Vec3d{good.x, good.y, good.z}, repl::Vec3d{}, mode, /*reliable=*/false);
     if (!fix) {
         spdlog::warn("[session] {}: the correction does not build ({})", name(), pb_.error().empty() ? "no reason" : pb_.error());
         return;

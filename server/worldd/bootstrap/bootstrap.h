@@ -863,9 +863,10 @@ public:
     /// which puts the client back at a position the server holds. `time_stamp` is the TimeStamp of the refused move (the
     /// client finds that saved move, takes the position and replays the moves after it), `location` the last good position
     /// in cm, `velocity` in cm/s (worldd does not simulate: zero), `movement_mode` the packed movement mode of the last good
-    /// move. NewBase is none, NewBaseBoneName None, bHasBase and bBaseRelativePosition false. Unreliable: the function's
-    /// flags (0x01820c42) have no FUNC_NetReliable, and the next refused move brings the next correction. Touches no shadow.
-    std::optional<Send> correction(float time_stamp, const repl::Vec3d& location, const repl::Vec3d& velocity, uint8_t movement_mode) const;
+    /// move. NewBase is none, NewBaseBoneName None, bHasBase and bBaseRelativePosition false. Unreliable by default for
+    /// per-datagram move refusals; server-initiated teleports, floor-net rescues and respawns pass `reliable = true` so the
+    /// initial snap cannot be dropped on the wire. Touches no shadow.
+    std::optional<Send> correction(float time_stamp, const repl::Vec3d& location, const repl::Vec3d& velocity, uint8_t movement_mode, bool reliable = false) const;
 
     // ---- the mounts milestone, stage 3: riding (bootstrap/mount_ride.cpp) ---------------------------------------------------------------------------
     /// The acknowledgement of a ServerMovePacked on the channel of `actor`: a possessed mount (an ANPCCharacter) answers its rider's moves with the same
