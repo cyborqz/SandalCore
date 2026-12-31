@@ -99,6 +99,9 @@ struct DbOptions {
     /// The points of interest's tables: `poi` and `poi_reward` hold three points of interest (two with reward entries, the entry that names no table left out as the
     /// builder leaves it, one with none), made up by the test.
     bool        poi_tables = false;
+    /// The zones of influence's reward tables (contentc version 68): `zoi_reward` holds two zones of influence, one with two entries (a negated expression and a
+    /// tag expression) and one with one, made up by the test.
+    bool        zoi_tables = false;
     /// Guild wars: war_constants, war_def, war_phase, victory_point_table and item_use_war with the real Deathmatch V2 scroll records.
     bool        war_tables = false;
     /// Bigger stacks (contentc version 24): the item.stack_stats column, set on coal, oak, daffodil and the iron ingot (not on the Glint), and their gameplay tags as the real file has them (oak's
@@ -537,6 +540,12 @@ inline bool make_db(const fs::path& path, const DbOptions& o = {}) {
         ok = exec(db, "CREATE TABLE poi_reward (poi_guid INTEGER NOT NULL, ord INTEGER NOT NULL, inclusion TEXT NOT NULL, reward_table INTEGER NOT NULL, PRIMARY KEY (poi_guid, ord)) WITHOUT ROWID") && ok;
         ok = exec(db, "INSERT INTO poi VALUES (300, 'Tower', 0, 0, 0, -10.5, -20, -30, 10.5, 20, 30, 1), (100, 'Quiet', 0, 0, 0, 0, 0, 0, 1, 1, 1, 1), (200, 'Pit', 0, 0, 0, 5, 6, 7, 8, 9, 10, 0)") && ok;
         ok = exec(db, "INSERT INTO poi_reward VALUES (300, 2, '', 9002), (300, 0, 'DoesNPCContainTag(\"a.b\") || \r\nDoesNPCContainTag(\"c\") ', 9001), (200, 0, 'true', 9003)") && ok;
+    }
+    if (o.zoi_tables) {
+        ok = exec(db, "CREATE TABLE zoi_reward (zoi_guid INTEGER NOT NULL, zoi_name TEXT NOT NULL, ord INTEGER NOT NULL, inclusion TEXT NOT NULL, reward_table INTEGER NOT NULL, "
+                      "PRIMARY KEY (zoi_guid, ord)) WITHOUT ROWID") && ok;
+        ok = exec(db, "INSERT INTO zoi_reward VALUES (200, 'Test_Zone_B', 0, 'true', 9005), (100, 'Test_Zone_A', 1, 'DoesNPCContainTag(\"character.humanoid\")', 9004), "
+                      "(100, 'Test_Zone_A', 0, '!DoesNPCContainTag(\"NoRewards\")', 9003)") && ok;
     }
     if (o.war_tables) {
         ok = exec(db, "CREATE TABLE item_use_war (item_guid INTEGER PRIMARY KEY, war_record_id INTEGER NOT NULL, war_record_v2_id INTEGER NOT NULL)") && ok;

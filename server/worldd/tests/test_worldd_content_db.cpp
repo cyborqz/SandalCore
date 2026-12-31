@@ -521,6 +521,41 @@ static void test_poi_rewards(const fs::path& dir) {
     CHECK(rows[1].rewards[0].inclusion == "DoesNPCContainTag(\"a.b\") || \r\nDoesNPCContainTag(\"c\") ", "... and an expression exactly as written, its line break and trailing space included");
 }
 
+/// The zones of influence' reward tables: a content.db with no zoi_reward table has none and says so without an error; one with it gives each zone's entries by ord.
+static void test_zoi_rewards(const fs::path& dir) {
+    std::printf("zoi_reward: the zones of influence' reward tables\n");
+    std::string error;
+    const fs::path plain = dir / "nozoi.db";
+    write_db(plain);
+    {
+        auto db = content::ContentDb::open(plain.string(), error);
+        CHECK(db.has_value(), "a content.db with no zoi_reward table opens");
+        if (db) {
+            bool present = true;
+            error.clear();
+            const std::vector<content::ZoiRewardRow> none = db->zoi_rewards(present, error);
+            CHECK(!present && none.empty() && error.empty(), "it has no zones of influence' reward tables, and says so without an error (a file built before them)");
+        }
+    }
+    DbOptions with;
+    with.zoi_tables = true;
+    const fs::path listed = dir / "zoi.db";
+    write_db(listed, with);
+    auto db = content::ContentDb::open(listed.string(), error);
+    CHECK(db.has_value(), "a content.db with the zoi_reward table opens");
+    if (!db) return;
+    bool present = false;
+    error.clear();
+    const std::vector<content::ZoiRewardRow> rows = db->zoi_rewards(present, error);
+    CHECK(present && error.empty() && rows.size() == 2, "two zones of influence come back");
+    if (rows.size() != 2) return;
+    CHECK(rows[0].zoi_guid == 100 && rows[0].zoi_name == "Test_Zone_A" && rows[0].entries.size() == 2 && rows[0].entries[0].ord == 0 && rows[0].entries[0].inclusion == "!DoesNPCContainTag(\"NoRewards\")" &&
+              rows[0].entries[0].reward_table == 9003 && rows[0].entries[1].ord == 1 && rows[0].entries[1].reward_table == 9004,
+          "the first zone comes by guid with its entries by ord and the expressions as written");
+    CHECK(rows[1].zoi_guid == 200 && rows[1].zoi_name == "Test_Zone_B" && rows[1].entries.size() == 1 && rows[1].entries[0].inclusion == "true" && rows[1].entries[0].reward_table == 9005,
+          "the second zone follows in zoi_guid order");
+}
+
 static void test_war_tables(const fs::path& dir) {
     std::printf("war_constants, war_def, war_phase, victory_point_table, item_use_war\n");
     std::string error;
@@ -793,6 +828,29 @@ static void test_real_content_db() {
         CHECK(inside_boxes && tables_in_book, "every box has a valid Extents (min below max on each axis), and every entry's table is in loot_table");
     }
 
+    // the zones of influence with reward tables : 52 of the record's 78, 121 entries (after contentc version 68)
+    {
+        bool present = false;
+        error.clear();
+        const std::vector<content::ZoiRewardRow> zones = db->zoi_rewards(present, error);
+        size_t entries = 0;
+        std::map<std::string, size_t> per;
+        bool tables_in_book = true;
+        for (const content::ZoiRewardRow& z : zones) {
+            entries += z.entries.size();
+            per[z.zoi_name] = z.entries.size();
+            for (const content::ZoiRewardEntry& e : z.entries) {
+                std::string table_error;
+                const auto tables = db->loot_tables({e.reward_table}, table_error);
+                tables_in_book = tables_in_book && tables && tables->count(e.reward_table) == 1;
+            }
+        }
+        CHECK(present && error.empty() && zones.size() == 52 && entries == 121, "the real content.db holds the 52 zones of influence that carry reward tables, with 121 entries (contentc 68)");
+        CHECK(per["Verra_RVR_Node_Joeva"] == 3 && per["Verra_RVR_StartingArea_RuinsOfAela"] == 1 && per["Verra_RVR_HARBOR_BreezewaterBay"] == 2,
+              "the Riverlands zones name their entries (Joeva 3, Ruins of Aela 1, Breezewater Bay 2)");
+        CHECK(tables_in_book, "every zone entry's table is in loot_table");
+    }
+
     // Guild wars: constants, NCS_GuildWar_Deathmatch, its two phases, KillValue 1, and both scrolls.
     {
         const auto wc = db->war_constants(error);
@@ -820,6 +878,7 @@ int main() {
     test_mount_content(dir);
     test_bad_words(dir);
     test_poi_rewards(dir);
+    test_zoi_rewards(dir);
     test_war_tables(dir);
     std::error_code ec;
     fs::remove_all(dir, ec);

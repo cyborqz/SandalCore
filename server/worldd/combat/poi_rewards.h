@@ -11,8 +11,9 @@
 //
 //    the box           the record's Extents {Min, Max}, in ABSOLUTE world centimetres (the origin is never added): a point is inside when Min <= p <= Max on x, y and z.  A kill in
 //                      several boxes rolls the entries of each of them.
-//    the expression    "" and "true" are always; otherwise one or more DoesNPCContainTag("<tag>") joined by ||, with any white space or line breaks between the parts.  Nothing else is
-//                      read: another text rejects the entry at load (the log says which), and the entry rolls for nobody.  It is parsed once, at load.
+//    the expression    "" and "true" are always; otherwise one or more DoesNPCContainTag("<tag>") terms joined by ||, each optionally negated with a leading ! (a negated
+//                      term holds for a creature that does not carry the tag), with any white space or line breaks between the parts.  Nothing else is read: another text
+//                      rejects the entry at load (the log says which), and the entry rolls for nobody.  It is parsed once, at load.
 //    the tags          the creature's: its spawn's (instance, set, asset and asset set, as the spawn filter unions them), its Blueprint's GameplayTags and its actor Tags.  A tag the
 //                      expression asks for is held when the creature has it or a tag below it (stats::tag_matches: "character.humanoid" is held by "character.humanoid.raider").
 //
@@ -32,18 +33,30 @@
 
 namespace aoc::worldd::combat {
 
+/// One DoesNPCContainTag("<tag>") term of an inclusion expression; a leading ! negates it.
+struct TagTerm {
+    bool        negated = false;
+    std::string tag;
+};
+
 /// What an entry's InclusionExpression asks of a creature.
 struct PoiInclusion {
     bool                     always = false;   // "" or "true"
-    std::vector<std::string> tags;             // the DoesNPCContainTag terms: held when any is
+    std::vector<TagTerm>     terms;            // the DoesNPCContainTag terms joined by ||: held when any one holds (a negated term holds when its tag is not held)
+    std::vector<std::string> tags;             // the tag names of `terms`, in order (kept for readers of the positive form)
 
     /// Whether a creature that carries `npc_tags` rolls the entry.
     bool holds(const std::vector<std::string>& npc_tags) const {
         if (always) return true;
-        for (const std::string& want : tags) {
+        for (const TagTerm& term : terms) {
+            bool carries = false;
             for (const std::string& have : npc_tags) {
-                if (stats::tag_matches(have, want)) return true;
+                if (stats::tag_matches(have, term.tag)) {
+                    carries = true;
+                    break;
+                }
             }
+            if (carries != term.negated) return true;
         }
         return false;
     }
@@ -87,6 +100,11 @@ inline std::optional<PoiInclusion> parse_poi_inclusion(const std::string& text) 
     const std::string body = text.substr(0, end);
     for (;;) {
         skip_space(body, at);
+        bool negated = false;
+        if (take(body, at, "!")) {
+            negated = true;
+            skip_space(body, at);
+        }
         if (!take(body, at, "DoesNPCContainTag")) return std::nullopt;
         skip_space(body, at);
         if (!take(body, at, "(")) return std::nullopt;
@@ -99,6 +117,7 @@ inline std::optional<PoiInclusion> parse_poi_inclusion(const std::string& text) 
         }
         if (at >= body.size() || at == from) return std::nullopt;   // no closing quote, or an empty tag
         out.tags.push_back(body.substr(from, at - from));
+        out.terms.push_back({negated, body.substr(from, at - from)});
         ++at;   // the closing quote
         skip_space(body, at);
         if (!take(body, at, ")")) return std::nullopt;
@@ -157,7 +176,7 @@ public:
                 std::optional<PoiInclusion> inclusion = parse_poi_inclusion(r.inclusion);
                 if (!inclusion) {
                     report.rejected.push_back(row.name + " entry " + std::to_string(r.ord) + " (reward table " + std::to_string(r.reward_table) + "): the expression \"" + r.inclusion +
-                                              "\" is not empty, true or DoesNPCContainTag(\"<tag>\") terms joined by ||");
+                                              "\" is not empty, true or DoesNPCContainTag(\"<tag>\") terms joined by || (a leading ! negates a term)");
                     continue;
                 }
                 p.entries.push_back({r.ord, std::move(*inclusion), r.reward_table});

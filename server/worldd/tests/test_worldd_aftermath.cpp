@@ -62,6 +62,9 @@ struct Fixture {
     combat::PoiRewards                  poi;            // the points of interest's reward tables ; their tables are in `rewards`
     combat::PoiRewards::LoadReport      poi_report;
     std::string                         poi_problem;    // set when the content.db has none (the tests of the points of interest fail on it, the others do not need them)
+    combat::ZoiRewards                  zoi;            // the zones of influence's reward tables ; their tables are in `rewards`
+    combat::ZoiRewards::LoadReport      zoi_report;
+    std::string                         zoi_problem;    // set when the content.db has no zoi_reward table (the ZOI tests fail on it, the others do not need them)
     std::string                         wolf_path;
     std::string                         problem;
 // C:Y:B / CoA
@@ -106,6 +109,18 @@ struct Fixture {
                 poi_report = poi.load(poi_rows);
                 const std::set<int64_t> poi_tables = poi.tables();
                 set.insert(poi_tables.begin(), poi_tables.end());
+            }
+        }
+        {
+            bool present = false;
+            std::string zoi_error;
+            const std::vector<content::ZoiRewardRow> zoi_rows = db->zoi_rewards(present, zoi_error);
+            if (!zoi_error.empty() || !present) {
+                zoi_problem = zoi_error.empty() ? "this content.db has no zoi_reward table (it was built before it)" : zoi_error;
+            } else {
+                zoi_report = zoi.load(zoi_rows);
+                const std::set<int64_t> zoi_tables = zoi.tables();
+                set.insert(zoi_tables.begin(), zoi_tables.end());
             }
         }
         auto tables = db->loot_tables(std::vector<int64_t>(set.begin(), set.end()), error);
@@ -716,6 +731,7 @@ void test_kill_reward_carries_the_elite_rank(Fixture& f) {
 #include "aftermath_dropped_pile_tests.inc"
 #include "aftermath_loot_light_tests.inc"
 #include "aftermath_poi_tests.inc"
+#include "aftermath_zoi_tests.inc"
 #include "aftermath_gear_cap_tests.inc"
 #include "aftermath_type_cap_tests.inc"
 #include "aftermath_poi_gear_tests.inc"
@@ -758,6 +774,14 @@ int main() {
     test_poi_kills(f);
     test_poi_placed_creatures(f);
     test_poi_rates(f);
+    test_zoi_inclusion_parser();
+    test_zoi_load_and_add();
+    test_zoi_real_load(f);
+    test_zoi_joeva_kills(f);
+    test_zoi_minion_kills(f);
+    test_zoi_starting_area_goblin(f);
+    test_zoi_breezewater_bay(f);
+    test_zoi_huntable_and_edges(f);
     test_gear_cap_function();
     test_gear_cap_kills(f);
     test_gear_cap_real(f);

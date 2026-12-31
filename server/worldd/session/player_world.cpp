@@ -2102,6 +2102,24 @@ void PlayerWorld::start_aftermath() {
             roots.insert(poi_tables.begin(), poi_tables.end());
         }
     }
+    // The reward tables of the zones of influence (a kill anywhere in a zone rolls the entries its creature's tags satisfy) are in the book too
+    zoi_rewards_ = combat::ZoiRewards();
+    if (aftermath_config_.enabled && content_) {
+        bool present = false;
+        std::string zoi_error;
+        const std::vector<content::ZoiRewardRow> zoi_rows = content_->zoi_rewards(present, zoi_error);
+        if (!zoi_error.empty()) {
+            spdlog::warn("[loot] no zones of influence: {} (a kill in one rolls no table of its own)", zoi_error);
+        } else if (!present) {
+            spdlog::info("[loot] this content.db has no zones of influence (it was built before them): no kill rolls a zone of influence's tables (run the extractor's database step)");
+        } else {
+            const combat::ZoiRewards::LoadReport report = zoi_rewards_.load(zoi_rows);
+            spdlog::info("[loot] zones of influence: {} with reward tables, {} entries parsed, {} rejected", report.zois, report.entries, report.rejected.size());
+            for (const std::string& why : report.rejected) spdlog::warn("[loot] zone of influence {}", why);
+            const std::set<int64_t> zoi_tables = zoi_rewards_.tables();
+            roots.insert(zoi_tables.begin(), zoi_tables.end());
+        }
+    }
     // quests, slice 2: the tables the quests name roll from this book too (a finished quest's rewards, a GrantItem action, the quest items that creatures drop, a conversation's GiveItems)
     size_t quest_tables = 0;
     {
@@ -2146,6 +2164,17 @@ void PlayerWorld::start_aftermath() {
         }
         spdlog::info("[loot] {} reward tables of the {} the area's mobs and the quests name ({} of them only the quests'), the experience decay {}, {} item variation formulas for the quality of the drops", n,
                      roots.size(), quest_tables, decay != 0 ? "of the Adventuring leveling type" : "(none)", formulas);
+        // the zones of influence's tables: every table an entry names must be in the reward book, else `worldd` logs which ones are missing
+        const std::set<int64_t> zoi_tables = zoi_rewards_.tables();
+        std::vector<int64_t> missing;
+        for (const int64_t t : zoi_tables) {
+            if (!rewards_->table(t)) missing.push_back(t);
+        }
+        if (!missing.empty()) {
+            std::string names;
+            for (const int64_t t : missing) names += (names.empty() ? "" : ", ") + std::to_string(t);
+            spdlog::warn("[loot] zones of influence: {} of {} reward table(s) are not in the reward book: {}", missing.size(), zoi_tables.size(), names);
+        }
     }
     aftermath_ = std::make_unique<combat::Aftermath>(registry_, *combat_, rewards_ ? &*rewards_ : nullptr, [this] { return guids_.next(); }, aftermath_config_);
     aftermath_->set_quality_of([this](int64_t item) { return item_quality(item); });
@@ -2160,6 +2189,7 @@ void PlayerWorld::start_aftermath() {
     aftermath_->set_respawner([this](uint32_t ref, double now) { return respawn_npc(ref, now); });
     aftermath_->set_city_nodes(city_nodes_);
     aftermath_->set_poi_rewards(&poi_rewards_);
+    aftermath_->set_zoi_rewards(&zoi_rewards_);
     // Gathering stage 3, "Hunting": a creature whose interaction is a hunting one is hunted when it dies (no loot pile, a corpse that waits 120 s for the hunter)
     const auto huntable = [this](const world::NpcInfo& i) { return gathering_ && i.interact_def != 0 && gathering_->hunt_kind(i.interact_def) != nullptr; };
     aftermath_->set_huntable(huntable);

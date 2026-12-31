@@ -839,6 +839,19 @@ struct PoiRow {
     std::vector<PoiRewardRow> rewards; // by ord; never empty in what poi_rewards returns
 };
 
+/// The zones of influence that carry reward tables (the zoi_reward table of contentc version 68): for each ZOIRewardTables entry that names a table, the entry's
+/// index in the record, the InclusionExpression as written and the loot_table guid, under the ZOI's guid and record name.
+struct ZoiRewardEntry {
+    int         ord = 0;               // the entry's index in the record's ZOIRewardTables
+    std::string inclusion;             // InclusionExpression, as the record spells it ("" and "true": always; else DoesNPCContainTag("<tag>") terms joined by ||, a leading ! negating a term)
+    int64_t     reward_table = 0;      // a loot_table guid
+};
+struct ZoiRewardRow {
+    int64_t                    zoi_guid = 0;
+    std::string                zoi_name;
+    std::vector<ZoiRewardEntry> entries;   // by ord; never empty in what zoi_rewards returns
+};
+
 /// Guild and node wars: constants, war definitions, phases, victory point tables,
 /// and DeclareGuildWar item bindings exported by contentc.
 struct WarConstants {
@@ -1716,6 +1729,10 @@ public:
     /// The points of interest that have reward-table entries, each with its entries by ord (the poi and poi_reward tables, contentc after version 54), by guid.
     /// `present` is false, and the list empty with `error` empty, in a content.db built before them (no such tables); `error` is set when a query fails.
     std::vector<PoiRow> poi_rewards(bool& present, std::string& error) const;
+
+    /// The zones of influence that have reward-table entries, each with its entries by ord (the zoi_reward table, contentc version 68), by zoi_guid.
+    /// `present` is false, and the list empty with `error` empty, in a content.db built before it (no such table); `error` is set when a query fails.
+    std::vector<ZoiRewardRow> zoi_rewards(bool& present, std::string& error) const;
 
     /// Gathering stage 3 (contentc version 14): the grid of a resource bag item.  nullopt with `error` empty for an item that is no resource bag; with `error` set when a query
     /// failed or the rows are not what contentc writes (a dimension below 1 or above the 255 cells a container holds, a cell outside the grid).

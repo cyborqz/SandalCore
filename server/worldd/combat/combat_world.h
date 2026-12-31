@@ -684,6 +684,11 @@ public:
     // ---- creatures that bring other creatures into the world (combat/summon.h, combat/combat_summons.inc): the Frost Spider's Spawn Spiderlings.
     /// How the world makes the creature a caster brings (its open, its place in the registry and in the NPCs' world; PlayerWorld sets it).  Without it no caster plays such a move.
     void set_minion_maker(MinionMaker maker) { minion_maker_ = std::move(maker); }
+    /// Lists a creature as one another brought (the tests plant one without a summoning effect; caster 0: it fights on its own).
+    void register_minion(uint64_t actor_id, uint64_t caster = 0, bool persists = true) {
+        minions_[actor_id] = {caster, now_, persists};
+        if (caster != 0) minions_of_[caster].push_back(actor_id);
+    }
     /// Whether the creature was brought by another, and by whom (0: it was not, or its caster died: it fights on its own).
     bool     is_minion(uint64_t actor_id) const { return minions_.count(actor_id) != 0; }
     uint64_t minion_caster(uint64_t minion) const;

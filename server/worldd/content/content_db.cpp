@@ -4278,6 +4278,50 @@ std::vector<PoiRow> ContentDb::poi_rewards(bool& present, std::string& error) co
     return out;
 }
 
+std::vector<ZoiRewardRow> ContentDb::zoi_rewards(bool& present, std::string& error) const {
+    std::vector<ZoiRewardRow> out;
+    present = false;
+    {
+        Stmt probe(db_, "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'zoi_reward'");
+        if (!probe.ok()) {
+            error = "content.db zoi_reward query failed: " + db_message(db_);
+            return out;
+        }
+        if (sqlite3_step(probe.get()) != SQLITE_ROW) return out;   // a file built before the zones of influence' reward tables
+    }
+    present = true;
+    Stmt q(db_, "SELECT zoi_guid, zoi_name, ord, inclusion, reward_table FROM zoi_reward ORDER BY zoi_guid, ord");
+    if (!q.ok()) {
+        error = "content.db zoi_reward query failed: " + db_message(db_);
+        return out;
+    }
+    int step;
+    while ((step = sqlite3_step(q.get())) == SQLITE_ROW) {
+        if (!column_is_text(q.get(), 1) || !column_is_text(q.get(), 3)) {
+            error = "content.db zoi_reward has a row whose name or inclusion is no text";
+            out.clear();
+            return out;
+        }
+        const int64_t guid = sqlite3_column_int64(q.get(), 0);
+        if (out.empty() || out.back().zoi_guid != guid) {
+            ZoiRewardRow z;
+            z.zoi_guid = guid;
+            z.zoi_name = column_text(q.get(), 1);
+            out.push_back(std::move(z));
+        }
+        ZoiRewardEntry e;
+        e.ord = sqlite3_column_int(q.get(), 2);
+        e.inclusion = column_text(q.get(), 3);
+        e.reward_table = sqlite3_column_int64(q.get(), 4);
+        out.back().entries.push_back(std::move(e));
+    }
+    if (step != SQLITE_DONE) {
+        error = "content.db zoi_reward query failed: " + db_message(db_);
+        out.clear();
+    }
+    return out;
+}
+
 std::vector<ContentDb::ItemListRow> ContentDb::list_items(const std::string& filter, size_t limit, size_t offset, size_t& total, std::string& error) const {
     std::vector<ItemListRow> out;
     total = 0;

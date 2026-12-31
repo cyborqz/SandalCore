@@ -187,6 +187,7 @@ void Aftermath::install() {
 void Aftermath::on_death(const DeathEvent& d) {
     ++stats_.deaths;
     last_poi_tables_.clear();
+    last_zoi_tables_.clear();
     const bool huntable = huntable_ && d.info && huntable_(*d.info);
     if (!cfg_.enabled) {
         // the corpse still goes: nothing more is made of the death
@@ -219,6 +220,7 @@ void Aftermath::on_death(const DeathEvent& d) {
     std::string looter_note;   // for the death line: the highest looter's level, the level gap and the data's Loot_Falloff
     std::string roll_note;     // ... and what the rarity rolls did (item rarities, step 1)
     std::string poi_note;      // ... and the reward tables of the point of interest it died in
+    std::string zoi_note;      // ... and the reward tables of the zone of influence it died in
     std::string poi_gear_note; // ... and the point's set gear rule, when it governed the kill
     std::string gear_note;     // ... and the corpse gear cap, when it took gear out
     std::string type_note;     // ... and the corpse type cap, when it took types out
@@ -311,36 +313,59 @@ void Aftermath::on_death(const DeathEvent& d) {
                 std::snprintf(boost, sizeof boost, "%g", cfg_.loot_rarity_boost);
                 looter_note += std::string(", rarity odds x") + boost + " (test boost)";
             }
+            int64_t kill_zoi = 0;
             if (nodes_) {
-                // the zone of influence where it died: its biome and node answer the tables' node reads
+                // the zone of influence where it died: its biome and node answer the tables' node reads; its guid names the zone's reward tables
                 const world::NodeSite site = nodes_->node_at(d.position.x, d.position.y);
                 ctx.nodes = nodes_;
                 ctx.node = site.node_rank;
                 ctx.biome = site.biome;
+                kill_zoi = site.zoi_guid;
             }
+            const bool summon = combat_.is_minion(d.npc) || combat_.is_pet(d.npc);   // (a creature another brought keeps whatever its own Blueprint names, empty for the Frost Spiderlings and the Summoner's pets, and never rolls a point of interest's or a zone of influence's tables)
             std::vector<int64_t> roots;
             std::vector<PoiRewards::Hit> hits;   // the entries of the points of interest the creature took (see below)
             if (d.motion) roots = d.motion->rewards;
             if (d.info) roots.insert(roots.end(), d.info->loot_tables.begin(), d.info->loot_tables.end());
-            // Where it died decides more tables.  Each point of interest whose box holds the death point (absolute cm, x, y and z) adds the table of each entry whose
-            // expression the creature's tags satisfy: its spawn's, its Blueprint's GameplayTags and its actor Tags.  (ctx.npc_tags, what the tables' own predicates read, stays as it was.)
-            if (poi_ && poi_->inside_any(d.position.x, d.position.y, d.position.z)) {
+            // Where it died decides more tables.  Each point of interest whose box holds the death point (absolute cm, x, y and z) and the zone of influence that holds it
+            // add the table of each entry whose expression the creature's tags satisfy: its spawn's, its Blueprint's GameplayTags and its actor Tags.  (ctx.npc_tags, what
+            // the tables' own predicates read, stays as it was.)  A creature another brought (a minion or a pet) never takes those tables.
+            const bool in_poi = poi_ && poi_->inside_any(d.position.x, d.position.y, d.position.z);
+            const bool in_zoi = zoi_ && kill_zoi != 0 && zoi_->has_zoi(kill_zoi);
+            if (!summon && (in_poi || in_zoi)) {
                 std::vector<std::string> mob_tags = tags;
                 if (d.info) mob_tags.insert(mob_tags.end(), d.info->spawn_tags.begin(), d.info->spawn_tags.end());
                 if (d.motion) {
                     for (std::string& t : tags_of(d.motion->gameplay_tags)) mob_tags.push_back(std::move(t));
                 }
-                const size_t before = roots.size();
-                if (const size_t added = poi_->add_tables(d.position.x, d.position.y, d.position.z, mob_tags, roots, &hits); added > 0) {
-                    last_poi_tables_.assign(roots.begin() + static_cast<std::ptrdiff_t>(before), roots.end());
-                    stats_.poi_tables += added;
-                    for (const PoiRewards::Hit& h : hits) {
+                if (in_poi) {
+                    const size_t before = roots.size();
+                    if (const size_t added = poi_->add_tables(d.position.x, d.position.y, d.position.z, mob_tags, roots, &hits); added > 0) {
+                        last_poi_tables_.assign(roots.begin() + static_cast<std::ptrdiff_t>(before), roots.end());
+                        stats_.poi_tables += added;
+                        for (const PoiRewards::Hit& h : hits) {
+                            std::string names;
+                            for (const int64_t t : h.tables) {
+                                const content::LootTable* table = book_->table(t);
+                                names += (names.empty() ? "" : ", ") + (table && !table->name.empty() ? table->name : "table " + std::to_string(t));
+                            }
+                            poi_note += ", point of interest " + h.poi->name + ": " + std::to_string(h.tables.size()) + " table(s) " + names;
+                        }
+                    }
+                }
+                if (in_zoi) {
+                    const size_t before = roots.size();
+                    std::string zoi_name;
+                    std::vector<int64_t> zoi_tables;
+                    if (const size_t added = zoi_->add_tables(kill_zoi, mob_tags, roots, &zoi_name, &zoi_tables); added > 0) {
+                        last_zoi_tables_.assign(roots.begin() + static_cast<std::ptrdiff_t>(before), roots.end());
+                        stats_.zoi_tables += added;
                         std::string names;
-                        for (const int64_t t : h.tables) {
+                        for (const int64_t t : zoi_tables) {
                             const content::LootTable* table = book_->table(t);
                             names += (names.empty() ? "" : ", ") + (table && !table->name.empty() ? table->name : "table " + std::to_string(t));
                         }
-                        poi_note += ", point of interest " + h.poi->name + ": " + std::to_string(h.tables.size()) + " table(s) " + names;
+                        zoi_note += ", zone of influence " + zoi_name + ": " + std::to_string(zoi_tables.size()) + " table(s) " + names;
                     }
                 }
             }
@@ -502,7 +527,7 @@ void Aftermath::on_death(const DeathEvent& d) {
                  std::string(items::rarity_name(rarity_of(s.item, s.quality)));
     }
     const std::string who = d.gm ? std::to_string(fighters.size()) + " player(s) in the world may take its loot" : std::to_string(fighters.size()) + " fought it" + (side ? side->note : std::string());
-    spdlog::info("[loot] {} ({}, level {}) died: {}{}{}{}{}{}{}, {} stack(s) of loot{}{}{}, closes in {:.0f} s{}{}", shown, d.blueprint, d.level, who, looter_note, roll_note, poi_note, poi_gear_note, gear_note, type_note, c.loot.size(),
+    spdlog::info("[loot] {} ({}, level {}) died: {}{}{}{}{}{}{}{}, {} stack(s) of loot{}{}{}, closes in {:.0f} s{}{}", shown, d.blueprint, d.level, who, looter_note, roll_note, poi_note, zoi_note, poi_gear_note, gear_note, type_note, c.loot.size(),
                  listing.empty() ? "" : " (", listing, listing.empty() ? "" : ")", c.close_at - d.at, respawns_.empty() ? "" : "; its spawn point refills it",
                  huntable ? "; a huntable: its corpse is hunted with a Bow (no loot)" : "");
     corpses_[d.npc] = std::move(c);

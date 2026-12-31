@@ -40,6 +40,7 @@
 #include "combat/aftermath.h"
 #include "combat/combat_world.h"
 #include "combat/poi_rewards.h"
+#include "combat/zoi_rewards.h"
 #include "combat/rewards.h"
 #include "content/content_db.h"
 #include "fishing/fishing.h"
@@ -1059,6 +1060,7 @@ private:
     combat::AftermathConfig              aftermath_config_;
     std::optional<combat::RewardBook>    rewards_;
     combat::PoiRewards                   poi_rewards_;   // the points of interest's reward tables (read from content.db by start_aftermath, before the aftermath that holds it)
+    combat::ZoiRewards                   zoi_rewards_;   // the zones of influence' reward tables (read from content.db by start_aftermath, before the aftermath that holds it)
     std::unique_ptr<combat::Aftermath>   aftermath_;   // after combat_: it is destroyed first (it holds the death hook's `this`)
     world::CityNodes*                    city_nodes_ = nullptr;
     // Node citizenship: contributed by MrJambix in #19.

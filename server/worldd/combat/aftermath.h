@@ -36,6 +36,7 @@
 #include "combat/poi_gear.h"
 #include "combat/poi_rewards.h"
 #include "combat/rewards.h"
+#include "combat/zoi_rewards.h"
 #include "items/currency.h"
 #include "svc/services.h"
 #include "world/actor_registry.h"
@@ -205,6 +206,7 @@ public:
     struct Stats {
         uint64_t piles = 0, deaths = 0, corpses_with_loot = 0, corpses_closed = 0, respawns = 0, loot_stacks = 0, loot_taken = 0, xp_awarded = 0;
         uint64_t poi_tables = 0;   // the reward tables the points of interest added to kills 
+        uint64_t zoi_tables = 0;   // the reward tables the zones of influence added to kills
         uint64_t gear_capped = 0;  // the kills whose corpse the gear cap acted on (it rolled more than one gear item and kept one)
         uint64_t types_capped = 0; // the kills whose corpse the type cap acted on (it rolled more than one type of an emblem, a material or a recipe and kept one)
         uint64_t poi_gear_kills = 0;      // the kills a point of interest's set gear rule governed (combat/poi_gear.h)
@@ -247,6 +249,13 @@ public:
     void set_poi_rewards(const PoiRewards* poi) { poi_ = poi; poi_gear_ready_ = false; }
     /// The tables the points of interest added to the last kill that rolled (empty when it added none).
     const std::vector<int64_t>& last_poi_tables() const { return last_poi_tables_; }
+    /// The reward tables of the zones of influence (combat/zoi_rewards.h).  A creature that dies in a zone of influence whose record names reward tables rolls
+    /// the table of each of its entries whose expression the creature's tags satisfy (its spawn's, its Blueprint's GameplayTags or its actor Tags), on top of its
+    /// Blueprint's, asset's and instance's (a huntable's items are cleared with the rest).  The reward book must hold the tables.  Without one (null) nothing is
+    /// added.  Outlives the module.
+    void set_zoi_rewards(const ZoiRewards* zoi) { zoi_ = zoi; }
+    /// The tables the zones of influence added to the last kill that rolled (empty when it added none).
+    const std::vector<int64_t>& last_zoi_tables() const { return last_zoi_tables_; }
 
     /// Who gets the loot of a kill (the group's rules, the side with the most damage): called once per kill that rolls loot (not a game master's, not a huntable's) with at least one fighter, before the
     /// roll.  Without one every fighter may open the corpse, as before groups had rules.  Outlives the module.
@@ -366,7 +375,9 @@ private:
     LootSideFn                 loot_side_;
     const world::CityNodes*    nodes_ = nullptr;
     const PoiRewards*          poi_ = nullptr;
+    const ZoiRewards*          zoi_ = nullptr;
     std::vector<int64_t>       last_poi_tables_;
+    std::vector<int64_t>       last_zoi_tables_;
     std::map<uint64_t, Corpse> corpses_;
     std::vector<Respawn>       respawns_;
     loot::RollBook             rolls_;

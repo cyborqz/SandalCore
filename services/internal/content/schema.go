@@ -808,6 +808,9 @@ func Create(db *sql.DB) error {
 	if err := createPoi(db); err != nil {
 		return err
 	}
+	if err := createZoiRewards(db); err != nil {
+		return err
+	}
 	if err := createWars(db); err != nil {
 		return err
 	}

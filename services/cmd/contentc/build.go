@@ -58,7 +58,8 @@ import (
 // 65 Compiled GetFishWeight fish crate BaseItemValue formulas into content.db
 // 66 Exported crate_record and item_crate packed/cargo_loot metadata into content.db
 // 67 Exported ab_modify_effect, EffectRemovalFilter target GUIDs, and EssenceHarvest trigger fix into content.db
-const Version = "67"
+// 68 added zoi_reward, the reward tables each zone of influence rolls on a kill inside it (ZOIRecordBase.ZOIRewardTables)
+const Version = "68"
 
 // Options say what Build reads and writes.
 type Options struct {
@@ -545,6 +546,9 @@ func Build(ctx context.Context, opt Options) (*Summary, error) {
 		return nil, err
 	}
 	if err := buildPoi(w, src, &opt, meta); err != nil {
+		return nil, err
+	}
+	if err := buildZoiRewards(w, src, &opt, meta); err != nil {
 		return nil, err
 	}
 	if err := buildWars(w, src, &opt, meta); err != nil {
