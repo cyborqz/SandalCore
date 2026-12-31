@@ -112,6 +112,10 @@ namespace mayoral {
 inline constexpr int64_t kRefreshPeriodMs = 24ll * 3600 * 1000;             // the offer refreshes once a day
 inline constexpr int64_t kPastKeepMs = 30ll * 24 * 3600 * 1000;             // an ended commission stays this long after its end
 inline constexpr size_t  kMaxKept = 400;                                    // the most commissions a node keeps (the oldest ended ones go first)
+/// A node modification a finished commission gives never runs more than this after the finish that added to it, when finished commissions of one modification add up (a modification whose
+/// own length is longer keeps its length).  The game's own limit is not known: this one is our choice, and this is the one place that says it.  A finished commission is not forgotten
+/// while its modifications may still run (sweep).
+inline constexpr int64_t kBoonLimitMs = 72ll * 3600 * 1000;
 
 /// The commissions of the node that are running (not ended).
 size_t running(const NodeMayoral& n);

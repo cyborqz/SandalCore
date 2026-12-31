@@ -78,10 +78,20 @@ func TestTheNodeActionDoneTableKeepsItsRules(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT pg_typeof(done_at)::text FROM node_action_done LIMIT 1`).Scan(&done); err != nil || done != "timestamp with time zone" {
 		t.Errorf("done_at is %q (%v), want a timestamp with time zone that defaults to the time of the insert", done, err)
 	}
-	var indexed bool
-	if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_indexes WHERE schemaname = current_schema() AND tablename = 'node_action_done'
-		AND indexdef LIKE '%(done_at)')`).Scan(&indexed); err != nil || !indexed {
+	// The index is looked up in pg_index and pg_attribute, not in the view pg_indexes: the view builds the definition of every index of the database (pg_get_indexdef), which opens the
+	// indexes of the other tests' schemas, and fails with "could not open relation with OID" while another package's test drops its schema (see migration0011_test.go).  This reads only
+	// the table's own index: one plain ascending key column and nothing else (no expression, no condition, no included column), the rule the old text '%(done_at)' held.
+	indexedOn := func(column string) (bool, error) {
+		var indexed bool
+		err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_index x JOIN pg_attribute a ON a.attrelid = x.indrelid AND a.attnum = x.indkey[0]
+			WHERE x.indrelid = 'node_action_done'::regclass AND x.indnatts = 1 AND x.indexprs IS NULL AND x.indpred IS NULL AND x.indoption[0] = 0 AND a.attname = $1)`, column).Scan(&indexed)
+		return indexed, err
+	}
+	if indexed, err := indexedOn("done_at"); err != nil || !indexed {
 		t.Errorf("node_action_done has no index on done_at (%v)", err)
+	}
+	if indexed, err := indexedOn("action_key"); err != nil || indexed { // (the lookup tells the columns apart: the primary key spans two columns and is no match either)
+		t.Errorf("the lookup finds an index on action_key (%v): it proves nothing", err)
 	}
 }
 

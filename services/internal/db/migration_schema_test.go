@@ -158,10 +158,16 @@ func schemaSnapshot(t *testing.T, pool *pgxpool.Pool, skips ...schemaSkip) []str
 			args: []any{f.tables, f.constraints},
 		},
 		{
-			sql: `SELECT 'index ' || tablename || ' ' || indexdef
-				FROM pg_indexes
-				WHERE schemaname = current_schema()
-				  AND NOT (tablename = ANY($1::text[]))
+			// the same text as the view pg_indexes gives, from this schema's indexes only: the CTE is materialized first, so pg_get_indexdef never opens an index of another test's schema
+			sql: `WITH mine AS MATERIALIZED (
+					SELECT x.indexrelid, c.relname AS tablename, i.relname AS indexname
+					FROM pg_index x
+					JOIN pg_class c ON c.oid = x.indrelid
+					JOIN pg_class i ON i.oid = x.indexrelid
+					WHERE i.relnamespace = current_schema()::regnamespace AND c.relkind IN ('r', 'm', 'p') AND i.relkind IN ('i', 'I'))
+				SELECT 'index ' || tablename || ' ' || pg_get_indexdef(indexrelid)
+				FROM mine
+				WHERE NOT (tablename = ANY($1::text[]))
 				  AND NOT (indexname = ANY($2::text[]))
 				ORDER BY 1`,
 			args: []any{f.tables, f.indexes},

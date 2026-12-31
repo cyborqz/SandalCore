@@ -26,6 +26,7 @@
 #include "fake_node_store.h"
 #include "test_registry.h"
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cmath>

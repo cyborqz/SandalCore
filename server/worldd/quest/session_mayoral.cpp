@@ -35,10 +35,15 @@
 #include "world/elections.h"
 #include "world/mayoral_commissions.h"
 #include "world/node_reputation.h"
+#include "world/node_rewards.h"
 
 #include <spdlog/spdlog.h>
 
+#include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <string>
+#include <vector>
 
 namespace aoc { namespace worldd {
 
@@ -63,6 +68,40 @@ std::function<bool(const world::MayoralRecord&)> mayoral_usable(const quest::Que
         const content::QuestRow* q = qb ? qb->quest(r.twin) : nullptr;
         return q && !q->disabled;
     };
+}
+
+/// The one line a commission that ended with all its hand-ins writes about the node buffs it starts: each modification of its record's reward (the effects it puts on, else the
+/// modification's record) and when it ends, as the node's finished commissions give them with this one (`node_state` already holds it as ended).
+void log_commission_buffs(const world::NodeRewards* book, const abilities::Catalog* catalog, int64_t node, const world::MayoralRecord& rec, const std::string& commission,
+                          const world::NodeMayoral& node_state, const world::MayoralData& data, int64_t now_ms) {
+    if (!book) {
+        spdlog::info("[mayoral] node {}: the commission {} ended complete: the world reads no node rewards, so it starts no node buff", node, commission);
+        return;
+    }
+    const std::vector<world::RewardMod>* mods = book->mods_of(rec.reward_id);
+    const std::vector<world::RunningMod> running = world::running_commission_mods(node_state, data, *book, now_ms);
+    std::string text;
+    for (const world::RewardMod& m : mods ? *mods : std::vector<world::RewardMod>{}) {
+        std::string label;
+        for (const world::NodeBoon& b : book->boons_of(m.mod)) {
+            const abilities::EffectDef* def = catalog ? catalog->effect(b.effect) : nullptr;
+            if (!label.empty()) label += " + ";
+            if (def && !def->row.display_name.empty()) label += def->row.display_name;
+            else if (def) label += def->row.name;
+            else label += "effect " + std::to_string(b.effect);
+        }
+        if (label.empty()) label = "modification " + std::to_string(m.mod);
+        const auto end = std::find_if(running.begin(), running.end(), [&](const world::RunningMod& u) { return u.mod == m.mod; });
+        if (!text.empty()) text += "; ";
+        if (end == running.end()) {
+            text += label + " (already over)";
+        } else {
+            char hours[32];
+            std::snprintf(hours, sizeof hours, "%.1f", static_cast<double>(end->end_ms - now_ms) / 3600000.0);
+            text += label + " until " + std::to_string(end->end_ms) + " ms Unix (in " + hours + " h)";
+        }
+    }
+    spdlog::info("[mayoral] node {}: the commission {} ended complete: its node buffs: {}", node, commission, text.empty() ? std::string("none (its reward gives no modification)") : text);
 }
 
 }  // namespace
@@ -393,6 +432,8 @@ void PlayerSession::sweep_mayoral_commissions() {
             const world::MayoralRecord* rec = data->find(x.commission);
             spdlog::info("[mayoral] node {}: the commission {} ({}) ended: {}; its record cools for {} hour(s)", node, rec ? rec->name : std::to_string(x.commission), mayoral::guid_hex(x.guid),
                          x.completed ? "it has all its hand-ins" : "its time ran out", rec ? rec->cooldown_ms / 3600000 : 0);
+            if (x.completed && rec) log_commission_buffs(world_->node_rewards(), world_->ability_catalog(), node, *rec, mayoral::guid_hex(x.guid), probe, *data, now_ms);
+            if (x.completed) mw.note_finish();   // (the players in its zone and its citizens look at the node buffs at once)
         }
         el->change_node(node, [&](world::NodeElection& ne) {
             ne.mayoral = probe;
@@ -498,11 +539,18 @@ void PlayerSession::mayoral_pay_apply(Connection& conn, const MayoralPay& pay, C
     (void)now;
     size_t hand_ins = 0;
     if (world::Elections* el = world_ ? world_->elections() : nullptr) {
+        bool last = false;   // this hand-in is the one that reached the commission's count
         el->change_node(pay.node, [&](world::NodeElection& ne) {   // (the store has the count already: the world's node follows, and is queued again as the same rows)
             const bool counted = mayoral::count_hand_in(ne.mayoral, pay.guid, character_id_);
-            if (const world::MayoralCommission* c = mayoral::find(ne.mayoral, pay.guid)) hand_ins = c->done.size();
+            if (const world::MayoralCommission* c = mayoral::find(ne.mayoral, pay.guid)) {
+                hand_ins = c->done.size();
+                const world::MayoralData* data = world_->mayoral().data();
+                const world::MayoralRecord* rec = data ? data->find(c->commission) : nullptr;
+                last = counted && rec && static_cast<int64_t>(hand_ins) >= rec->completion_count;
+            }
             return counted;
         });
+        if (last) world_->mayoral().sweep_soon();   // the commission ends now (the next tick's sweep, not up to its 5 seconds later): its node buffs start at the last hand-in
         world_->save_elections();
     }
     if (emit_currency && pay.currency > 0) {   // the purse is stored with the call: the client learns of it now

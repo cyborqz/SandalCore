@@ -119,7 +119,7 @@ func TestMigration0027FromAnEmptyDatabase(t *testing.T) {
 		t.Errorf("a fresh database did not record version 27: %v", appliedVersions(t, pool))
 	}
 	var n int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_indexes WHERE schemaname = current_schema() AND indexname = 'character_mails_character'`).Scan(&n); err != nil || n != 1 {
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_class WHERE relkind IN ('i', 'I') AND relnamespace = current_schema()::regnamespace AND relname = 'character_mails_character'`).Scan(&n); err != nil || n != 1 {
 		t.Errorf("the read's index: %d, %v; want 1", n, err)
 	}
 	for _, name := range mailConstraints {

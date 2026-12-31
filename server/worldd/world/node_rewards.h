@@ -15,8 +15,14 @@
 //    the commodities CommoditiesToGiveNode: the node's stores gain them when the modification starts (each commodity as the item it makes).
 //  Modelled: a boon is one stack for each running modification that gives it (the effects stack in place, at most 10); caravan and mount boons have nothing to
 //  land on yet; an alignment other than NodeCitizen is read as citizenship too (the data names no other).
+//
+//  The modifications a node's finished commissions run are WORKED OUT, never saved (running_commission_mods): a commission that ended with all its hand-ins (NodeMayoral, saved
+//  with its end) gives each modification of its record's reward from that end for the modification's Duration; a modification that is still running when another finish gives it
+//  again runs one Duration longer, up to kBoonLimitMs after that finish [modelled: the game's data does not say what a second finish does; its time is added].
 // ============================================================================
 #pragma once
+
+#include "world/mayoral_commissions.h"
 
 #include <cstdint>
 #include <map>
@@ -76,6 +82,25 @@ private:
     std::map<int64_t, std::vector<NodeBoon>>          boons_;
     std::map<int64_t, std::vector<NodeCommodityGift>> commodities_;
 };
+
+/// A node modification that finished commissions run, and when it ends (Unix milliseconds).
+struct RunningMod {
+    int64_t mod = 0;
+    int64_t end_ms = 0;
+    bool operator==(const RunningMod&) const = default;
+};
+
+/// The modifications the node's finished commissions run at `now_ms`, each with its end, by modification record: only those that end after `now_ms`.
+///
+/// The commissions of `n` that ended with all their hand-ins (`ended_ms` set, `completed`) are taken in the order of their ends (ties by guid, then modification), never in the order
+/// of the vector, and each gives every modification of its record's reward (once, whatever the reward lists) for that modification's duration:
+///   - when the modification is not running at that finish, it ends at `ended_ms + duration`;
+///   - when it is still running, its end moves by `duration`;
+///   - its end is never later than `ended_ms + max(mayoral::kBoonLimitMs, duration)`.
+/// Two commissions, of one record or of two, that give the same modification give the same running modification.  A commission that ran out of time without all its hand-ins gives
+/// nothing; neither does one whose record the data lost or whose reward the tables do not list.  Pure: nothing is read but the arguments, and the time of the call changes only which
+/// of the modifications are left (never an end).
+std::vector<RunningMod> running_commission_mods(const NodeMayoral& n, const MayoralData& d, const NodeRewards& r, int64_t now_ms);
 
 /// Whether boon `b` of a node reaches a character: `citizen` (the account is a citizen of that node), `rank` its rank there (kNoReputationRank for none) and
 /// `in_zone` (it stands in the node's zone of influence).

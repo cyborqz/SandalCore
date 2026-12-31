@@ -105,7 +105,7 @@ func TestMigration0034FromAnEmptyDatabase(t *testing.T) {
 		t.Errorf("a fresh database did not record version 34: %v", appliedVersions(t, pool))
 	}
 	var n int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_indexes WHERE schemaname = current_schema() AND indexname = 'market_storefronts_by_node'`).Scan(&n); err != nil || n != 1 {
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_class WHERE relkind IN ('i', 'I') AND relnamespace = current_schema()::regnamespace AND relname = 'market_storefronts_by_node'`).Scan(&n); err != nil || n != 1 {
 		t.Errorf("index market_storefronts_by_node: %d, %v; want 1", n, err)
 	}
 	for _, name := range storefrontConstraints {

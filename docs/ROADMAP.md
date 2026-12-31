@@ -3,7 +3,7 @@
 > [!NOTE]
 > This roadmap reflects the ongoing development progress of SandalCore. SandalCore is a work in progress, not a final product. Features and milestones evolve continuously as the protocol is worked out and the server emulation advances.
 
-**Last updated:** 31 December 2026
+**Last updated:** 1 January 2027
 
 ---
 
@@ -133,10 +133,11 @@ Phases 1-6 (the network protocol, login, entering the world, stats, mounts, and 
 - Stealth: the full-bag pile on the ground, the client's own Camouflage look pinned on the wire, and creatures that detect a stealthed player by the game's rule.
 - Mob moves: the Skin Walkers heal themselves with Revitalization; the Hoarders open when their fight begins and close again after a lost fight, and the Animated Armor Blasters drop out of blast mode on a broken leash; the Ocular's far blink carries it to the place 16 m ahead of its target; the rare Frost Spiders (the Ysshokk and Ysshokk Arbiss) call their Weaverlings; and the Minotaur Summoners call a spirit wolf (with two or three stars also three ravens) and use it up with their commands. Still to come: the summons of the stronger Mycellions (their kid), the Ashen Haunts (an animated weapon) and the Cyclops Shaman (spirit wolves); the Plant Monsters' blink and the Ocular's other blinks; the bandits' short dash and the Skeletal Reapers' Shadowslip; and the Hoarders' closing up in the middle of a fight.
 - Combat abilities and finisher reactions: Rogue Caltrops ground throw and moving-target zone (with synced player and NPC IsMoving), Mage Frostbolt second shard splinter on Shocked targets, Summoner Hex duration reduction across finishers/pet/own hits with same-tick detonation, Rogue Throw Explosive bomb self-removal, and EssenceHarvest trigger fix.
+- The mayor's 24 hour node buffs (first part): a commission that ends with all its 100 hand-ins gives its node's buffs for 24 hours, up to 72 hours when another one ends while they run. The combat, gathering, crafting and processing buffs work for everyone in the node's zone or for the node's citizens, with the real time left on the icon, through relogs, restarts and deaths. The Adventuring XP and Luck buffs show but do not count yet, and the goods some commissions give are next.
 
 ### Left
 - Quests: objects that stand in the map itself (the Harbinger quests), group quests and events.
-- Commissions: the town boards' rerolls, and the mayor's 24 hour node buffs and war commissions.
+- Commissions: the town boards' rerolls, the Adventuring XP and Luck buffs and the node goods of the mayor's commissions, and war commissions.
 - Reactions: the Bard's Cheerful, Pensive and Epic melodies at a finisher, the debuffs of its damage melodies, checking the other classes' finisher effects against the game, and the reactions that wait for you being hit or for other events.
 - Crafting ratings from guild perks (once guild levels and perks are added).
 - Storage: guild storage.

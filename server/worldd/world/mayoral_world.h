@@ -30,8 +30,16 @@ public:
         const uint64_t low = rd();
         dice_.state = (high << 32) ^ low;
     }
-    void set_data(MayoralData d) { data_ = std::move(d); }
+    void set_data(MayoralData d) {
+        data_ = std::move(d);
+        ++data_epoch_;
+    }
     const MayoralData* data() const { return data_ ? &*data_ : nullptr; }
+    /// Counts the sets of the data: what is worked out from it (a node's commissions' buffs) is worked out again when it changes.
+    uint64_t data_epoch() const { return data_epoch_; }
+    /// Counts the commissions that ended with all their hand-ins (the sweep): a session that sees it change looks at the node buffs at once, not at its next look.
+    uint64_t finish_epoch() const { return finish_epoch_; }
+    void note_finish() { ++finish_epoch_; }
     MayoralDice& dice() { return dice_; }
     /// A test's dice: a fixed seed, so a draw can be told.
     void set_seed(uint64_t seed) { dice_.state = seed; }
@@ -48,9 +56,12 @@ public:
 
     // ---- the sweep that ends the commissions whose time is out: at most once in `sweep_every_ms` (a test sets it lower)
     int64_t sweep_every_ms = 5000;
+    /// The next sweep runs at once, whatever the clock says: a hand-in that reached its commission's count ends it now and starts its node buffs.
+    void sweep_soon() { sweep_soon_ = true; }
     /// True when a sweep is due at `now_ms` (and the clock moves to it).
     bool sweep_due(int64_t now_ms) {
-        if (last_sweep_ms_ != 0 && now_ms - last_sweep_ms_ < sweep_every_ms) return false;
+        if (!sweep_soon_ && last_sweep_ms_ != 0 && now_ms - last_sweep_ms_ < sweep_every_ms) return false;
+        sweep_soon_ = false;
         previous_sweep_ms_ = last_sweep_ms_;
         last_sweep_ms_ = now_ms;
         return true;
@@ -67,6 +78,9 @@ private:
     MayoralDice                 dice_;
     std::map<uint64_t, int64_t> boards_;
     int64_t                     last_sweep_ms_ = 0, previous_sweep_ms_ = 0;
+    bool                        sweep_soon_ = false;
+    uint64_t                    data_epoch_ = 0;
+    uint64_t                    finish_epoch_ = 0;
 };
 
 }  // namespace aoc::worldd::world

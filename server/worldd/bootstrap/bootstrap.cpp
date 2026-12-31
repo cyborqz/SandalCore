@@ -2769,7 +2769,7 @@ std::optional<Send> PlayerBootstrap::good_move_ack(float time_stamp) const {
 // ============================================================================================================================
 
 /// A CurrentEffects item (the 16 commands of UAoCStatsComponent field 11, in the order of the schema), as pkt#8228 and #8301 carry them: Instigator and Source are
-/// the character's FGuid, SourceNode 0, no PvP force flag.
+/// the character's FGuid, SourceNode 0 (a node boon's is the node), no PvP force flag.
 repl::ElementState effect_item_state(const std::array<uint32_t, 4>& character_guid, const EffectItem& e) {
     repl::ElementState es;
     auto& v = es.values;
@@ -2784,7 +2784,7 @@ repl::ElementState effect_item_state(const std::array<uint32_t, 4>& character_gu
         v[static_cast<uint16_t>(11 + i)] = Value::i64(static_cast<int32_t>(character_guid[i]));   // SourceGuid
     }
     v[15] = Value::boolean(false);
-    v[16] = Value::i64(0);
+    v[16] = Value::i64(e.source_node);
     return es;
 }
 

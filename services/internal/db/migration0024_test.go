@@ -98,7 +98,7 @@ func TestMigration0024FromAnEmptyDatabase(t *testing.T) {
 		t.Errorf("a fresh database did not record version 24: %v", appliedVersions(t, pool))
 	}
 	var n int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_indexes WHERE schemaname = current_schema() AND indexname = 'character_friend_requests_expiry'`).Scan(&n); err != nil || n != 1 {
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_class WHERE relkind IN ('i', 'I') AND relnamespace = current_schema()::regnamespace AND relname = 'character_friend_requests_expiry'`).Scan(&n); err != nil || n != 1 {
 		t.Errorf("the expiry index: %d, %v; want 1", n, err)
 	}
 }

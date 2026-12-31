@@ -1230,6 +1230,40 @@ bool AbilityPipeline::grant_effect(int64_t effect_guid, int stacks, double now) 
 }
 // (C Y B | C.O.A)
 
+bool AbilityPipeline::set_effect(int64_t effect_guid, int stacks, std::optional<double> duration, int64_t source_node, double now) {
+    const EffectDef* d = catalog_ ? catalog_->effect(effect_guid) : nullptr;
+    if (!d) return false;
+    advance(now);
+    AbilityChange c;
+    EffectInst* on = nullptr;
+    for (EffectInst& e : effects_) {
+        if (e.def == d) {
+            on = &e;
+            break;
+        }
+    }
+    if (on) {
+        // in place: the same item, one run of the stats at the end.  Nothing is taken off first, so the maxima never drop between two steps and no current value is clamped.
+        const double dur = duration ? std::max(0.0, *duration) : kInf;
+        on->stacks = std::max(1, std::min(stacks, std::max(1, d->row.global_stack_limit)));
+        on->start = now_;
+        on->end = std::isinf(dur) ? kInf : now_ + dur;
+        on->source_node = source_node;
+        c.effects_changed.push_back(effect_item(*on));
+    } else {
+        apply_effect(c, *d, stacks, duration, now_, true);
+        for (EffectInst& e : effects_) {
+            if (e.def == d) e.source_node = source_node;   // (later changes of its item carry it)
+        }
+        for (bootstrap::EffectItem& item : c.effects_added) {
+            if (item.effect_guid == effect_guid) item.source_node = source_node;   // (the item this call adds, built by apply_effect before the node was known)
+        }
+    }
+    recompute(c);
+    emit({std::move(c), std::nullopt, now_, "the effect " + d->row.name + " is set"});
+    return true;
+}
+
 bool AbilityPipeline::remove_effect(int64_t effect_guid, double now) {
     advance(now);
     AbilityChange c;
@@ -1502,6 +1536,7 @@ bootstrap::EffectItem AbilityPipeline::effect_item(const EffectInst& e) const {
     item.duration = std::isinf(e.end) ? AbilityRuntime::kInfiniteDuration : static_cast<float>(e.end - e.start);
     item.tick_time = static_cast<float>(e.def->row.tick_timer);
     item.stacks = e.stacks;
+    item.source_node = e.source_node;
     return item;
 }
 

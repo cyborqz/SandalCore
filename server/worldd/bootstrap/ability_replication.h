@@ -62,6 +62,7 @@ struct EffectItem {
     float   duration = 0;        // Items.Duration; 3.40282347e+38 (FLT_MAX) for an infinite effect
     float   tick_time = 0;       // Items.TickTime: the effect's TickTimer (0 for none)
     int32_t stacks = 1;          // Items.CurrentStacks
+    int64_t source_node = 0;     // Items.SourceNode: the node's record Guid for a node boon, 0 for every other effect
 };
 
 /// A ReplicatedActiveAbilities item.  Instigator is the pawn; Targets is the pawn's CollisionCylinder when targets_self.

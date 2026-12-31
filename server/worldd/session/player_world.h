@@ -542,7 +542,10 @@ public:
     const world::ReputationRules& reputation_rules() const { return reputation_rules_; }
     /// The mayoral commissions' node rewards (world/node_rewards.h): set by main from content.db; null for a file from before the node reward tables (a done commission
     /// then gives its first NodeModification, which puts nothing on anyone).
-    void set_node_rewards(std::optional<world::NodeRewards> rewards) { node_rewards_ = std::move(rewards); }
+    void set_node_rewards(std::optional<world::NodeRewards> rewards) {
+        node_rewards_ = std::move(rewards);
+        commission_mods_.clear();   // (what was worked out from the old book)
+    }
     const world::NodeRewards* node_rewards() const { return node_rewards_ ? &*node_rewards_ : nullptr; }
     /// The accounts' citizenship as the sessions changed it since worldd started (account id -> its citizenship): what a later login of the account reads is older than this.
     const svc::Citizenship* account_citizenship(int64_t account) const {
@@ -651,6 +654,12 @@ public:
     void show_node_plots(int64_t node) const;
     /// The modifications the node's Operational buildings and their expansions run now (their effects are boons, session/player_node_boons.cpp).
     const std::vector<int64_t>& building_mods(int64_t node) const;
+    /// The modifications the node's finished commissions run at `now_ms` (Unix ms), each with its end (world/node_rewards.h running_commission_mods; session/player_node_boons.cpp).  Worked out
+    /// once for the world and kept until the node's records change (the elections' version) or the soonest of the ends passes, not for each player on each look.  The list is the world's:
+    /// use it at once.
+    const std::vector<world::RunningMod>& commission_mods(int64_t node, int64_t now_ms) const;
+    /// (tests) how many times commission_mods worked a node's list out.
+    size_t commission_mods_made() const { return commission_mods_made_; }
     /// What the buildings' ticks did so far (the tests and the log).
     size_t building_events() const { return building_events_; }
     /// A test: the node's plots, with no node data (node_plots and tick_buildings use them).
@@ -984,6 +993,14 @@ private:
     // Node levels: contributed by MrJambix in #19.
     double                               node_experience_rate_ = 100.0;
     mutable std::map<int64_t, std::vector<int64_t>> building_mods_;   // node -> the modifications its buildings run (show_node_plots)
+    struct CommissionMods {   // a node's finished commissions' modifications as commission_mods worked them out, and what they were worked out from
+        bool                           made = false;
+        uint64_t                       version = 0, data_epoch = 0;   // the elections' version and the commissions' data it was worked out from
+        int64_t                        at_ms = 0, next_end_ms = 0;    // the time it was worked out for, and the soonest end in it (no more of the list is true after that)
+        std::vector<world::RunningMod> mods;
+    };
+    mutable std::map<int64_t, CommissionMods> commission_mods_;   // node -> its list (commission_mods)
+    mutable size_t                       commission_mods_made_ = 0;
     mutable std::map<int64_t, std::vector<int64_t>> station_mods_sent_;   // node -> what its stations were last brought to (refresh_station_modifications); a node not in it was brought to none
     std::map<int64_t, std::vector<world::PlotInfo>> plots_for_test_;
     std::map<int64_t, std::vector<int64_t>>         mods_for_test_;

@@ -116,7 +116,7 @@ func TestMigration0032FromAnEmptyDatabase(t *testing.T) {
 	}
 	var n int
 	for _, index := range []string{"character_trades_char_a_idx", "character_trades_char_b_idx"} {
-		if err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_indexes WHERE schemaname = current_schema() AND indexname = $1`, index).Scan(&n); err != nil || n != 1 {
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_class WHERE relkind IN ('i', 'I') AND relnamespace = current_schema()::regnamespace AND relname = $1`, index).Scan(&n); err != nil || n != 1 {
 			t.Errorf("index %s: %d, %v; want 1", index, n, err)
 		}
 	}

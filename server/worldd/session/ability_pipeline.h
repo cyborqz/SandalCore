@@ -652,6 +652,13 @@ public:
     /// event. False for an effect the catalog does not have.
     bool grant_effect(int64_t effect_guid, int stacks, double now);
 
+    /// Puts an effect record on the caster so that it holds exactly `stacks` stacks (at most the record's global limit) and ends `duration` seconds from `now` (nullopt: the record's own
+    /// duration; the node boons' records have none: infinite), and its CurrentEffects item names `source_node` (the node whose modifications give it, 0 for none).  An instance that is on
+    /// already is changed IN PLACE (its item, its EffectId, its mods; one run of the stats): taking it off and putting it on again would drop the maxima for an instant, and the stats clamp
+    /// Health and Mana (current values) to a lower maximum, so a boon that gained a stack or a later end would cost the character what it held.  The change is an event.  False for an
+    /// effect the catalog does not have.
+    bool set_effect(int64_t effect_guid, int stacks, std::optional<double> duration, int64_t source_node, double now);
+
     /// Reactions (contentc version 35, session/ability_reactions.cpp). The effects the character's ranks grant (its passives) that carry reactions are the
     /// session's, not pipeline effects: the session tells the pipeline which it holds, whenever its ranks, level, class or weapon in hand change. The effects
     /// the pipeline holds (a melody's, a buff's) carry theirs by themselves.
@@ -992,6 +999,7 @@ private:
         const abilities::EffectDef* def = nullptr;
         int                         stacks = 1;
         double                      start = 0, end = 0;           // end: infinity for an infinite effect
+        int64_t                     source_node = 0;              // the CurrentEffects item's SourceNode: the node whose modifications give a node boon (set_effect), else 0
         double                      next_tick = 0;                // infinity: none
         std::vector<stats::EffectMod> mods;                       // one stack's values
         /// A creature's hit put it on the player: the world worked its numbers and runs its Apply, Tick and Expire hits from the creature (the player's own runtime only

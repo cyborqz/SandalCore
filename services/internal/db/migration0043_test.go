@@ -126,7 +126,7 @@ func TestMigration0043FromAnEmptyDatabase(t *testing.T) {
 		}
 	}
 	var idx int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_indexes WHERE schemaname = current_schema() AND tablename = 'world_crates' AND indexname = 'world_crates_expires_at_idx'`).Scan(&idx); err != nil || idx != 1 {
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_class i JOIN pg_index x ON x.indexrelid = i.oid WHERE i.relkind IN ('i', 'I') AND i.relnamespace = current_schema()::regnamespace AND x.indrelid = 'world_crates'::regclass AND i.relname = 'world_crates_expires_at_idx'`).Scan(&idx); err != nil || idx != 1 {
 		t.Errorf("index world_crates_expires_at_idx: %d, %v; want 1", idx, err)
 	}
 }

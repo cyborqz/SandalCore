@@ -221,10 +221,12 @@ std::vector<Ended> sweep(NodeMayoral& n, const MayoralData& d, int64_t now_ms, s
     const auto old = [&](const MayoralCommission& c) { return c.ended_ms != 0 && c.ended_ms + kPastKeepMs <= now_ms; };
     gone += static_cast<size_t>(std::count_if(n.commissions.begin(), n.commissions.end(), old));
     n.commissions.erase(std::remove_if(n.commissions.begin(), n.commissions.end(), old), n.commissions.end());
+    // (a commission that finished complete less than kBoonLimitMs ago may still give a node modification: it is never the one that goes, even when the node holds more than kMaxKept)
+    const auto gives = [&](const MayoralCommission& c) { return c.completed && c.ended_ms != 0 && c.ended_ms + kBoonLimitMs > now_ms; };
     while (n.commissions.size() > kMaxKept) {   // (the oldest ended one goes first; a running one is never forgotten)
         auto oldest = n.commissions.end();
         for (auto it = n.commissions.begin(); it != n.commissions.end(); ++it) {
-            if (it->ended_ms != 0 && (oldest == n.commissions.end() || it->ended_ms < oldest->ended_ms)) oldest = it;
+            if (it->ended_ms != 0 && !gives(*it) && (oldest == n.commissions.end() || it->ended_ms < oldest->ended_ms)) oldest = it;
         }
         if (oldest == n.commissions.end()) break;
         n.commissions.erase(oldest);

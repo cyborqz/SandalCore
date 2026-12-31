@@ -387,6 +387,21 @@ struct Mirror {
     };
     std::map<int32_t, ActiveAbility> abilities;      // ElementID -> the item
     std::map<int32_t, int64_t> effects;              // ElementID -> EffectGUID
+    /// The CurrentEffects items as the client has them (the node buffs' tests): the item as the server sent it, by ElementID, and every add or change in order with whether it was an add.
+    struct EffectSeen {
+        int64_t guid = 0;
+        double  start = 0;
+        float   duration = 0;
+        int64_t stacks = 0;
+        int64_t source_node = 0;
+        int32_t id = 0;
+        bool    added = false;   // the ElementID was not in the array before
+    };
+    std::map<int32_t, EffectSeen> effect_items;
+    std::vector<EffectSeen>       effect_log;
+    size_t                        effect_deletes = 0;
+    std::vector<int64_t>          deleted_effects;   // the record of every item deleted, in order
+    std::vector<float>            health_log;       // every Health value the client was sent, in order
     std::map<int32_t, int64_t> cooldowns;            // ElementID -> AbilityGuid
     std::vector<std::pair<double, float>> stamina;   // (time, value) of every Stamina item received
     std::vector<std::pair<double, int32_t>> ends;    // (time, ClientInstanceId) of every ClientEndAbility
@@ -603,8 +618,28 @@ private:
     void stats_field(const repl::FastArrayField& f, double at) {
         const std::string name = class_named("UAoCStatsComponent").field(f.field)->name;
         if (name == "CurrentEffects") {
-            for (const int32_t id : f.delta.deleted) effects.erase(id);
-            for (const auto& c : f.delta.changed) effects[c.id] = i64(c.values, 2);
+            for (const int32_t id : f.delta.deleted) {
+                const auto gone = effect_items.find(id);
+                if (gone != effect_items.end()) deleted_effects.push_back(gone->second.guid);
+                effects.erase(id);
+                effect_items.erase(id);
+                ++effect_deletes;
+            }
+            for (const auto& c : f.delta.changed) {
+                effects[c.id] = i64(c.values, 2);
+                EffectSeen s;
+                s.id = c.id;
+                s.added = effect_items.find(c.id) == effect_items.end();
+                s.guid = i64(c.values, 2);
+                const repl::Value* start = val(c.values, 3);
+                const repl::Value* duration = val(c.values, 4);
+                s.start = start && start->get_if<double>() ? *start->get_if<double>() : 0.0;
+                s.duration = duration && duration->get_if<float>() ? *duration->get_if<float>() : 0.0f;
+                s.stacks = i64(c.values, 6);
+                s.source_node = i64(c.values, 16);
+                effect_items[c.id] = s;
+                effect_log.push_back(s);
+            }
             return;
         }
         if (name == "StatRepFloatArrayEveryoneProxy") {
@@ -627,6 +662,7 @@ private:
             const repl::StatInt32Inst* item = v ? v->get_if<repl::StatInt32Inst>() : nullptr;
             if (!item) continue;
             stats[item->record] = std::bit_cast<float>(item->value);
+            if (item->record == content::kGuidHealth) health_log.push_back(std::bit_cast<float>(item->value));
             if (item->record == kStamina) stamina.emplace_back(at, std::bit_cast<float>(item->value));
         }
     }

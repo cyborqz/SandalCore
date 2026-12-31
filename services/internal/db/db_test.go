@@ -424,7 +424,7 @@ func TestSchemaConstraints(t *testing.T) {
 
 	var n int
 	if err := pool.QueryRow(ctx,
-		"SELECT count(*) FROM pg_indexes WHERE schemaname = current_schema() AND indexname = 'login_tokens_expires'").Scan(&n); err != nil || n != 1 {
+		"SELECT count(*) FROM pg_class WHERE relkind IN ('i', 'I') AND relnamespace = current_schema()::regnamespace AND relname = 'login_tokens_expires'").Scan(&n); err != nil || n != 1 {
 		t.Errorf("index login_tokens_expires: n=%d err=%v", n, err)
 	}
 }

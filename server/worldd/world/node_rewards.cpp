@@ -13,7 +13,10 @@
 #include <sqlite3.h>
 
 #include <algorithm>
+#include <limits>
+#include <map>
 #include <set>
+#include <tuple>
 #include <utility>
 
 namespace aoc::worldd::world {
@@ -114,6 +117,43 @@ const std::vector<NodeBoon>& NodeRewards::boons_of(int64_t mod) const {
 const std::vector<NodeCommodityGift>& NodeRewards::commodities_of(int64_t mod) const {
     const auto it = commodities_.find(mod);
     return it == commodities_.end() ? kNoCommodities : it->second;
+}
+
+std::vector<RunningMod> running_commission_mods(const NodeMayoral& n, const MayoralData& d, const NodeRewards& r, int64_t now_ms) {
+    struct Finish {
+        int64_t   at = 0;
+        MayorGuid guid;
+        int64_t   mod = 0;
+        int64_t   duration_ms = 0;
+    };
+    std::vector<Finish> finishes;
+    for (const MayoralCommission& c : n.commissions) {
+        if (c.ended_ms == 0 || !c.completed) continue;   // (running, or out of time without all its hand-ins: it gives nothing)
+        const MayoralRecord* rec = d.find(c.commission);
+        const std::vector<RewardMod>* mods = rec ? r.mods_of(rec->reward_id) : nullptr;
+        if (!mods) continue;
+        std::set<int64_t> given;   // (a reward that lists one modification twice gives it once)
+        for (const RewardMod& m : *mods) {
+            if (m.mod == 0 || m.duration_ms <= 0 || !given.insert(m.mod).second) continue;
+            finishes.push_back(Finish{c.ended_ms, c.guid, m.mod, m.duration_ms});
+        }
+    }
+    // the order of the finishes is theirs, never the vector's: a finish that adds to a running modification needs the finishes before it
+    std::sort(finishes.begin(), finishes.end(), [](const Finish& a, const Finish& b) {
+        return std::tie(a.at, a.guid.a, a.guid.b, a.guid.c, a.guid.d, a.mod) < std::tie(b.at, b.guid.a, b.guid.b, b.guid.c, b.guid.d, b.mod);
+    });
+    const auto add = [](int64_t a, int64_t b) { return a > std::numeric_limits<int64_t>::max() - b ? std::numeric_limits<int64_t>::max() : a + b; };   // (a finish and a length: never past the int64)
+    std::map<int64_t, int64_t> ends;   // modification -> its end after the finishes so far
+    for (const Finish& f : finishes) {
+        int64_t& end = ends[f.mod];   // (0 for a modification no finish gave yet: not running)
+        const int64_t from = end > f.at ? end : f.at;   // still running at this finish: the length is added to its end; else it starts now
+        end = std::min(add(from, f.duration_ms), add(f.at, std::max(mayoral::kBoonLimitMs, f.duration_ms)));
+    }
+    std::vector<RunningMod> out;
+    for (const auto& [mod, end] : ends) {
+        if (end > now_ms) out.push_back(RunningMod{mod, end});
+    }
+    return out;
 }
 
 bool boon_reaches(const NodeBoon& b, bool citizen, int rank, bool in_zone) {
