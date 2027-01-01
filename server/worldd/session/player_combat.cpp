@@ -409,8 +409,11 @@ void PlayerSession::apply_kill(Connection& conn, const combat::KillReward& k, Cl
     const std::span<const content::AutoGrant> grants = world_ ? world_->auto_grants() : std::span<const content::AutoGrant>();
     leveling::XpResult xp;
     xp.before = xp.after = progress_;
+    int64_t earned = 0;   // what the player is given for the kill: the creature's worth times the XP buff
     if (curve && k.adventuring_xp > 0) {
-        xp = leveling::add_xp(*curve, grants, progress_, k.adventuring_xp);
+        const leveling::Xp gain = earned_xp(k.adventuring_xp);
+        earned = gain.amount();
+        xp = leveling::add_xp(*curve, grants, progress_, gain);
         progress_ = xp.after;
         progress_changed_ = true;
     }
@@ -475,7 +478,7 @@ void PlayerSession::apply_kill(Connection& conn, const combat::KillReward& k, Cl
         }
     }
     spdlog::log(level_for(use_logged_), "[session] {}: killed {} (level {}): Adventuring +{} XP{}{} (now {} XP, debt {}){}", name(), !k.shown.empty() ? k.shown : (k.name.empty() ? k.blueprint : k.name), k.level,
-                k.adventuring_xp, weapon_text, leveled ? ", level " + std::to_string(xp.after.level) : "", progress_.xp, progress_.debt, k.loot ? "; there is loot" : "");
+                earned, weapon_text, leveled ? ", level " + std::to_string(xp.after.level) : "", progress_.xp, progress_.debt, k.loot ? "; there is loot" : "");
     if (xp.changed() || !weapon_changes.empty()) hand_over_progress(leveled || weapons_leveled ? "a level-up" : "XP earned");
     quest_kill(conn, k, now);   // quests: the Kill objectives
 }

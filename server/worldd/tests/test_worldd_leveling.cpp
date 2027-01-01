@@ -10,6 +10,8 @@
 //    the curve          thresholds, the level of a total, the cap (25) and the most XP the tracker holds, the span of a level
 //    the scrolls' XP    the formula contentc resolved: (curve(target) - curve(level) + debt) / max(0.001, 1 + mult) + 10
 //    a grant of XP      the debt paid first, the levels crossed, the ranks they grant in order, the cap and an overflow past it
+//    the XP earned      the Adventuring XP a player earns is the plain amount times Max(0.001, 1 + AdventuringXPAddMult), to the nearest point; a level scroll's grant, earned like
+//                       any other, lands exactly on its target level (and fell short before the multiplier), with the real reward rows of content.db when AOC_CONTENT_DB is set
 //    the uses           a level scroll, a class scroll (one's own class refused), a gear scroll, a consumables scroll, a scroll that is
 //                       not consumed, an action of another type, an unmodelled table, a table whose predicate the level fails, an item
 //                       that is not used
@@ -25,9 +27,11 @@
 
 #include <sqlite3.h>
 
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -42,6 +46,12 @@ static int g_pass = 0, g_fail = 0;
 #define CHECK(cond, msg) do { \
     if (cond) { std::printf("  [ok ] %s\n", msg); g_pass++; } \
     else { std::printf("  [FAIL] %s\n", msg); g_fail++; } \
+} while (0)
+
+#define CHECKF(cond, ...) do { \
+    char checkf_buf[512]; \
+    std::snprintf(checkf_buf, sizeof checkf_buf, __VA_ARGS__); \
+    CHECK(cond, checkf_buf); \
 } while (0)
 
 static bool contains(const std::string& s, const char* part) { return s.find(part) != std::string::npos; }
@@ -136,7 +146,7 @@ static void test_xp(const content::ContentDb& db) {
 // C_Y_B : CoA
 
     // a grant: 1 -> 10 with Sprint Training I (5) and Endurance Training I (10)
-    leveling::XpResult r = leveling::add_xp(c, universal, p, 418410);
+    leveling::XpResult r = leveling::add_xp(c, universal, p, leveling::Xp::exact(418410));
     CHECK(r.after.level == 10 && r.after.xp == 418410 && r.after.debt == 0 && r.leveled() && r.changed(), "418,410 XP at level 1: level 10, the total 418,410");
     CHECK(r.granted.size() == 2 && r.granted[0]->level_requirement == 5 && r.granted[0]->rank_guid == gm::kSprint1Rank && r.granted[1]->level_requirement == 10 &&
               r.granted[1]->rank_guid == gm::kStamBoost1Rank,
@@ -144,22 +154,22 @@ static void test_xp(const content::ContentDb& db) {
     CHECK(r.granted[1]->mods.size() == 1 && r.granted[1]->mods[0].stat_guid == content::kGuidMaxStamina && r.granted[1]->mods[0].value == 10,
           "Endurance Training I's mod: MaxStamina +10");
     // on to 15: Guard Training I only
-    leveling::XpResult r2 = leveling::add_xp(c, universal, r.after, *leveling::scroll_xp(c, 15, r.after, 0, 10));
+    leveling::XpResult r2 = leveling::add_xp(c, universal, r.after, leveling::Xp::exact(*leveling::scroll_xp(c, 15, r.after, 0, 10)));
     CHECK(r2.after.level == 15 && r2.granted.size() == 1 && r2.granted[0]->rank_guid == gm::kGuard1Rank, "10 -> 15 grants Guard Training I alone");
     // a debt is paid first
-    leveling::XpResult r3 = leveling::add_xp(c, universal, leveling::Progress{1, 0, 100}, 150);
+    leveling::XpResult r3 = leveling::add_xp(c, universal, leveling::Progress{1, 0, 100}, leveling::Xp::exact(150));
     CHECK(r3.after.debt == 0 && r3.after.xp == 50 && r3.after.level == 1, "a grant of 150 with a debt of 100 pays the debt and adds 50");
-    leveling::XpResult r4 = leveling::add_xp(c, universal, leveling::Progress{1, 0, 100}, 60);
+    leveling::XpResult r4 = leveling::add_xp(c, universal, leveling::Progress{1, 0, 100}, leveling::Xp::exact(60));
     CHECK(r4.after.debt == 40 && r4.after.xp == 0 && r4.changed() && !r4.leveled(), "a grant smaller than the debt only shrinks the debt");
     // the cap and an overflow
-    leveling::XpResult r5 = leveling::add_xp(c, universal, leveling::Progress{20, 6146410, 0}, 1LL << 62);
+    leveling::XpResult r5 = leveling::add_xp(c, universal, leveling::Progress{20, 6146410, 0}, leveling::Xp::exact(1LL << 62));
     CHECK(r5.after.level == 25 && r5.after.xp == c.max_xp() && r5.granted.empty(),
           "an XP overflow: the level stops at the cap 25, the total just below level 26, and no Universal rank is granted from 21 to 25 (Endurance Training II is at 30)");
-    leveling::XpResult r6 = leveling::add_xp(c, universal, r5.after, 1LL << 62);
+    leveling::XpResult r6 = leveling::add_xp(c, universal, r5.after, leveling::Xp::exact(1LL << 62));
     CHECK(r6.after == r5.after && !r6.changed() && r6.granted.empty(), "another overflow at the cap changes nothing");
-    CHECK(leveling::add_xp(c, universal, p, 0).after == p && leveling::add_xp(c, universal, p, -5).after == p, "zero or negative XP changes nothing");
+    CHECK(leveling::add_xp(c, universal, p, leveling::Xp::exact(0)).after == p && leveling::add_xp(c, universal, p, leveling::Xp::exact(-5)).after == p, "zero or negative XP changes nothing");
     // a record whose level is above its XP keeps the level
-    leveling::XpResult r7 = leveling::add_xp(c, universal, leveling::Progress{12, 0, 0}, 10);
+    leveling::XpResult r7 = leveling::add_xp(c, universal, leveling::Progress{12, 0, 0}, leveling::Xp::exact(10));
     CHECK(r7.after.level == 12 && r7.after.xp == 10 && !r7.leveled(), "a level above the XP's never goes down");
 
     // granted_by and progress_of
@@ -171,6 +181,79 @@ static void test_xp(const content::ContentDb& db) {
               leveling::progress_of(c, 10, 100, 0) == (leveling::Progress{10, 418400, 0}) && leveling::progress_of(c, 30, 0, 0).level == 25 &&
               leveling::progress_of(c, 0, 0, -3) == (leveling::Progress{1, 0, 0}) && leveling::progress_of(c, 25, 1LL << 60, 0).xp == c.max_xp(),
           "progress_of: a record's level with its XP row at or past the threshold, else the threshold; the level clamped to 1..cap; the XP to the most held");
+}
+
+// ---- the XP a player earns ------------------------------------------------------------------------------------------------------
+
+static void test_earned_xp(const content::ContentDb& db) {
+    std::printf("the Adventuring XP a player earns: the plain amount times Max(0.001, 1 + AdventuringXPAddMult), to the nearest point\n");
+    CHECK(leveling::earned_xp(1000, 0) == 1000 && leveling::earned_xp(1000, 0.03) == 1030 && leveling::earned_xp(1000, 0.05) == 1050 && leveling::earned_xp(1000, 0.5) == 1500,
+          "1,000 XP: 1,000 with no buff, 1,030 at 3 %, 1,050 at 5 %, 1,500 at 50 %");
+    CHECK(leveling::earned_xp(333, 0.05) == 350 && leveling::earned_xp(333, 0.03) == 343 && leveling::earned_xp(7, 0.05) == 7 && leveling::earned_xp(1, 0.05) == 1,
+          "to the nearest whole point: 333 x 1.05 = 349.65 is 350, 333 x 1.03 = 342.99 is 343, 7 x 1.05 = 7.35 is 7, 1 x 1.05 is 1");
+    bool never_less = true, grows = true, near_product = true;
+    for (int64_t base = 1; base <= 3000; ++base) {
+        int64_t last = base;
+        for (const double stat : {0.0, 0.01, 0.03, 0.05, 0.1, 0.25}) {
+            const int64_t e = leveling::earned_xp(base, stat);
+            never_less = never_less && e >= base;
+            grows = grows && e >= last;
+            near_product = near_product && std::fabs(static_cast<double>(e) - static_cast<double>(base) * (1.0 + stat)) <= 0.5 + 1e-9;
+            last = e;
+        }
+    }
+    CHECK(never_less && grows && near_product, "for a stat of 0 or more: never below the plain amount, never falling as the stat grows, within half a point of the exact product (3,000 amounts, six stats)");
+    CHECK(leveling::earned_xp(1000, -0.5) == 500 && leveling::earned_xp(1000, -1.0) == 1 && leveling::earned_xp(1000, -5.0) == 1,
+          "a stat below 0 lowers it, down to the 0.001 floor of the scrolls' own formula: -50 % gives 500, -100 % and less give 1 of 1,000");
+    CHECK(leveling::earned_xp(0, 0.5) == 0 && leveling::earned_xp(-5, 0.5) == -5, "nothing, or a loss, comes back as it is");
+    CHECK(leveling::earned_xp(1000, std::nan("")) == 1000 && leveling::earned_xp(1000, std::numeric_limits<double>::infinity()) == 1000, "a stat that is no number counts as 0");
+    const int64_t most = std::numeric_limits<int64_t>::max();
+    CHECK(leveling::earned_xp(most, 0.05) == most && leveling::earned_xp(most, 0.0) == most && leveling::earned_xp(2000000000000000000LL, 1.0) == 4000000000000000000LL,
+          "no overflow: a product past 9 x 10^18 is held at the most an int64 holds");
+    CHECK(leveling::Xp::exact(77).amount() == 77 && leveling::Xp::earned(1000, 0.05).amount() == 1050 && leveling::Xp::earned(1000, 0.0).amount() == leveling::Xp::exact(1000).amount(),
+          "Xp::exact keeps the amount, Xp::earned multiplies it");
+
+    // the debt is paid from the earned amount
+    const leveling::LevelCurve c = curve_of(db);
+    std::string error;
+    const auto grants = db.auto_grants(content::kGuidAdventuring, error);
+    if (!grants) {
+        std::printf("  [FAIL] no auto grants: %s\n", error.c_str());
+        g_fail++;
+        return;
+    }
+    const leveling::XpResult debt = leveling::add_xp(c, *grants, leveling::Progress{1, 0, 200}, leveling::Xp::earned(1000, 0.05));
+    CHECK(debt.after.debt == 0 && debt.after.xp == 850, "1,000 XP at 5 % with a debt of 200: the 1,050 pays the 200 and adds 850");
+
+    // a level scroll's grant is divided by (1 + the stat) by its own formula: earned like any other XP it lands exactly on the target level, and fell short of it when it was not multiplied
+    struct Start {
+        const char*       what;
+        leveling::Progress p;
+    };
+    const Start starts[] = {{"level 1 with no XP", {1, 0, 0}},
+                            {"level 9 a little into the level", {9, 250000, 0}},
+                            {"level 9 with a debt of 1,000", {9, 250000, 1000}},
+                            {"level 20 with a debt of 3,000", {20, 6146500, 3000}}};
+    size_t cases = 0, landed = 0, fell_short_before = 0, buffed = 0;
+    for (const Start& s : starts) {
+        for (const int target : {10, 15, 20, 25}) {
+            if (s.p.level >= target) continue;
+            for (const double stat : {0.0, 0.03, 0.05, 0.08, 0.3, 1.0}) {
+                const std::optional<int64_t> scroll = leveling::scroll_xp(c, target, s.p, stat, 10);
+                if (!scroll) continue;
+                ++cases;
+                const leveling::XpResult now = leveling::add_xp(c, *grants, s.p, leveling::Xp::earned(*scroll, stat));
+                landed += now.after.level == target && now.after.xp >= c.xp_for(target) && now.after.xp < c.xp_for(target + 1) ? 1 : 0;
+                if (stat >= 0.03) {
+                    ++buffed;
+                    const leveling::XpResult before = leveling::add_xp(c, *grants, s.p, leveling::Xp::exact(*scroll));
+                    fell_short_before += before.after.level < target ? 1 : 0;
+                }
+            }
+        }
+    }
+    CHECKF(cases == 78 && landed == cases, "a scroll's earned grant lands exactly on its target level: %zu of %zu (4 starts, 4 scrolls, 6 stats)", landed, cases);
+    CHECKF(buffed == 65 && fell_short_before == buffed, "... and without the multiplier the same grants fell short of the level at every stat from 3 %%: %zu of %zu", fell_short_before, buffed);
 }
 
 // ---- the uses ---------------------------------------------------------------------------------------------------------------------
@@ -359,6 +442,33 @@ static void test_real() {
         all = all && p.ok && p.consume && p.adventuring_xp == want[i];
     }
     CHECK(all, "the four level scrolls at level 1: 418,410, 1,853,010, 6,146,410 and 14,295,410 XP, consumed");
+    // the XP buff: the real reward rows of the four scrolls divide their grant by (1 + AdventuringXPAddMult), the player earns it times that, and lands exactly on the target level
+    {
+        const int targets[] = {10, 15, 20, 25};
+        const leveling::Progress real_starts[] = {{1, 0, 0}, {9, 250000, 1000}};
+        size_t cases = 0, landed = 0, short_before = 0, buffed = 0;
+        for (const leveling::Progress& start : real_starts) {
+            for (const double stat : {0.0, 0.03, 0.05, 0.3}) {
+                for (int i = 0; i < 4; ++i) {
+                    use::Context buff = bard;
+                    buff.progress = start;
+                    buff.xp_add_mult = stat;
+                    const use::Plan plan = use::plan_use(*db, scrolls[i], buff);
+                    ++cases;
+                    if (!plan.ok) continue;
+                    const leveling::XpResult r = leveling::add_xp(c, *grants, start, leveling::Xp::earned(plan.adventuring_xp, stat));
+                    landed += r.after.level == targets[i] && r.after.xp >= c.xp_for(targets[i]) && r.after.xp < c.xp_for(targets[i] + 1) ? 1 : 0;
+                    if (stat > 0.0) {
+                        ++buffed;
+                        const leveling::XpResult plain = leveling::add_xp(c, *grants, start, leveling::Xp::exact(plan.adventuring_xp));
+                        short_before += plain.after.level < targets[i] ? 1 : 0;
+                    }
+                }
+            }
+        }
+        CHECK(cases == 32 && landed == cases, "the four real scrolls with a buff of 0, 3, 5 and 30 % from level 1 and from level 9 in debt: the earned grant lands exactly on 10, 15, 20 or 25 (32 of 32)");
+        CHECK(buffed == 24 && short_before == buffed, "... and the same grants without the multiplier fell short at every buff (24 of 24)");
+    }
     const use::Plan gear = use::plan_use(*db, gm::kGear01, bard);
     CHECK(gear.ok && gear.items.size() == 19 && gear.consume, "the starter gear scroll: 19 items");
     const use::Plan tank = use::plan_use(*db, gm::kClassTank, bard);
@@ -379,6 +489,7 @@ int main() {
         }
         test_curve(*db);
         test_xp(*db);
+        test_earned_xp(*db);
         test_uses(*db);
         test_readers(dir, *db);
     }

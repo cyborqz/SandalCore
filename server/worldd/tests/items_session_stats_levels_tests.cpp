@@ -837,6 +837,65 @@ static void test_g2_saver_round_trip() {
     CHECK(cert && *cert == g2::kJourneyman, "the join's XPTracker says so");
 }
 
+// The Adventuring XP buff of the node buffs' milestone: every XP the player earns is multiplied by (1 + AdventuringXPAddMult) at the one place the session adds it (earned_xp); a game master's grant is not
+// earned.  The session reads the stat as the test says (set_xp_add_mult_for_test); the stat engine's own reading of the real buffs is tested with the ability session's node buff tests.
+static void test_d1_xp_buff() {
+    std::printf("node buffs: the Adventuring XP buff multiplies a kill's XP and a level scroll's, in the save and on the client's bar, and never a game master's grant\n");
+    const auto kill = [](Harness& h, int64_t xp) {
+        combat::KillReward k;
+        k.name = "A wolf";
+        k.blueprint = "Wolf";
+        k.level = 1;
+        k.adventuring_xp = xp;
+        h.s->kill_for_tests(h.conn, k, h.t);
+        h.step();
+    };
+    {   // no buff: the creature's worth, as before
+        Harness h(record_with_scrolls());
+        kill(h, 1000);
+        const auto bar = h.mirror.tracker.experience(adventuring_id());
+        CHECK(h.s->progress().xp == 1000 && bar && *bar == 1000, "a kill worth 1,000 XP with no buff: 1,000 in the session and on the client's bar");
+    }
+    {   // 5 %: 1,050 in the session, in the save and on the bar
+        Harness h(record_with_scrolls());
+        h.s->set_xp_add_mult_for_test(0.05);
+        kill(h, 1000);
+        const auto bar = h.mirror.tracker.experience(adventuring_id());
+        CHECK(h.s->progress().xp == 1050 && bar && *bar == 1050, "the same kill with a buff of 5 %: 1,050 in the session and on the client's bar");
+        CHECK(!h.sink.progress.empty() && !h.sink.progress.back().second.experience.empty() && h.sink.progress.back().second.experience[0].xp == 1050, "... and 1,050 in what was handed to the saver");
+        kill(h, 333);
+        CHECK(h.s->progress().xp == 1050 + 350, "a second kill worth 333: 349.65 earns 350 (to the nearest point)");
+        h.s->set_xp_add_mult_for_test(std::nullopt);
+        const int64_t before = h.s->progress().xp;
+        kill(h, 1000);
+        CHECK(h.s->progress().xp == before + 1000, "the buff gone: a kill earns the plain 1,000 again");
+    }
+    {   // a game master's grant is not earned
+        Harness h(record_with_scrolls());
+        h.s->set_xp_add_mult_for_test(0.05);
+        const auto r = h.s->gm_give_experience(h.conn, 1000, h.t, "the test");
+        h.step();
+        const auto bar = h.mirror.tracker.experience(adventuring_id());
+        CHECK(r.ok && r.after == 1000 && h.s->progress().xp == 1000 && bar && *bar == 1000, "a game master's grant of 1,000 XP with the buff on: 1,000, not multiplied");
+    }
+    {   // the level-10 scroll divides its grant by (1 + the stat); earned like any XP it lands exactly on level 10
+        Harness h(record_with_scrolls());
+        h.s->set_xp_add_mult_for_test(0.05);
+        h.request_both(item_used(3, 4, guid_n(210)), item_activate(3, 4, guid_n(210)));
+        const auto bar = h.mirror.tracker.experience(adventuring_id());
+        CHECK(h.s->uses_applied() == 1 && h.s->progress() == (leveling::Progress{10, 418410, 0}) && bar && *bar == 418410,
+              "the level-10 scroll with a buff of 5 %: level 10 exactly (its grant of 398,486 earns 418,410), on the session and on the client's bar");
+        CHECK(h.mirror.level == 10 && h.sink.progress.size() == 1 && h.sink.progress[0].second.level == 10 && h.sink.progress[0].second.experience[0].xp == 418410,
+              "the pawn is level 10 and the save says 418,410");
+    }
+    {   // a bigger buff: the level-25 scroll with 30 % lands on level 25 (its grant of 10,996,471 earns 14,295,412)
+        Harness h(record_with_scrolls());
+        h.s->set_xp_add_mult_for_test(0.3);
+        h.request_both(item_used(3, 5, guid_n(211)), item_activate(3, 5, guid_n(211)));
+        CHECK(h.s->progress() == (leveling::Progress{25, 14295412, 0}), "the level-25 scroll with a buff of 30 %: level 25 exactly, 14,295,412 XP (12 above the level's threshold)");
+    }
+}
+
 void run_items_session_stats_d1_tests() {
     test_stats_at_the_join();
     test_stats_follow_the_chest();
@@ -859,6 +918,7 @@ void run_items_session_stats_d1_tests() {
     test_d1_refusals();
     test_d1_relog();
     test_d1_saver_progress();
+    test_d1_xp_buff();
 }
 
 void run_items_session_g2_tests() {

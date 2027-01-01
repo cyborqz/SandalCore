@@ -15,6 +15,7 @@
 //  whose effects are the real "Lesser Boon of Strength" (for everyone in the zone) and "Lesser Boon of Constitution" (for the citizens), and a wall clock that runs with the harness.
 //  The login spot is inside Lionhold's zone of influence; Samia's Hope's zone begins about 50 m east of it.
 // ============================================================================
+#include "protocol/repl/leveling.h"
 #include "world/city_nodes.h"
 #include "world/elections.h"
 #include "world/mayoral_world.h"
@@ -631,7 +632,97 @@ static void test_node_buffs_every_effect_of_the_real_tables_can_be_put_on() {
     CHECK(!p->set_effect(0, 1, 100.0, kLionhold, p->now()) && !p->set_effect(kCaravanSpeedEffect, 1, 100.0, kLionhold, p->now()) && p->stacks_of(0) == 0, "effect 0 and the Caravan Speed effect give nothing");
 }
 
+// ============================================================================================================================
+//  the Adventuring XP and Luck buffs count (the milestone's second slice)
+// ============================================================================================================================
+
+static constexpr int64_t kXpBoonEffect = 6064633854970626113ll;    // Effect_ZOI_MCOM_NonCombat_AdventuringXP_Small, "Lesser Boon of Adventuring XP": AdventuringXPAddMult +0.03 a stack
+static constexpr int64_t kLuckBoonEffect = 6064633736781496369ll;  // Effect_ZOI_MCOM_NonCombat_LuckRating_Medium, "Boon of Luck": LuckRating +200
+static constexpr int64_t kXpBuffMod = 7792201, kLuckBuffMod = 7792202, kXpBuffRec = 8821, kXpBuffReward = 9921;
+
+/// The world of the XP and Luck test: one commission record whose reward gives both buffs to everyone in the zone, the real city nodes and the elections.
+static void prepare_xp_luck_buffs(PlayerWorld& w, BuffRig& rig) {
+    world::NodeRewards book;
+    world::NodeBoon xp, luck;
+    xp.effect = kXpBoonEffect;
+    xp.on_character = true;
+    luck.effect = kLuckBoonEffect;
+    luck.on_character = true;
+    book.add_boon_for_test(kXpBuffMod, xp);
+    book.add_boon_for_test(kLuckBuffMod, luck);
+    book.add_reward_for_test(kXpBuffReward, {{kXpBuffMod, 24 * kBuffHour}, {kLuckBuffMod, 24 * kBuffHour}});
+    w.set_node_rewards(std::move(book));
+    world::MayoralData data;
+    world::MayoralRecord r;
+    r.guid = kXpBuffRec;
+    r.name = "MCOM_RVR_XpAndLuck";
+    r.region = "RVR";
+    r.kind = "PlayerSponsored";
+    r.completion_count = 100;
+    r.reward_id = kXpBuffReward;
+    data.records[kXpBuffRec] = r;
+    w.mayoral().set_data(std::move(data));
+    w.set_city_nodes(rig.nodes.get());
+    w.set_elections(world::ElectionRules{}, "");
+}
+
+/// The Adventuring total the client's XPTracker holds, read from every chain the server sent (nullopt: none says it).
+static std::optional<int64_t> client_adventuring_xp(const Run& a) {
+    repl::LevelingState state;
+    const bs::SessionGuids& g = a.h.s->bootstrap().setup().guids;
+    for (const fake::Delivered& d : a.h.got) {
+        if (d.channel != a.h.pc_ch || d.open || d.close) continue;
+        const auto blocks = repl::read_content_blocks(d.content.data(), d.content.bit_pos(), 0);
+        if (!blocks) continue;
+        for (const repl::BlockView& b : *blocks) {
+            if (b.header.is_actor || !(b.header.object == g.xp_tracker)) continue;
+            size_t pos = b.payload_pos;
+            const size_t end = b.payload_pos + b.payload_bits;
+            const auto& cls = state.schema();
+            if (b.header.has_rep_layout && !repl::read_rep_block(cls, d.content.data(), end, pos)) continue;
+            if (pos >= end) continue;
+            const auto fields = repl::read_fast_array_fields(cls, d.content.data(), end, pos);
+            if (!fields) continue;
+            for (const repl::FastArrayField& f : *fields) state.apply(f);
+        }
+    }
+    return state.experience(repl::DesignDataId::named(content::kGuidAdventuring, content::kTypeLevelingTypeDef, "Adventuring"));
+}
+
+static void test_node_buffs_adventuring_xp_and_luck_count() {
+    std::printf("the node buffs: a commission's Boon of Adventuring XP and Boon of Luck raise the two stats through the stat engine; a kill's XP is multiplied in the save and on the client's bar, a game master's grant is not\n");
+    BuffRig rig;
+    const svc::Character who = buff_character(0, 0, rig.base_ms);   // a stranger in the zone: the buffs for everyone
+    Run a(0, true, &who, [&](PlayerWorld& w) {
+        prepare_xp_luck_buffs(w, rig);
+        add_finished_commission(w, kLionhold, 1, kXpBuffRec, rig.base_ms - 2 * kBuffHour);
+    });
+    rig.run = &a;
+    phase_in(a);
+    a.play(3.0, false);
+    CHECK(boon_stacks(a, kXpBoonEffect) == 1 && boon_stacks(a, kLuckBoonEffect) == 1, "both buffs of the finished commission are on the player");
+    CHECKF(std::fabs(a.h.s->luck() - 0.0445213944) < 1e-6, "the Boon of Luck (+200 rating) gives the player Luck 0.0445: the data's curve of the rating, worked out by the stat engine (%.7f)", a.h.s->luck());
+    CHECK(a.h.s->earned_xp(1000).amount() == 1030, "the Lesser Boon of Adventuring XP (+3 %) makes the 1,000 XP of a kill earn 1,030");
+
+    const int64_t xp_before = a.h.s->progress().xp;
+    combat::KillReward k;
+    k.name = "A wolf";
+    k.blueprint = "Wolf";
+    k.level = 25;
+    k.adventuring_xp = 1000;
+    a.h.s->kill_for_tests(a.h.conn, k, a.h.t);
+    a.play(0.5, false);
+    const std::optional<int64_t> bar = client_adventuring_xp(a);
+    CHECKF(a.h.s->progress().xp == xp_before + 1030 && bar && *bar == xp_before + 1030, "a kill worth 1,000 XP gives 1,030: the session has %lld more, the client's XPTracker says %lld",
+           static_cast<long long>(a.h.s->progress().xp - xp_before), static_cast<long long>(bar ? *bar - xp_before : -1));
+
+    const auto gm = a.h.s->gm_give_experience(a.h.conn, 1000, a.h.t, "the test");
+    a.play(0.5, false);
+    CHECK(gm.ok && a.h.s->progress().xp == xp_before + 1030 + 1000, "a game master's grant of 1,000 XP is 1,000, with the buff on");
+}
+
 AOC_REGISTER_TEST(test_node_buffs_who_gets_which_buff);
+AOC_REGISTER_TEST(test_node_buffs_adventuring_xp_and_luck_count);
 AOC_REGISTER_TEST(test_node_buffs_follow_the_zone);
 AOC_REGISTER_TEST(test_node_buffs_the_icon_carries_the_time_left_the_stacks_and_the_node);
 AOC_REGISTER_TEST(test_node_buffs_a_buff_ends_at_its_end_and_is_never_put_on_again);

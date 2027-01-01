@@ -79,6 +79,26 @@ struct Progress {
 /// curve, 0 when the character is at or past it (the table's predicate GetPlayerLevel() < N refuses the use before this).
 std::optional<int64_t> scroll_xp(const LevelCurve& curve, int target_level, const Progress& p, double xp_add_mult, double margin);
 
+/// The Adventuring XP a player EARNS for `base` points of it: `base` times Max(0.001, 1 + AdventuringXPAddMult), the same Max the level scrolls' formula divides by (so that a scroll's grant, multiplied
+/// again on the way in, brings the player exactly to its target level), to the nearest whole point.  A stat of 0 or more never gives less than `base` (so a small amount is never rounded away);
+/// a stat that is not a number counts as 0.  `base` of 0 or less comes back as it is (a grant of nothing, which add_xp ignores).  The product is held at the most an int64 holds.
+int64_t earned_xp(int64_t base, double xp_add_mult);
+
+/// An amount of Adventuring XP on its way into a character's progress.  It is made in one of two ways, so that a path that adds XP has to say which, and cannot leave the multiplier out by accident:
+///   Xp::earned(base, mult)  what a player EARNS (a kill, a quest, a commission, gathering, crafting, processing, a node action, a building, an item that grants XP): earned_xp(base, mult).
+///   Xp::exact(amount)       the amount as it is: a game master's grant, and a grant that was multiplied when it was planned and is applied later (a node action whose XP is stored before the
+///                           session takes it: the number planned and the number applied are one).
+class Xp {
+public:
+    static Xp earned(int64_t base, double xp_add_mult) { return Xp(earned_xp(base, xp_add_mult)); }
+    static Xp exact(int64_t amount) { return Xp(amount); }
+    int64_t amount() const { return amount_; }
+
+private:
+    explicit Xp(int64_t amount) : amount_(amount) {}
+    int64_t amount_ = 0;
+};
+
 /// What a grant of XP did.
 struct XpResult {
     Progress                        before, after;
@@ -87,9 +107,9 @@ struct XpResult {
     bool changed() const { return !(after == before); }
 };
 
-/// Adds `delta` XP (0 or more: the debt is paid first, the rest raises the total, held at max_xp) and finds the new level and
+/// Adds `xp` (0 or more: the debt is paid first, the rest raises the total, held at max_xp) and finds the new level and
 /// the nodes of `grants` (the Universal tree's, any order) whose level requirement the new level reaches and the old did not.
-XpResult add_xp(const LevelCurve& curve, std::span<const content::AutoGrant> grants, const Progress& p, int64_t delta);
+XpResult add_xp(const LevelCurve& curve, std::span<const content::AutoGrant> grants, const Progress& p, Xp xp);
 
 /// What a death costs (plan E1, stage 3, part 2): the experience debt grows by `share` of the XP span of the level (the part-2 spec's "Settled in D1": a death's
 /// debt 2 % of GetPlayerXPForCurrentLevel), at most the span (the GameStatProfile's cap).  The total and the level are untouched.

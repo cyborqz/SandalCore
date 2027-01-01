@@ -174,6 +174,11 @@ public:
         kills.push_back(kill);
         (void)now;
     }
+    /// The Luck stat of the rig's character as its stat engine settled it (a LuckRating effect on it counts): what a kill's loot rolls average over the winners.
+    double loot_luck() const override {
+        const stats::StatValue* v = rig_.cs ? rig_.cs->find(content::kGuidLuck) : nullptr;
+        return v ? static_cast<double>(v->value) : 0.0;
+    }
     /// A hit of an effect the player put on a creature: queued, as the session queues it (it confirms it at its next tick, never inside the cast that made the hit).
     void confirm_effect_hit(const combat::EffectHitNote& note, double) override { effect_notes.push_back(note); }
     /// What the session does at its next tick: the queued notes become confirmations of the pipeline.

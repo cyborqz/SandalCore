@@ -138,6 +138,7 @@ bool PlayerSession::open_reward_selection(Connection& conn, const repl::ItemUse&
         quantity_ctx.npc = quantity_run.get();
         quantity_ctx.player_level = progress_.level;
         quantity_ctx.loot_max_level = progress_.level;
+        quantity_ctx.avg_luck = combat::luck_of(*quantity_run);
         quantity_ctx.rng = &chest_rng_;
     }
     std::vector<RewardSelectionOption> options;
@@ -220,6 +221,7 @@ bool PlayerSession::open_coffer(Connection& conn, const repl::ItemUse& use, cons
     ctx.npc = run.get();
     ctx.player_level = progress_.level;
     ctx.loot_max_level = progress_.level;
+    ctx.avg_luck = combat::luck_of(*run);   // (a coffer is for the one player who opens it: his Luck)
     ctx.rng = &chest_rng_;
     ctx.single_pick = true;
     const auto at = checker_.good();

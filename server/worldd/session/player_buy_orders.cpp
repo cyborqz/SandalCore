@@ -464,7 +464,7 @@ void PlayerSession::on_buy_order_fulfil(Connection& conn, const repl::ClientRpc&
         plan->set_reputation = true;
         plan->reputation = svc::NodeReputation{node, rep.reputation, rep.last_decay_ms};
     }
-    const int64_t reward_xp = reward.adventuring_xp;
+    const int64_t reward_xp = earned_xp(reward.adventuring_xp).amount();   // (multiplied now, when it is planned: the call to the store carries this number and the session applies it as it is)
     plan->xp = reward_xp;
     const std::string mayor = name();
     const NodeJob job = node_job(conn, now, node, [&](world::Elections& sc) {
@@ -571,6 +571,7 @@ PlayerSession::BuyOrderReward PlayerSession::roll_buy_order_rewards(int64_t node
     ctx.npc = run.get();
     ctx.player_level = progress_.level;
     ctx.loot_max_level = progress_.level;
+    ctx.avg_luck = combat::luck_of(*run);   // (a buy order's reward is for the one player who delivers: his Luck)
     ctx.rng = &chest_rng_;
     ctx.reward_quantity = static_cast<double>(reward_quantity) * static_cast<double>(units);
     ctx.citizen_node = citizenship_.node_guid;

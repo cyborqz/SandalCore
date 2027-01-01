@@ -253,6 +253,73 @@ static void test_tasks_processing_claim() {
     rig.flush();
 }
 
+/// The XP buff (the node buffs' milestone): the Adventuring experience of a collected processing job is multiplied by (1 + AdventuringXPAddMult): the same number is on the session, on the
+/// client's XPTracker and in what the saver was given.  A buff of 5 % and one of 50 % (which shows on any amount), and none.
+static void test_processing_xp_buff() {
+    std::printf("an XP buff on a processing job: its Adventuring experience is multiplied, on the session, on the client's bar and in the save\n");
+    if (!ws_real_db()) {
+        std::printf("  [skip] no real content.db: the processing test is skipped\n");
+        return;
+    }
+    constexpr int64_t kTimber = 6064628968112914432ll;           // LumberMilling_T1_Timber_Oak: a recipe whose reward table reaches AdventuringXP_Activity_Process
+    constexpr int64_t kAlchemyStation = 6064632377680855040ll;   // ProcessingStation_Alchemy_FTUE (the claim does not ask the station for the recipe)
+    constexpr uint64_t kStationSeed = 0x5150u;                    // (the seed ws_add_station gives its station: the job's station key is made from it)
+    constexpr int kLevel = 5;
+    svc::ProcessingJob job;
+    job.job_guid = "0123456789abcdef0123456789abcdee";
+    job.station_key = crafting::station_key(kStationSeed);
+    job.recipe_guid = kTimber;
+    job.quantity = 1;
+    const int64_t now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    job.queued_at_ms = now_ms - 60000;
+    job.started_at_ms = now_ms - 50000;
+    job.duration_ms = 1000;   // (done long ago)
+    int64_t base = -1;   // what the job's recipe pays, worked out from the data as the session works it out when the job is collected
+    {
+        std::string error;
+        auto db = content::ContentDb::open(ws_real_db(), error);
+        auto recipes = db ? db->craft_recipe_data(error) : std::nullopt;
+        const auto rewards = recipes ? crafting::roll_job(*recipes, job, kLevel, crafting::job_ratings(job)) : std::nullopt;
+        if (rewards) base = rewards->adventuring_xp;
+        char what[200];
+        std::snprintf(what, sizeof what, "(the recipe pays %lld Adventuring experience at level %d, worked out from the data; %s)", static_cast<long long>(base), kLevel, error.c_str());
+        CHECK(base > 0, what);
+    }
+    if (base <= 0) return;
+    struct Got {
+        bool    ok = false;
+        int64_t gained = -1, bar = -1, saved = -1;
+    };
+    const auto collect = [&](double buff) {
+        Got out;
+        svc::Character who = tls_character(0, {}, {}, "cyb", 100000, kLevel);
+        who.processing_jobs.push_back(job);
+        Harness h(who, true, true, ws_real_db());
+        if (!h.s || h.s->processing_jobs().size() != 1) return out;
+        if (buff != 0.0) h.s->set_xp_add_mult_for_test(buff);
+        const WsStation station = ws_add_station(h, kAlchemyStation, "ProcessingStation_Alchemy_FTUE", "", 300, 0);
+        if (station.id == 0) return out;
+        h.fx.world->registry().modify(station.id, world::Change::State, [](world::WorldActor& a) { a.station.processing = true; });
+        ws_phase_in(h);
+        const int64_t before = h.s->progress().xp;
+        h.request(dtasks_claim(station.guid, job.job_guid), h.pc_ch);
+        ws_run(h, 600);
+        out.ok = h.s->processing_jobs().empty();
+        out.gained = h.s->progress().xp - before;
+        const auto bar = h.mirror.tracker.experience(adventuring_id());
+        out.bar = bar ? *bar - before : -1;
+        if (!h.sink.progress.empty() && !h.sink.progress.back().second.experience.empty()) out.saved = h.sink.progress.back().second.experience[0].xp - before;
+        return out;
+    };
+    const Got plain = collect(0.0), five = collect(0.05), half = collect(0.5);
+    std::printf("    (the job's Adventuring experience: %lld; at 5 %%: %lld; at 50 %%: %lld)\n", static_cast<long long>(plain.gained), static_cast<long long>(five.gained), static_cast<long long>(half.gained));
+    CHECK(plain.ok && plain.gained == base && plain.bar == base && plain.saved == base, "with no buff the collected job gives the recipe's experience, and the session, the client's bar and the save agree");
+    CHECK(five.ok && five.gained == aoc::worldd::leveling::earned_xp(base, 0.05) && five.bar == five.gained && five.saved == five.gained,
+          "with a buff of 5 % it gives the experience times 1.05, to the nearest point: the same number on the session, the bar and the save");
+    CHECK(half.ok && half.gained == aoc::worldd::leveling::earned_xp(base, 0.5) && half.gained > base && half.bar == half.gained && half.saved == half.gained, "with a buff of 50 % it gives 1.5 times: the same number on the session, the bar and the save");
+}
+
 AOC_REGISTER_TEST(test_tasks_tailoring_purchase_recipe_craft);
+AOC_REGISTER_TEST(test_processing_xp_buff);
 AOC_REGISTER_TEST(test_tasks_processing_claim);
 AOC_REGISTER_TEST(test_tasks_skill_ranks_bought);

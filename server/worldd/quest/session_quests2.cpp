@@ -98,6 +98,7 @@ bool PlayerSession::roll_quest_reward(const std::vector<int64_t>& tables, int64_
     ctx.npc = run.get();   // the expressions run as the character
     ctx.player_level = progress_.level;
     ctx.loot_max_level = progress_.level;
+    ctx.avg_luck = combat::luck_of(*run);   // (a quest's reward is for the one player: his Luck)
     if (const quest::QuestBook* qb = world_->quests()) {   // the experience and the Glint of a quest follow its level (GetNarrativeContentLevel)
         if (const content::QuestRow* def = qb->quest(quest)) ctx.narrative_level = def->level;
     }
@@ -866,6 +867,7 @@ std::vector<repl::DestinyMilestonePreview> PlayerSession::destiny_previews(const
                 ctx.npc = run.get();   // the expressions run as the character
                 ctx.player_level = progress_.level;
                 ctx.loot_max_level = progress_.level;
+                ctx.avg_luck = combat::luck_of(*run);
                 ctx.narrative_level = def->level;
                 ctx.rng = &rng;
                 if (const world::CityNodes* nodes = world_->city_nodes()) {
@@ -1040,6 +1042,7 @@ bool PlayerSession::resolve_task_reward(const content::QuestRow& def, TaskReward
     ctx.npc = st.run.get();
     ctx.player_level = progress_.level;
     ctx.loot_max_level = progress_.level;
+    ctx.avg_luck = combat::luck_of(*st.run);
     ctx.narrative_level = def.level;
     ctx.rng = nullptr;
     if (const world::CityNodes* nodes = world_->city_nodes()) {

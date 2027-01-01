@@ -174,4 +174,33 @@ int64_t commodity_item(int64_t commodity) {
     return 0;
 }
 
+std::vector<GoodsGiven> give_commodities(const NodeRewards& book, int64_t mod, int64_t times, std::map<int64_t, int32_t>& stored, std::vector<int64_t>* unknown) {
+    std::vector<GoodsGiven> out;
+    if (times <= 0) return out;
+    for (const NodeCommodityGift& g : book.commodities_of(mod)) {
+        const int64_t item = commodity_item(g.commodity);
+        if (item == 0 && unknown) unknown->push_back(g.commodity);
+        if (item == 0 || g.quantity <= 0) continue;
+        const int64_t add = int64_t{g.quantity} * times;
+        int32_t& have = stored[item];
+        const int32_t was = have;
+        have = static_cast<int32_t>(std::min<int64_t>(int64_t{have} + add, INT32_MAX));
+        out.push_back(GoodsGiven{item, add, int64_t{have} - was});
+    }
+    return out;
+}
+
+std::vector<GoodsGiven> give_commission_goods(const NodeRewards& book, int64_t reward, std::map<int64_t, int32_t>& stored, std::vector<int64_t>* unknown) {
+    std::vector<GoodsGiven> out;
+    const std::vector<RewardMod>* mods = book.mods_of(reward);
+    if (!mods) return out;
+    std::vector<int64_t> given;   // (a modification the reward lists twice gives once)
+    for (const RewardMod& m : *mods) {
+        if (std::find(given.begin(), given.end(), m.mod) != given.end()) continue;
+        given.push_back(m.mod);
+        for (const GoodsGiven& g : give_commodities(book, m.mod, 1, stored, unknown)) out.push_back(g);
+    }
+    return out;
+}
+
 }  // namespace aoc::worldd::world

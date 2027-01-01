@@ -220,6 +220,8 @@ public:
     virtual protocol::emit::FIntrepidNetworkGUID cylinder_guid() const { return {}; }
     /// The player killed a creature or helped to: the experience it is worth (the session applies it to its progress).
     virtual void receive_kill(const KillReward& /*kill*/, double /*now*/) {}
+    /// The player's Luck stat as the stat engine settled it (what GetPlayerLootAvgLuck averages over the players a kill's loot is rolled for).  The default: none (0).
+    virtual double loot_luck() const { return 0.0; }
     /// A hit of an effect this player put on a creature, with something to show (the burn's damage each second): the session confirms it to its client.
     virtual void confirm_effect_hit(const EffectHitNote& /*note*/, double /*now*/) {}
     /// A hit of the player's pet or of a reaction of his on a creature: the session confirms it to its client, which draws its number.

@@ -194,7 +194,7 @@ PlayerSession::GmXpResult PlayerSession::gm_give_experience(Connection& conn, in
         return r;
     }
     const std::span<const content::AutoGrant> grants = world_->auto_grants();
-    const leveling::XpResult xp = leveling::add_xp(*curve, grants, progress_, amount);
+    const leveling::XpResult xp = leveling::add_xp(*curve, grants, progress_, leveling::Xp::exact(amount));   // (a game master's grant is not earned: the XP buff does not touch it)
     r.before = progress_.xp;
     r.level_before = progress_.level;
     progress_ = xp.after;

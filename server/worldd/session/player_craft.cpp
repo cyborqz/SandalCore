@@ -672,8 +672,11 @@ bool PlayerSession::complete_quick_make(Connection& conn, Clock::time_point now)
     const std::span<const content::AutoGrant> grant_list = world_->auto_grants();
     leveling::XpResult xp;
     xp.before = xp.after = progress_;
+    int64_t earned = 0;   // what the player is given: the recipe's XP times the XP buff
     if (curve && rewards.adventuring_xp > 0) {
-        xp = leveling::add_xp(*curve, grant_list, progress_, rewards.adventuring_xp);
+        const leveling::Xp gain = earned_xp(rewards.adventuring_xp);
+        earned = gain.amount();
+        xp = leveling::add_xp(*curve, grant_list, progress_, gain);
         progress_ = xp.after;
         progress_changed_ = true;
     }
@@ -815,7 +818,7 @@ bool PlayerSession::complete_quick_make(Connection& conn, Clock::time_point now)
         if (pf) line += "; " + pf->name + " +" + std::to_string(c.after.xp - c.before.xp) + " XP (now " + std::to_string(c.after.xp) + ", level " + std::to_string(c.after.level) + ")";
     }
     if (rewards.adventuring_xp > 0) {
-        line += "; Adventuring +" + std::to_string(rewards.adventuring_xp) + " XP offered (debt " + std::to_string(xp.before.debt) + " -> " + std::to_string(xp.after.debt) + ", total " +
+        line += "; Adventuring +" + std::to_string(earned) + " XP offered (debt " + std::to_string(xp.before.debt) + " -> " + std::to_string(xp.after.debt) + ", total " +
                 std::to_string(xp.after.xp) + (leveled ? ", level " + std::to_string(xp.before.level) + " -> " + std::to_string(xp.after.level) : std::string()) + ")";
     }
     spdlog::log(level_for(quick_made_logged_, kMadeLogged), "[session] {}: {}", name(), line);

@@ -1587,6 +1587,7 @@ void PlayerSession::commit_crate_crack_local(Connection& conn, const svc::WorldC
             ctx.npc = run.get();
             ctx.player_level = progress_.level;
             ctx.loot_max_level = progress_.level;
+            ctx.avg_luck = combat::luck_of(*run);   // (a crate is cracked by the one player: his Luck)
             ctx.rng = g ? &g->rng() : &fallback;
             const combat::Rolled rolled = book->roll({meta->cargo_loot_table_guid}, ctx);
             for (const std::vector<combat::RolledItem>* list : {&rolled.loot, &rolled.direct}) {

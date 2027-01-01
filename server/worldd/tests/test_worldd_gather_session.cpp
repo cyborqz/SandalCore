@@ -1498,6 +1498,51 @@ static void test_a_harvest_into_a_stack_above_its_own_most() {
 }
 #include "gather_session_registered.inc"
 
+/// The XP buff (the node buffs' milestone): the Adventuring experience of a harvest (its reward table's own line) is multiplied by (1 + AdventuringXPAddMult): the same number is on the session, on
+/// the client's XPTracker and in what the saver was given.  A buff of 5 % and one of 50 % (which shows on any amount), and none.
+static void test_xp_buff() {
+    std::printf("an XP buff on a harvest: the daffodil's Adventuring experience is multiplied, on the session, on the client's bar and in the save\n");
+    struct Got {
+        bool    ok = false;
+        int64_t xp = -1, bar = -1, saved = -1;
+    };
+    const auto harvest = [](double buff) {
+        Got out;
+        Rig rig;
+        if (!rig.open(g_path)) return out;
+        const uint64_t node = rig.add_node(id::kDaffodil, 200, 0, 61);
+        svc::Character rec = record_of("bbec5c86eb101fe5f38c87f0fa22e7d0", "cyb");
+        rec.level = 25;   // (the harvest's experience is worked out at the character's level: a level-1 harvest pays none)
+        Player& p = rig.add_player(std::move(rec));
+        play(p);
+        if (buff != 0.0) p.s->set_xp_add_mult_for_test(buff);
+        const int64_t before = p.s->progress().xp;
+        const size_t from = p.got.size();
+        p.send_now(interact(rig.component_of(node)), p.pawn_ch);
+        run_until(rig, [&] { return p.s->harvests_completed() == 1; }, seconds(20));
+        rig.run(milliseconds(300));
+        out.ok = p.s->harvests_completed() == 1;
+        out.xp = p.s->progress().xp - before;   // (what the harvest gave)
+        Tracker tracker;
+        tracker.absorb(p, from);
+        const auto bar = tracker.state.experience(repl::DesignDataId::named(content::kGuidAdventuring, content::kTypeLevelingTypeDef, "Adventuring"));   // (the client's key has the record's name)
+        out.bar = bar ? *bar - before : -1;
+        for (const RecordingSink::Progress& pr : rig.sink.progress) {
+            for (const svc::Experience& e : pr.progress.experience) {
+                if (e.leveling_type_guid == content::kGuidAdventuring) out.saved = e.xp - before;
+            }
+        }
+        return out;
+    };
+    const Got plain = harvest(0.0), five = harvest(0.05), half = harvest(0.5);
+    char numbers[300];
+    std::snprintf(numbers, sizeof numbers, "with no buff the harvest gives Adventuring experience, and the session, the client's bar and the save agree (done %d, session %lld, bar %lld, save %lld)", plain.ok ? 1 : 0,
+                  static_cast<long long>(plain.xp), static_cast<long long>(plain.bar), static_cast<long long>(plain.saved));
+    CHECK(plain.ok && plain.xp > 0 && plain.bar == plain.xp && plain.saved == plain.xp, numbers);
+    CHECK(five.ok && five.xp == leveling::earned_xp(plain.xp, 0.05) && five.bar == five.xp && five.saved == five.xp, "with a buff of 5 % the harvest gives the experience times 1.05, to the nearest point: the same number on the session, the bar and the save");
+    CHECK(half.ok && half.xp == leveling::earned_xp(plain.xp, 0.5) && half.xp > plain.xp && half.bar == half.xp && half.saved == half.xp, "with a buff of 50 % it gives 1.5 times: the same number on the session, the bar and the save");
+}
+
 int main() {
     {   // the lines of the log (info and above) go to g_log: the tests read what the user's test would
         auto logger = std::make_shared<spdlog::logger>("test", std::make_shared<spdlog::sinks::ostream_sink_mt>(g_log));
@@ -1529,6 +1574,7 @@ int main() {
     test_relog_keeps_the_resource_bag();
     test_a_harvest_into_a_stack_above_its_own_most();
     test_levels();
+    test_xp_buff();
     test_stealth_breaks_on_gather_start();
     g_fail += aoc_tests::run();
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);

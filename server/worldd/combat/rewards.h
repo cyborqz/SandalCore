@@ -182,6 +182,14 @@ struct RollContext {
     std::function<std::optional<double>(int64_t expr)> fallback;
 };
 
+/// What GetPlayerLootAvgLuck answers when a roll is for ONE player alone (a harvest, a chest, a crate, a quest's or a commission's reward, a buy order's, a catch): his own Luck stat as his stat
+/// run settled it (0 for a class whose stat graph has none).  The stat engine works Luck out from LuckRating with the data's own formula, so a buff that raises the rating counts here.  A kill's
+/// answer is the average over the players that get the corpse (combat/aftermath.cpp).
+inline double luck_of(const stats::CharacterStats::Evaluation& player) {
+    const double luck = player.stat(content::kGuidLuck);
+    return std::isfinite(luck) ? luck : 0.0;
+}
+
 /// What a corpse holds ONE type of (the owner, 2026-11-30: "1 emblem type, 1 piece of gear, 1 type of material"): gear is the corpse gear cap's (aftermath.h cap_corpse_gear); these three are the type cap's.
 enum class LootKind { None = 0, Emblem, Material, Recipe };
 inline constexpr size_t kLootKinds = 3;   // Emblem, Material, Recipe

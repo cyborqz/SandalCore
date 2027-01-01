@@ -69,6 +69,9 @@ public:
     /// The time of the sweep before this one (0: none): a cool-down that ended after it ended since, and is told once.
     int64_t previous_sweep_ms() const { return previous_sweep_ms_; }
 
+    /// True the first time `what` is asked for (the world's log lines that say a thing once, whichever session's tick found it).
+    bool tell_once(const std::string& what) { return told_.insert(what).second; }
+
     /// The base of the node currency a hand-in pays: the value of the ab_expr `expr` for a quest of level `quest_level` (nullopt: it does not run).  The world's reward book runs it; a test
     /// that has no book gives a function.
     std::function<std::optional<double>(int64_t expr, int64_t quest_level)> currency_base;
@@ -79,6 +82,7 @@ private:
     std::map<uint64_t, int64_t> boards_;
     int64_t                     last_sweep_ms_ = 0, previous_sweep_ms_ = 0;
     bool                        sweep_soon_ = false;
+    std::set<std::string>       told_;
     uint64_t                    data_epoch_ = 0;
     uint64_t                    finish_epoch_ = 0;
 };

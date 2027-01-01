@@ -131,8 +131,9 @@ struct Out {
     int64_t gain = 0;   // the Adventuring experience the character service holds above what the player had before the action
 };
 
-/// One run (see the header).  `ended`: the session ends while the action is out (and the player logs in again 100 ms later, when the action is committed).
-Out run(Kind kind, Outcome outcome, bool ended) {
+/// One run (see the header).  `ended`: the session ends while the action is out (and the player logs in again 100 ms later, when the action is committed).  `buff`: the player's
+/// AdventuringXPAddMult (0: none); `buff_gone`: it is gone again while the action is out (a buff that runs out between the planning and the store's answer).
+Out run(Kind kind, Outcome outcome, bool ended, double buff = 0.0, bool buff_gone = false) {
     Out out;
     nsh::Data* d = nsh_data();
     if (!d || !ws_real_db()) {
@@ -215,6 +216,7 @@ Out run(Kind kind, Outcome outcome, bool ended) {
     const svc::Character record = who;
     Harness h(std::move(who), true, true, ws_real_db());
     if (!h.s) return out;
+    if (buff != 0.0) h.s->set_xp_add_mult_for_test(buff);
     const NshSheriff sheriff = nsh_prepare(h, *d, &store, rst::quick());
     if (sheriff.id == 0) return out;
     world::Elections* el = h.fx.world->elections();
@@ -285,6 +287,7 @@ Out run(Kind kind, Outcome outcome, bool ended) {
     }
     NXP(gate.wait_entered(3000) && h.s->node_job_in_flight(), "the action's call is out: the store's call is held and the session waits for its answer");
     const bool committed = outcome != Outcome::Refuse;
+    if (buff_gone && h.s) h.s->set_xp_add_mult_for_test(0.0);   // (the buff ran out while the call is out: the number planned is not worked out again)
 
     if (ended) {
         // the player leaves with the call out: nothing of his progress goes to the saver now, and the world says he has a write without an answer
@@ -447,6 +450,38 @@ void test_nxp_delivery_carries_its_experience() {
     nxp::run(nxp::Kind::Delivery, nxp::Outcome::Refuse, /*ended=*/true);
 }
 AOC_REGISTER_TEST(test_nxp_delivery_carries_its_experience);
+
+/// The XP buff (the node buffs' milestone): the experience of a crate or a delivery is multiplied when the action is PLANNED; the call to the store carries that number, and the live session, an ended
+/// session and an answer asked twice all apply it as it is: the number planned and the number applied never differ, even when the buff is gone by the time the store answers.
+void test_nxp_xp_buff_is_planned_once_and_applied_as_planned() {
+    std::printf("an XP buff on a crate or a delivery: the experience is multiplied when the action is planned; the store, the live session, an ended session and a lost answer all carry that one number\n");
+    constexpr double kBuff = 0.25;
+    for (const nxp::Kind kind : {nxp::Kind::Crate, nxp::Kind::Delivery}) {
+        const char* what = kind == nxp::Kind::Crate ? "a crate" : "a delivery";
+        const nxp::Out plain = nxp::run(kind, nxp::Outcome::Commit, /*ended=*/false);
+        if (!plain.ran) continue;
+        const int64_t want = aoc::worldd::leveling::earned_xp(plain.gain, kBuff);
+        const nxp::Out live = nxp::run(kind, nxp::Outcome::Commit, /*ended=*/false, kBuff);
+        const nxp::Out gone = nxp::run(kind, nxp::Outcome::Commit, /*ended=*/false, kBuff, /*buff_gone=*/true);
+        const nxp::Out ended = nxp::run(kind, nxp::Outcome::Commit, /*ended=*/true, kBuff);
+        const nxp::Out ended_gone = nxp::run(kind, nxp::Outcome::Commit, /*ended=*/true, kBuff, /*buff_gone=*/true);
+        const std::string tag = what;
+        CHECK(plain.gain > 0 && want > plain.gain, (tag + ": the plain experience is " + std::to_string(plain.gain) + ", with a buff of 25 % it would be " + std::to_string(want)).c_str());
+        CHECK(live.gain == want, (tag + ": a live session with the buff: the store holds " + std::to_string(live.gain) + ", the plain " + std::to_string(plain.gain) + " times 1.25 is " + std::to_string(want)).c_str());
+        CHECK(gone.gain == want, (tag + ": the buff gone while the call is out: still " + std::to_string(gone.gain) + " (the planned number, not worked out again)").c_str());
+        CHECK(ended.gain == want, (tag + ": the session ended with the call out: the world writes the same " + std::to_string(ended.gain)).c_str());
+        CHECK(ended_gone.gain == want, (tag + ": the session ended AND the buff gone before the store answered: the world still writes the planned " + std::to_string(ended_gone.gain)).c_str());
+        if (kind == nxp::Kind::Crate) {   // (the lost answer is run for a crate only, as the tests above do)
+            const nxp::Out lost = nxp::run(kind, nxp::Outcome::LoseAnswer, /*ended=*/true, kBuff);
+            CHECK(lost.gain == want, (tag + ": the answer lost and asked again with the same key: once, " + std::to_string(lost.gain)).c_str());
+            const nxp::Out lost_gone = nxp::run(kind, nxp::Outcome::LoseAnswer, /*ended=*/true, kBuff, /*buff_gone=*/true);
+            CHECK(lost_gone.gain == want, (tag + ": the answer lost, the session ended and the buff gone: once, the planned " + std::to_string(lost_gone.gain)).c_str());
+        }
+        const nxp::Out refused = nxp::run(kind, nxp::Outcome::Refuse, /*ended=*/true, kBuff);
+        CHECK(!refused.ran || refused.gain == 0, (tag + ": the store refuses it: no experience at all").c_str());
+    }
+}
+AOC_REGISTER_TEST(test_nxp_xp_buff_is_planned_once_and_applied_as_planned);
 
 /// City Node Buy Orders (RewardTable_Commodity_Base): non-citizen NC, citizen Commoner/Noble/Aristocrat NC+rep, purse-cap refusal, and failed node_job rollback.
 void test_buy_order_node_currency_and_reputation() {

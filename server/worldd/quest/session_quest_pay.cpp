@@ -115,6 +115,7 @@ combat::Rolled PlayerSession::roll_pay(PayRoll& r, const std::vector<int64_t>& t
     ctx.npc = r.run.get();   // the formulas run as the character
     ctx.player_level = progress_.level;
     ctx.loot_max_level = progress_.level;
+    ctx.avg_luck = combat::luck_of(*r.run);   // (a quest's or a commission's reward is for the one player: his Luck)
     ctx.narrative_level = static_cast<double>(quest_level);   // the experience and the Glint of a quest follow ITS level (GetNarrativeContentLevel), not the character's
     stats::SplitMix rng{seed};
     ctx.rng = &rng;
@@ -150,6 +151,7 @@ std::optional<double> PlayerSession::mayoral_currency_base(int64_t expr, int64_t
     ctx.npc = roll.run.get();   // the formula runs as the character
     ctx.player_level = progress_.level;
     ctx.loot_max_level = progress_.level;
+    ctx.avg_luck = combat::luck_of(*roll.run);
     ctx.narrative_level = static_cast<double>(quest_level);   // (the quest's level, as every commission's formula reads)
     return roll.book->number(expr, ctx);
 }
@@ -345,7 +347,12 @@ void PlayerSession::pay_claim(Connection& conn, Clock::time_point now, int64_t r
     const leveling::LevelCurve* curve = world_->level_curve();
     leveling::XpResult xp;
     xp.before = xp.after = progress_;
-    if (curve && pay.adventuring_xp > 0) xp = leveling::add_xp(*curve, world_->auto_grants(), progress_, pay.adventuring_xp);
+    int64_t earned_adventuring = 0;   // what the claim gives: the reward's XP times the XP buff (the reward box the client was shown names the reward's own number)
+    if (curve && pay.adventuring_xp > 0) {
+        const leveling::Xp gain = earned_xp(pay.adventuring_xp);
+        earned_adventuring = gain.amount();
+        xp = leveling::add_xp(*curve, world_->auto_grants(), progress_, gain);
+    }
 
     // ---- 3b: combine reward-table currencies with any mayor's commission reward, pre-validate purse caps whole (zero lost currency), then credit wallet & reputation row
     const items::Wallet wallet_before = wallet_;
@@ -572,13 +579,13 @@ void PlayerSession::pay_claim(Connection& conn, Clock::time_point now, int64_t r
         ++commission_hand_ins_;
         const quest::QuestInstance* q = quest_log_.find(record);
         spdlog::log(level_for(quests_logged_, 200), "[quests] {}: handed in the commission {} (instance {}, card {}): {} item stack(s) [{}], Adventuring +{} XP{}; {}", name(), quest_text,
-                    q ? q->guid.hex() : std::string("gone"), q && !q->preview.zero() ? q->preview.hex() : std::string("none"), pay.items.size(), items_text, pay.adventuring_xp, node_note,
+                    q ? q->guid.hex() : std::string("gone"), q && !q->preview.zero() ? q->preview.hex() : std::string("none"), pay.items.size(), items_text, earned_adventuring, node_note,
                     stored_log ? "the bags, the experience and the quest log were stored in one call" : "stored the usual way (no call that keeps the log)");
     } else {
         if (milestone) ++destiny_claims_;
         else ++destiny_task_claims_;
         spdlog::log(level_for(quests_logged_, 200), "[session] {}: quest rewards (the {} {}): {} table(s) rolled, {} item stack(s), Adventuring +{} XP{}{}", name(), noun, quest_text, pay.tables,
-                    pay.items.size(), pay.adventuring_xp, node_note, pay.gated > 0 ? ", " + std::to_string(pay.gated) + " formula(s) did not run" : "");
+                    pay.items.size(), earned_adventuring, node_note, pay.gated > 0 ? ", " + std::to_string(pay.gated) + " formula(s) did not run" : "");
         spdlog::log(level_for(destiny_logged_, 40), "[session] {}: the {} of quest {} was claimed", name(), noun, record);
     }
 }

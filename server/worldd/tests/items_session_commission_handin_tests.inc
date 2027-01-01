@@ -358,6 +358,53 @@ static void test_commission_handin_real_the_save_fails_then_goes_through() {
 }
 AOC_REGISTER_TEST(test_commission_handin_real_the_save_fails_then_goes_through);
 
+/// The XP buff (the node buffs' milestone): a hand-in pays the commission's experience times the buff, once and in the one save; a save that fails pays none of it and the next try pays it once.
+static void test_commission_handin_real_xp_buff() {
+    std::printf("commission hand-in: with an XP buff of 5 %% the 2,053 experience of the Slate commission is paid as 2,156, once, in the one save and in the log; a failed save pays none\n");
+    namespace qq = aoc::worldd::quest;
+    const char* path = ws_real_db();
+    if (!path) {
+        std::printf("  [skip] no real content.db: the commission hand-in tests are skipped\n");
+        return;
+    }
+    std::string why;
+    const auto data = rw::load(path, why);
+    if (!data) return;
+    const qq::QuestBook book(data->quests);
+    destiny_task_rig::Api api;
+    chi::LogCapture log;
+    rw::Session session(api, *data, chi::character_with(api, book, {chi::kSlate}, chi::kBoard));
+    Harness& h = *session.h;
+    if (!h.s || !h.s->quests_on()) return;
+    h.s->set_xp_add_mult_for_test(0.05);
+    ws_phase_in(h);
+    ws_run(h, 3000);
+    const qq::QuestInstance* q = h.s->quest_log().find(chi::kSlate);
+    CHECK(q && qq::commission_held(book, *q), "(the commission waits, done)");
+    if (!q) return;
+    const qq::Guid128 guid = q->guid;
+    const int64_t xp_before = h.s->progress().xp;
+    const int64_t earned = aoc::worldd::leveling::earned_xp(2053, 0.05);
+    CHECK(earned == 2156, "(2,053 times 1.05 is 2,155.65: 2,156)");
+
+    // the service says no: nothing is paid, and none of the experience is given
+    h.sink.quest_status = svc::CallStatus::Unavailable;
+    rw::claim(h, guid);
+    CHECK(h.s->commission_hand_ins() == 0 && h.s->pay_saves_failed() == 1 && h.s->progress().xp == xp_before && api.coupled_saves() == 0, "the save failed: nothing is paid and the experience is as it was");
+
+    // the service is back: the same hand-in pays the commission's experience times the buff, once
+    h.sink.quest_status = svc::CallStatus::Ok;
+    rw::claim(h, guid);
+    CHECK(h.s->commission_hand_ins() == 1 && h.s->progress().xp == xp_before + earned, "the next try is paid: 2,156 experience, not 2,053 and not twice");
+    CHECK(h.sink.quest_saves.size() == 1 && h.sink.quest_saves[0].has_xp && h.sink.quest_saves[0].xp.xp == h.s->progress().xp, "the one call that stored the bags and the quest holds the same experience as the session");
+    const std::string line = log.line_with("handed in the commission");
+    CHECK(line.find("Adventuring +2156 XP") != std::string::npos && line.find("Adventuring +2053 XP") == std::string::npos, "the log line says the experience the player was given: +2156");
+    rw::claim(h, guid);
+    CHECK(h.s->commission_hand_ins() == 1 && h.s->progress().xp == xp_before + earned, "a second call for the same guid pays nothing more");
+    session.flush();
+}
+AOC_REGISTER_TEST(test_commission_handin_real_xp_buff);
+
 static void test_commission_handin_real_full_bag() {
     std::printf("commission hand-in: a hand-in whose items do not fit the bags pays nothing, tells the player, and stays done\n");
     namespace qq = aoc::worldd::quest;

@@ -35,6 +35,7 @@
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <cctype>
 #include <chrono>
@@ -151,9 +152,25 @@ void PlayerSession::apply_gear_stats(const char* what) {
 // ============================================================================================================================
 
 double PlayerSession::xp_add_mult() const {
-    if (!stats_) return 0;
-    const stats::StatValue* v = stats_->find(content::kGuidAdventuringXPAddMult);
+    if (xp_add_mult_for_test_) return *xp_add_mult_for_test_;
+    return xp_add_mult_of(stats_ ? &*stats_ : nullptr);
+}
+
+double PlayerSession::xp_add_mult_of(const stats::CharacterStats* stats) {
+    if (!stats) return 0;
+    const stats::StatValue* v = stats->find(content::kGuidAdventuringXPAddMult);
+    if (!v && stats->started()) {
+        // a content.db whose stat engine has no such stat (an old one): every XP is multiplied by 1; said once
+        static std::atomic<bool> told{false};
+        if (!told.exchange(true)) spdlog::warn("[session] the stat engine has no AdventuringXPAddMult stat: Adventuring XP is not multiplied (an old content.db?)");
+    }
     return v && std::isfinite(v->value) ? v->value : 0.0;
+}
+
+double PlayerSession::luck() const {
+    if (!stats_) return 0;
+    const stats::StatValue* v = stats_->find(content::kGuidLuck);
+    return v && std::isfinite(v->value) ? static_cast<double>(v->value) : 0.0;
 }
 // built by C-O-A with C_Y_B
 
@@ -337,8 +354,11 @@ void PlayerSession::on_item_activated(Connection& conn, const repl::ItemUse& use
     // the progress: the XP, the levels it crosses and the ranks they grant
     leveling::XpResult xp;
     xp.before = xp.after = progress_;
+    int64_t earned = 0;   // what the scroll gives once the buff has its say: its formula divides by (1 + the stat), the multiplier brings the player exactly to the target level
     if (plan.adventuring_xp > 0 && curve) {
-        xp = leveling::add_xp(*curve, grants, progress_, plan.adventuring_xp);
+        const leveling::Xp gain = earned_xp(plan.adventuring_xp);
+        earned = gain.amount();
+        xp = leveling::add_xp(*curve, grants, progress_, gain);
         progress_ = xp.after;
         progress_changed_ = true;
     }
@@ -461,6 +481,7 @@ void PlayerSession::on_item_activated(Connection& conn, const repl::ItemUse& use
     }
     std::string line = "used item " + std::to_string(item.item_record_id) + ": " + plan.summary;
     if (xp.changed()) line += "; Adventuring " + std::to_string(xp.after.xp) + " XP (debt " + std::to_string(xp.after.debt) + ")";
+    if (earned != plan.adventuring_xp) line += ", +" + std::to_string(earned) + " XP earned with the XP buff (the scroll's own number is " + std::to_string(plan.adventuring_xp) + ")";
     if (leveled) line += ", level " + std::to_string(xp.before.level) + " -> " + std::to_string(xp.after.level);
     for (const professions::Change& c : profession_changes) {
         const professions::Profession* pf = professions_.book()->find(c.profession);

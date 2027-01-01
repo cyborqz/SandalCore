@@ -736,74 +736,225 @@ static void test_loot_roll_one_member_who_shares_has_nobody_to_roll_against() {
 
 AOC_REGISTER_TEST(test_loot_roll_one_member_who_shares_has_nobody_to_roll_against);
 
-static void test_loot_roll_collect_all_and_greed_all() {
-    std::printf("Collect All starts eight rolls in one tick and Greed All answers eight rows in one tick: every member is asked once for each, each roll has one winner, no item is given twice\n");
-    const std::string db = gl_db();
-    if (!fs::exists(db)) return;
-    GlRig rig(db);
-    // eight different raw materials (a table that lists one item eight times gives one stack): copper, oak, iron, gold, larch, ash, coal and basalt
-    const std::vector<int64_t> kinds = {kGlCopper, kGlOak, 109162169652928ll, 109233986754172ll, 6064628912704782337ll, 6064628912716447747ll, 109162169652923ll, 109162169652926ll};
-    const int64_t eight = rig.tables.table_of(kinds);
+/// The eight materials of the Collect All tests: copper, oak, iron, gold, larch, ash, coal and basalt (a table that lists one item eight times gives one stack).  In a resource bag they take
+/// 2x2, 1x3, 2x2, 2x2, 1x3, 1x3, 1x1 and 2x2 cells: 26 cells, and the Sanctus bag has 6 x 4 = 24, a new stack going to the first free rectangle by rows and never turned.  So what one member can win
+/// and hold depends on WHICH stacks he wins, not only on how many: all eight never fit, and the fourth to sixth stack of some sets leave no 1x3 or 2x2 gap.
+static std::vector<int64_t> rl_eight_kinds() {
+    return {kGlCopper, kGlOak, 109162169652928ll, 109233986754172ll, 6064628912704782337ll, 6064628912716447747ll, 109162169652923ll, 109162169652926ll};
+}
+
+/// The numbers that make member `winners[slot]` (0 to 2) win the roll of each of the eight stacks when all three answer Greed on every row, p1's eight rows first, then p2's, then p3's: the winner
+/// rolls 90 and the others 10 and 11 or 12, so the result is the same every time.
+static std::vector<uint32_t> rl_numbers_for_eight(const std::array<size_t, 8>& winners) {
+    std::vector<uint32_t> out;
+    for (size_t member = 0; member < 3; ++member) {
+        for (size_t slot = 0; slot < 8; ++slot) out.push_back(winners[slot] == member ? 90u : 10u + static_cast<uint32_t>(member));
+    }
+    return out;
+}
+
+/// What came of one Collect All and Greed All of the eight stacks by a party of three (Need or Greed), with scripted numbers.
+struct RlEight {
+    uint64_t                 npc = 0;
+    int64_t                  total = 0;       // the quantity of all eight stacks
+    int64_t                  held_before = 0; // what the three held of the eight materials before
+    std::array<size_t, 8>    won_by{};        // the member (0 to 2) each closing line named, in the order the rolls ended
+    std::array<std::string, 3> told;          // what each member read in the chat since the click
+};
+
+/// p1 clicks all eight stacks in one tick, every member answers Greed on every row in one tick, and the rolls end.  The windows, the eight rolls, the transactions, the 24 choices and the 8 winners are
+/// checked here; where each stack went is for the caller.  False when the setup or one of those fails.
+static bool rl_eight_run(GlRig& rig, const std::array<size_t, 8>& winners, RlEight& out) {
+    const schema::ClassSchema& pc_cls = class_named("AoCPlayerControllerBP_C");
+    const std::vector<int64_t> kinds = rl_eight_kinds();
+    const int64_t eight = rig.tables.table_of(kinds);   // (before the world is made: it reads the tables then)
     const auto held_of_all = [&](const PlayerSession& who) {
         int64_t n = 0;
         for (const int64_t k : kinds) n += gl_held(who, k);
         return n;
     };
     CHECK(rl_party(rig, 1, 3, 3, group_loot::kNeedOrGreed), "a party of three, Need or Greed");
-    if (!rig.w[2].s) return;
-    const schema::ClassSchema& pc_cls = class_named("AoCPlayerControllerBP_C");
-    const uint64_t a = rig.next_wolf(eight);
-    rig.kill(a, 0);
-    const combat::Corpse* ca = rig.corpse(a);
+    if (!rig.w[2].s) return false;
+    out.npc = rig.next_wolf(eight);
+    rig.kill(out.npc, 0);
+    const combat::Corpse* ca = rig.corpse(out.npc);
     CHECK(ca && ca->loot.size() == 8, ("a corpse of eight stacks of eight materials (it holds " + std::to_string(ca ? ca->loot.size() : 0) + ")").c_str());
-    if (!ca || ca->loot.size() != 8) return;
-    int64_t total = 0;
-    for (const combat::LootStack& s : ca->loot) total += s.quantity;
-    rig.open(0, a);
-    rig.open(1, a);
-    rig.open(2, a);
+    if (!ca || ca->loot.size() != 8) return false;
+    for (const combat::LootStack& s : ca->loot) out.total += s.quantity;
+    for (size_t i = 0; i < 3; ++i) rig.open(i, out.npc);
     const GcMarks before(rig.w);
-    int64_t held_before = 0;
-    for (size_t i = 0; i < 3; ++i) held_before += held_of_all(*rig.w[i].s);
-    for (size_t slot = 0; slot < 8; ++slot) rl_start(rig, 0, a, slot, /*settle=*/false);
+    for (size_t i = 0; i < 3; ++i) out.held_before += held_of_all(*rig.w[i].s);
+    rl_numbers(rig, rl_numbers_for_eight(winners));   // (before the starts: a roll takes the numbers when it begins)
+    for (size_t slot = 0; slot < 8; ++slot) rl_start(rig, 0, out.npc, slot, /*settle=*/false);
     rig.w.settle();
     std::vector<RlRequest> req[3];
     for (size_t i = 0; i < 3; ++i) req[i] = rl_requests_in(rig.w[i].got, pc_cls, before.at[i]);
     CHECK(req[0].size() == 8 && req[1].size() == 8 && req[2].size() == 8 && rig.w.fx.world->aftermath()->rolls().size() == 8, "Collect All: each of the three was sent eight windows, once for each stack, and eight rolls are open");
-    if (req[0].size() != 8 || req[1].size() != 8 || req[2].size() != 8) return;
+    if (req[0].size() != 8 || req[1].size() != 8 || req[2].size() != 8) return false;
     std::set<std::array<uint32_t, 4>> transactions;
     for (const RlRequest& r : req[0]) transactions.insert(r.transaction);
     CHECK(transactions.size() == 8, "eight different transactions");
     // Greed All: every member answers each row Greed in one tick (the row is found by the item's GUID)
-    const GcMarks answered(rig.w);
     for (size_t who = 0; who < 3; ++who) {
         for (const RlRequest& r : req[who]) rl_answer(rig, who, r.transaction, r.item.guid, 1, /*settle=*/false);
     }
     rig.w.settle();
     CHECK(rig.w.fx.world->aftermath()->rolls().empty(), "all eight rolls ended");
     bool one_winner_each = true;
-    int64_t held_after = 0;
     for (size_t i = 0; i < 3; ++i) {
         const auto lines = rl_lines_in(rig.w[i].got, pc_cls, before.at[i]);
-        size_t victories = 0, choices = 0;
+        size_t victories = 0, choices = 0, at = 0;
         std::set<std::array<uint32_t, 4>> won_items;
         for (const RlLine& l : lines) {
             if (l.victory) {
                 ++victories;
                 won_items.insert(std::array<uint32_t, 4>{l.item.guid.a, l.item.guid.b, l.item.guid.c, l.item.guid.d});
+                if (i == 0 && at < 8 && l.name.size() == 2 && l.name[0] == 'p') out.won_by[at++] = static_cast<size_t>(l.name[1] - '1');
             } else {
                 ++choices;
             }
         }
         one_winner_each = one_winner_each && victories == 8 && choices == 24 && won_items.size() == 8;
-        held_after += held_of_all(*rig.w[i].s);
+        out.told[i] = gc_since(rig.w, i, before);
     }
     CHECK(one_winner_each, "each client read 24 choices and 8 winners, one for each of the eight items");
-    CHECK(held_after == held_before + total && rig.corpse(a) && rig.corpse(a)->remaining() == 0, ("the eight stacks went into the bags once, and into nobody's twice (" + std::to_string(held_after - held_before) + " of " + std::to_string(total) + ")").c_str());
-    (void)answered;
+    return one_winner_each;
+}
+
+/// Where the stack in `slot` of corpse `npc` is: "bag" (taken), "corpse, p<n>'s alone" (kept for the winner), "corpse, free" or "gone".
+static std::string rl_where(GlRig& rig, uint64_t npc, size_t slot) {
+    const combat::Corpse* c = rig.corpse(npc);
+    if (!c || slot >= c->loot.size()) return "gone";
+    const combat::LootStack& s = c->loot[slot];
+    if (s.taken) return "bag";
+    if (s.claim.free()) return s.rolling ? "corpse, being rolled" : "corpse, free";
+    for (size_t i = 0; i < 3; ++i) {
+        if (s.claim.holder == rig.w.guid_of(i)) return "corpse, p" + std::to_string(i + 1) + "'s alone" + (s.claim.kept ? "" : " (a turn)");
+    }
+    return "corpse, someone else's";
+}
+
+/// Player `who` destroys his stack of material `record` in the first resource bag, as the client does (the Remove event naming the bag, the slot and the instance): the way a player makes room.
+static bool rl_destroy_material(GlRig& rig, size_t who, int64_t record) {
+    const schema::ClassSchema& pc_cls = class_named("AoCPlayerControllerBP_C");
+    const schema::RpcSchema* rpc = pc_cls.rpc("ServerRequestStorageEvent");
+    if (!rpc || !rig.w[who].s) return false;
+    for (const svc::InventoryItem& it : rig.w[who].s->inventory().items()) {
+        if (it.container != svc::ItemContainer::Resource0 || it.item_record_id != record) continue;
+        const auto g = items::guid_of(it.instance_guid);
+        if (!g) return false;
+        repl::ItemStorageEvent ev;
+        ev.type = static_cast<uint8_t>(repl::StorageEventType::Remove);
+        ev.item.has_item = true;
+        ev.item.record_id = static_cast<uint64_t>(record);
+        ev.item.quantity = static_cast<uint32_t>(it.quantity);
+        ev.item.quality = static_cast<uint32_t>(it.quality);
+        ev.item.guid = *g;
+        ev.item.creation_time = items::ticks_of_ms(it.created_at_ms);
+        repl::StorageEventContainer target;
+        target.object = rig.w[who].s->bootstrap().setup().guids.resource_storage[0];
+        target.slots.push_back({it.slot, it.quantity, *g});
+        ev.targets.push_back(target);
+        ev.instigator = repl::GuidValue{0xbbec5c86u, 0xeb101fe5u, 0xf38c87f0u, 0xfa22e7d0u};
+        const auto params = repl::storage_event_params(*rpc, ev);
+        if (!params) return false;
+        rig.w.client_sends(rig.w[who], {rig.w[who].client.actor(rig.w[who].s->channel_of(bs::Role::PlayerController), gl_bunch(pc_cls, "ServerRequestStorageEvent", *params), true)});
+        rig.w.settle();
+        return true;
+    }
+    return false;
+}
+
+/// The quantity still in the corpse `npc`.
+static int64_t rl_left_in(GlRig& rig, uint64_t npc) {
+    const combat::Corpse* c = rig.corpse(npc);
+    int64_t n = 0;
+    if (c) {
+        for (const combat::LootStack& s : c->loot) n += s.taken ? 0 : s.quantity;
+    }
+    return n;
+}
+
+static const char* const kRlBagsFull = "124 Server: Your bags are full. Your item is waiting in the corpse.";
+
+static void test_loot_roll_collect_all_and_greed_all() {
+    std::printf("Collect All starts eight rolls in one tick and Greed All answers eight rows in one tick: every member is asked once for each, each roll has one winner (scripted: p1 wins three, p2 three, p3 two), and all eight arrive in a bag\n");
+    const std::string db = gl_db();
+    if (!fs::exists(db)) return;
+    GlRig rig(db);
+    const std::array<size_t, 8> winners = {0, 1, 2, 0, 1, 2, 0, 1};   // copper, gold, coal to p1; oak, larch, basalt to p2; iron, ash to p3: 9, 10 and 7 cells of the 24 each bag has
+    RlEight e;
+    if (!rl_eight_run(rig, winners, e)) return;
+    CHECK(e.won_by == winners, "the closing lines name the winners the numbers decided");
+    const std::vector<int64_t> kinds = rl_eight_kinds();
+    const std::array<std::vector<size_t>, 3> wins = {std::vector<size_t>{0, 3, 6}, std::vector<size_t>{1, 4, 7}, std::vector<size_t>{2, 5}};
+    for (size_t member = 0; member < 3; ++member) {
+        bool exactly_his = true;
+        for (size_t slot = 0; slot < 8; ++slot) {
+            const bool his = std::find(wins[member].begin(), wins[member].end(), slot) != wins[member].end();
+            exactly_his = exactly_his && gl_held(*rig.w[member].s, kinds[slot]) == (his ? 1 : 0);
+        }
+        CHECK(exactly_his && e.told[member].empty(), ("p" + std::to_string(member + 1) + " holds the stacks he won and no other, and was told nothing").c_str());
+    }
+    int64_t held_after = 0;
+    for (size_t member = 0; member < 3; ++member) {
+        for (const int64_t k : kinds) held_after += gl_held(*rig.w[member].s, k);
+    }
+    CHECK(held_after == e.held_before + e.total && rl_left_in(rig, e.npc) == 0, ("the eight stacks went into the bags once, and into nobody's twice (" + std::to_string(held_after - e.held_before) + " of " + std::to_string(e.total) + ")").c_str());
 }
 
 AOC_REGISTER_TEST(test_loot_roll_collect_all_and_greed_all);
+
+static void test_loot_roll_one_member_wins_more_than_his_bag_holds() {
+    std::printf("one member wins all eight stacks (26 cells for a 24-cell bag): what does not fit stays in the corpse as his alone, he is told, he takes it after making room, and bags and corpse always add up to eight\n");
+    const std::string db = gl_db();
+    if (!fs::exists(db)) return;
+    GlRig rig(db);
+    RlEight e;
+    const std::array<size_t, 8> all_p1 = {0, 0, 0, 0, 0, 0, 0, 0};
+    if (!rl_eight_run(rig, all_p1, e)) return;
+    CHECK(e.won_by == all_p1, "p1 won every roll");
+    // the stacks are given in the order the rolls end, each to the first free rectangle of the 6 x 4 bag (never turned): copper 2x2, oak 1x3, iron 2x2, gold 2x2 and larch 1x3 fill the top and left, then the ash
+    // (1x3) finds no gap, the coal (1x1) does, and the basalt (2x2) finds none
+    const char* const expected[8] = {"bag", "bag", "bag", "bag", "bag", "corpse, p1's alone", "bag", "corpse, p1's alone"};
+    bool where_ok = true;
+    for (size_t slot = 0; slot < 8; ++slot) where_ok = where_ok && rl_where(rig, e.npc, slot) == expected[slot];
+    CHECK(where_ok, "six stacks are in his bag, and the ash and the basalt wait in the corpse as p1's alone");
+    const std::vector<int64_t> kinds = rl_eight_kinds();
+    int64_t in_bags = 0;
+    for (const int64_t k : kinds) in_bags += gl_held(*rig.w[0].s, k);
+    CHECK(in_bags == 6 && rl_left_in(rig, e.npc) == 2 && in_bags + rl_left_in(rig, e.npc) == e.total && gl_held(*rig.w[1].s, kinds[0]) == 0 && gl_held(*rig.w[2].s, kinds[0]) == 0,
+          "bags and corpse add up to eight: six in his, two in the corpse, and nothing in anyone else's");
+    const std::string twice = std::string(kRlBagsFull) + "; " + kRlBagsFull;
+    CHECK(e.told[0] == twice && e.told[1].empty() && e.told[2].empty(), "p1 was told twice that his bags are full and the item waits in the corpse, the others nothing");
+    CHECK(rig.w.fx.world->aftermath()->rolls().empty() && rig.w[0].s->loot_actor() == e.npc, "no roll is left open, and his window of the corpse is still open with what is his");
+    // taking it with no room changes nothing
+    rig.take(0, e.npc, {5, 7});
+    CHECK(rl_left_in(rig, e.npc) == 2 && gl_held(*rig.w[0].s, kinds[5]) == 0 && gl_held(*rig.w[0].s, kinds[7]) == 0, "he asks for the two with no room: they stay in the corpse, and nothing is lost");
+    // making room: the oak (1x3) and the iron (2x2) go, which leaves a gap for each
+    CHECK(rl_destroy_material(rig, 0, kinds[1]) && rl_destroy_material(rig, 0, kinds[2]) && gl_held(*rig.w[0].s, kinds[1]) == 0 && gl_held(*rig.w[0].s, kinds[2]) == 0, "he destroys the oak and the iron to make room");
+    rig.take(0, e.npc, {5, 7});
+    CHECK(gl_held(*rig.w[0].s, kinds[5]) == 1 && gl_held(*rig.w[0].s, kinds[7]) == 1 && rl_left_in(rig, e.npc) == 0, "now the ash and the basalt go into his bag, and the corpse holds nothing");
+}
+
+AOC_REGISTER_TEST(test_loot_roll_one_member_wins_more_than_his_bag_holds);
+
+static void test_loot_roll_a_set_that_is_under_24_cells_can_still_not_fit() {
+    std::printf("the bag's limit is the shape, not the count of cells: six stacks of 21 cells leave the sixth in the corpse as the winner's, and the other two winners get theirs\n");
+    const std::string db = gl_db();
+    if (!fs::exists(db)) return;
+    GlRig rig(db);
+    RlEight e;
+    const std::array<size_t, 8> six_to_p1 = {0, 0, 0, 0, 0, 0, 1, 2};
+    if (!rl_eight_run(rig, six_to_p1, e)) return;
+    const std::vector<int64_t> kinds = rl_eight_kinds();
+    CHECK(rl_where(rig, e.npc, 4) == "bag" && rl_where(rig, e.npc, 5) == "corpse, p1's alone" && rl_where(rig, e.npc, 6) == "bag" && rl_where(rig, e.npc, 7) == "bag",
+          "p1 won copper, oak, iron, gold, larch and ash (21 cells): the ash finds no 1x3 gap and waits in the corpse as his; p2's coal and p3's basalt are in their bags");
+    CHECK(e.told[0] == kRlBagsFull && e.told[1].empty() && e.told[2].empty() && gl_held(*rig.w[1].s, kinds[6]) == 1 && gl_held(*rig.w[2].s, kinds[7]) == 1 && rl_left_in(rig, e.npc) == 1,
+          "p1 was told once, the others nothing, and bags and corpse add up to eight");
+}
+
+AOC_REGISTER_TEST(test_loot_roll_a_set_that_is_under_24_cells_can_still_not_fit);
 
 // -------------------------------------------------------------------------------------------------------------------------------
 //  the follow-ups of the group loot review

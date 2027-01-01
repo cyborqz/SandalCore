@@ -500,8 +500,11 @@ void PlayerSession::deliver_harvest(Connection& conn, Clock::time_point now, con
     const std::span<const content::AutoGrant> grant_list = world_ ? world_->auto_grants() : std::span<const content::AutoGrant>();
     leveling::XpResult xp;
     xp.before = xp.after = progress_;
+    int64_t earned = 0;   // what the player is given: the table's XP times the XP buff
     if (curve && harvest.adventuring_xp > 0) {
-        xp = leveling::add_xp(*curve, grant_list, progress_, harvest.adventuring_xp);
+        const leveling::Xp gain = earned_xp(harvest.adventuring_xp);
+        earned = gain.amount();
+        xp = leveling::add_xp(*curve, grant_list, progress_, gain);
         progress_ = xp.after;
         progress_changed_ = true;
     }
@@ -594,7 +597,7 @@ void PlayerSession::deliver_harvest(Connection& conn, Clock::time_point now, con
         const professions::Profession* pf = professions_.book()->find(c.profession);
         if (pf) line += "; " + pf->name + " +" + std::to_string(c.after.xp - c.before.xp) + " XP (now " + std::to_string(c.after.xp) + ", level " + std::to_string(c.after.level) + ")";
     }
-    if (harvest.adventuring_xp > 0) line += "; Adventuring +" + std::to_string(harvest.adventuring_xp) + " XP offered (debt " + std::to_string(xp.before.debt) + " -> " + std::to_string(xp.after.debt) + ", total " +
+    if (harvest.adventuring_xp > 0) line += "; Adventuring +" + std::to_string(earned) + " XP offered (debt " + std::to_string(xp.before.debt) + " -> " + std::to_string(xp.after.debt) + ", total " +
                                             std::to_string(xp.after.xp) + (leveled ? ", level " + std::to_string(xp.before.level) + " -> " + std::to_string(xp.after.level) : std::string()) + ")";
     if (wore) line += "; the tool's durability " + std::to_string(static_cast<int>(tool_before)) + " -> " + std::to_string(static_cast<int>(tool_after));
     if (!gather_piles_.empty()) line += "; the bag is full: the rest goes to a pile";

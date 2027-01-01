@@ -109,4 +109,20 @@ bool boon_reaches(const NodeBoon& b, bool citizen, int rank, bool in_zone);
 /// The item a commodity makes (CommodityProducedId), 0 for one the tables do not know.
 int64_t commodity_item(int64_t commodity);
 
+/// What a node's stores gained of one item: `units` is what the gift asked (its quantity times `times`), `arrived` what the stores took (a store holds at most INT32_MAX of an item).
+struct GoodsGiven {
+    int64_t item = 0;
+    int64_t units = 0;
+    int64_t arrived = 0;
+};
+
+/// The goods of node modification `mod` into the node's stores `stored`, `times` times: each commodity as the item it makes, its quantity times `times` (a store holds at most INT32_MAX of an
+/// item).  A building's income runs it once for each hour that is due; a commission's finish runs it once (`give_commission_goods`).  A commodity that makes no item, or has no quantity, gives
+/// nothing (and its record goes to `unknown` when the caller asks).  What was given, one entry for each commodity; nothing for `times` of 0 or less.
+std::vector<GoodsGiven> give_commodities(const NodeRewards& book, int64_t mod, int64_t times, std::map<int64_t, int32_t>& stored, std::vector<int64_t>* unknown = nullptr);
+
+/// The goods a commission whose reward is `reward` gives the node when it ends with all its hand-ins: those of each modification of the reward, once each (a reward that lists one twice gives it
+/// once), in the order the reward lists them.  A reward the tables do not list gives nothing.
+std::vector<GoodsGiven> give_commission_goods(const NodeRewards& book, int64_t reward, std::map<int64_t, int32_t>& stored, std::vector<int64_t>* unknown = nullptr);
+
 }  // namespace aoc::worldd::world

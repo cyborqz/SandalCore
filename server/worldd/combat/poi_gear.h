@@ -64,7 +64,7 @@ struct PoiGearBands {
 inline double poi_gear_falloff(int gap) { return std::abs(gap) >= 10 ? 0.0 : 1.0; }
 
 /// The bands at loot chance x`chance_mult` and rarity x`rarity_boost` (a boost of 1 or less, and a chance that is none or negative, leave the owner's numbers or nothing), times `level_factor`:
-/// the data's Loot_Falloff of the kill's level gap and (1 + the looters' average luck) (the server passes luck 0 today), which every percentage gate of a set table multiplies by.  Bands that add
+/// the data's Loot_Falloff of the kill's level gap and (1 + the looters' average luck) (the kill's: the average Luck of the players who get the corpse), which every percentage gate of a set table multiplies by.  Bands that add
 /// up past 1 are scaled down together so they add up to 1.
 inline PoiGearBands poi_gear_bands(double chance_mult, double rarity_boost, double level_factor = 1.0) {
     const double scale = std::isfinite(level_factor) && level_factor > 0.0 ? level_factor : 0.0;

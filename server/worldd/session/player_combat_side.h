@@ -84,6 +84,7 @@ public:
     void receive_kill(const combat::KillReward& kill, double) override {
         if (kills.size() < 64) kills.push_back(kill);
     }
+    double loot_luck() const override { return s_.luck(); }
     void confirm_effect_hit(const combat::EffectHitNote& note, double) override {
         if (effect_notes.size() < 256) effect_notes.push_back(note);
     }

@@ -13,6 +13,7 @@
 void run_items_session_tailoring_tests() {
     test_tls_vendor_learn_craft();
     test_tls_orders();
+    test_tls_xp_buff();
     test_tls_second_player();
     test_tls_empty_reward();
     test_tlr_window_lists();

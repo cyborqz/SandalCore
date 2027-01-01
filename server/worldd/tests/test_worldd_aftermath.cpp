@@ -740,6 +740,7 @@ void test_kill_reward_carries_the_elite_rank(Fixture& f) {
 #include "aftermath_group_loot_tests.inc"
 #include "aftermath_loot_roll_tests.inc"
 #include "aftermath_day_night_tests.inc"
+#include "aftermath_luck_tests.inc"
 
 int main() {
     if (!real_db_present()) {
@@ -796,6 +797,8 @@ int main() {
     test_group_loot_side_hook(f);
     test_group_loot_rolls_on_a_corpse(f);
     test_a_mob_the_hour_takes_out_in_a_fight(f);
+    test_kill_loot_luck(f);
+    test_xp_stat_unknown(f);
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

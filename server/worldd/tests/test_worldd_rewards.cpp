@@ -895,6 +895,82 @@ void test_line_quantity(Fixture& f) {
     CHECKF(book.quantity(0, nobody) == 1, "(a line with no Quantity needs nobody: one item, %lld)", static_cast<long long>(book.quantity(0, nobody)));
 }
 
+/// X2 of the node buffs: Luck.  The stat engine works the stat Luck out of LuckRating with the data's own formula (a curve), so a buff that raises the rating raises the Luck a roll reads; 13 of
+/// the data's loot formulas multiply a chance by (1 + the looters' average luck), and give more with it.
+void test_luck_counts(Fixture& f) {
+    std::printf("Luck: the stat engine works it out of LuckRating, and the loot formulas that read the looters' average luck give more with it\n");
+    constexpr int64_t kLuckRating = 6064631313385717906ll;
+    constexpr int64_t kBoonSmall = 6064633736782086194ll, kBoonMedium = 6064633736781496369ll;   // Effect_ZOI_MCOM_NonCombat_LuckRating_Small / _Medium: LuckRating +100 / +200
+    CHECK(content::kGuidLuck == 6064631313380540561ll, "(the stat's guid in the code is the data's Luck)");
+    Rig r(2, 25, {});
+    if (!r.ok()) {
+        CHECKF(false, "a Bard of level 25: %s", r.problem.c_str());
+        return;
+    }
+    const auto stat = [&](int64_t guid) {
+        const stats::StatValue* v = r.cs->find(guid);
+        return v ? static_cast<double>(v->value) : -1.0;
+    };
+    const auto luck_of_a_fresh_run = [&]() {
+        std::string err;
+        const auto ev = r.cs->evaluation({}, err);
+        return ev ? combat::luck_of(*ev) : -1.0;
+    };
+    CHECK(stat(kLuckRating) == 0.0 && stat(content::kGuidLuck) == 0.0 && luck_of_a_fresh_run() == 0.0, "a Bard with no buff: LuckRating 0, Luck 0");
+    CHECK(r.pipe->grant_effect(kBoonMedium, 1, 1.0), "(the Boon of Luck of a mayor's commission is given: LuckRating +200)");
+    r.take();
+    // the data's curve (22 keys, linear): 0 at 0, 0.111303486 at 500, so 0.0445213944 at 200
+    CHECKF(std::fabs(stat(kLuckRating) - 200.0) < 1e-3 && std::fabs(stat(content::kGuidLuck) - 0.0445213944) < 1e-6 && std::fabs(luck_of_a_fresh_run() - 0.0445213944) < 1e-6,
+           "a LuckRating of 200 gives Luck 0.0445 from the data's curve (stat %.7f, a fresh run %.7f): the stat engine already works it out, nothing is written for it", stat(content::kGuidLuck),
+           luck_of_a_fresh_run());
+    CHECK(r.pipe->grant_effect(kBoonSmall, 1, 1.5), "(the Lesser Boon of Luck is given as well: +100)");
+    r.take();
+    CHECKF(std::fabs(stat(content::kGuidLuck) - 0.0667820916) < 1e-6 && std::fabs(luck_of_a_fresh_run() - 0.0667820916) < 1e-6, "300 rating: Luck 0.0668 (%.7f)", stat(content::kGuidLuck));
+    CHECK(r.pipe->remove_effect(kBoonMedium, 2.0) && r.pipe->remove_effect(kBoonSmall, 2.0), "(both boons end)");
+    r.take();
+    CHECK(stat(content::kGuidLuck) == 0.0 && luck_of_a_fresh_run() == 0.0, "... and the Luck is 0 again");
+
+    // the data's loot formulas that read the looters' average luck
+    std::vector<int64_t> formulas, plain;
+    for (int64_t id = 1; id < 40000; ++id) {
+        const content::ExprRow* row = f.catalog->expr(id);
+        if (!row || row->text.find("GetPlayerLootAvgLuck") == std::string::npos) continue;
+        formulas.push_back(id);
+        if (row->text.find("(1 + GetPlayerLootAvgLuck()) * EvalCurve(") != std::string::npos) plain.push_back(id);
+    }
+    CHECKF(formulas.size() == 13, "the data has 13 formulas that read the players' average luck (%zu)", formulas.size());
+    CHECKF(plain.size() >= 5, "... at least 5 of them are a chance times (1 + that luck) times the level falloff (%zu)", plain.size());
+    Kill k;
+    if (!k.make(f, "Rabid_C", 8, 1)) {
+        CHECK(false, "a Rabid");
+        return;
+    }
+    k.ctx.loot_max_level = 8;   // (the looter is of the creature's level: no falloff)
+    k.ctx.player_level = 8;
+    constexpr double kLuck = 0.0445213944;
+    const auto value_with = [&](int64_t expr, double luck) -> std::optional<double> {
+        k.ctx.avg_luck = luck;
+        return f.rewards->number(expr, k.ctx);
+    };
+    size_t never_lower = 0, ran = 0, higher = 0, exact = 0;
+    for (const int64_t id : formulas) {
+        const auto without = value_with(id, 0.0), with = value_with(id, kLuck);
+        if (!without || !with) continue;
+        ++ran;
+        never_lower += *with >= *without - 1e-12 ? 1 : 0;
+        higher += *with > *without + 1e-9 ? 1 : 0;
+    }
+    for (const int64_t id : plain) {   // (the stat engine keeps its numbers as float32: a ratio is right to about 1e-7)
+        const auto without = value_with(id, 0.0), with = value_with(id, kLuck);
+        const bool same = without && with && *without > 0.0 && std::fabs(*with / *without - (1.0 + kLuck)) < 1e-5;
+        exact += same ? 1 : 0;
+        if (!same) std::printf("    [info] formula %lld: %.9g without luck, %.9g with it\n", static_cast<long long>(id), without ? *without : -1.0, with ? *with : -1.0);
+    }
+    CHECKF(ran >= 5 && never_lower == ran, "of the 13 formulas %zu run for this creature, and none gives less with a luck of 0.0445 than without", ran);
+    CHECKF(higher >= 5, "... %zu of them give MORE (the real content.db's formulas)", higher);
+    CHECKF(exact >= 5, "... and the chances that are a constant times (1 + luck) times the falloff grow by exactly (1 + 0.0445): %zu of %zu", exact, plain.size());
+}
+
 #include "rewards_single_pick_tests.inc"
 #include "rewards_type_cap_tests.inc"
 #include "rewards_poi_gear_tests.inc"
@@ -920,6 +996,7 @@ int main() {
     test_line_quantity(f);
     test_roll_cuts_a_huge_quantity(f);
     test_roll_cuts_a_huge_experience(f);
+    test_luck_counts(f);
     test_rolled_currency(f);
     test_economy_s1_node_currency_tables(f);
     test_single_pick_reader(f);

@@ -275,7 +275,8 @@ struct BagStackMod {
 /// The record Guids and TypeIds of plan D1 (services/internal/content known.go).
 inline constexpr int64_t kGuidAdventuring = 108651085518458ll;              // the LevelingTypeDef of the character's own level
 inline constexpr int64_t kGuidUniversalTree = 6064631673604472832ll;        // the SkillTree whose nodes a level grants by itself
-inline constexpr int64_t kGuidAdventuringXPAddMult = 6064630809541214212ll; // the stat the level scrolls' formula adds to 1
+inline constexpr int64_t kGuidAdventuringXPAddMult = 6064630809541214212ll; // the stat the level scrolls' formula adds to 1, and every Adventuring XP a player earns is multiplied by (session/leveling.h)
+inline constexpr int64_t kGuidLuck = 6064631313380540561ll;                 // the stat the loot formulas read through GetPlayerLootAvgLuck: a curve of LuckRating, worked out by the stat engine from the data's own formula
 inline constexpr int64_t kGuidDropCrate = 6064633774740275540ll;            // General_DropCrate: the ability that takes the crate off the back
 inline constexpr int64_t kGuidOpenLootbox = 6064633940105363457ll;          // Open_Lootbox: the ability a random coffer's CastAbility trigger names
 /// Gathering stage 3, "Hunting": the Hunting profession (CharacterProfession; its leveling type is LevelingTypeDef_Hunter 109460722964090).  A gathering interaction of this profession is

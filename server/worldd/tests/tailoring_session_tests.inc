@@ -294,6 +294,41 @@ static void test_tls_vendor_learn_craft() {
     }
 }
 
+/// The XP buff (the node buffs' milestone): the Adventuring experience of a craft (the recipe's, by the crafting formula) is multiplied by (1 + AdventuringXPAddMult): the same number is on the
+/// session, on the client's XPTracker and in what the saver was given.  A buff of 5 % and one of 50 % (which shows on any amount), and none.
+static void test_tls_xp_buff() {
+    std::printf("an XP buff on a craft: the Back's Adventuring experience is multiplied, on the session, on the client's bar and in the save\n");
+    if (!ws_real_db()) {
+        std::printf("  [skip] no real content.db: the Tailoring session tests are skipped\n");
+        return;
+    }
+    struct Made {
+        bool    ok = false;
+        int64_t xp = -1, bar = -1, saved = -1;
+    };
+    const auto craft = [](double buff) {
+        Made out;
+        Harness h(tls_character(0, {tls::kBackRecipe}, {tls_stack(0, tls::kThreadSnowdrop, 2), tls_stack(1, tls::kSkinGrem, 1), tls_stack(2, tls::kLightBack, 1)}), true, true, ws_real_db());
+        const WsStation station = tls_station(h, tls::kT1, "CraftingStation_Tailoring_T1");
+        if (!h.s || station.id == 0) return out;
+        if (buff != 0.0) h.s->set_xp_add_mult_for_test(buff);
+        tls_start(h, station, tls::kBackRecipe, {wss_resource(tls::kThreadSnowdrop, 2), wss_resource(tls::kSkinGrem, 1)});
+        ws_run(h, 2400);
+        h.settle();
+        out.ok = h.s->quick_made() == 1;
+        out.xp = h.s->progress().xp;
+        const auto bar = h.mirror.tracker.experience(adventuring_id());
+        out.bar = bar ? *bar : -1;
+        if (!h.sink.progress.empty() && !h.sink.progress.back().second.experience.empty()) out.saved = h.sink.progress.back().second.experience[0].xp;
+        return out;
+    };
+    const Made plain = craft(0.0), five = craft(0.05), half = craft(0.5);
+    std::printf("    (the Back's Adventuring experience: %lld; at 5 %%: %lld; at 50 %%: %lld)\n", static_cast<long long>(plain.xp), static_cast<long long>(five.xp), static_cast<long long>(half.xp));
+    CHECK(plain.ok && plain.xp > 0 && plain.bar == plain.xp && plain.saved == plain.xp, "with no buff the craft gives Adventuring experience, and the session, the client's bar and the save agree");
+    CHECK(five.ok && five.xp == leveling::earned_xp(plain.xp, 0.05) && five.bar == five.xp && five.saved == five.xp, "with a buff of 5 % the craft gives the experience times 1.05, to the nearest point: the same number on the session, the bar and the save");
+    CHECK(half.ok && half.xp == leveling::earned_xp(plain.xp, 0.5) && half.xp > plain.xp && half.bar == half.xp && half.saved == half.xp, "with a buff of 50 % it gives 1.5 times: the same number on the session, the bar and the save");
+}
+
 /// The other orders: a second crafter at the station, a full bag, too little money, a recipe not learned, a station under
 /// the recipe's tier, the same craft twice and a reconnect in the middle.
 static void test_tls_orders() {

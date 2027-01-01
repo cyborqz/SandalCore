@@ -212,6 +212,7 @@ public:
         uint64_t poi_gear_kills = 0;      // the kills a point of interest's set gear rule governed (combat/poi_gear.h)
         uint64_t poi_gear_drops = 0;      // ... and the set gear items it gave
         uint64_t generic_gear_removed = 0;   // ... and the generic gear items it took out of their rolls
+        double   last_loot_luck = 0;         // the average Luck of the players the last kill's loot was rolled for (the side that gets the corpse; 0 for a game master's kill or for nobody)
     };
 
     /// `book` may be null (no reward tables: a corpse with nothing and no experience).  Everything outlives the module.

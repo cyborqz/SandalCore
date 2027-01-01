@@ -60,3 +60,4 @@
 #include "session/members/sport.inc"
 #include "session/members/group_loot.inc"
 #include "session/members/loot_roll.inc"
+#include "session/members/xp_luck.inc"

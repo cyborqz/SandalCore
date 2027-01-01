@@ -435,10 +435,37 @@ void PlayerSession::sweep_mayoral_commissions() {
             if (x.completed && rec) log_commission_buffs(world_->node_rewards(), world_->ability_catalog(), node, *rec, mayoral::guid_hex(x.guid), probe, *data, now_ms);
             if (x.completed) mw.note_finish();   // (the players in its zone and its citizens look at the node buffs at once)
         }
+        // The goods of a commission that ended with all its hand-ins go into the node's stores in the SAME change of the node that marks the commission ended, so the one save that stores the end of the
+        // commission (changed_parts: its commissions part) stores its goods too (the stores part): a restart, a repeated sweep, a node that is leased or a save that has to be made again never gives
+        // them twice and never loses them.  A commission that ran out of time gives none.
+        struct Goods {
+            const world::MayoralRecord*        rec = nullptr;
+            std::string                        commission;
+            std::vector<world::GoodsGiven>     given;
+        };
+        std::vector<Goods> goods;
+        std::vector<int64_t> unknown_commodities;
         el->change_node(node, [&](world::NodeElection& ne) {
             ne.mayoral = probe;
+            const world::NodeRewards* book = world_->node_rewards();
+            for (const world::mayoral::Ended& x : ended) {
+                const world::MayoralRecord* rec = x.completed ? data->find(x.commission) : nullptr;
+                if (!rec || !book) continue;
+                goods.push_back({rec, mayoral::guid_hex(x.guid), world::give_commission_goods(*book, rec->reward_id, ne.stored, &unknown_commodities)});
+            }
             return true;
         });
+        for (const Goods& g : goods) {
+            std::string text;
+            for (const world::GoodsGiven& u : g.given) {
+                const std::string label = world_->item_name(u.item);
+                text += (text.empty() ? "" : ", ") + std::to_string(u.arrived) + " of " + (label.empty() ? "item " + std::to_string(u.item) : label);
+            }
+            spdlog::info("[mayoral] node {}: the commission {} ({}) ended complete: its goods in the node's stores: {}", node, g.rec->name, g.commission, text.empty() ? std::string("none (its reward gives no goods)") : text);
+        }
+        for (const int64_t commodity : unknown_commodities) {
+            if (mw.tell_once("commodity " + std::to_string(commodity))) spdlog::info("[mayoral] the commodity {} of a commission's goods makes no item: it is skipped (told once)", commodity);
+        }
         ++changed;
     }
     // the offer refreshes by itself: a node's hand is drawn again 24 hours after its last draw (L1's rules); the commissions bought stay

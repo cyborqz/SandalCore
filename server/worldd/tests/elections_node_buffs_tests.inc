@@ -343,6 +343,149 @@ void test_node_buffs_the_real_tables() {
     CHECK(day_ok && two_ok, "a commission of the real tables that finishes now runs its modifications 24 hours, and the 48 hour one 48 hours");
 }
 
+// ============================================================================================================================
+//  the goods of a finished commission (world::give_commission_goods, shared with the buildings' hourly income: world::give_commodities)
+// ============================================================================================================================
+
+namespace node_goods_test {
+
+using namespace aoc::worldd;
+
+// the commodities of the real tables the seven commissions give, and the items they make (world/node_inventory_table.h)
+constexpr int64_t kMaterialsT1 = 6064629297287200784ll, kMaterialsT2 = 6064629297286348815ll, kWeaponsT1 = 6064629297281630217ll, kArmorT1 = 6064632020907458576ll, kAlchemyT2 = 6064629297284186124ll;
+constexpr int64_t kItemMaterialsT1 = 6064629286803144958ll, kItemMaterialsT2 = 6064629286809239822ll, kItemWeaponsT1 = 6064629286807732490ll, kItemArmorT1 = 6064632020002537473ll,
+                  kItemAlchemyT2 = 6064629286817235235ll;
+constexpr int64_t kNoItemCommodity = 5555;   // a commodity the tables know no item of
+constexpr int64_t kSetA = 7781, kSetB = 7782, kGear = 7783, kOdd = 7784;
+constexpr int64_t kRewardTwoSets = 9981, kRewardTwice = 9982, kRewardGear = 9983, kRewardOdd = 9984, kRewardNowhere = 9985;
+
+/// The test's own tables: two sets of 80 Materials T1 and 20 Materials T2 (a commission that gives two modifications), one of Weapons T1, and one of odd gifts.
+world::NodeRewards book() {
+    world::NodeRewards b;
+    for (const int64_t set : {kSetA, kSetB}) {
+        b.add_commodity_for_test(set, {kMaterialsT1, 80});
+        b.add_commodity_for_test(set, {kMaterialsT2, 20});
+    }
+    b.add_commodity_for_test(kGear, {kWeaponsT1, 75});
+    b.add_commodity_for_test(kOdd, {kNoItemCommodity, 7});   // (no item)
+    b.add_commodity_for_test(kOdd, {kMaterialsT1, 3});
+    b.add_commodity_for_test(kOdd, {kMaterialsT2, 0});       // (no quantity)
+    b.add_reward_for_test(kRewardTwoSets, {{kSetA, 24 * 3600000ll}, {kSetB, 24 * 3600000ll}});
+    b.add_reward_for_test(kRewardTwice, {{kSetA, 24 * 3600000ll}, {kSetA, 24 * 3600000ll}});
+    b.add_reward_for_test(kRewardGear, {{kGear, 24 * 3600000ll}});
+    b.add_reward_for_test(kRewardOdd, {{kOdd, 24 * 3600000ll}});
+    return b;
+}
+
+int64_t of(const std::vector<world::GoodsGiven>& v, int64_t item) {
+    int64_t n = 0;
+    for (const world::GoodsGiven& g : v) n += g.item == item ? g.arrived : 0;
+    return n;
+}
+
+}  // namespace node_goods_test
+
+static void test_node_goods_a_finish_gives_each_set_once() {
+    std::printf("the node goods: a commission's finish puts the goods of each modification of its reward in the stores once; the same modification listed twice counts once; a reward the tables do not list gives nothing\n");
+    using namespace node_goods_test;
+    const world::NodeRewards b = book();
+    std::map<int64_t, int32_t> stored{{999, 12}};
+    const std::vector<world::GoodsGiven> two = world::give_commission_goods(b, kRewardTwoSets, stored);
+    CHECK(two.size() == 4 && of(two, kItemMaterialsT1) == 160 && of(two, kItemMaterialsT2) == 40, "a reward of two sets of 80 + 20 gives both: 160 Materials T1 and 40 Materials T2, four gifts");
+    CHECK(stored.size() == 3 && stored[kItemMaterialsT1] == 160 && stored[kItemMaterialsT2] == 40 && stored[999] == 12, "... in the stores, beside what they held");
+    std::map<int64_t, int32_t> once;
+    world::give_commission_goods(b, kRewardTwice, once);
+    CHECK(once.size() == 2 && once[kItemMaterialsT1] == 80 && once[kItemMaterialsT2] == 20, "a reward that lists one modification twice gives it once");
+    std::map<int64_t, int32_t> none{{999, 12}};
+    const std::vector<world::GoodsGiven> nothing = world::give_commission_goods(b, kRewardNowhere, none);
+    CHECK(nothing.empty() && none.size() == 1 && none[999] == 12, "a reward the tables do not list gives nothing and touches nothing");
+    CHECK(world::give_commission_goods(b, 0, none).empty() && none.size() == 1, "a record with no reward (0) gives nothing");
+    std::map<int64_t, int32_t> gear;
+    world::give_commission_goods(b, kRewardGear, gear);
+    CHECK(gear.size() == 1 && gear[kItemWeaponsT1] == 75, "a reward of Weapons T1: 75 of its item");
+}
+
+static void test_node_goods_a_commodity_with_no_item_is_skipped_and_the_cap_holds() {
+    std::printf("the node goods: a commodity that makes no item or has no quantity is skipped (and named once); a store holds at most INT32_MAX; the hourly income is the same code\n");
+    using namespace node_goods_test;
+    const world::NodeRewards b = book();
+    std::map<int64_t, int32_t> stored;
+    std::vector<int64_t> unknown;
+    const std::vector<world::GoodsGiven> odd = world::give_commission_goods(b, kRewardOdd, stored, &unknown);
+    CHECK(odd.size() == 1 && of(odd, kItemMaterialsT1) == 3 && stored.size() == 1 && stored[kItemMaterialsT1] == 3, "odd gifts: only the one with an item and a quantity arrives (3 Materials T1)");
+    CHECK(unknown == std::vector<int64_t>{kNoItemCommodity}, "... and the commodity that makes no item is named (the one with no quantity is not: it has an item)");
+    // the cap
+    std::map<int64_t, int32_t> full{{kItemMaterialsT1, INT32_MAX - 10}, {kItemMaterialsT2, INT32_MAX}};
+    const std::vector<world::GoodsGiven> capped = world::give_commission_goods(b, kRewardTwoSets, full);
+    CHECK(full[kItemMaterialsT1] == INT32_MAX && full[kItemMaterialsT2] == INT32_MAX && of(capped, kItemMaterialsT1) == 10 && of(capped, kItemMaterialsT2) == 0,
+          "a store near INT32_MAX takes what fits (10 of the 160), one that is full takes none, and nothing wraps");
+    // the hourly income: the same code, times the hours due
+    std::map<int64_t, int32_t> hours;
+    const std::vector<world::GoodsGiven> three = world::give_commodities(b, kSetA, 3, hours);
+    CHECK(hours[kItemMaterialsT1] == 240 && hours[kItemMaterialsT2] == 60 && three.size() == 2 && three[0].units == 240 && three[1].units == 60, "three hours of a set: 240 and 60");
+    std::map<int64_t, int32_t> untouched{{999, 1}};
+    CHECK(world::give_commodities(b, kSetA, 0, untouched).empty() && world::give_commodities(b, kSetA, -2, untouched).empty() && untouched.size() == 1 && untouched[999] == 1,
+          "no hours (or a negative count) gives nothing");
+    CHECK(world::give_commodities(b, 424242, 5, untouched).empty() && untouched.size() == 1, "a modification the tables do not list gives nothing");
+    std::map<int64_t, int32_t> nearly{{kItemMaterialsT1, INT32_MAX - 100}};
+    const std::vector<world::GoodsGiven> clipped = world::give_commodities(b, kSetA, 10, nearly);
+    CHECK(nearly[kItemMaterialsT1] == INT32_MAX && clipped[0].units == 800 && clipped[0].arrived == 100, "the hourly income counts what the gift asked (800), the store what it took (100)");
+}
+
+static void test_node_goods_the_real_tables() {
+    std::printf("the node goods: on the real content.db seven enabled commissions give goods; Collect Lumber Small pays both its sets\n");
+    using namespace node_goods_test;
+    const char* env = std::getenv("AOC_CONTENT_DB");
+    const std::string path = env && *env ? env : "dist/content/content.db";
+    if (!std::filesystem::exists(path)) {
+        std::printf("  [skip] SKIP: no %s\n", path.c_str());
+        return;
+    }
+    std::string why;
+    const auto data = world::MayoralData::load(path, why);
+    const auto rewards = world::NodeRewards::load(path, why);
+    CHECK(data.has_value() && rewards.has_value(), "the mayoral commissions and the node rewards of the real content.db load");
+    if (!data || !rewards) return;
+    struct Want {
+        const char* name;
+        std::map<int64_t, int32_t> items;
+        size_t gifts;
+    };
+    const std::map<int64_t, int32_t> one_set{{kItemMaterialsT1, 80}, {kItemMaterialsT2, 20}};
+    const std::map<int64_t, int32_t> two_sets{{kItemMaterialsT1, 160}, {kItemMaterialsT2, 40}};
+    const std::vector<Want> wants = {
+        {"MCOM_RVR_ANY_Collect_Lumber_Small", two_sets, 4},
+        {"MCOM_SAN_ANY_Collect_Lumber_Small", two_sets, 4},
+        {"MCOM_RVR_Kill_Goblins_Gravehide_Medium", {{kItemWeaponsT1, 75}, {kItemArmorT1, 35}, {kItemAlchemyT2, 20}}, 3},
+        {"MCOM_RVR_Miraleth_GoTo_Scout", one_set, 2},
+        {"MCOM_RVR_Scout_Goto_Each", one_set, 2},
+        {"MCOM_RVR_Winstead_GoTo_Scout", one_set, 2},
+        {"MCOM_RVR_Winstead_Kill_Bandits", one_set, 2},
+    };
+    std::set<std::string> giving;
+    std::vector<int64_t> unknown;
+    size_t matched = 0;
+    for (const auto& [guid, rec] : data->records) {
+        if (rec.kind != "PlayerSponsored" || rec.disabled) continue;
+        std::map<int64_t, int32_t> stored;
+        const std::vector<world::GoodsGiven> given = world::give_commission_goods(*rewards, rec.reward_id, stored, &unknown);
+        if (given.empty()) continue;
+        giving.insert(rec.name);
+        for (const Want& w : wants) {
+            if (rec.name != w.name) continue;
+            if (stored == w.items && given.size() == w.gifts) ++matched;
+            else std::printf("    (%s gave %zu gift(s), %zu item(s))\n", rec.name.c_str(), given.size(), stored.size());
+        }
+    }
+    CHECK(giving.size() == 7, "exactly seven enabled player commissions give goods");
+    CHECK(matched == 7, "each gives what the data says: Collect Lumber Small (RVR and SAN) 160 + 40 from its two sets, Gravehide Medium 75 + 35 + 20, the four of the node effect 80 + 20");
+    CHECK(unknown.empty(), "every commodity of them makes an item (nothing is skipped)");
+}
+
+AOC_REGISTER_TEST(test_node_goods_a_finish_gives_each_set_once);
+AOC_REGISTER_TEST(test_node_goods_a_commodity_with_no_item_is_skipped_and_the_cap_holds);
+AOC_REGISTER_TEST(test_node_goods_the_real_tables);
+
 AOC_REGISTER_TEST(test_node_buffs_a_finish_gives_each_modification_for_its_length);
 AOC_REGISTER_TEST(test_node_buffs_a_commission_that_did_not_finish_gives_nothing);
 AOC_REGISTER_TEST(test_node_buffs_a_finish_while_it_runs_adds_up_to_the_limit);

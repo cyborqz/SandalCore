@@ -209,14 +209,7 @@ void PlayerWorld::tick_buildings(int64_t now_ms) const {
             hours = nb::income_due(e.buildings, now_ms);
             if (hours > 0 && node_rewards_) {   // the hours' income of the running modifications' node effects
                 for (const int64_t mod : nb::running_mods(e.buildings, plots)) {
-                    for (const world::NodeCommodityGift& g : node_rewards_->commodities_of(mod)) {
-                        const int64_t item = world::commodity_item(g.commodity);
-                        if (item == 0 || g.quantity <= 0) continue;
-                        const int64_t add = int64_t{g.quantity} * hours;
-                        int32_t& have = e.stored[item];
-                        have = static_cast<int32_t>(std::min<int64_t>(int64_t{have} + add, INT32_MAX));
-                        income += add;
-                    }
+                    for (const world::GoodsGiven& given : world::give_commodities(*node_rewards_, mod, hours, e.stored)) income += given.units;   // (a commission's finish gives its goods the same way)
                 }
             }
             return !(e.buildings == before) || income > 0;
@@ -484,7 +477,9 @@ int64_t PlayerSession::contribute_carried(Connection& conn, int64_t node, int64_
     if (crates > 0) {
         const int64_t level = std::max(1, progress_.level);
         node_currency = kCrateRewardNodeCurrency * crates;
-        xp = static_cast<int64_t>(combat::pvp::base_kill_xp(static_cast<int>(level)) * kCrateRewardSeconds / (30.0 + static_cast<double>(level))) * crates;
+        // the XP buff has its say HERE, when the action is planned: this number is what the call to the store carries and what the session applies when the store has it (the buff may
+        // be gone by then; the number is not worked out again)
+        xp = earned_xp(static_cast<int64_t>(combat::pvp::base_kill_xp(static_cast<int>(level)) * kCrateRewardSeconds / (30.0 + static_cast<double>(level))) * crates).amount();
         if (citizenship_.node_guid == node) {   // (citizens only: Node_IsPlayerCitizenOfNode)
             reputation = kCrateRewardReputation * crates;
             world::NodeRep rep = node_rep_.count(node) ? node_rep_.at(node) : world::NodeRep{};
@@ -571,7 +566,8 @@ void PlayerSession::grant_adventuring_xp(Connection& conn, int64_t amount, Clock
     const leveling::LevelCurve* curve = world_ ? world_->level_curve() : nullptr;
     if (!curve || amount <= 0) return;
     const std::span<const content::AutoGrant> grants = world_->auto_grants();
-    const leveling::XpResult xp = leveling::add_xp(*curve, grants, progress_, amount);
+    // `amount` is what the player is given: the caller built it with earned_xp when it planned the grant (a node action's XP goes to the store first), and it is not multiplied again
+    const leveling::XpResult xp = leveling::add_xp(*curve, grants, progress_, leveling::Xp::exact(amount));
     progress_ = xp.after;
     progress_changed_ = true;
     const bool leveled = xp.leveled();

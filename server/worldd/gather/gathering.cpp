@@ -363,6 +363,7 @@ std::optional<Harvest> Gathering::harvest(const content::GatherDefRow& def, stat
     ctx.gather = &g;
     ctx.player_level = level;
     ctx.loot_max_level = level;
+    ctx.avg_luck = combat::luck_of(player);   // (a harvest is for the one player: his Luck)
     ctx.rng = &rng;
     ctx.nodes = nodes;
     ctx.node = site.node_rank;

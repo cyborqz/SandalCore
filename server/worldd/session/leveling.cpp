@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace aoc::worldd::leveling {
 
@@ -97,7 +98,18 @@ std::vector<const content::AutoGrant*> granted_by(std::span<const content::AutoG
     return out;
 }
 
-XpResult add_xp(const LevelCurve& curve, std::span<const content::AutoGrant> grants, const Progress& p, int64_t delta) {
+int64_t earned_xp(int64_t base, double xp_add_mult) {
+    if (base <= 0) return base;
+    const double stat = std::isfinite(xp_add_mult) ? xp_add_mult : 0.0;
+    const double mult = std::max(0.001, 1.0 + stat);   // the level scrolls' own Max(0.001, 1 + AdventuringXPAddMult)
+    const double value = static_cast<double>(base) * mult;
+    if (!(value < 9.0e18)) return std::numeric_limits<int64_t>::max();
+    const int64_t earned = static_cast<int64_t>(std::llround(value));
+    return stat >= 0.0 ? std::max(earned, base) : earned;
+}
+
+XpResult add_xp(const LevelCurve& curve, std::span<const content::AutoGrant> grants, const Progress& p, Xp xp) {
+    const int64_t delta = xp.amount();
     XpResult r;
     r.before = p;
     Progress n = p;

@@ -623,7 +623,7 @@ PlayerSession::NodeJob PlayerSession::node_job(Connection& conn, Clock::time_poi
         // the experience of the action's reward: the level and the total it comes to, worked out now and not applied (the session takes it when the store has it)
         const leveling::LevelCurve* curve = world_->level_curve();
         if (curve) {
-            const leveling::XpResult xp = leveling::add_xp(*curve, world_->auto_grants(), progress_, plan->xp);
+            const leveling::XpResult xp = leveling::add_xp(*curve, world_->auto_grants(), progress_, leveling::Xp::exact(plan->xp));   // (plan->xp was multiplied when the action was planned)
             req.set_progress = true;
             req.level = xp.after.level;
             req.leveling_type_guid = content::kGuidAdventuring;
@@ -770,7 +770,7 @@ void PlayerSession::node_end() {
                 // what the action's call stored: the level and the Adventuring total it comes to on top of what the session ends with (the player may have earned some while it was out)
                 const leveling::LevelCurve* curve = world_->level_curve();
                 if (curve && node_plan_->xp > 0) {
-                    const leveling::XpResult xp = leveling::add_xp(*curve, world_->auto_grants(), progress_, node_plan_->xp);
+                    const leveling::XpResult xp = leveling::add_xp(*curve, world_->auto_grants(), progress_, leveling::Xp::exact(node_plan_->xp));
                     after.level = xp.after.level;
                     for (svc::Experience& e : after.experience) {
                         if (e.leveling_type_guid == content::kGuidAdventuring) {

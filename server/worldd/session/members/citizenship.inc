@@ -141,7 +141,7 @@ private:
         int64_t                         treasury_node = 0, treasury_delta = 0;
         bool                            set_reputation = false;
         svc::NodeReputation             reputation;
-        int64_t                         xp = 0;                 // Adventuring experience the action grants: the level and the total after it go in the same call, and the session takes it when the store has it
+        int64_t                         xp = 0;                 // Adventuring experience the action grants, already multiplied by the XP buff (earned_xp) when the action was planned: the level and the total after it go in the same call, and the session takes it when the store has it
         bool                            progress_sent = false;  // the call carries the level and the experience (set when it is submitted): the session's progress saves wait for its answer
         bool                            quiet = false;          // no callout when it does not happen (the lapse asks again by itself)
         std::string                     kind = "action";        // a few letters of the action key

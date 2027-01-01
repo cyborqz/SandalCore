@@ -186,6 +186,7 @@ void Aftermath::install() {
 
 void Aftermath::on_death(const DeathEvent& d) {
     ++stats_.deaths;
+    stats_.last_loot_luck = 0;   // (set again when this death rolls loot)
     last_poi_tables_.clear();
     last_zoi_tables_.clear();
     const bool huntable = huntable_ && d.info && huntable_(*d.info);
@@ -294,11 +295,23 @@ void Aftermath::on_death(const DeathEvent& d) {
             std::vector<std::string> tags = d.motion ? tags_of(d.motion->tags) : std::vector<std::string>{};
             double max_level = 1;
             for (PlayerPort* p : winners) max_level = std::max<double>(max_level, p->fighter().level());   // (the loot is rolled for the highest level of the side that gets the corpse)
+            // ... and for the average Luck of the same players (GetPlayerLootAvgLuck): those who only fought and have no right to the corpse do not count, nor does anyone who left (they are not in the
+            // lists); a game master's kill is rolled for nobody's Luck, as it is for nobody's level
+            double avg_luck = 0;
+            if (!d.gm && !winners.empty()) {
+                for (PlayerPort* p : winners) {
+                    const double luck = p->loot_luck();
+                    if (std::isfinite(luck)) avg_luck += luck;
+                }
+                avg_luck /= static_cast<double>(winners.size());
+            }
             if (d.gm) max_level = std::max(1, d.level);   // rolled as for a player of the creature's own level: no level gap takes anything off
             RollContext ctx;
             ctx.npc = ev.get();
             ctx.npc_tags = &tags;
             ctx.loot_max_level = max_level;
+            ctx.avg_luck = avg_luck;
+            stats_.last_loot_luck = ctx.avg_luck;   // (what the roll below is given)
             ctx.chance_mult = cfg_.loot_chance_mult;
             ctx.rarity_boost = cfg_.loot_rarity_boost;
             ctx.rng = &rng_;
@@ -307,6 +320,11 @@ void Aftermath::on_death(const DeathEvent& d) {
             const int gap = static_cast<int>(std::lround(std::fabs(max_level - static_cast<double>(d.level))));
             looter_note = ", looter level " + std::to_string(static_cast<int>(std::lround(max_level))) + " (" + std::to_string(gap) + " level" + (gap == 1 ? "" : "s") + " apart: Loot_Falloff " +
                           (gap >= 10 ? "0, no gear, recipe or Glint loot" : "1") + ")" + (cfg_.loot_chance_mult != 1.0 ? ", loot chances x" + std::to_string(cfg_.loot_chance_mult).substr(0, 5) : std::string());
+            if (avg_luck != 0.0) {   // the data's loot chances grow by (1 + this)
+                char luck_text[48];
+                std::snprintf(luck_text, sizeof luck_text, ", the looters' average Luck %.4f", avg_luck);
+                looter_note += luck_text;
+            }
             if (d.gm) looter_note = ", a game master's kill, rolled as for a player of the creature's own level" + (cfg_.loot_chance_mult != 1.0 ? ", loot chances x" + std::to_string(cfg_.loot_chance_mult).substr(0, 5) : std::string());
             if (cfg_.loot_rarity_boost != 1.0) {   // the test boost of the rarity rolls (worldd --loot-rarity-boost): said on every kill's line
                 char boost[32];

@@ -763,6 +763,7 @@ bool PlayerSession::sport_catch(Connection& conn, Clock::time_point now, uint64_
     ctx.npc = run.get();
     ctx.player_level = progress_.level;
     ctx.loot_max_level = progress_.level;
+    ctx.avg_luck = combat::luck_of(*run);   // (a catch is for the one angler: his Luck)
     ctx.rng = g ? &g->rng() : &fallback;
     const combat::Rolled rolled = book->roll({table}, ctx);
     const std::string length_text = format_fish_measure(length);
